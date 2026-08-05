@@ -1,5 +1,13 @@
-// Enterprise Security Audit & Penetration Testing Application
-// Complete Database Schema - 100% Self-Contained Security Platform
+// ═══════════════════════════════════════════════════════════════════════════════
+// ENTERPRISE SECURITY AUDIT & PENETRATION TESTING PLATFORM
+// Complete Database Schema - Professional Grade - 30+ Security Tools
+// ═══════════════════════════════════════════════════════════════════════════════
+// Models: Asset, Service, Vulnerability, Scan, ScanTarget,
+//         AttackPathNode, AttackPathEdge, Report, ServiceSignature,
+//         Payload, AuditLog, DnsRecord, Subdomain, DiscoveredPath,
+//         TechStack, WafDetection, BruteForceSession, FuzzResult,
+//         ApiEndpoint, ContainerScan, ComplianceResult
+// ═══════════════════════════════════════════════════════════════════════════════
 
 generator client {
   provider = "prisma-client-js"
@@ -29,6 +37,11 @@ model Asset {
   vulnerabilities Vulnerability[]
   scanTargets ScanTarget[]
   attackPathNodes AttackPathNode[]
+  dnsRecords   DnsRecord[]
+  discoveredPaths DiscoveredPath[]
+  techStacks   TechStack[]
+  wafDetection WafDetection?
+  apiEndpoints ApiEndpoint[]
   
   // Metadata
   firstSeen   DateTime @default(now())
@@ -581,4 +594,367 @@ enum AuditCategory {
   EXPORT
   SYSTEM
   ERROR
+  DNS_ENUMERATION
+  SUBDOMAIN_DISCOVERY
+  DIRECTORY_BRUTEFORCE
+  BRUTE_FORCE_ATTACK
+  FUZZING_TEST
+  EXPLOITATION_ATTEMPT
+}
+
+// ============================================================================
+// DNS RECORDS (for DNS Enumeration Module)
+// ============================================================================
+
+/// DNS record discovered during enumeration
+model DnsRecord {
+  id            String        @id @default(cuid())
+  assetId       String
+  asset         Asset         @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  
+  recordType    DnsRecordType // A, AAAA, MX, NS, TXT, CNAME, SOA, etc.
+  value         String        // Record value (IP address, hostname, text)
+  ttl           Int?          // Time-to-live
+  priority      Int?          // Priority (for MX records)
+  
+  // Metadata
+  discoveredAt  DateTime      @default(now())
+  
+  @@index([assetId])
+  @@index([recordType])
+}
+
+enum DnsRecordType {
+  A
+  AAAA
+  MX
+  NS
+  TXT
+  CNAME
+  SOA
+  PTR
+  SRV
+  CAA
+  DS
+  DNSKEY
+}
+
+// ============================================================================
+// SUBDOMAINS (for Subdomain Enumeration Module)
+// ============================================================================
+
+/// Discovered subdomain
+model Subdomain {
+  id            String        @id @default(cuid())
+  domain        String        // Parent domain (example.com)
+  subdomain     String        // Full subdomain (www.example.com)
+  ipAddress     String?       // Resolved IP address
+  ipAddress6    String?       // IPv6 address if available
+  httpStatus    Int?          // HTTP status code if probed
+  title         String?       // Page title if HTTP accessible
+  technologies  String?       // JSON array of detected technologies
+  cnameChain    String?       // JSON array of CNAME chain
+  takeover      Boolean       @default(false) // Possible takeover?
+  takeoverReason String?     // Why we think it's takeoverable
+  
+  source        String        @default("dns") // How it was found (dns, crt, brute, etc.)
+  discoveredAt  DateTime      @default(now())
+  
+  @@index([domain])
+  @@index([subdomain])
+  @@index([ipAddress])
+  @@index([takeover])
+}
+
+// ============================================================================
+// DISCOVERED PATHS (for Directory Buster Module)
+// ============================================================================
+
+/// Discovered path/file/directory
+model DiscoveredPath {
+  id            String        @id @default(cuid())
+  assetId       String
+  asset         Asset         @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  
+  path          String        // Discovered path (/admin, /backup.sql, etc.)
+  method        String        @default("GET") // HTTP method used
+  statusCode    Int           // Response status code
+  contentType   String?       // Content-Type header
+  contentLength Int?          // Content-Length header
+  size          Int?          // Actual response size
+  responseTime  Float?        // Response time in milliseconds
+  redirectUrl   String?       // If redirect, where to
+  
+  classification PathClass   @default(UNKNOWN) // What type of path is this
+  source        String        @default("directory-buster") // Tool that found it
+  
+  discoveredAt  DateTime      @default(now())
+  
+  @@index([assetId])
+  @@index([statusCode])
+  @@index([classification])
+}
+
+enum PathClass {
+  DIRECTORY
+  FILE
+  API_ENDPOINT
+  BACKUP_FILE
+  CONFIG_FILE
+  SENSITIVE_FILE
+  ADMIN_PANEL
+  DEBUG_ENDPOINT
+  UNKNOWN
+}
+
+// ============================================================================
+// TECHNOLOGY STACK (for Tech Detector Module)
+// ============================================================================
+/// Detected technology on a target
+model TechStack {
+  id            String        @id @default(cuid())
+  assetId       String
+  asset         Asset         @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  
+  category      TechCategory  // Type of technology
+  name          String        // Technology name (e.g., "Nginx", "React")
+  version       String?       // Detected version
+  confidence    Float         @default(0.5) // 0-1 confidence score
+  evidence      String?       // How/where we detected it
+  iconUrl       String?       // Icon URL for display
+  
+  discoveredAt  DateTime      @default(now())
+  
+  @@unique([assetId, category, name]) // Prevent duplicates
+  @@index([assetId])
+  @@index([category])
+  @@index([name])
+}
+
+enum TechCategory {
+  WEB_SERVER
+  PROGRAMMING_LANGUAGE
+  FRAMEWORK_FRONTEND
+  FRAMEWORK_BACKEND
+  CMS
+  DATABASE
+  OPERATING_SYSTEM
+  CDN
+  ANALYTICS
+  ADVERTISING
+  JAVASCRIPT_LIB
+  CSS_FRAMEWORK
+  WEB_SOCKET
+  CONTAINER
+  LOAD_BALANCER
+  SECURITY_WAF
+  SERVER
+  OTHER
+}
+
+// ============================================================================
+// WAF DETECTION RESULTS
+// ============================================================================
+
+/// Web Application Firewall detection result
+model WafDetection {
+  id            String        @id @default(cuid())
+  assetId       String        @unique
+  asset         Asset         @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  
+  wafName       String?       // Detected WAF name (e.g., "Cloudflare")
+  wafVendor     String?       // Vendor (e.g., "Cloudflare Inc.")
+  wafVersion    String?       // Version if detectable
+  confidence    Float         @default(0.0) // Detection confidence
+  
+  signatures    String?       // JSON array of matched signatures
+  bypassHints   String?       // JSON array of potential bypass methods
+  
+  detectedAt    DateTime      @default(now())
+  
+  @@index([assetId])
+}
+
+// ============================================================================
+// BRUTE FORCE SESSIONS
+// ============================================================================
+
+/// Brute force attack session tracking
+model BruteForceSession {
+  id            String        @id @default(cuid())
+  target        String        // Target URL or host:port
+  targetType    TargetService  // Service being attacked
+  
+  status        SessionStatus @default(RUNNING)
+  config        String?       // JSON configuration
+  
+  attempts      Int           @default(0) // Total attempts made
+  successful    Boolean       @default(false)
+  credentials   String?       // JSON {username, password} if found
+  
+  startedAt     DateTime      @default(now())
+  completedAt   DateTime?
+  
+  error         String?       // Error message if failed
+  
+  @@index([target])
+  @@index([status])
+  @@index([targetType])
+}
+
+enum TargetService {
+  HTTP_BASIC
+  HTTP_FORM
+  FTP
+  SSH
+  SMTP
+  POP3
+  IMAP
+  MONGODB
+  REDIS
+  MYSQL
+  POSTGRESQL
+  RDP
+  VNC
+}
+
+enum SessionStatus {
+  RUNNING
+  COMPLETED
+  CANCELLED
+  SUCCESS
+  FAILED
+}
+
+// ============================================================================
+// FUZZING RESULTS
+// ============================================================================
+
+/// Individual fuzzing result
+model FuzzResult {
+  id            String        @id @default(cuid())
+  sessionId     String        // Parent session ID
+  
+  payload       String        // Payload that was sent
+  position      Int           // Position in wordlist
+  
+  statusCode    Int           // Response status code
+  size          Int?          // Response size
+  words         Int?          // Word count in response
+  lines         Int?          // Line count in response
+  time          Float?        // Response time
+  
+  isInteresting Boolean      @default(false)
+  reason        String?       // Why marked interesting
+  
+  responseSnippet String?     // First 500 chars of response
+  
+  testedAt      DateTime      @default(now())
+  
+  @@index([sessionId])
+  @@index([isInteresting])
+  @@index([statusCode])
+}
+
+// ============================================================================
+// API ENDPOINTS DISCOVERED
+// ============================================================================
+
+/// Discovered API endpoint
+model ApiEndpoint {
+  id              String        @id @default(cuid())
+  assetId         String
+  asset           Asset         @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  
+  path            String        // Endpoint path (/api/users, /v2/auth)
+  method          String        @default("GET") // HTTP method
+  
+  authRequired    Boolean       @default(false)
+  authType        String?       // Type of auth (Bearer, Basic, API Key, etc.)
+  parameters      String?       // JSON of query/body params
+  requestFormat   String?       // JSON, XML, form-data
+  responseFormat  String?       // Expected response format
+  
+  description     String?       // Auto-detected or user-added description
+  vulnerabilityIds String?     // JSON array of related vulnerability IDs
+  
+  discoveredAt    DateTime      @default(now())
+  
+  @@index([assetId])
+  @@index([method])
+  @@index([authRequired])
+}
+
+// ============================================================================
+// CONTAINER SCANS
+// ============================================================================
+
+/// Container security scan result
+model ContainerScan {
+  id            String        @id @default(cuid())
+  containerId   String        // Container ID or name
+  imageName     String?       // Docker image name
+  imageTag      String?       // Image tag
+  
+  findings      String?       // JSON array of findings
+  riskScore     Float         @default(0.0) // 0-100 risk score
+  
+  // Configuration issues
+  isPrivileged  Boolean       @default(false)
+  hasSensitiveMounts Boolean  @default(false)
+  hasNetworkAccess   Boolean  @default(false)
+  capabilities  String?       // JSON of container capabilities
+  
+  scannedAt     DateTime      @default(now())
+  
+  @@index([containerId])
+  @@index([riskScore])
+}
+
+// ============================================================================
+// COMPLIANCE RESULTS
+// ============================================================================
+
+/// Compliance check result
+model ComplianceResult {
+  id            String        @id @default(cuid())
+  scanId        String
+  
+  framework     ComplianceFramework // Which compliance framework
+  control       String        // Control identifier/code
+  controlName   String?       // Human-readable control name
+  
+  status        ControlStatus  // Pass/Fail/Warning/Info
+  score         Float         @default(0.0) // Control-specific score
+  
+  evidence      String?       // Evidence of pass/fail
+  remediation   String?       // How to fix if failed
+  severity      Severity      @default(INFO)
+  
+  checkedAt     DateTime      @default(now())
+  
+  @@index([scanId])
+  @@index([framework])
+  @@index([status])
+}
+
+enum ComplianceFramework {
+  OWASP_TOP10
+  PCI_DSS
+  ISO_27001
+  SOC2
+  NIST_CSF
+  HIPAA
+  GDPR
+  CIS_BENCHMARKS
+  NIST_800_53
+}
+
+enum ControlStatus {
+  PASS
+  FAIL
+  WARNING
+  INFO
+  NOT_APPLICABLE
+  NOT_TESTED
 }

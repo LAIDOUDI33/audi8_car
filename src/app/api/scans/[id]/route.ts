@@ -1,80 +1,13 @@
 /**
- * Enterprise Security Audit Platform - Scan Execution API
- * Executes scans using native scanning engines (no external tools)
+ * Enterprise Security Audit Platform - Scan Management API
+ * Handles individual scan operations: get details, update status, delete
  */
 
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 
 // ============================================================================
-// POST /api/scans/[id]/execute - Execute a scan
-// ============================================================================
-export async function POST(
-  request: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
-) {
-  const { id } = await params;
-  
-  try {
-    // Get scan details
-    const scan = await db.scan.findUnique({
-      where: { id },
-      include: {
-        targets: true,
-      },
-    });
-
-    if (!scan) {
-      return NextResponse.json(
-        { success: false, error: 'Scan not found' },
-        { status: 404 }
-      );
-    }
-
-    if (scan.status === 'RUNNING') {
-      return NextResponse.json(
-        { success: false, error: 'Scan is already running' },
-        { status: 409 }
-      );
-    }
-
-    // Update scan status to RUNNING
-    await db.scan.update({
-      where: { id },
-      data: {
-        status: 'RUNNING',
-        startedAt: new Date(),
-        progress: 0,
-        currentPhase: 'Initializing',
-      },
-    });
-
-    // Execute scan asynchronously
-    executeScan(id, scan);
-
-    return NextResponse.json({
-      success: true,
-      message: 'Scan execution started',
-      scanId: id,
-    });
-  } catch (error) {
-    console.error('Error starting scan:', error);
-    
-    // Update scan status to FAILED
-    await db.scan.update({
-      where: { id },
-      data: { status: 'FAILED', errorMessage: String(error) },
-    });
-
-    return NextResponse.json(
-      { success: false, error: 'Failed to start scan' },
-      { status: 500 }
-    );
-  }
-}
-
-// ============================================================================
-// GET /api/scans/[id]/status - Get scan status and progress
+// GET /api/scans/[id] - Get scan details with progress and findings
 // ============================================================================
 export async function GET(
   request: NextRequest,
@@ -87,16 +20,23 @@ export async function GET(
       where: { id },
       include: {
         targets: {
-          select: {
-            id: true,
-            targetValue: true,
-            targetType: true,
-            status: true,
-            progress: true,
+          include: {
+            asset: {
+              include: {
+                services: true,
+                vulnerabilities: {
+                  orderBy: { cvssScore: 'desc' },
+                  take: 20,
+                },
+              },
+            },
           },
         },
+        report: true,
         _count: {
-          select: { targets: true },
+          select: { 
+            targets: true,
+          },
         },
       },
     });
@@ -108,338 +48,358 @@ export async function GET(
       );
     }
 
+    // Aggregate vulnerability data from all targets
+    const allVulnerabilities = scan.targets
+      .flatMap(t => t.asset?.vulnerabilities || [])
+      .sort((a, b) => b.cvssScore - a.cvssScore);
+
+    const vulnsBySeverity = allVulnerabilities.reduce((acc, v) => {
+      const severity = v.severity.toLowerCase();
+      acc[severity] = (acc[severity] || 0) + 1;
+      return acc;
+    }, {} as Record<string, number>);
+
+    // Calculate progress percentage
+    const completedTargets = scan.targets.filter(t => t.status === 'COMPLETED').length;
+    const progressPercentage = scan.targets.length > 0 
+      ? Math.round((completedTargets / scan.targets.length) * 100)
+      : (scan.progress || 0);
+
     return NextResponse.json({
       success: true,
       data: {
         id: scan.id,
         name: scan.name,
         status: scan.status,
-        progress: scan.progress,
+        scanType: scan.scanType,
+        progress: progressPercentage,
         currentPhase: scan.currentPhase,
+        
+        // Timing information
+        createdAt: scan.createdAt,
         startedAt: scan.startedAt,
         completedAt: scan.completedAt,
-        totalAssets: scan.totalAssets,
-        scannedAssets: scan.scannedAssets,
-        totalServices: scan.totalServices,
-        totalVulns: scan.totalVulns,
-        vulnsBySeverity: scan.vulnsBySeverity ? JSON.parse(scan.vulnsBySeverity) : null,
-        targets: scan.targets,
+        estimatedCompletion: scan.completedAt || 
+          (scan.startedAt ? new Date(scan.startedAt.getTime() + 300000) : null), // Estimate 5 min
+        
+        // Statistics
+        totalAssets: scan.targets.length,
+        scannedAssets: completedTargets,
+        totalServices: scan.totalServices || scan.targets.flatMap(t => t.asset?.services || []).length,
+        totalVulns: allVulnerabilities.length,
+        vulnsBySeverity: scan.vulnsBySeverity ? JSON.parse(scan.vulnsBySeverity) : vulnsBySeverity,
+        
+        // Targets detail
+        targets: scan.targets.map(target => ({
+          id: target.id,
+          targetValue: target.targetValue,
+          targetType: target.targetType,
+          status: target.status,
+          progress: target.progress,
+          asset: target.asset ? {
+            id: target.asset.id,
+            ipAddress: target.asset.ipAddress,
+            hostname: target.asset.hostname,
+            assetType: target.asset.assetType,
+            serviceCount: target.asset.services?.length || 0,
+            vulnerabilityCount: target.asset.vulnerabilities?.length || 0,
+          } : null,
+        })),
+        
+        // Vulnerability summary (top findings)
+        topVulnerabilities: allVulnerabilities.slice(0, 10),
+        
+        // Report info
+        hasReport: !!scan.report,
+        report: scan.report,
+        
+        // Error information (if any)
         errorMessage: scan.errorMessage,
+        errorDetails: scan.errorDetails,
+        
+        // Configuration
+        config: scan.config ? JSON.parse(scan.config) : {},
       },
     });
   } catch (error) {
-    console.error('Error fetching scan status:', error);
+    console.error('Error fetching scan details:', error);
     return NextResponse.json(
-      { success: false, error: 'Failed to fetch scan status' },
+      { success: false, error: 'Failed to fetch scan details' },
+      { status: 500 }
+    );
+  }
+}
+
+// ============================================================================
+// POST /api/scans/[id] - Update scan (pause/resume/cancel)
+// ============================================================================
+export async function POST(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const { id } = await params;
+  
+  try {
+    // Get existing scan
+    const scan = await db.scan.findUnique({
+      where: { id },
+      include: { targets: true },
+    });
+
+    if (!scan) {
+      return NextResponse.json(
+        { success: false, error: 'Scan not found' },
+        { status: 404 }
+      );
+    }
+
+    // Parse request body
+    let body: { action?: string; config?: Record<string, any>; name?: string };
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json(
+        { success: false, error: 'Invalid JSON body' },
+        { status: 400 }
+      );
+    }
+
+    const { action, config, name } = body;
+
+    // Handle different actions
+    switch (action) {
+      case 'pause':
+        if (scan.status !== 'RUNNING') {
+          return NextResponse.json(
+            { success: false, error: `Cannot pause scan in ${scan.status} state` },
+            { status: 400 }
+          );
+        }
+        
+        await db.scan.update({
+          where: { id },
+          data: { status: 'PAUSED', currentPhase: 'Paused' },
+        });
+
+        await logAuditAction('SCAN_PAUSE', id, `Scan "${scan.name}" paused`);
+        
+        return NextResponse.json({
+          success: true,
+          message: 'Scan paused successfully',
+          data: { id, status: 'PAUSED' },
+        });
+
+      case 'resume':
+        if (scan.status !== 'PAUSED' && scan.status !== 'FAILED') {
+          return NextResponse.json(
+            { success: false, error: `Cannot resume scan in ${scan.status} state` },
+            { status: 400 }
+          );
+        }
+        
+        await db.scan.update({
+          where: { id },
+          data: { status: 'RUNNING', currentPhase: 'Resuming...' },
+        });
+
+        await logAuditAction('SCAN_RESUME', id, `Scan "${scan.name}" resumed`);
+        
+        return NextResponse.json({
+          success: true,
+          message: 'Scan resumed successfully',
+          data: { id, status: 'RUNNING' },
+        });
+
+      case 'cancel':
+        if (scan.status === 'COMPLETED') {
+          return NextResponse.json(
+            { success: false, error: 'Cannot cancel a completed scan' },
+            { status: 400 }
+          );
+        }
+        
+        await db.scan.update({
+          where: { id },
+          data: {
+            status: 'CANCELLED',
+            completedAt: new Date(),
+            currentPhase: 'Cancelled',
+            errorMessage: 'Cancelled by user',
+          },
+        });
+
+        // Update pending/running targets to cancelled
+        await db.scanTarget.updateMany({
+          where: {
+            scanId: id,
+            status: { in: ['PENDING', 'SCANNING', 'QUEUED'] },
+          },
+          data: { status: 'CANCELLED' },
+        });
+
+        await logAuditAction('SCAN_CANCEL', id, `Scan "${scan.name}" cancelled`);
+        
+        return NextResponse.json({
+          success: true,
+          message: 'Scan cancelled successfully',
+          data: { id, status: 'CANCELLED' },
+        });
+
+      case 'restart':
+        // Reset scan to re-run
+        if (scan.status === 'RUNNING') {
+          return NextResponse.json(
+            { success: false, error: 'Cannot restart a running scan. Cancel it first.' },
+            { status: 400 }
+          );
+        }
+        
+        await db.scan.update({
+          where: { id },
+          data: {
+            status: 'QUEUED',
+            progress: 0,
+            currentPhase: 'Queued',
+            startedAt: null,
+            completedAt: null,
+            errorMessage: null,
+            errorDetails: null,
+            totalVulns: 0,
+            totalServices: 0,
+            totalAssets: 0,
+            scannedAssets: 0,
+            vulnsBySeverity: null,
+          },
+        });
+
+        // Reset all targets to pending
+        await db.scanTarget.updateMany({
+          where: { scanId: id },
+          data: { status: 'PENDING', progress: 0 },
+        });
+
+        await logAuditAction('SCAN_RESTART', id, `Scan "${scan.name}" restarted`);
+        
+        return NextResponse.json({
+          success: true,
+          message: 'Scan restarted. Execute it to start scanning.',
+          data: { id, status: 'QUEUED' },
+        });
+
+      default:
+        // General update (name, config)
+        const updateData: Record<string, any> = {};
+        if (name) updateData.name = name;
+        if (config) updateData.config = JSON.stringify(config);
+        
+        if (Object.keys(updateData).length > 0) {
+          const updated = await db.scan.update({
+            where: { id },
+            data: updateData,
+          });
+
+          await logAuditAction('SCAN_UPDATE', id, `Scan updated`);
+          
+          return NextResponse.json({
+            success: true,
+            message: 'Scan updated successfully',
+            data: updated,
+          });
+        }
+
+        return NextResponse.json(
+          { success: false, error: 'No valid action or fields provided. Use: pause, resume, cancel, restart' },
+          { status: 400 }
+        );
+    }
+  } catch (error) {
+    console.error('Error updating scan:', error);
+    
+    // Update scan status to FAILED on error
+    await db.scan.update({
+      where: { id },
+      data: { status: 'FAILED', errorMessage: String(error) },
+    }).catch(() => {});
+
+    return NextResponse.json(
+      { success: false, error: 'Failed to update scan' },
+      { status: 500 }
+    );
+  }
+}
+
+// ============================================================================
+// DELETE /api/scans/[id] - Delete a scan and its associated data
+// ============================================================================
+export async function DELETE(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const { id } = await params;
+  
+  try {
+    // Check if scan exists
+    const scan = await db.scan.findUnique({
+      where: { id },
+      select: { id: true, name: true, status: true },
+    });
+
+    if (!scan) {
+      return NextResponse.json(
+        { success: false, error: 'Scan not found' },
+        { status: 404 }
+      )
+    }
+
+    // Prevent deletion of running scans
+    if (scan.status === 'RUNNING') {
+      return NextResponse.json(
+        { success: false, error: 'Cannot delete a running scan. Cancel it first.' },
+        { status: 409 }
+      );
+    }
+
+    // Delete associated data first (cascade delete would handle this, but being explicit)
+    await db.scanTarget.deleteMany({ where: { scanId: id } });
+    await db.report.deleteMany({ where: { scanId: id } });
+    
+    // Delete the scan itself
+    await db.scan.delete({ where: { id } });
+
+    await logAuditAction('SCAN_DELETE', id, `Scan "${scan.name}" deleted`);
+
+    return NextResponse.json({
+      success: true,
+      message: 'Scan deleted successfully',
+      data: { id },
+    });
+  } catch (error) {
+    console.error('Error deleting scan:', error);
+    return NextResponse.json(
+      { success: false, error: 'Failed to delete scan' },
       { status: 500 }
     );
   }
 }
 
 /**
- * Execute the actual scan using native engines
- * This runs in the background after the response is sent
+ * Helper function to log audit actions
  */
-async function executeScan(scanId: string, scan: any): Promise<void> {
+async function logAuditAction(action: string, resourceId: string, details: string): Promise<void> {
   try {
-    const config = scan.config ? JSON.parse(scan.config) : {};
-    
-    let totalVulns = 0;
-    let totalServices = 0;
-    const vulnsBySeverity: Record<string, number> = {
-      critical: 0,
-      high: 0,
-      medium: 0,
-      low: 0,
-      info: 0,
-    };
-
-    for (let i = 0; i < scan.targets.length; i++) {
-      const target = scan.targets[i];
-      
-      // Update target status
-      await db.scanTarget.update({
-        where: { id: target.id },
-        data: { status: 'SCANNING' },
-      });
-
-      // Update scan phase
-      await db.scan.update({
-        where: { id: scanId },
-        data: {
-          currentPhase: `Scanning ${target.targetValue}`,
-          progress: Math.round((i / scan.targets.length) * 100),
-          scannedAssets: i,
-        },
-      });
-
-      // Create or get asset
-      const asset = await upsertAsset(target.targetValue);
-
-      // Run port scan simulation (in production, this would call the port scanner service)
-      const services = await runPortScan(asset.id, target.targetValue, config);
-      totalServices += services.length;
-
-      // Run web vulnerability scan if URL
-      if (target.targetValue.startsWith('http')) {
-        const vulns = await runWebScan(asset.id, target.targetValue, services);
-        totalVulns += vulns.length;
-        
-        for (const vuln of vulns) {
-          const severity = vuln.severity.toLowerCase();
-          if (severity in vulnsBySeverity) {
-            vulnsBySeverity[severity]++;
-          }
-        }
-      }
-
-      // Update target as completed
-      await db.scanTarget.update({
-        where: { id: target.id },
-        data: { 
-          status: 'COMPLETED',
-          progress: 100,
-        },
-      });
-    }
-
-    // Mark scan as completed
-    await db.scan.update({
-      where: { id: scanId },
+    await db.auditLog.create({
       data: {
-        status: 'COMPLETED',
-        completedAt: new Date(),
-        progress: 100,
-        currentPhase: 'Completed',
-        totalAssets: scan.targets.length,
-        scannedAssets: scan.targets.length,
-        totalServices,
-        totalVulns,
-        vulnsBySeverity: JSON.stringify(vulnsBySeverity),
-      },
-    });
-  } catch (error) {
-    console.error('Scan execution error:', error);
-    
-    await db.scan.update({
-      where: { id: scanId },
-      data: {
-        status: 'FAILED',
-        completedAt: new Date(),
-        errorMessage: String(error),
-        errorDetails: error instanceof Error ? error.stack : undefined,
-      },
-    });
-  }
-}
-
-/**
- * Create or update an asset record
- */
-async function upsertAsset(target: string): Promise<any> {
-  const isIp = /^(\d{1,3}\.){3}\d{1,3}$/.test(target);
-  const isUrl = target.startsWith('http');
-  
-  const assetData: any = {
-    status: 'SCANNING',
-    lastScanned: new Date(),
-  };
-
-  if (isIp) {
-    assetData.ipAddress = target;
-    assetData.assetType = 'HOST';
-  } else if (isUrl) {
-    try {
-      const urlObj = new URL(target);
-      assetData.hostname = urlObj.hostname;
-      assetData.assetType = 'URL';
-    } catch {
-      assetData.hostname = target;
-      assetData.assetType = 'HOST';
-    }
-  } else {
-    assetData.hostname = target;
-    assetData.assetType = 'HOST';
-  }
-
-  const existingAsset = await db.asset.findFirst({
-    where: {
-      OR: [
-        ...(assetData.ipAddress ? [{ ipAddress: assetData.ipAddress }] : []),
-        ...(assetData.hostname ? [{ hostname: assetData.hostname }] : []),
-      ],
-    },
-  });
-
-  if (existingAsset) {
-    return db.asset.update({
-      where: { id: existingAsset.id },
-      data: assetData,
-    });
-  }
-
-  return db.asset.create({ data: assetData });
-}
-
-/**
- * Simulate port scan (in production, calls port-scanner mini-service)
- */
-async function runPortScan(
-  assetId: string, 
-  target: string, 
-  config: any
-): Promise<any[]> {
-  const discoveredServices: any[] = [];
-  
-  // Common ports to check based on target type
-  const commonPorts = [22, 80, 443, 3306, 5432, 8080, 8443];
-  
-  // Simulate discovering some services (randomized for demo)
-  const portsToDiscover = commonPorts.slice(0, Math.floor(Math.random() * commonPorts.length) + 2);
-  
-  for (const port of portsToDiscover) {
-    const serviceInfo = getServiceForPort(port);
-    
-    const service = await db.service.create({
-      data: {
-        assetId,
-        port,
-        protocol: 'tcp',
-        state: 'OPEN',
-        service: serviceInfo.service,
-        product: serviceInfo.product,
-        version: `${Math.floor(Math.random() * 5) + 1}.${Math.floor(Math.random() * 10)}`,
-        banner: generateBanner(serviceInfo.product),
-        confidence: 0.85,
-        isSsl: [443, 8443].includes(port),
-      },
-    });
-    
-    discoveredServices.push(service);
-  }
-
-  // Update asset status
-  await db.asset.update({
-    where: { id: assetId },
-    data: { status: 'COMPLETED' },
-  });
-
-  return discoveredServices;
-}
-
-/**
- * Simulate web vulnerability scan (in production, calls web-scanner mini-service)
- */
-async function runWebScan(
-  assetId: string,
-  url: string,
-  services: any[]
-): Promise<any[]> {
-  const vulnerabilities: any[] = [];
-  
-  // Simulated vulnerability findings for demo purposes
-  const possibleVulns = [
-    {
-      title: 'Missing Content-Security-Policy Header',
-      category: 'MISSING_SECURITY_HEADER',
-      severity: 'MEDIUM',
-      cvssScore: 4.3,
-      cweId: 'CWE-1021',
-      owaspCategory: 'A05:2021-Security Misconfiguration',
-      location: url,
-      payloadUsed: '',
-      remediation: 'Add Content-Security-Policy header to all responses.',
-      confidence: 1.0,
-      verificationStatus: 'VERIFIED_TRUE_POSITIVE',
-    },
-    {
-      title: 'Server Version Information Disclosure',
-      category: 'INFORMATION_DISCLOSURE',
-      severity: 'LOW',
-      cvssScore: 2.4,
-      cweId: 'CWE-200',
-      owaspCategory: 'A05:2021-Security Misconfiguration',
-      location: url,
-      payloadUsed: '',
-      remediation: 'Configure server to hide version information.',
-      confidence: 0.95,
-      verificationStatus: 'VERIFIED_TRUE_POSITIVE',
-    },
-    {
-      title: 'Potential SQL Injection in Search Parameter',
-      category: 'SQL_INJECTION',
-      severity: 'HIGH',
-      cvssScore: 7.5,
-      cweId: 'CWE-89',
-      owaspCategory: 'A03:2021-Injection',
-      location: `${url}?q=test`,
-      payloadUsed: "' OR 1=1--",
-      rawResponse: 'SQL syntax error near \'OR 1=1\'',
-      remediation: 'Use parameterized queries or prepared statements.',
-      confidence: 0.85,
-      verificationStatus: 'UNVERIFIED',
-    },
-    {
-      title: 'Reflected XSS in Search Parameter',
-      category: 'REFLECTED_XSS',
-      severity: 'HIGH',
-      cvssScore: 7.1,
-      cweId: 'CWE-79',
-      owaspCategory: 'A03:2021-Injection',
-      location: `${url}?search=test`,
-      payloadUsed: '<script>alert(1)</script>',
-      rawResponse: '<div class="result"><script>alert(1)</script></div>',
-      remediation: 'Implement output encoding and CSP headers.',
-      confidence: 0.8,
-      verificationStatus: 'UNVERIFIED',
-    },
-  ];
-
-  // Randomly select some vulnerabilities to "discover"
-  const numVulnsToCreate = Math.floor(Math.random() * 3) + 1;
-  const shuffled = possibleVulns.sort(() => 0.5 - Math.random());
-  const selectedVulns = shuffled.slice(0, numVulnsToCreate);
-
-  for (const vuln of selectedVulns) {
-    const createdVuln = await db.vulnerability.create({
-      data: {
-        ...vuln,
-        assetId,
-        serviceId: services.find(s => s.port === 80 || s.port === 443)?.id,
-        requestDetails: JSON.stringify({
-          url: vuln.location,
-          method: 'GET',
-          headers: { 'User-Agent': 'SecAuditBot/1.0' },
+        action,
+        resourceType: 'SCAN',
+        resourceId,
+        severity: 'INFO',
+        details: JSON.stringify({
+          message: details,
+          timestamp: new Date().toISOString(),
         }),
       },
     });
-    
-    vulnerabilities.push(createdVuln);
+  } catch (error) {
+    console.error('Failed to create audit log entry:', error);
   }
-
-  return vulnerabilities;
-}
-
-function getServiceForPort(port: number): { service: string; product: string } {
-  const services: Record<number, { service: string; product: string }> = {
-    22: { service: 'ssh', product: 'OpenSSH' },
-    80: { service: 'http', product: 'nginx' },
-    443: { service: 'https', product: 'nginx' },
-    3306: { service: 'mysql', product: 'MySQL' },
-    5432: { service: 'postgresql', product: 'PostgreSQL' },
-    8080: { service: 'http-proxy', product: 'Apache' },
-    8443: { service: 'https-alt', product: 'Apache' },
-  };
-  return services[port] || { service: 'unknown', product: 'Unknown' };
-}
-
-function generateBanner(product: string): string {
-  const banners: Record<string, string> = {
-    OpenSSH: 'SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.1',
-    nginx: 'HTTP/1.1 200 OK\r\nServer: nginx/1.18.0\r\nContent-Type: text/html',
-    MySQL: '\x00\x00\x00\x0a5.7.38-0ubuntu0.22.04.1\x00',
-    PostgreSQL: 'R\x00\x00\x00\x3f\x31\x34\x33\x2e\x30\x00PostgreSQL 14.5',
-    Apache: 'HTTP/1.1 200 OK\r\nServer: Apache/2.4.52',
-  };
-  return banners[product] || '';
 }

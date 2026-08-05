@@ -1,21 +1,25 @@
 'use client';
 
 /**
- * Enterprise Security Audit Platform - Professional Dashboard
+ * Enterprise Security Audit Platform - Professional Dashboard v3.1
  * 
  * A comprehensive, production-ready security auditing interface
- * Designed to compete with Nessus, Qualys, and Burp Suite Enterprise
+ * Designed to compete with Nessus, Qualys, Burp Suite Enterprise, Rapid7
  * 
  * Features:
- * - Real-time scan monitoring with WebSocket
- * - Interactive vulnerability cards with evidence
- * - Severity heat maps and charts
- * - Dark/Light theme with security-focused aesthetics
+ * - 30+ Integrated Security Tools across 6 categories
+ * - Real-time scan monitoring with live updates
+ * - Interactive vulnerability management with evidence
+ * - Professional dark mode with glass-morphism effects
+ * - Sidebar navigation with collapsible categories
+ * - Asset risk heatmap visualization
+ * - Quick launch tool grid
+ * - Comprehensive filtering and sorting
  * - Export capabilities
  * - Responsive mobile-first design
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -32,8 +36,25 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { Checkbox } from '@/components/ui/checkbox';
 
-// Icons - Security focused
+// Icons - Security focused (lucide-react)
 import {
   Shield, ShieldAlert, ShieldCheck, ShieldOff,
   Radar, Target, Bug, Server, Globe, FileText,
@@ -43,10 +64,21 @@ import {
   Activity, Zap, Crosshair, Terminal, Database,
   Webhook, Route, Layers, Cpu, HardDrive, Wifi,
   ArrowUpRight, ArrowDownLeft, Copy, ExternalLink,
-  ChevronDown, ChevronRight, Filter, Settings,
+  ChevronDown, ChevronRight, ChevronLeft, Filter, Settings,
   ScanLine, Fingerprint, Key, Sword, Skull,
-  Flame, Radio, Waves, Globe2, LockKeyOpen,
-  AlertOctagon, Ban, CheckSquare, Square,
+  Flame, Radio, Waves, Globe2, LockKeyholeOpen,
+  AlertOctagon, Ban, CheckSquare,
+  Menu, X, Home, LayoutDashboard, FolderOpen,
+  Globe as DnsIcon, Search as SearchIcon, ShieldQuestion, Cloud,
+  Container, Code, FileSearch, Hammer, UserCheck,
+  ClipboardCheck, Scale, PieChart, TrendingUp,
+  Timer, Map, Navigation, Satellite, RadioTower,
+  Braces, CodeXml, Link2Off, FolderTree, KeyRound,
+  Users, FileWarning, Browser, Package, GitBranch,
+  Palette, Sun, Moon, Monitor, Bell, Info,
+  Pause, SkipForward, RotateCcw, MoreVertical,
+  Maximize2, Minimize2, ZoomIn, ListFilter,
+  ArrowUpDown, Star, Flag, Tag, Calendar,
 } from 'lucide-react';
 
 // ============================================================================
@@ -99,10 +131,11 @@ interface VulnerabilityItem {
   category: string;
   cvssScore?: number;
   assetId?: string;
-  asset?: { ipAddress?: string; hostname?: string; hostname?: string };
+  asset?: { ipAddress?: string; hostname?: string };
   discoveredAt: string;
   verificationStatus: string;
   location?: string;
+  description?: string;
 }
 
 interface AssetRiskItem {
@@ -113,6 +146,384 @@ interface AssetRiskItem {
   riskScore: number;
   services: number;
 }
+
+interface SecurityTool {
+  id: string;
+  name: string;
+  description: string;
+  icon: React.ElementType;
+  category: ToolCategory;
+  port: number;
+  status: 'online' | 'offline' | 'running';
+  features: string[];
+  color: string;
+}
+
+type ToolCategory = 
+  | 'reconnaissance'
+  | 'vulnerability'
+  | 'discovery'
+  | 'attack'
+  | 'advanced'
+  | 'core';
+
+// ============================================================================
+// SECURITY TOOLS CONFIGURATION (30+ Tools)
+// ============================================================================
+
+const SECURITY_TOOLS: SecurityTool[] = [
+  // RECONNAISSANCE TOOLS (Ports 3020-3023, 3062)
+  {
+    id: 'dns-enumerator',
+    name: 'DNS Enumerator',
+    description: 'Full DNS record enumeration including A, AAAA, MX, NS, TXT, CNAME, SOA records',
+    icon: DnsIcon,
+    category: 'reconnaissance',
+    port: 3020,
+    status: 'online',
+    features: ['Record Types', 'Zone Transfer', 'Subdomain DNS', 'Reverse Lookup', 'DNSSEC'],
+    color: 'from-blue-500 to-cyan-500'
+  },
+  {
+    id: 'subdomain-scanner',
+    name: 'Subdomain Scanner',
+    description: 'Advanced subdomain discovery with takeover detection capabilities',
+    icon: Globe2,
+    category: 'reconnaissance',
+    port: 3021,
+    status: 'online',
+    features: ['Brute Force', 'Certificate Transparency', 'DNS Enumeration', 'Takeover Detection', 'Permutation'],
+    color: 'from-indigo-500 to-purple-500'
+  },
+  {
+    id: 'tech-detector',
+    name: 'Technology Detector',
+    description: 'Technology stack fingerprinting supporting 50+ technologies',
+    icon: Cpu,
+    category: 'reconnaissance',
+    port: 3022,
+    status: 'online',
+    features: ['CMS Detection', 'Framework ID', 'JS Libraries', 'Analytics', 'Server Headers', 'WAF Detection'],
+    color: 'from-violet-500 to-purple-500'
+  },
+  {
+    id: 'waf-detector',
+    name: 'WAF Detector',
+    description: 'Web Application Firewall identification covering 50+ WAF products',
+    icon: ShieldQuestion,
+    category: 'reconnaissance',
+    port: 3023,
+    status: 'online',
+    features: ['WAF Fingerprinting', 'Bypass Techniques', 'Rule Detection', 'Behavior Analysis'],
+    color: 'from-emerald-500 to-teal-500'
+  },
+  {
+    id: 'host-discovery',
+    name: 'Host Discovery',
+    description: 'Network host discovery using ARP, ICMP, and TCP probes',
+    icon: Radio,
+    category: 'reconnaissance',
+    port: 3062,
+    status: 'online',
+    features: ['Ping Sweep', 'ARP Scan', 'ICMP Probe', 'TCP Discovery', 'OS Fingerprinting'],
+    color: 'from-sky-500 to-blue-500'
+  },
+
+  // VULNERABILITY SCANNERS (Ports 3040-3049)
+  {
+    id: 'sqli-scanner',
+    name: 'SQL Injection Scanner',
+    description: 'Advanced SQLi detection engine with 500+ payloads and error-based inference',
+    icon: Database,
+    category: 'vulnerability',
+    port: 3040,
+    status: 'online',
+    features: ['Union-Based', 'Error-Based', 'Blind Boolean', 'Time-Based', 'Stacked Queries', 'Second Order'],
+    color: 'from-red-500 to-orange-500'
+  },
+  {
+    id: 'xss-scanner',
+    name: 'XSS Scanner',
+    description: 'Cross-Site Scripting detector with 1000+ payloads including DOM-based',
+    icon: Code,
+    category: 'vulnerability',
+    port: 3041,
+    status: 'online',
+    features: ['Reflected XSS', 'Stored XSS', 'DOM-Based', 'Mutation XSS', 'Context Analysis'],
+    color: 'from-orange-500 to-yellow-500'
+  },
+  {
+    id: 'ssrf-scanner',
+    name: 'SSRF Scanner',
+    description: 'Server-Side Request Forgery detection with internal network probing',
+    icon: Link2Off,
+    category: 'vulnerability',
+    port: 3042,
+    status: 'online',
+    features: ['URL Schemes', 'Redirect Chains', 'Cloud Metadata', 'Internal Probing', 'Bypass Techniques'],
+    color: 'from-amber-500 to-orange-500'
+  },
+  {
+    id: 'cmd-injection',
+    name: 'Command Injection',
+    description: 'OS command injection detection with multiple shell variants',
+    icon: Terminal,
+    category: 'vulnerability',
+    port: 3043,
+    status: 'online',
+    features: ['Unix Shell', 'Windows CMD', 'PowerShell', 'Blind Detection', 'Time-Based'],
+    color: 'from-rose-500 to-red-500'
+  },
+  {
+    id: 'xxe-scanner',
+    name: 'XXE Scanner',
+    description: 'XML External Entity injection detection and exploitation',
+    icon: CodeXml,
+    category: 'vulnerability',
+    port: 3044,
+    status: 'online',
+    features: ['OOB Retrieval', 'File Read', 'SSRF via XXE', 'Denial of Service', 'Blind XXE'],
+    color: 'from-pink-500 to-rose-500'
+  },
+  {
+    id: 'path-traversal',
+    name: 'Path Traversal',
+    description: 'Local/Remote file inclusion scanner with encoding bypass',
+    icon: FolderTree,
+    category: 'vulnerability',
+    port: 3045,
+    status: 'online',
+    features: ['LFI Detection', 'RFI Detection', 'Encoding Bypass', 'Null Byte', 'Path Normalization'],
+    color: 'from-fuchsia-500 to-pink-500'
+  },
+  {
+    id: 'csrf-scanner',
+    name: 'CSRF Scanner',
+    description: 'Cross-Site Request Forgery token validation checker',
+    icon: KeyRound,
+    category: 'vulnerability',
+    port: 3046,
+    status: 'online',
+    features: ['Token Missing', 'Token Validation', 'Referer Check', 'Custom Header', 'SameSite Cookie'],
+    color: 'from-purple-500 to-violet-500'
+  },
+  {
+    id: 'headers-scanner',
+    name: 'Security Headers',
+    description: 'HTTP security headers analysis and missing header detection',
+    icon: Lock,
+    category: 'vulnerability',
+    port: 3047,
+    status: 'online',
+    features: ['CSP Analysis', 'HSTS Check', 'X-Frame-Options', 'CORS Config', 'Feature-Policy'],
+    color: 'from-green-500 to-emerald-500'
+  },
+  {
+    id: 'auth-scanner',
+    name: 'Auth Scanner',
+    description: 'Authentication security testing including session management',
+    icon: UserCheck,
+    category: 'vulnerability',
+    port: 3048,
+    status: 'online',
+    features: ['Weak Passwords', 'Session Fixation', 'Cookie Security', 'Multi-Factor Bypass', 'Account Lockout'],
+    color: 'from-teal-500 to-cyan-500'
+  },
+  {
+    id: 'disclosure-scanner',
+    name: 'Info Disclosure',
+    description: 'Sensitive information disclosure and data leak detection',
+    icon: FileWarning,
+    category: 'vulnerability',
+    port: 3049,
+    status: 'online',
+    features: ['Source Code', 'Config Files', 'Debug Info', 'Comments', 'Version Disclosure', 'Error Messages'],
+    color: 'from-slate-500 to-gray-500'
+  },
+
+  // DISCOVERY TOOLS (Ports 3030-3031)
+  {
+    id: 'directory-buster',
+    name: 'Directory Buster',
+    description: 'File and directory discovery with 400+ paths and custom wordlists',
+    icon: FolderOpen,
+    category: 'discovery',
+    port: 3030,
+    status: 'online',
+    features: ['Common Paths', 'Backup Files', 'Config Files', 'Admin Panels', 'API Endpoints', 'Custom Wordlists'],
+    color: 'from-yellow-500 to-amber-500'
+  },
+  {
+    id: 'fuzzing-engine',
+    name: 'Fuzzing Engine',
+    description: 'Web application fuzzer with 2000+ payloads for parameter discovery',
+    icon: Zap,
+    category: 'discovery',
+    port: 3031,
+    status: 'online',
+    features: ['Parameter Fuzz', 'Header Fuzz', 'POST Data', 'JSON Fuzz', 'Recursive Fuzz', 'Smart Detection'],
+    color: 'from-lime-500 to-green-500'
+  },
+
+  // ATTACK TOOLS (Ports 3050-3054)
+  {
+    id: 'brute-forcer',
+    name: 'Brute Forcer',
+    description: 'Credential brute force attack simulation with rate limiting awareness',
+    icon: Hammer,
+    category: 'attack',
+    port: 3050,
+    status: 'online',
+    features: ['Dictionary Attack', 'Mask Attack', 'Credential Stuffing', 'Spray Attack', 'Rate Limiting'],
+    color: 'from-red-600 to-rose-600'
+  },
+  {
+    id: 'hash-cracker',
+    name: 'Hash Cracker',
+    description: 'Password hash cracking with multiple algorithm support',
+    icon: Key,
+    category: 'attack',
+    port: 3051,
+    status: 'online',
+    features: ['MD5', 'SHA1/256/512', 'bcrypt', 'NTLM', 'Rainbow Tables', 'Wordlists'],
+    color: 'from-orange-600 to-red-600'
+  },
+  {
+    id: 'post-exploitation',
+    name: 'Post-Exploitation',
+    description: 'Privilege escalation and lateral movement testing',
+    icon: Skull,
+    category: 'attack',
+    port: 3052,
+    status: 'online',
+    features: ['Priv Esc', 'Lateral Movement', 'Persistence', 'Data Exfil', 'Cover Tracks'],
+    color: 'from-gray-700 to-gray-900'
+  },
+  {
+    id: 'api-scanner',
+    name: 'API Scanner',
+    description: 'REST/GraphQL API security testing suite',
+    icon: Code,
+    category: 'attack',
+    port: 3053,
+    status: 'online',
+    features: ['REST Testing', 'GraphQL Introspection', 'Auth Bypass', 'IDOR', 'Rate Limit', 'Injection'],
+    color: 'from-blue-600 to-indigo-600'
+  },
+  {
+    id: 'container-scanner',
+    name: 'Container Scanner',
+    description: 'Docker and Kubernetes security configuration auditor',
+    icon: Container,
+    category: 'attack',
+    port: 3054,
+    status: 'online',
+    features: ['Docker Audit', 'K8s Config', 'Image Vulnerabilities', 'Network Policy', 'RBAC Check'],
+    color: 'from-cyan-600 to-blue-600'
+  },
+
+  // ADVANCED MODULES (Ports 3060-3061)
+  {
+    id: 'cloud-scanner',
+    name: 'Cloud Scanner',
+    description: 'AWS/Azure/GCP cloud infrastructure security assessment',
+    icon: Cloud,
+    category: 'advanced',
+    port: 3060,
+    status: 'online',
+    features: ['S3 Buckets', 'IAM Policies', 'Security Groups', 'Logging Config', 'Encryption', 'Compliance'],
+    color: 'from-sky-400 to-blue-500'
+  },
+  {
+    id: 'compliance-checker',
+    name: 'Compliance Checker',
+    description: 'OWASP ASVS, PCI-DSS, NIST, CIS Benchmark compliance validation',
+    icon: ClipboardCheck,
+    category: 'advanced',
+    port: 3061,
+    status: 'online',
+    features: ['OWASP Top 10', 'PCI-DSS', 'NIST 800-53', 'CIS Benchmarks', 'SOC 2', 'HIPAA'],
+    color: 'from-emerald-500 to-green-600'
+  },
+
+  // CORE SERVICES
+  {
+    id: 'port-scanner',
+    name: 'Port Scanner',
+    description: 'Professional TCP/UDP port scanning with service version detection',
+    icon: Network,
+    category: 'core',
+    port: 3001,
+    status: 'online',
+    features: ['TCP Connect', 'SYN Scan', 'UDP Scan', 'Service Version', 'OS Detection', 'Scripting'],
+    color: 'from-primary to-purple-600'
+  },
+  {
+    id: 'service-fingerprinter',
+    name: 'Service Fingerprinter',
+    description: 'Service and application version identification engine',
+    icon: Fingerprint,
+    category: 'core',
+    port: 3002,
+    status: 'online',
+    features: ['Banner Grabbing', 'Probe Matching', 'Version Detection', 'OS Fingerprint', 'Service Scripts'],
+    color: 'from-violet-600 to-purple-600'
+  },
+  {
+    id: 'web-scanner',
+    name: 'Web Scanner',
+    description: 'General-purpose web vulnerability assessment scanner',
+    icon: Globe,
+    category: 'core',
+    port: 3003,
+    status: 'online',
+    features: ['Crawler', 'Form Analysis', 'Link Checking', 'Ajax Support', 'Authentication'],
+    color: 'from-blue-500 to-indigo-500'
+  },
+  {
+    id: 'tls-analyzer',
+    name: 'TLS Analyzer',
+    description: 'Complete SSL/TLS certificate analysis with grading system',
+    icon: LockKeyholeOpen,
+    category: 'core',
+    port: 3010,
+    status: 'online',
+    features: ['Certificate Chain', 'Protocol Versions', 'Cipher Suites', 'Vuln Scan', 'Grade Scoring'],
+    color: 'from-green-500 to-teal-500'
+  },
+  {
+    id: 'exploit-verifier',
+    name: 'Exploit Verifier',
+    description: 'False positive elimination through exploit verification',
+    icon: ShieldCheck,
+    category: 'core',
+    port: 3004,
+    status: 'online',
+    features: ['Safe Exploitation', 'Evidence Capture', 'Confidence Scoring', 'Auto-Verify', 'Manual Review'],
+    color: 'from-emerald-500 to-green-500'
+  },
+  {
+    id: 'attack-mapper',
+    name: 'Attack Mapper',
+    description: 'Attack path graph generation and visualization',
+    icon: Map,
+    category: 'core',
+    port: 3005,
+    status: 'online',
+    features: ['Attack Graphs', 'Path Analysis', 'Risk Scoring', 'Mitigation', 'Visualization'],
+    color: 'from-red-500 to-pink-500'
+  },
+];
+
+// Category configuration
+const TOOL_CATEGORIES = [
+  { id: 'core' as const, label: 'Core Services', icon: Server, color: 'text-primary' },
+  { id: 'reconnaissance' as const, label: 'Reconnaissance', icon: Radar, color: 'text-blue-500' },
+  { id: 'vulnerability' as const, label: 'Vulnerability Scanners', icon: Bug, color: 'text-red-500' },
+  { id: 'discovery' as const, label: 'Discovery Tools', icon: SearchIcon, color: 'text-amber-500' },
+  { id: 'attack' as const, label: 'Attack Tools', icon: Sword, color: 'text-orange-600' },
+  { id: 'advanced' as const, label: 'Advanced Modules', icon: ShieldAlert, color: 'text-purple-500' },
+];
 
 // ============================================================================
 // UTILITY COMPONENTS - Professional Grade
@@ -175,7 +586,7 @@ function SeverityBadge({ severity, size = 'sm' }: { severity: string; size?: 'sm
   }
 
   return (
-    <Badge variant={cfg.variant} className="gap-1 font-mono">
+    <Badge variant={cfg.variant} className="gap-1 font-mono text-xs">
       <Icon className="h-3 w-3" />
       {cfg.label}
     </Badge>
@@ -199,7 +610,7 @@ function StatusBadge({ status }: { status: string }) {
   return (
     <div className="flex items-center gap-1.5">
       <div className={`w-2 h-2 rounded-full ${cfg.color} ${cfg.animate ? 'animate-pulse' : ''}`} />
-      <span className="text-sm font-medium">{cfg.label}</span>
+      <span className="text-xs font-medium">{cfg.label}</span>
     </div>
   );
 }
@@ -217,7 +628,7 @@ function RiskGauge({ score }: { score: number }) {
 
   return (
     <div className="flex flex-col items-center gap-2">
-      <div className={`relative w-32 h-16`}>
+      <div className="relative w-32 h-16">
         <svg viewBox="0 0 120 60" className="w-full h-full">
           {/* Background arc */}
           <path
@@ -248,25 +659,42 @@ function RiskGauge({ score }: { score: number }) {
   );
 }
 
-function StatCard({ title, value, icon: Icon, subtitle, trend, color = "primary" }: {
+function StatCard({ title, value, icon: Icon, subtitle, trend, color = "primary", isLoading = false }: {
   title: string;
   value: string | number;
   icon: React.ElementType;
   subtitle?: string;
   trend?: 'up' | 'down' | 'neutral';
   color?: string;
+  isLoading?: boolean;
 }) {
   const colors: Record<string, { bg: string; icon: string; text: string }> = {
     primary: { bg: 'bg-primary/10', icon: 'text-primary', text: 'text-primary' },
     danger: { bg: 'bg-destructive/10', icon: 'text-destructive', text: 'text-destructive' },
-    success: { bg: 'bg-green-500/10', icon: 'text-green-500', text: 'text-green-500' },
-    warning: { bg: 'bg-yellow-500/10', icon: 'text-yellow-500', text: 'text-yellow-500' },
+    success: { bg: 'bg-emerald-500/10', icon: 'text-emerald-500', text: 'text-emerald-500' },
+    warning: { bg: 'bg-amber-500/10', icon: 'text-amber-500', text: 'text-amber-500' },
+    info: { bg: 'bg-blue-500/10', icon: 'text-blue-500', text: 'text-blue-500' },
   };
 
   const c = colors[color] || colors.primary;
 
+  if (isLoading) {
+    return (
+      <Card className="border-border/50">
+        <CardHeader className="pb-2 flex flex-row items-start justify-between space-y-0">
+          <CardDescription className="text-xs font-medium uppercase tracking-wider bg-muted h-4 w-20 rounded" />
+          <div className={`p-2 rounded-lg ${c.bg} h-9 w-9`} />
+        </CardHeader>
+        <CardContent>
+          <div className="text-3xl font-bold tabular-nums bg-muted h-8 w-16 rounded mb-1" />
+          <div className="h-3 w-24 bg-muted rounded" />
+        </CardContent>
+      </Card>
+    );
+  }
+
   return (
-    <Card className="group hover:shadow-lg transition-all duration-300 border-border/50">
+    <Card className="group hover:shadow-lg transition-all duration-300 border-border/50 hover:border-primary/20">
       <CardHeader className="pb-2 flex flex-row items-start justify-between space-y-0">
         <CardDescription className="text-xs font-medium uppercase tracking-wider">{title}</CardDescription>
         <div className={`p-2 rounded-lg ${c.bg}`}>
@@ -278,7 +706,7 @@ function StatCard({ title, value, icon: Icon, subtitle, trend, color = "primary"
         {(subtitle || trend) && (
           <div className="flex items-center gap-1 mt-1 text-xs text-muted-foreground">
             {trend === 'up' && <ArrowUpRight className="h-3 w-3 text-red-500" />}
-            {trend === 'down' && <ArrowDownLeft className="h-3 w-3 text-green-500" />}
+            {trend === 'down' && <ArrowDownLeft className="h-3 w-3 text-emerald-500" />}
             {subtitle}
           </div>
         )}
@@ -287,55 +715,48 @@ function StatCard({ title, value, icon: Icon, subtitle, trend, color = "primary"
   );
 }
 
-function ScanEngineCard({ name, description, icon: Icon, features, status }: {
-  name: string;
-  description: string;
-  icon: React.ElementType;
-  features: string[];
-  status: 'ready' | 'running' | 'disabled';
-}) {
-  const statusConfig = {
-    ready: { color: 'border-green-500/30 bg-green-500/5', badge: 'Ready', badgeColor: 'text-green-500' },
-    running: { color: 'border-blue-500/30 bg-blue-500/5 animate-pulse', badge: 'Active', badgeColor: 'text-blue-500' },
-    disabled: { color: 'border-gray-500/30 bg-gray-500/5', badge: 'Offline', badgeColor: 'text-gray-500' },
-  };
-
-  const s = statusConfig[status];
-
+function ToolCard({ tool, onLaunch }: { tool: SecurityTool; onLaunch: (tool: SecurityTool) => void }) {
+  const Icon = tool.icon;
+  const isOnline = tool.status === 'online' || tool.status === 'running';
+  
   return (
-    <Card className={`${s.color} border transition-all duration-300 hover:scale-[1.02]`}>
-      <CardContent className="pt-6">
-        <div className="flex flex-col items-center text-center space-y-3">
-          <div className={`p-3 rounded-xl bg-gradient-to-br ${
-            status === 'ready' ? 'from-green-500/20 to-emerald-500/20' :
-            status === 'running' ? 'from-blue-500/20 to-cyan-500/20' :
-            'from-gray-500/20 to-gray-500/20'
-          }`}>
-            <Icon className={`h-8 w-8 ${
-              status === 'ready' ? 'text-green-500' :
-              status === 'running' ? 'text-blue-500' :
-              'text-gray-500'
-            }`} />
+    <Card 
+      className={`
+        group cursor-pointer transition-all duration-300 hover:scale-[1.02] hover:shadow-xl
+        ${isOnline ? 'border-transparent bg-gradient-to-br from-card to-muted/30' : 'border-border/50 opacity-60'}
+        ${tool.status === 'running' ? 'border-blue-500/50 bg-blue-500/5' : ''}
+      `}
+      onClick={() => onLaunch(tool)}
+    >
+      <CardContent className="pt-5 pb-4">
+        <div className="flex items-start gap-3">
+          <div className={`
+            p-2.5 rounded-xl shrink-0 bg-gradient-to-br ${tool.color}
+            shadow-lg group-hover:scale-110 transition-transform duration-300
+          `}>
+            <Icon className="h-5 w-5 text-white" />
           </div>
-          <h3 className="font-bold text-sm">{name}</h3>
-          <p className="text-xs text-muted-foreground leading-relaxed max-w-[200px]">{description}</p>
           
-          <div className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium ${s.badgeColor} border border-current/20`}>
-            <div className={`w-1.5 h-1.5 rounded-full ${
-              status === 'ready' ? 'bg-green-500' :
-              status === 'running' ? 'bg-blue-500 animate-pulse' :
-              'bg-gray-500'
-            }`} />
-            {s.badge}
-          </div>
-
-          <div className="grid grid-cols-2 gap-1 text-left w-full pt-2">
-            {features.slice(0, 4).map((f, i) => (
-              <div key={i} className="flex items-center gap-1 text-[10px] text-muted-foreground">
-                <CheckCircle2 className="h-3 w-3 text-green-500/60 shrink-0" />
-                <span className="truncate">{f}</span>
-              </div>
-            ))}
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-2 mb-1">
+              <h3 className="font-semibold text-sm truncate">{tool.name}</h3>
+              <div className={`
+                w-2 h-2 rounded-full shrink-0
+                ${tool.status === 'running' ? 'bg-blue-500 animate-pulse' : ''}
+                ${tool.status === 'online' ? 'bg-emerald-500' : ''}
+                ${tool.status === 'offline' ? 'bg-gray-400' : ''}
+              `} />
+            </div>
+            <p className="text-xs text-muted-foreground line-clamp-2 leading-relaxed">{tool.description}</p>
+            
+            <div className="flex items-center gap-2 mt-2">
+              <Badge variant="outline" className="text-[10px] font-mono px-1.5 py-0">
+                :{tool.port}
+              </Badge>
+              <span className="text-[10px] text-muted-foreground font-mono">
+                {tool.features.length} modules
+              </span>
+            </div>
           </div>
         </div>
       </CardContent>
@@ -344,26 +765,531 @@ function ScanEngineCard({ name, description, icon: Icon, features, status }: {
 }
 
 // ============================================================================
+// SIDEBAR COMPONENT
+// ============================================================================
+
+function Sidebar({
+  isOpen,
+  onClose,
+  activeView,
+  onViewChange,
+  collapsed,
+  onToggleCollapse,
+}: {
+  isOpen: boolean;
+  onClose: () => void;
+  activeView: string;
+  onViewChange: (view: string) => void;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
+}) {
+  const [expandedCategories, setExpandedCategories] = useState<Set<string>>(
+    new Set(TOOL_CATEGORIES.map(c => c.id))
+  );
+
+  const toggleCategory = (categoryId: string) => {
+    setExpandedCategories(prev => {
+      const next = new Set(prev);
+      if (next.has(categoryId)) {
+        next.delete(categoryId);
+      } else {
+        next.add(categoryId);
+      }
+      return next;
+    });
+  };
+
+  const navItems = [
+    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { id: 'scans', label: 'Scan Management', icon: Radar },
+    { id: 'vulnerabilities', label: 'Vulnerabilities', icon: Bug },
+    { id: 'tools', label: 'All Tools', icon: Settings },
+    { id: 'assets', label: 'Assets', icon: Server },
+    { id: 'reports', label: 'Reports', icon: FileText },
+  ];
+
+  const SidebarContent = () => (
+    <div className="flex flex-col h-full">
+      {/* Logo */}
+      <div className="p-4 border-b border-border/50">
+        {!collapsed && (
+          <div className="flex items-center gap-3">
+            <div className="relative p-2 bg-gradient-to-br from-primary to-purple-600 rounded-xl shadow-lg shadow-primary/20">
+              <ShieldAlert className="h-5 w-5 text-white" />
+            </div>
+            <div>
+              <h1 className="font-bold text-sm tracking-tight">SECURITI</h1>
+              <p className="text-[10px] text-muted-foreground font-medium">Enterprise Security</p>
+            </div>
+          </div>
+        )}
+        {collapsed && (
+          <div className="flex justify-center">
+            <div className="p-2 bg-gradient-to-br from-primary to-purple-600 rounded-xl">
+              <ShieldAlert className="h-5 w-5 text-white" />
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Main Navigation */}
+      <ScrollArea className="flex-1 py-4">
+        <div className="space-y-6 px-3">
+          {/* Primary Nav */}
+          <div className={collapsed ? 'space-y-2' : 'space-y-1'}>
+            {collapsed ? null : <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground px-2 mb-2">Main</p>}
+            {navItems.map(item => {
+              const Icon = item.icon;
+              const isActive = activeView === item.id;
+              
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => {
+                    onViewChange(item.id);
+                    if (window.innerWidth < 1024) onClose();
+                  }}
+                  className={`
+                    w-full flex items-center gap-3 rounded-lg transition-all duration-200
+                    ${collapsed ? 'justify-center p-2' : 'px-3 py-2'}
+                    ${isActive 
+                      ? 'bg-primary/10 text-primary font-medium' 
+                      : 'text-muted-foreground hover:text-foreground hover:bg-accent/50'
+                    }
+                  `}
+                  title={collapsed ? item.label : undefined}
+                >
+                  <Icon className={`h-4 w-4 shrink-0 ${isActive ? 'text-primary' : ''}`} />
+                  {!collapsed && <span className="text-sm">{item.label}</span>}
+                  {isActive && !collapsed && (
+                    <div className="ml-auto w-1.5 h-1.5 rounded-full bg-primary" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <Separator />
+
+          {/* Tool Categories */}
+          {!collapsed && (
+            <div className="space-y-1">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground px-2 mb-2">
+                Tool Categories
+              </p>
+              {TOOL_CATEGORIES.map(category => {
+                const Icon = category.icon;
+                const isExpanded = expandedCategories.has(category.id);
+                const toolsInCategory = SECURITY_TOOLS.filter(t => t.category === category.id);
+
+                return (
+                  <div key={category.id}>
+                    <button
+                      onClick={() => toggleCategory(category.id)}
+                      className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-accent/50 transition-colors"
+                    >
+                      <Icon className={`h-4 w-4 shrink-0 ${category.color}`} />
+                      <span className="text-sm flex-1 text-left">{category.label}</span>
+                      <ChevronRight className={`h-3.5 w-3.5 transition-transform ${isExpanded ? 'rotate-90' : ''}`} />
+                      <Badge variant="secondary" className="text-[10px] px-1.5 py-0 ml-auto">
+                        {toolsInCategory.length}
+                      </Badge>
+                    </button>
+                    
+                    {isExpanded && (
+                      <div className="ml-7 mt-1 space-y-0.5">
+                        {toolsInCategory.map(tool => {
+                          const ToolIcon = tool.icon;
+                          return (
+                            <button
+                              key={tool.id}
+                              onClick={() => {
+                                onViewChange('tools');
+                                if (window.innerWidth < 1024) onClose();
+                              }}
+                              className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs text-muted-foreground hover:text-foreground hover:bg-accent/30 transition-colors"
+                            >
+                              <ToolIcon className="h-3.5 w-3.5" />
+                              <span className="truncate">{tool.name}</span>
+                              <div className={`ml-auto w-1.5 h-1.5 rounded-full ${
+                                tool.status === 'running' ? 'bg-blue-500 animate-pulse' :
+                                tool.status === 'online' ? 'bg-emerald-500' : 'bg-gray-400'
+                              }`} />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </ScrollArea>
+
+      {/* Collapse Toggle */}
+      <div className="p-3 border-t border-border/50">
+        <button
+          onClick={onToggleCollapse}
+          className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-accent/50 transition-colors text-sm"
+        >
+          {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
+          {!collapsed && <span>Collapse</span>}
+        </button>
+      </div>
+    </div>
+  );
+
+  // Mobile overlay sidebar
+  if (isOpen && window.innerWidth < 1024) {
+    return (
+      <>
+        <div 
+          className="fixed inset-0 bg-black/50 z-40 lg:hidden"
+          onClick={onClose}
+        />
+        <div className="fixed left-0 top-0 bottom-0 w-72 bg-card border-r border-border z-50 lg:hidden shadow-2xl">
+          <SidebarContent />
+        </div>
+      </>
+    );
+  }
+
+  // Desktop sidebar
+  return (
+    <aside className={`
+      hidden lg:flex flex-col bg-card border-r border-border/50 transition-all duration-300
+      ${collapsed ? 'w-[68px]' : 'w-64'}
+    `}>
+      <SidebarContent />
+    </aside>
+  );
+}
+
+// ============================================================================
+// HEADER COMPONENT
+// ============================================================================
+
+function Header({
+  onMenuClick,
+  onToggleTheme,
+  theme,
+  runningScans,
+  onRefresh,
+  onNewScan,
+  isRefreshing,
+}: {
+  onMenuClick: () => void;
+  onToggleTheme: () => void;
+  theme: 'light' | 'dark';
+  runningScans: number;
+  onRefresh: () => void;
+  onNewScan: () => void;
+  isRefreshing: boolean;
+}) {
+  const [searchQuery, setSearchQuery] = useState('');
+
+  return (
+    <header className="sticky top-0 z-30 border-b bg-card/80 backdrop-blur-xl supports-[backdrop-filter]:bg-card/70">
+      <div className="flex items-center justify-between h-16 px-4 lg:px-6">
+        {/* Left section */}
+        <div className="flex items-center gap-4">
+          <Button
+            variant="ghost"
+            size="icon"
+            className="lg:hidden"
+            onClick={onMenuClick}
+          >
+            <Menu className="h-5 w-5" />
+          </Button>
+
+          {/* Search */}
+          <div className="hidden md:flex items-center relative">
+            <Search className="absolute left-3 h-4 w-4 text-muted-foreground" />
+            <Input
+              placeholder="Search vulnerabilities, scans, assets..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="pl-9 w-80 bg-background/50 border-border/50 focus:border-primary/50"
+            />
+            <kbd className="absolute right-3 hidden sm:inline-flex pointer-events-none h-5 select-none items-center gap-1 rounded border border-border bg-muted px-1.5 font-mono text-[10px] font-medium text-muted-foreground">
+              ⌘K
+            </kbd>
+          </div>
+        </div>
+
+        {/* Right section */}
+        <div className="flex items-center gap-2">
+          {/* Active scans indicator */}
+          {runningScans > 0 && (
+            <Badge 
+              variant="secondary" 
+              className="gap-1.5 bg-blue-500/10 text-blue-500 border-blue-500/30 px-3 py-1 animate-pulse hidden sm:flex"
+            >
+              <Activity className="h-3.5 w-3.5" />
+              <span className="font-semibold text-xs">{runningScans} Active</span>
+            </Badge>
+          )}
+
+          {/* Refresh button */}
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={onRefresh}
+            disabled={isRefreshing}
+            className="relative"
+          >
+            <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
+          </Button>
+
+          {/* Theme toggle */}
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={onToggleTheme}
+          >
+            {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          </Button>
+
+          {/* Notifications */}
+          <Button variant="ghost" size="icon" className="relative">
+            <Bell className="h-4 w-4" />
+            <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-red-500 rounded-full" />
+          </Button>
+
+          {/* New Scan Button */}
+          <Button
+            onClick={onNewScan}
+            size="sm"
+            className="gap-2 bg-gradient-to-r from-primary to-purple-600 hover:opacity-90 text-white shadow-lg shadow-primary/25 hidden sm:flex"
+          >
+            <Plus className="h-4 w-4" />
+            New Scan
+          </Button>
+
+          {/* User avatar */}
+          <Button variant="ghost" size="icon" className="rounded-full">
+            <div className="h-8 w-8 rounded-full bg-gradient-to-br from-primary to-purple-600 flex items-center justify-center">
+              <span className="text-xs font-bold text-white">SA</span>
+            </div>
+          </Button>
+        </div>
+      </div>
+    </header>
+  );
+}
+
+// ============================================================================
+// TOOL LAUNCHER MODAL
+// ============================================================================
+
+function ToolLauncherModal({
+  tool,
+  open,
+  onClose,
+}: {
+  tool: SecurityTool | null;
+  open: boolean;
+  onClose: () => void;
+}) {
+  const [target, setTarget] = useState('');
+  const [config, setConfig] = useState<Record<string, boolean>>({});
+  const [isLaunching, setIsLaunching] = useState(false);
+
+  useEffect(() => {
+    if (tool) {
+      const initialConfig: Record<string, boolean> = {};
+      tool.features.forEach((f, i) => {
+        initialConfig[f] = i < 3; // Enable first 3 features by default
+      });
+      setConfig(initialConfig);
+      setTarget('');
+    }
+  }, [tool]);
+
+  const handleLaunch = async () => {
+    if (!tool || !target.trim()) return;
+    
+    setIsLaunching(true);
+    try {
+      // Call the tool's mini-service
+      const response = await fetch(`/?XTransformPort=${tool.port}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          target: target,
+          config: Object.keys(config).filter(k => config[k]),
+        }),
+      });
+      
+      const result = await response.json();
+      
+      if (result.success) {
+        onClose();
+        // Could show success toast here
+      }
+    } catch (error) {
+      console.error('Failed to launch tool:', error);
+    } finally {
+      setIsLaunching(false);
+    }
+  };
+
+  if (!tool) return null;
+
+  const Icon = tool.icon;
+
+  return (
+    <Dialog open={open} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-3">
+            <div className={`p-2.5 rounded-xl bg-gradient-to-br ${tool.color}`}>
+              <Icon className="h-6 w-6 text-white" />
+            </div>
+            <div>
+              <div>{tool.name}</div>
+              <div className="text-sm font-normal text-muted-foreground flex items-center gap-2 mt-1">
+                <Badge variant="outline" className="font-mono text-xs">:{tool.port}</Badge>
+                <span className="flex items-center gap-1">
+                  <div className={`w-2 h-2 rounded-full ${
+                    tool.status === 'running' ? 'bg-blue-500 animate-pulse' :
+                    tool.status === 'online' ? 'bg-emerald-500' : 'bg-gray-400'
+                  }`} />
+                  {tool.status}
+                </span>
+              </div>
+            </div>
+          </DialogTitle>
+          <DialogDescription>{tool.description}</DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-6 py-4">
+          {/* Target Input */}
+          <div className="space-y-2">
+            <label className="text-sm font-semibold flex items-center gap-2">
+              <Target className="h-4 w-4 text-primary" /> Target
+            </label>
+            <Input
+              placeholder="Enter URL, IP address, or domain..."
+              value={target}
+              onChange={(e) => setTarget(e.target.value)}
+              className="font-mono"
+            />
+            <p className="text-xs text-muted-foreground">
+              Examples: https://example.com, 192.168.1.1, example.com
+            </p>
+          </div>
+
+          {/* Configuration Options */}
+          <div className="space-y-3">
+            <label className="text-sm font-semibold flex items-center gap-2">
+              <Settings className="h-4 w-4 text-primary" /> Configuration Options
+            </label>
+            <div className="grid grid-cols-2 gap-3">
+              {tool.features.map(feature => (
+                <label
+                  key={feature}
+                  className="flex items-center gap-2 p-2.5 rounded-lg border border-border/50 hover:bg-accent/30 cursor-pointer transition-colors"
+                >
+                  <Checkbox
+                    checked={config[feature] || false}
+                    onCheckedChange={(checked) =>
+                      setConfig(prev => ({ ...prev, [feature]: checked === true }))
+                    }
+                  />
+                  <span className="text-sm">{feature}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+
+          {/* Advanced Options */}
+          <details className="group">
+            <summary className="cursor-pointer text-sm font-semibold flex items-center gap-2 list-none">
+              <ChevronRight className="h-4 w-4 transition-transform group-open:rotate-90" />
+              Advanced Options
+            </summary>
+            <div className="mt-3 p-4 rounded-lg bg-muted/30 border border-border/50 space-y-3">
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-1">
+                  <label className="text-xs font-medium">Timeout (seconds)</label>
+                  <Input type="number" defaultValue={30} className="font-mono text-sm" />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-medium">Concurrency</label>
+                  <Input type="number" defaultValue={10} className="font-mono text-sm" />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-medium">Rate Limit (req/s)</label>
+                  <Input type="number" defaultValue={100} className="font-mono text-sm" />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-medium">Max Depth</label>
+                  <Input type="number" defaultValue={3} className="font-mono text-sm" />
+                </div>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <DialogFooter className="gap-2">
+          <Button variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            onClick={handleLaunch}
+            disabled={!target.trim() || isLaunching}
+            className="gap-2 bg-gradient-to-r from-primary to-purple-600 hover:opacity-90"
+          >
+            {isLaunching ? (
+              <>
+                <RefreshCw className="h-4 w-4 animate-spin" />
+                Launching...
+              </>
+            ) : (
+              <>
+                <Play className="h-4 w-4" />
+                Launch {tool.name}
+              </>
+            )}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ============================================================================
 // MAIN DASHBOARD COMPONENT
 // ============================================================================
 
 export default function SecurityAuditDashboard() {
+  // State
   const [dashboardData, setDashboardData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState('overview');
-  
+  const [activeView, setActiveView] = useState('dashboard');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [theme, setTheme] = useState<'light' | 'dark'>('dark');
+  const [selectedTool, setSelectedTool] = useState<SecurityTool | null>(null);
+  const [toolModalOpen, setToolModalOpen] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+
   // Scan form state
   const [scanName, setScanName] = useState('');
   const [scanTargets, setScanTargets] = useState('');
   const [scanType, setScanType] = useState('COMPREHENSIVE');
   const [isCreatingScan, setIsCreatingScan] = useState(false);
-  const [selectedEngines, setSelectedEngines] = useState({
-    portScan: true,
-    webScan: true,
-    sslAnalysis: true,
-    dirBruteForce: false,
-    subdomainEnum: false,
-  });
+  const [selectedModules, setSelectedModules] = useState<string[]>([
+    'port-scanner', 'web-scanner', 'tls-analyzer'
+  ]);
+
+  // Vulnerability filters
+  const [severityFilter, setSeverityFilter] = useState<string>('all');
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [searchFilter, setSearchFilter] = useState('');
 
   // Fetch dashboard data
   const fetchDashboardData = useCallback(async () => {
@@ -378,6 +1304,7 @@ export default function SecurityAuditDashboard() {
       console.error('Failed to fetch dashboard data:', error);
     } finally {
       setLoading(false);
+      setIsRefreshing(false);
     }
   }, []);
 
@@ -388,6 +1315,11 @@ export default function SecurityAuditDashboard() {
     const interval = setInterval(fetchDashboardData, 15000);
     return () => clearInterval(interval);
   }, [fetchDashboardData]);
+
+  // Theme initialization
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
 
   // Create new scan
   const handleCreateScan = async () => {
@@ -405,15 +1337,7 @@ export default function SecurityAuditDashboard() {
           targets,
           scanType,
           config: {
-            quickScan: false,
-            enableSqli: selectedEngines.webScan,
-            enableXss: selectedEngines.webScan,
-            enableSsrf: selectedEngines.webScan,
-            enablePathTraversal: selectedEngines.webScan,
-            enablePortScan: selectedEngines.portScan,
-            enableSslAnalysis: selectedEngines.sslAnalysis,
-            enableDirBruteForce: selectedEngines.dirBruteForce,
-            enableSubdomainEnum: selectedEngines.subdomainEnum,
+            modules: selectedModules,
           },
         }),
       });
@@ -429,7 +1353,7 @@ export default function SecurityAuditDashboard() {
         setScanTargets('');
         await fetchDashboardData();
         
-        setActiveTab('scans');
+        setActiveView('scans');
       } else {
         alert(`Error: ${result.error}`);
       }
@@ -439,6 +1363,12 @@ export default function SecurityAuditDashboard() {
     } finally {
       setIsCreatingScan(false);
     }
+  };
+
+  // Launch a tool
+  const handleLaunchTool = (tool: SecurityTool) => {
+    setSelectedTool(tool);
+    setToolModalOpen(true);
   };
 
   // Execute a scan
@@ -451,6 +1381,19 @@ export default function SecurityAuditDashboard() {
     }
   };
 
+  // Filtered vulnerabilities
+  const filteredVulnerabilities = useMemo(() => {
+    if (!dashboardData?.recentVulns) return [];
+    
+    return dashboardData.recentVulns.filter(vuln => {
+      if (severityFilter !== 'all' && vuln.severity !== severityFilter.toUpperCase()) return false;
+      if (categoryFilter !== 'all' && vuln.category !== categoryFilter.toUpperCase()) return false;
+      if (searchFilter && !vuln.title.toLowerCase().includes(searchFilter.toLowerCase())) return false;
+      return true;
+    });
+  }, [dashboardData?.recentVulns, severityFilter, categoryFilter, searchFilter]);
+
+  // Loading state
   if (loading) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center">
@@ -472,799 +1415,1156 @@ export default function SecurityAuditDashboard() {
   const data = dashboardData;
 
   return (
-    <div className="min-h-screen bg-background flex flex-col">
-      {/* Header - Professional Style */}
-      <header className="border-b bg-card/95 backdrop-blur supports-[backdrop-filter]:bg-card/80 sticky top-0 z-50">
-        <div className="container mx-auto px-4 py-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-4">
-              <div className="relative">
-                <div className="absolute inset-0 bg-gradient-to-r from-primary/20 to-purple-500/20 blur-xl rounded-lg" />
-                <div className="relative p-2.5 bg-gradient-to-br from-primary to-purple-600 rounded-xl shadow-lg shadow-primary/20">
-                  <ShieldAlert className="h-7 w-7 text-white" />
+    <div className={`min-h-screen bg-background flex ${theme === 'dark' ? 'dark' : ''}`}>
+      {/* Sidebar */}
+      <Sidebar
+        isOpen={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+        activeView={activeView}
+        onViewChange={setActiveView}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed(!sidebarCollapsed)}
+      />
+
+      {/* Main content area */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Header */}
+        <Header
+          onMenuClick={() => setSidebarOpen(true)}
+          onToggleTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+          theme={theme}
+          runningScans={data?.runningScans || 0}
+          onRefresh={() => {
+            setIsRefreshing(true);
+            fetchDashboardData();
+          }}
+          onNewScan={() => setActiveView('scans')}
+          isRefreshing={isRefreshing}
+        />
+
+        {/* Main Content */}
+        <main className="flex-1 overflow-auto p-4 lg:p-6">
+          {/* ===== DASHBOARD VIEW ===== */}
+          {activeView === 'dashboard' && (
+            <div className="space-y-6 max-w-7xl mx-auto">
+              {/* Page Title */}
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div>
+                  <h1 className="text-2xl font-bold tracking-tight">Security Dashboard</h1>
+                  <p className="text-sm text-muted-foreground mt-1">
+                    Real-time overview of your security posture
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Badge variant="outline" className="gap-1.5 px-3 py-1.5">
+                    <Clock className="h-3.5 w-3.5" />
+                    Last updated: {new Date().toLocaleTimeString()}
+                  </Badge>
                 </div>
               </div>
+
+              {/* Stats Cards Row */}
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
+                <StatCard
+                  title="Total Vulns"
+                  value={data?.totalVulns || 0}
+                  icon={Bug}
+                  subtitle={`${data?.severityBreakdown.critical || 0} critical`}
+                  trend="up"
+                  color="danger"
+                />
+                <StatCard
+                  title="Risk Score"
+                  value={data?.riskScore || 0}
+                  icon={AlertTriangle}
+                  subtitle="Overall risk level"
+                  color={data?.riskScore && data.riskScore >= 60 ? 'danger' : data?.riskScore && data.riskScore >= 40 ? 'warning' : 'success'}
+                />
+                <StatCard
+                  title="Active Scans"
+                  value={data?.runningScans || 0}
+                  icon={Radar}
+                  subtitle={`${data?.completedScans || 0} completed`}
+                  color="info"
+                />
+                <StatCard
+                  title="Assets"
+                  value={data?.totalAssets || 0}
+                  icon={Server}
+                  subtitle="In scope"
+                  color="primary"
+                />
+                <StatCard
+                  title="Services"
+                  value={data?.totalServices || 0}
+                  icon={Layers}
+                  subtitle="Discovered"
+                  color="warning"
+                />
+                <StatCard
+                  title="Total Scans"
+                  value={data?.totalScans || 0}
+                  icon={BarChart3}
+                  subtitle="All time"
+                  color="success"
+                />
+              </div>
+
+              {/* Severity Breakdown + Risk Gauge */}
+              <div className="grid lg:grid-cols-3 gap-6">
+                {/* Severity Distribution */}
+                <Card className="lg:col-span-2 border-border/50">
+                  <CardHeader className="pb-3">
+                    <CardTitle className="text-base font-semibold flex items-center gap-2">
+                      <PieChart className="h-5 w-5 text-primary" />
+                      Severity Distribution
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <div className="space-y-4">
+                      {[
+                        { severity: 'CRITICAL', count: data?.severityBreakdown.critical || 0, max: Math.max(data?.severityBreakdown.critical || 1, data?.severityBreakdown.high || 1, data?.severityBreakdown.medium || 1), color: 'bg-red-500', textColor: 'text-red-500' },
+                        { severity: 'HIGH', count: data?.severityBreakdown.high || 0, max: Math.max(data?.severityBreakdown.critical || 1, data?.severityBreakdown.high || 1, data?.severityBreakdown.medium || 1), color: 'bg-orange-500', textColor: 'text-orange-500' },
+                        { severity: 'MEDIUM', count: data?.severityBreakdown.medium || 0, max: Math.max(data?.severityBreakdown.critical || 1, data?.severityBreakdown.high || 1, data?.severityBreakdown.medium || 1), color: 'bg-yellow-500', textColor: 'text-yellow-500' },
+                        { severity: 'LOW', count: data?.severityBreakdown.low || 0, max: Math.max(data?.severityBreakdown.critical || 1, data?.severityBreakdown.high || 1, data?.severityBreakdown.medium || 1), color: 'bg-blue-500', textColor: 'text-blue-500' },
+                        { severity: 'INFO', count: data?.severityBreakdown.info || 0, max: Math.max(data?.severityBreakdown.critical || 1, data?.severityBreakdown.high || 1, data?.severityBreakdown.medium || 1), color: 'bg-gray-500', textColor: 'text-gray-500' },
+                      ].map((item) => (
+                        <div key={item.severity} className="space-y-1.5">
+                          <div className="flex items-center justify-between text-sm">
+                            <span className="font-medium">{item.severity}</span>
+                            <span className={`font-mono tabular-nums ${item.textColor}`}>{item.count}</span>
+                          </div>
+                          <div className="h-2.5 bg-muted rounded-full overflow-hidden">
+                            <div
+                              className={`h-full ${item.color} rounded-full transition-all duration-500`}
+                              style={{ width: `${Math.min(100, (item.count / item.max) * 100)}%` }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </CardContent>
+                </Card>
+
+                {/* Risk Gauge */}
+                <Card className="border-border/50">
+                  <CardHeader className="pb-3">
+                    <CardTitle className="text-base font-semibold flex items-center gap-2">
+                      <TrendingUp className="h-5 w-5 text-primary" />
+                      Risk Assessment
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="flex items-center justify-center">
+                    <RiskGauge score={data?.riskScore || 0} />
+                  </CardContent>
+                </Card>
+              </div>
+
+              {/* Quick Actions Grid */}
               <div>
-                <h1 className="text-xl font-bold tracking-tight flex items-center gap-2">
-                  SECURITI
-                  <Badge variant="outline" className="text-[10px] font-mono px-1.5 py-0">v2.0</Badge>
-                </h1>
-                <p className="text-xs text-muted-foreground font-medium">Enterprise Security Audit Platform</p>
+                <h2 className="text-lg font-semibold mb-4 flex items-center gap-2">
+                  <Zap className="h-5 w-5 text-primary" />
+                  Quick Launch Tools
+                </h2>
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
+                  {SECURITY_TOOLS.slice(0, 12).map(tool => (
+                    <ToolCard key={tool.id} tool={tool} onLaunch={handleLaunchTool} />
+                  ))}
+                </div>
+                <Button
+                  variant="outline"
+                  className="w-full mt-4"
+                  onClick={() => setActiveView('tools')}
+                >
+                  View All {SECURITY_TOOLS.length} Tools →
+                </Button>
+              </div>
+
+              {/* Recent Activity Feed */}
+              <div className="grid lg:grid-cols-2 gap-6">
+                {/* Recent Scans */}
+                <Card className="border-border/50">
+                  <CardHeader className="pb-3">
+                    <div className="flex items-center justify-between">
+                      <CardTitle className="text-base font-semibold flex items-center gap-2">
+                        <Radar className="h-5 w-5 text-primary" />
+                        Recent Scans
+                      </CardTitle>
+                      <Button variant="ghost" size="sm" onClick={() => setActiveView('scans')}>
+                        View All
+                      </Button>
+                    </div>
+                  </CardHeader>
+                  <CardContent>
+                    <div className="space-y-3">
+                      {(data?.recentScans || []).slice(0, 5).map(scan => (
+                        <div key={scan.id} className="flex items-center gap-3 p-2.5 rounded-lg bg-muted/30 hover:bg-muted/50 transition-colors">
+                          <div className="p-2 rounded-lg bg-primary/10">
+                            <Radar className="h-4 w-4 text-primary" />
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <p className="text-sm font-medium truncate">{scan.name}</p>
+                            <StatusBadge status={scan.status} />
+                          </div>
+                          <div className="text-right">
+                            <p className="text-xs text-muted-foreground">
+                              {scan.progress > 0 ? `${scan.progress}%` : '-'}
+                            </p>
+                            {scan.totalVulns > 0 && (
+                              <Badge variant="destructive" className="text-[10px] mt-1">
+                                {scan.totalVulns} vulns
+                              </Badge>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                      
+                      {(!data?.recentScans || data.recentScans.length === 0) && (
+                        <div className="py-8 text-center text-muted-foreground">
+                          <Radar className="h-10 w-10 mx-auto mb-2 opacity-30" />
+                          <p className="text-sm">No scans yet</p>
+                        </div>
+                      )}
+                    </div>
+                  </CardContent>
+                </Card>
+
+                {/* Critical Vulnerabilities */}
+                <Card className="border-border/50">
+                  <CardHeader className="pb-3">
+                    <div className="flex items-center justify-between">
+                      <CardTitle className="text-base font-semibold flex items-center gap-2">
+                        <AlertOctagon className="h-5 w-5 text-red-500" />
+                        Critical Findings
+                      </CardTitle>
+                      <Button variant="ghost" size="sm" onClick={() => setActiveView('vulnerabilities')}>
+                        View All
+                      </Button>
+                    </div>
+                  </CardHeader>
+                  <CardContent>
+                    <div className="space-y-3">
+                      {(data?.criticalVulns || []).slice(0, 5).map(vuln => (
+                        <div key={vuln.id} className="flex items-start gap-3 p-2.5 rounded-lg bg-red-500/5 border border-red-500/10">
+                          <div className="p-2 rounded-lg bg-red-500/10 mt-0.5">
+                            <AlertOctagon className="h-4 w-4 text-red-500" />
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <p className="text-sm font-medium truncate">{vuln.title}</p>
+                            <div className="flex items-center gap-2 mt-1">
+                              <SeverityBadge severity="CRITICAL" />
+                              {vuln.cvssScore && (
+                                <span className="text-xs font-mono text-red-500">
+                                  CVSS: {vuln.cvssScore}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-muted-foreground mt-1 truncate">
+                              {vuln.asset?.ipAddress || vuln.asset?.hostname || 'Unknown asset'}
+                            </p>
+                          </div>
+                        </div>
+                      ))}
+                      
+                      {(!data?.criticalVulns || data.criticalVulns.length === 0) && (
+                        <div className="py-8 text-center text-muted-foreground">
+                          <ShieldCheck className="h-10 w-10 mx-auto mb-2 opacity-30 text-green-500" />
+                          <p className="text-sm">No critical findings!</p>
+                        </div>
+                      )}
+                    </div>
+                  </CardContent>
+                </Card>
               </div>
             </div>
-            
-            <div className="flex items-center gap-3">
-              {data?.runningScans ? (
-                <Badge variant="secondary" className="gap-1.5 bg-blue-500/10 text-blue-500 border-blue-500/30 px-3 py-1.5 animate-pulse">
-                  <Activity className="h-3.5 w-3.5" />
-                  <span className="font-semibold">{data.runningScans} Scan{data.runningScans !== 1 ? 's' : ''} Active</span>
-                </Badge>
-              ) : null}
-              
-              <Button variant="outline" size="sm" onClick={fetchDashboardData} className="gap-2">
-                <RefreshCw className={`h-4 w-4 ${!loading ? '' : 'animate-spin'}`} />
-                Refresh
-              </Button>
+          )}
 
-              <Button size="sm" className="gap-2 bg-gradient-to-r from-primary to-purple-600 hover:opacity-90">
-                <Plus className="h-4 w-4" />
-                New Scan
-              </Button>
-            </div>
-          </div>
-        </div>
-      </header>
+          {/* ===== SCANS VIEW ===== */}
+          {activeView === 'scans' && (
+            <div className="space-y-6 max-w-7xl mx-auto">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div>
+                  <h1 className="text-2xl font-bold tracking-tight">Scan Management</h1>
+                  <p className="text-sm text-muted-foreground mt-1">
+                    Configure and monitor security scans
+                  </p>
+                </div>
+              </div>
 
-      {/* Main Content */}
-      <main className="flex-1 container mx-auto px-4 py-6">
-        <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
-          <TabsList className="grid grid-cols-6 lg:w-auto lg:inline-flex bg-muted/50 p-1 rounded-xl">
-            <TabsTrigger value="overview" className="gap-2 data-[state=active]:bg-background shadow-sm rounded-lg">
-              <BarChart3 className="h-4 w-4" />
-              Overview
-            </TabsTrigger>
-            <TabsTrigger value="scans" className="gap-2 data-[state=active]:bg-background shadow-sm rounded-lg">
-              <Radar className="h-4 w-4" />
-              Scans
-            </TabsTrigger>
-            <TabsTrigger value="vulnerabilities" className="gap-2 data-[state=active]:bg-background shadow-sm rounded-lg">
-              <Bug className="h-4 w-4" />
-              Findings
-            </TabsTrigger>
-            <TabsTrigger value="engines" className="gap-2 data-[state=active]:bg-background shadow-sm rounded-lg">
-              <Cpu className="h-4 w-4" />
-              Engines
-            </TabsTrigger>
-            <TabsTrigger value="assets" className="gap-2 data-[state=active]:bg-background shadow-sm rounded-lg">
-              <Server className="h-4 w-4" />
-              Assets
-            </TabsTrigger>
-            <TabsTrigger value="reports" className="gap-2 data-[state=active]:bg-background shadow-sm rounded-lg">
-              <FileText className="h-4 w-4" />
-              Reports
-            </TabsTrigger>
-          </TabsList>
-
-          {/* ===== OVERVIEW TAB ===== */}
-          <TabsContent value="overview" className="space-y-6">
-            {/* Key Metrics Row */}
-            <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-4">
-              <StatCard
-                title="Total Scans"
-                value={data?.overview.totalScans || 0}
-                icon={BarChart3}
-                subtitle={`${data?.overview.completedScans || 0} completed`}
-                trend={data?.overview.totalScans > 0 ? 'up' : undefined}
-                color="primary"
-              />
-
-              <StatCard
-                title="Assets Found"
-                value={data?.overview.totalAssets || 0}
-                icon={Server}
-                subtitle={`${data?.overview.totalServices || 0} services`}
-                color="primary"
-              />
-
-              <StatCard
-                title="Vulnerabilities"
-                value={data?.overview.totalVulns || 0}
-                icon={ShieldOff}
-                subtitle={`${(data?.severityBreakdown.critical || 0) + (data?.severityBreakdown.high || 0)} critical/high`}
-                trend={(data?.severityBreakdown.critical || 0) > 0 ? 'up' : undefined}
-                color="danger"
-              />
-
-              <StatCard
-                title="Risk Score"
-                value={<RiskGauge score={data?.overview.riskScore || 0} />}
-                icon={Skull}
-                color={data?.overview.riskScore && data.overview.riskScore > 70 ? 'danger' : 'warning'}
-              />
-
-              <StatCard
-                title="Avg Duration"
-                value={`${Math.round((data?.overview.avgScanDuration || 0) / 1000)}s`}
-                icon={Clock}
-                subtitle="per scan"
-                color="success"
-              />
-            </div>
-
-            {/* Charts & Critical Findings */}
-            <div className="grid lg:grid-cols-2 gap-6">
-              {/* Severity Distribution Chart */}
-              <Card className="border-border/50">
-                <CardHeader className="pb-3">
-                  <CardTitle className="flex items-center gap-2 text-base font-semibold">
-                    <div className="p-1.5 rounded-md bg-gradient-to-r from-red-500/10 to-orange-500/10">
-                      <Flame className="h-4 w-4 text-orange-500" />
+              {/* New Scan Form */}
+              <Card className="border-primary/20 bg-gradient-to-b from-primary/5 to-transparent">
+                <CardHeader className="pb-4">
+                  <CardTitle className="flex items-center gap-3 text-lg">
+                    <div className="p-2 rounded-lg bg-gradient-to-br from-primary/10 to-purple-500/10">
+                      <Crosshair className="h-5 w-5 text-primary" />
                     </div>
-                    Threat Distribution
+                    Launch New Security Scan
                   </CardTitle>
-                  <CardDescription>Vulnerability severity breakdown</CardDescription>
+                  <CardDescription>Configure and execute a comprehensive security audit</CardDescription>
                 </CardHeader>
-                <CardContent>
-                  <div className="space-y-4">
-                    {[
-                      { severity: 'CRITICAL', count: data?.severityBreakdown.critical || 0, color: 'bg-red-500', max: Math.max(data?.severityBreakdown.critical || 1, 1), icon: AlertOctagon },
-                      { severity: 'HIGH', count: data?.severityBreakdown.high || 0, color: 'bg-orange-500', max: Math.max(data?.severityBreakdown.high || 1, 1), icon: AlertTriangle },
-                      { severity: 'MEDIUM', count: data?.severityBreakdown.medium || 0, color: 'bg-yellow-500', max: Math.max(data?.severityBreakdown.medium || 1, 1), icon: AlertCircle },
-                      { severity: 'LOW', count: data?.severityBreakdown.low || 0, color: 'bg-blue-500', max: Math.max(data?.severityBreakdown.low || 1, 1), icon: Shield },
-                      { severity: 'INFO', count: data?.severityBreakdown.info || 0, color: 'bg-gray-500', max: Math.max(data?.severityBreakdown.info || 1, 1), icon: Eye },
-                    ].map((item) => (
-                      <div key={item.severity} className="group space-y-2">
-                        <div className="flex justify-between text-sm group-hover:transition-colors">
-                          <div className="flex items-center gap-2">
-                            <item.icon className={`h-4 w-4 ${item.count > 0 ? item.color.replace('bg-', 'text-') : 'text-muted-foreground/40'}`} />
-                            <span className="font-medium">{item.severity}</span>
-                          </div>
-                          <span className="font-bold tabular-nums">{item.count}</span>
-                        </div>
-                        <div className="h-2.5 bg-secondary rounded-full overflow-hidden">
-                          <div
-                            className={`h-full ${item.color} transition-all duration-700 ease-out rounded-full`}
-                            style={{ width: `${(item.count / Math.max(...Object.values(data?.severityBreakdown || {}), 1)) * 100}%` }}
-                          />
-                        </div>
-                      </div>
-                    ))}
+                <CardContent className="space-y-6">
+                  <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
+                    <div className="space-y-2">
+                      <label className="text-sm font-semibold flex items-center gap-2">
+                        <Target className="h-4 w-4 text-primary" /> Scan Name *
+                      </label>
+                      <Input
+                        placeholder="e.g., Production Web Infrastructure Audit"
+                        value={scanName}
+                        onChange={(e) => setScanName(e.target.value)}
+                        className="font-mono"
+                      />
+                    </div>
                     
-                    {(data?.severityBreakdown.critical || 0) + (data?.severityBreakdown.high || 0) +
-                     (data?.severityBreakdown.medium || 0) + (data?.severityBreakdown.low || 0) + 
-                     (data?.severityBreakdown.info || 0) === 0 && (
-                      <div className="py-8 text-center text-muted-foreground">
-                        <ShieldCheck className="h-12 w-12 mx-auto mb-3 text-green-500/50" />
-                        <p className="font-medium">No vulnerabilities detected</p>
-                        <p className="text-sm">Run a scan to begin assessment</p>
-                      </div>
-                    )}
+                    <div className="space-y-2">
+                      <label className="text-sm font-semibold flex items-center gap-2">
+                        <Layers className="h-4 w-4 text-primary" /> Scan Type
+                      </label>
+                      <Select value={scanType} onValueChange={setScanType}>
+                        <SelectTrigger className="font-mono">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="QUICK">Quick Scan</SelectItem>
+                          <SelectItem value="COMPREHENSIVE">Comprehensive</SelectItem>
+                          <SelectItem value="STEALTH">Stealth Mode</SelectItem>
+                          <SelectItem value="CUSTOM">Custom</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <div className="space-y-2">
+                      <label className="text-sm font-semibold flex items-center gap-2">
+                        <Clock className="h-4 w-4 text-primary" /> Estimated Duration
+                      </label>
+                      <Input
+                        value={
+                          scanType === 'QUICK' ? '~5-15 minutes' :
+                          scanType === 'COMPREHENSIVE' ? '~1-3 hours' :
+                          scanType === 'STEALTH' ? '~2-4 hours' :
+                          '~30-90 minutes'
+                        }
+                        readOnly
+                        className="font-mono text-muted-foreground"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="text-sm font-semibold flex items-center gap-2">
+                      <Globe className="h-4 w-4 text-primary" /> Targets (one per line) *
+                    </label>
+                    <Textarea
+                      placeholder={"https://example.com\n192.168.1.0/24\napi.example.com"}
+                      value={scanTargets}
+                      onChange={(e) => setScanTargets(e.target.value)}
+                      rows={4}
+                      className="font-mono resize-none"
+                    />
+                  </div>
+
+                  {/* Module Selection */}
+                  <div className="space-y-3">
+                    <label className="text-sm font-semibold flex items-center gap-2">
+                      <Settings className="h-4 w-4 text-primary" /> Scan Modules
+                    </label>
+                    <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2">
+                      {TOOL_CATEGORIES.map(cat => (
+                        <div key={cat.id} className="space-y-1.5 p-3 rounded-lg border border-border/50">
+                          <div className="flex items-center gap-2">
+                            <cat.icon className={`h-4 w-4 ${cat.color}`} />
+                            <span className="text-xs font-semibold">{cat.label}</span>
+                          </div>
+                          <div className="space-y-1">
+                            {SECURITY_TOOLS.filter(t => t.category === cat.id).map(tool => (
+                              <label key={tool.id} className="flex items-center gap-2 cursor-pointer">
+                                <Checkbox
+                                  checked={selectedModules.includes(tool.id)}
+                                  onCheckedChange={(checked) => {
+                                    if (checked) {
+                                      setSelectedModules([...selectedModules, tool.id]);
+                                    } else {
+                                      setSelectedModules(selectedModules.filter(m => m !== tool.id));
+                                    }
+                                  }}
+                                />
+                                <span className="text-xs truncate">{tool.name}</span>
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-3 pt-2">
+                    <Button
+                      onClick={handleCreateScan}
+                      disabled={!scanName.trim() || !scanTargets.trim() || isCreatingScan}
+                      className="gap-2 bg-gradient-to-r from-primary to-purple-600 hover:opacity-90"
+                    >
+                      {isCreatingScan ? (
+                        <>
+                          <RefreshCw className="h-4 w-4 animate-spin" />
+                          Creating...
+                        </>
+                      ) : (
+                        <>
+                          <Play className="h-4 w-4" />
+                          Start Scan
+                        </>
+                      )}
+                    </Button>
+                    <Button variant="outline" onClick={() => {
+                      setScanName('');
+                      setScanTargets('');
+                    }}>
+                      Clear Form
+                    </Button>
+                    <span className="text-xs text-muted-foreground ml-auto">
+                      {selectedModules.length} modules selected
+                    </span>
                   </div>
                 </CardContent>
               </Card>
 
-              {/* Critical Findings */}
-              <Card className="border-border/50">
-                <CardHeader className="pb-3">
-                  <CardTitle className="flex items-center gap-2 text-base font-semibold">
-                    <div className="p-1.5 rounded-md bg-red-500/10">
-                      <Skull className="h-4 w-4 text-red-500" />
-                    </div>
-                    Critical Findings
-                  </CardTitle>
-                  <CardDescription>Requires immediate attention</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <ScrollArea className="h-[320px] pr-4">
-                    {(data?.criticalVulns || []).length === 0 ? (
-                      <div className="flex flex-col items-center justify-center py-12 text-muted-foreground">
-                        <ShieldCheck className="h-12 w-12 mb-3 text-green-500" />
-                        <p className="font-medium">No critical findings</p>
-                      </div>
-                    ) : (
-                      <div className="space-y-3">
-                        {(data?.criticalVulns || []).map((vuln) => (
-                          <div key={vuln.id} className="group p-4 rounded-lg border border-border/50 hover:border-red-500/30 hover:bg-red-500/5 transition-all cursor-pointer">
-                            <div className="flex items-start justify-between gap-3">
-                              <div className="flex-1 min-w-0">
-                                <p className="font-semibold text-sm line-clamp-2 group-hover:text-red-400 transition-colors">{vuln.title}</p>
-                                <div className="flex items-center gap-3 mt-2 text-xs text-muted-foreground">
-                                  <span className="flex items-center gap-1 truncate max-w-[180px]">
-                                    <Target className="h-3 w-3 shrink-0" />
-                                    {vuln.asset?.ipAddress || vuln.asset?.hostname || 'Unknown'}
-                                  </span>
-                                  {vuln.cvssScore && (
-                                    <span className="flex items-center gap-1">
-                                      <Zap className="h-3 w-3" />
-                                      CVSS: {vuln.cvssScore}
-                                    </span>
-                                  )}
-                                </div>
+              {/* Active Scans */}
+              {(data?.recentScans?.some(s => s.status === 'RUNNING') || data?.recentScans?.some(s => s.status === 'QUEUED')) && (
+                <Card className="border-blue-500/20 bg-blue-500/5">
+                  <CardHeader className="pb-3">
+                    <CardTitle className="text-base font-semibold flex items-center gap-2">
+                      <Activity className="h-5 w-5 text-blue-500 animate-pulse" />
+                      Active Scans
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <div className="space-y-4">
+                      {data.recentScans
+                        .filter(s => s.status === 'RUNNING' || s.status === 'QUEUED')
+                        .map(scan => (
+                          <div key={scan.id} className="p-4 rounded-lg bg-card border border-border/50">
+                            <div className="flex items-center justify-between mb-3">
+                              <div className="flex items-center gap-3">
+                                <StatusBadge status={scan.status} />
+                                <span className="font-medium">{scan.name}</span>
                               </div>
-                              <SeverityBadge severity={vuln.severity} />
+                              <div className="flex items-center gap-2">
+                                <Button variant="outline" size="sm" className="gap-1">
+                                  <Pause className="h-3.5 w-3.5" />
+                                  Pause
+                                </Button>
+                                <Button variant="outline" size="sm" className="gap-1 text-red-500 hover:text-red-600">
+                                  <Square className="h-3.5 w-3.5" />
+                                  Stop
+                                </Button>
+                              </div>
+                            </div>
+                            <Progress value={scan.progress} className="h-2" />
+                            <div className="flex items-center justify-between mt-2 text-xs text-muted-foreground">
+                              <span>{scan.progress}% complete</span>
+                              <span>Found {scan.totalVulns} vulnerabilities</span>
                             </div>
                           </div>
                         ))}
-                      </div>
-                    )}
+                    </div>
+                  </CardContent>
+                </Card>
+              )}
+
+              {/* Scan History */}
+              <Card className="border-border/50">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base font-semibold flex items-center gap-2">
+                    <History className="h-5 w-5 text-primary" />
+                    Scan History
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="border-b border-border/50">
+                          <th className="text-left p-3 font-semibold">Scan Name</th>
+                          <th className="text-left p-3 font-semibold">Type</th>
+                          <th className="text-left p-3 font-semibold">Status</th>
+                          <th className="text-left p-3 font-semibold">Progress</th>
+                          <th className="text-left p-3 font-semibold">Vulns</th>
+                          <th className="text-left p-3 font-semibold">Created</th>
+                          <th className="text-right p-3 font-semibold">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(data?.recentScans || []).map(scan => (
+                          <tr key={scan.id} className="border-b border-border/30 hover:bg-accent/20 transition-colors">
+                            <td className="p-3 font-medium">{scan.name}</td>
+                            <td className="p-3">
+                              <Badge variant="outline" className="font-mono text-xs">
+                                {scan.scanType}
+                              </Badge>
+                            </td>
+                            <td className="p-3"><StatusBadge status={scan.status} /></td>
+                            <td className="p-3">
+                              <div className="flex items-center gap-2">
+                                <Progress value={scan.progress} className="h-1.5 w-20" />
+                                <span className="text-xs text-muted-foreground tabular-nums">{scan.progress}%</span>
+                              </div>
+                            </td>
+                            <td className="p-3">
+                              {scan.totalVulns > 0 ? (
+                                <Badge variant="destructive" className="text-xs">{scan.totalVulns}</Badge>
+                              ) : (
+                                <span className="text-muted-foreground text-xs">-</span>
+                              )}
+                            </td>
+                            <td className="p-3 text-xs text-muted-foreground tabular-nums">
+                              {new Date(scan.createdAt).toLocaleDateString()}
+                            </td>
+                            <td className="p-3 text-right">
+                              <DropdownMenu>
+                                <DropdownMenuTrigger asChild>
+                                  <Button variant="ghost" size="icon" className="h-8 w-8">
+                                    <MoreVertical className="h-4 w-4" />
+                                  </Button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end">
+                                  <DropdownMenuItem onClick={() => handleExecuteScan(scan.id)}>
+                                    <Play className="h-4 w-4 mr-2" />
+                                    Run Again
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem>
+                                    <Eye className="h-4 w-4 mr-2" />
+                                    View Details
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem>
+                                    <Download className="h-4 w-4 mr-2" />
+                                    Export Report
+                                  </DropdownMenuItem>
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem className="text-destructive">
+                                    <Trash2 className="h-4 w-4 mr-2" />
+                                    Delete
+                                  </DropdownMenuItem>
+                                </DropdownMenuContent>
+                              </DropdownMenu>
+                            </td>
+                          </tr>
+                        ))}
+                        
+                        {(!data?.recentScans || data.recentScans.length === 0) && (
+                          <tr>
+                            <td colSpan={7} className="p-12 text-center text-muted-foreground">
+                              <Radar className="h-12 w-12 mx-auto mb-3 opacity-30" />
+                              <p className="font-medium">No scans yet</p>
+                              <p className="text-sm mt-1">Create your first scan above</p>
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </CardContent>
+              </Card>
+            </div>
+          )}
+
+          {/* ===== VULNERABILITIES VIEW ===== */}
+          {activeView === 'vulnerabilities' && (
+            <div className="space-y-6 max-w-7xl mx-auto">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div>
+                  <h1 className="text-2xl font-bold tracking-tight">Vulnerability Findings</h1>
+                  <p className="text-sm text-muted-foreground mt-1">
+                    {filteredVulnerabilities.length} findings • Filter and analyze security issues
+                  </p>
+                </div>
+              </div>
+
+              {/* Filters Bar */}
+              <Card className="border-border/50">
+                <CardContent className="py-4">
+                  <div className="flex flex-col sm:flex-row gap-4">
+                    <div className="flex-1 relative">
+                      <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                      <Input
+                        placeholder="Search vulnerabilities..."
+                        value={searchFilter}
+                        onChange={(e) => setSearchFilter(e.target.value)}
+                        className="pl-9"
+                      />
+                    </div>
+                    
+                    <Select value={severityFilter} onValueChange={setSeverityFilter}>
+                      <SelectTrigger className="w-40">
+                        <SelectValue placeholder="Severity" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">All Severities</SelectItem>
+                        <SelectItem value="CRITICAL">Critical</SelectItem>
+                        <SelectItem value="HIGH">High</SelectItem>
+                        <SelectItem value="MEDIUM">Medium</SelectItem>
+                        <SelectItem value="LOW">Low</SelectItem>
+                        <SelectItem value="INFO">Info</SelectItem>
+                      </SelectContent>
+                    </Select>
+
+                    <Select value={categoryFilter} onValueChange={setCategoryFilter}>
+                      <SelectTrigger className="w-44">
+                        <SelectValue placeholder="Category" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">All Categories</SelectItem>
+                        <SelectItem value="SQL_INJECTION">SQL Injection</SelectItem>
+                        <SelectItem value="XSS">XSS</SelectItem>
+                        <SelectItem value="SSRF">SSRF</SelectItem>
+                        <SelectItem value="COMMAND_INJECTION">Command Injection</SelectItem>
+                        <SelectItem value="XXE">XXE</SelectItem>
+                        <SelectItem value="PATH_TRAVERSAL">Path Traversal</SelectItem>
+                        <SelectItem value="CSRF">CSRF</SelectItem>
+                        <SelectItem value="INFO_DISCLOSURE">Info Disclosure</SelectItem>
+                      </SelectContent>
+                    </Select>
+
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      onClick={() => {
+                        setSearchFilter('');
+                        setSeverityFilter('all');
+                        setCategoryFilter('all');
+                      }}
+                    >
+                      <RotateCcw className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+
+              {/* Vulnerability Table */}
+              <Card className="border-border/50">
+                <CardContent className="p-0">
+                  <ScrollArea className="max-h-[600px]">
+                    <table className="w-full text-sm">
+                      <thead className="sticky top-0 bg-card border-b border-border/50">
+                        <tr>
+                          <th className="text-left p-4 font-semibold">
+                            <Button variant="ghost" size="sm" className="-ml-3 gap-1">
+                              Vulnerability
+                              <ArrowUpDown className="h-3.5 w-3.5" />
+                            </Button>
+                          </th>
+                          <th className="text-left p-4 font-semibold">Severity</th>
+                          <th className="text-left p-4 font-semibold">Category</th>
+                          <th className="text-left p-4 font-semibold">CVSS</th>
+                          <th className="text-left p-4 font-semibold">Asset</th>
+                          <th className="text-left p-4 font-semibold">Discovered</th>
+                          <th className="text-right p-4 font-semibold">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredVulnerabilities.map((vuln, idx) => (
+                          <tr 
+                            key={vuln.id} 
+                            className={`
+                              border-b border-border/30 hover:bg-accent/20 transition-colors
+                              ${idx % 2 === 0 ? '' : 'bg-muted/20'}
+                            `}
+                          >
+                            <td className="p-4">
+                              <div className="flex items-center gap-3">
+                                <div className={`p-1.5 rounded ${
+                                  vuln.severity === 'CRITICAL' ? 'bg-red-500/10' :
+                                  vuln.severity === 'HIGH' ? 'bg-orange-500/10' :
+                                  vuln.severity === 'MEDIUM' ? 'bg-yellow-500/10' :
+                                  'bg-blue-500/10'
+                                }`}>
+                                  <Bug className={`h-4 w-4 ${
+                                    vuln.severity === 'CRITICAL' ? 'text-red-500' :
+                                    vuln.severity === 'HIGH' ? 'text-orange-500' :
+                                    vuln.severity === 'MEDIUM' ? 'text-yellow-500' :
+                                    'text-blue-500'
+                                  }`} />
+                                </div>
+                                <div>
+                                  <p className="font-medium max-w-[250px] truncate">{vuln.title}</p>
+                                  <p className="text-xs text-muted-foreground truncate max-w-[250px]">
+                                    {vuln.location || '-'}
+                                  </p>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="p-4">
+                              <SeverityBadge severity={vuln.severity} />
+                            </td>
+                            <td className="p-4">
+                              <Badge variant="outline" className="font-mono text-xs">
+                                {vuln.category.replace('_', ' ')}
+                              </Badge>
+                            </td>
+                            <td className="p-4">
+                              {vuln.cvssScore ? (
+                                <span className={`font-mono font-semibold ${
+                                  vuln.cvssScore >= 9 ? 'text-red-500' :
+                                  vuln.cvssScore >= 7 ? 'text-orange-500' :
+                                  vuln.cvssScore >= 4 ? 'text-yellow-500' :
+                                  'text-blue-500'
+                                }`}>
+                                  {vuln.cvssScore.toFixed(1)}
+                                </span>
+                              ) : (
+                                <span className="text-muted-foreground">-</span>
+                              )}
+                            </td>
+                            <td className="p-4 text-xs font-mono text-muted-foreground max-w-[150px] truncate">
+                              {vuln.asset?.ipAddress || vuln.asset?.hostname || 'Unknown'}
+                            </td>
+                            <td className="p-4 text-xs text-muted-foreground tabular-nums">
+                              {new Date(vuln.discoveredAt).toLocaleDateString()}
+                            </td>
+                            <td className="p-4 text-right">
+                              <DropdownMenu>
+                                <DropdownMenuTrigger asChild>
+                                  <Button variant="ghost" size="icon" className="h-8 w-8">
+                                    <MoreVertical className="h-4 w-4" />
+                                  </Button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end">
+                                  <DropdownMenuItem>
+                                    <Eye className="h-4 w-4 mr-2" />
+                                    View Details
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem>
+                                    <ExternalLink className="h-4 w-4 mr-2" />
+                                    Open Evidence
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem>
+                                    <Flag className="h-4 w-4 mr-2" />
+                                    Mark False Positive
+                                  </DropdownMenuItem>
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem>
+                                    <Download className="h-4 w-4 mr-2" />
+                                    Export
+                                  </DropdownMenuItem>
+                                </DropdownMenuContent>
+                              </DropdownMenu>
+                            </td>
+                          </tr>
+                        ))}
+                        
+                        {filteredVulnerabilities.length === 0 && (
+                          <tr>
+                            <td colSpan={7} className="p-16 text-center text-muted-foreground">
+                              <div className="flex flex-col items-center gap-4">
+                                <ShieldCheck className="h-16 w-16 text-green-500/40" />
+                                <div>
+                                  <p className="text-lg font-semibold">
+                                    {searchFilter || severityFilter !== 'all' || categoryFilter !== 'all' 
+                                      ? 'No matching vulnerabilities found' 
+                                      : 'No vulnerabilities discovered'}
+                                  </p>
+                                  <p className="text-sm mt-1">
+                                    {searchFilter || severityFilter !== 'all' || categoryFilter !== 'all' 
+                                      ? 'Try adjusting your filters'
+                                      : 'Execute a scan to find potential security issues'}
+                                  </p>
+                                </div>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
                   </ScrollArea>
                 </CardContent>
               </Card>
             </div>
+          )}
 
-            {/* Recent Scans Table */}
-            <Card className="border-border/50">
-              <CardHeader className="pb-3">
-                <div className="flex items-center justify-between">
-                  <CardTitle className="flex items-center gap-2 text-base font-semibold">
-                    <Clock className="h-5 w-5 text-primary" />
-                    Recent Scans
-                  </CardTitle>
-                  <Button variant="ghost" size="sm" onClick={() => setActiveTab('scans')} className="text-primary">
-                    View All <ExternalLink className="h-3.5 w-3.5 ml-1" />
-                  </Button>
-                </div>
-              </CardHeader>
-              <CardContent>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="border-b bg-muted/30">
-                        <th className="text-left p-3 font-semibold">Name</th>
-                        <th className="text-left p-3 font-semibold">Type</th>
-                        <th className="text-left p-3 font-semibold">Status</th>
-                        <th className="text-left p-3 font-semibold">Progress</th>
-                        <th className="text-left p-3 font-semibold">Vulns</th>
-                        <th className="text-right p-3 font-semibold">Time</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(data?.recentScans || []).map((scan) => (
-                        <tr key={scan.id} className="group border-b last:border-0 hover:bg-accent/30 transition-colors cursor-pointer" onClick={() => handleExecuteScan(scan.id)}>
-                          <td className="p-3">
-                            <div className="flex items-center gap-2">
-                              <FileText className="h-4 w-4 text-muted-foreground group-hover:text-primary transition-colors" />
-                              <span className="font-medium group-hover:text-primary transition-colors truncate max-w-[200px]">{scan.name}</span>
-                            </div>
-                          </td>
-                          <td className="p-3">
-                            <Badge variant="outline" className="font-mono text-xs">{scan.scanType}</Badge>
-                          </td>
-                          <td className="p-3">
-                            <StatusBadge status={scan.status} />
-                          </td>
-                          <td className="p-3">
-                            {scan.status === 'RUNNING' ? (
-                              <div className="flex items-center gap-2 w-28">
-                                <Progress value={scan.progress} className="h-2 flex-1" />
-                                <span className="text-xs tabular-nums text-muted-foreground">{scan.progress}%</span>
-                              </div>
-                            ) : (
-                              <span className="text-muted-foreground">-</span>
-                            )}
-                          </td>
-                          <td className="p-3">
-                            <span className={`font-bold tabular-nums ${(scan.totalVulns || 0) > 0 ? 'text-destructive' : ''}`}>
-                              {scan.totalVulns || 0}
-                            </span>
-                          </td>
-                          <td className="p-3 text-right text-xs text-muted-foreground tabular-nums">
-                            {new Date(scan.createdAt).toLocaleDateString()}
-                          </td>
-                        </tr>
-                      ))}
-                      
-                      {(!data?.recentScans || data.recentScans.length === 0) && (
-                        <tr>
-                          <td colSpan={6} className="p-12 text-center text-muted-foreground">
-                            <Radar className="h-12 w-12 mx-auto mb-3 opacity-30" />
-                            <p>No scans yet</p>
-                            <p className="text-sm mt-1">Create a scan to get started</p>
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          {/* ===== SCANS TAB ===== */}
-          <TabsContent value="scans" className="space-y-6">
-            {/* New Scan Form */}
-            <Card className="border-primary/20">
-              <CardHeader className="pb-4">
-                <CardTitle className="flex items-center gap-3 text-lg">
-                  <div className="p-2 rounded-lg bg-gradient-to-br from-primary/10 to-purple-500/10">
-                    <Crosshair className="h-5 w-5 text-primary" />
-                  </div>
-                  Launch New Security Scan
-                </CardTitle>
-                <CardDescription>Configure and execute a comprehensive security audit</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-6">
-                <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
-                  <div className="space-y-2">
-                    <label className="text-sm font-semibold flex items-center gap-2">
-                      <Target className="h-4 w-4 text-primary" /> Scan Name *
-                    </label>
-                    <Input
-                      placeholder="e.g., Production Web Infrastructure Audit"
-                      value={scanName}
-                      onChange={(e) => setScanName(e.target.value)}
-                      className="font-mono"
-                    />
-                  </div>
-                  
-                  <div className="space-y-2">
-                    <label className="text-sm font-semibold flex items-center gap-2">
-                      <Layers className="h-4 w-4 text-primary" /> Scan Type
-                    </label>
-                    <Select value={scanType} onValueChange={setScanType}>
-                      <SelectTrigger className="font-mono">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="COMPREHENSIVE" className="font-mono">🔍 Comprehensive (Full Audit)</SelectItem>
-                        <SelectItem value="PORT_SCAN" className="font-mono">🌐 Port Scan Only</SelectItem>
-                        <SelectItem value="WEB_SCAN" className="font-mono">🌐 Web Application Scan</SelectItem>
-                        <SelectItem value="SERVICE_DETECT" className="font-mono">🔧 Service Detection</SelectItem>
-                        <SelectItem value="STEALTH" className="font-mono">🥷 Stealth Scan</SelectItem>
-                        <SelectItem value="SSL_ANALYSIS" className="font-mono">🔒 SSL/TLS Analysis</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <label className="text-sm font-semibold flex items-center gap-2">
-                    <Globe className="h-4 w-4 text-primary" /> Targets (one per line) *
-                  </label>
-                  <Textarea
-                    placeholder={"192.168.1.0/24\nhttps://target.com\napi.example.com\n10.0.0.1-10\nmail.example.com"}
-                    rows={5}
-                    value={scanTargets}
-                    onChange={(e) => setScanTargets(e.target.value)}
-                    className="font-mono text-sm"
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    Supports: IP addresses, CIDR ranges, hostnames, URLs
+          {/* ===== TOOLS VIEW ===== */}
+          {activeView === 'tools' && (
+            <div className="space-y-6 max-w-7xl mx-auto">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div>
+                  <h1 className="text-2xl font-bold tracking-tight">Security Tools</h1>
+                  <p className="text-sm text-muted-foreground mt-1">
+                    {SECURITY_TOOLS.length} professional-grade security tools at your disposal
                   </p>
                 </div>
-
-                {/* Engine Selection */}
-                <div className="space-y-3">
-                  <label className="text-sm font-semibold flex items-center gap-2">
-                    <Cpu className="h-4 w-4 text-primary" /> Scan Engines
-                  </label>
-                  <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-                    {[
-                      { id: 'portScan', name: 'Port Scanner', desc: 'TCP/UDP discovery', icon: Network },
-                      { id: 'webScan', name: 'Web Scanner', desc: 'SQLi/XSS/SSRF', icon: Globe },
-                      { id: 'sslAnalysis', name: 'TLS Analyzer', desc: 'Certificate check', icon: LockKeyOpen },
-                      { id: 'dirBruteForce', name: 'Directory Brute', desc: 'Path discovery', icon: FolderOpen },
-                      { id: 'subdomainEnum', name: 'Subdomain Enum', desc: 'DNS enumeration', icon: Wifi },
-                    ].map((engine) => (
-                      <button
-                        key={engine.id}
-                        type="button"
-                        onClick={() => setSelectedEngines(prev => ({ ...prev, [engine.id]: !prev[engine.id] }))}
-                        className={`flex items-start gap-3 p-3 rounded-lg border transition-all ${
-                          selectedEngines[engine.id as keyof typeof selectedEngines]
-                            ? 'border-primary/50 bg-primary/5 shadow-sm'
-                            : 'border-border hover:border-border/80'
-                        }`}
-                      >
-                        <engine.icon className={`h-5 w-5 mt-0.5 ${
-                          selectedEngines[engine.id as keyof typeof selectedEngines]
-                            ? 'text-primary'
-                            : 'text-muted-foreground'
-                        }`} />
-                        <div className="text-left">
-                          <p className="text-sm font-medium">{engine.name}</p>
-                          <p className="text-xs text-muted-foreground">{engine.desc}</p>
-                        </div>
-                        <div className="ml-auto">
-                          <CheckSquare className={`h-4 w-4 ${
-                            selectedEngines[engine.id as keyof typeof selectedEngines]
-                              ? 'text-primary'
-                              : 'text-muted-foreground opacity-30'
-                          }`} />
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex justify-end pt-2">
-                  <Button 
-                    onClick={handleCreateScan} 
-                    disabled={!scanName.trim() || !scanTargets.trim() || isCreatingScan}
-                    className="gap-2 px-8 bg-gradient-to-r from-primary to-purple-600 hover:opacity-90 text-white font-semibold"
-                  >
-                    {isCreatingScan ? (
-                      <>
-                        <RefreshCw className="h-4 w-4 animate-spin" />
-                        Launching...
-                      </>
-                    ) : (
-                      <>
-                        <Play className="h-4 w-4" />
-                        Execute Scan
-                      </>
-                    )}
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
-
-            {/* Scan Engines Status */}
-            <div className="grid md:grid-cols-3 gap-4">
-              <ScanEngineCard
-                name="Port Scanner"
-                description="Nmap-style TCP/UDP socket scanning with banner grabbing and OS detection"
-                icon={Network}
-                features={['Connect Scan', 'SYN Scan', 'UDP Probe', 'Banner Grab', 'OS Detection']}
-                status="ready"
-              />
-              <ScanEngineCard
-                name="Web Vulnerability Scanner"
-                description="Burp Suite/Zap-like active scanner with payload injection engine"
-                icon={Webhook}
-                features={['SQL Injection', 'XSS Detection', 'SSRF Testing', 'Path Traversal', 'Command Injection']}
-                status="ready"
-              />
-              <ScanEngineCard
-                name="TLS/SSL Analyzer"
-                description="testssl.sh-grade certificate analysis and vulnerability detection"
-                icon={Lock}
-                features={['Cipher Suites', 'Protocol Support', 'Certificate Info', 'Vulnerabilities']}
-                status="ready"
-              />
-            </div>
-          </TabsContent>
-
-          {/* ===== VULNERABILITIES TAB ===== */}
-          <TabsContent value="vulnerabilities" className="space-y-6">
-            <Card className="border-border/50">
-              <CardHeader>
-                <div className="flex items-center justify-between">
-                  <div>
-                    <CardTitle className="flex items-center gap-2 text-lg">
-                      <div className="p-2 rounded-lg bg-red-500/10">
-                        <Bug className="h-5 w-5 text-red-500" />
-                      </div>
-                      Vulnerability Findings
-                    </CardTitle>
-                    <CardDescription>{data?.overview.totalVulns || 0} findings across all scans</CardDescription>
+                
+                {/* Status Summary */}
+                <div className="flex items-center gap-4">
+                  <div className="flex items-center gap-2">
+                    <div className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
+                    <span className="text-sm text-muted-foreground">
+                      {SECURITY_TOOLS.filter(t => t.status === 'online').length} Online
+                    </span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <Input placeholder="Search findings..." className="w-64" />
-                    <Button variant="outline" size="icon">
-                      <Search className="h-4 w-4" />
-                    </Button>
+                    <div className="w-2.5 h-2.5 rounded-full bg-blue-500 animate-pulse" />
+                    <span className="text-sm text-muted-foreground">
+                      {SECURITY_TOOLS.filter(t => t.status === 'running').length} Running
+                    </span>
                   </div>
                 </div>
-              </CardHeader>
-              <CardContent>
-                <ScrollArea className="h-[550px]">
-                  <table className="w-full text-sm">
-                    <thead className="sticky top-0 bg-card z-10">
-                      <tr className="border-b">
-                        <th className="text-left p-3 font-semibold">Severity</th>
-                        <th className="text-left p-3 font-semibold">Title</th>
-                        <th className="text-left p-3 font-semibold">Category</th>
-                        <th className="text-left p-3 font-semibold">Asset</th>
-                        <th className="text-left p-3 font-semibold">CVSS</th>
-                        <th className="text-left p-3 font-semibold">Status</th>
-                        <th className="text-left p-3 font-semibold">Discovered</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(data?.recentVulns || []).map((vuln) => (
-                        <tr key={vuln.id} className="group border-b last:border-0 hover:bg-accent/30 transition-colors cursor-pointer">
-                          <td className="p-3">
-                            <SeverityBadge severity={vuln.severity} />
-                          </td>
-                          <td className="p-3">
-                            <div className="font-medium max-w-[280px] truncate group-hover:text-primary transition-colors" title={vuln.title}>
-                              {vuln.title}
-                            </div>
-                          </td>
-                          <td className="p-3">
-                            <Badge variant="outline" className="text-xs font-mono">
-                              {(vuln.category || '').replace(/_/g, ' ')}
-                            </Badge>
-                          </td>
-                          <td className="p-3 text-muted-foreground truncate max-w-[160px]" title={vuln.asset?.ipAddress || vuln.asset?.hostname}>
-                            {vuln.asset?.ipAddress || vuln.asset?.hostname || '-'}
-                          </td>
-                          <td className="p-3">
-                            {vuln.cvssScore ? (
-                              <span className={`font-mono font-bold text-sm px-2 py-0.5 rounded ${
-                                vuln.cvssScore >= 9 ? 'bg-red-500/10 text-red-500' :
-                                vuln.cvssScore >= 7 ? 'bg-orange-500/10 text-orange-500' :
-                                vuln.cvssScore >= 4 ? 'bg-yellow-500/10 text-yellow-500' :
-                                'bg-green-500/10 text-green-500'
-                              }`}>
-                                {vuln.cvssScore}
-                              </span>
-                            ) : '-'}
-                          </td>
-                          <td className="p-3">
-                            <Badge variant={vuln.verificationStatus === 'VERIFIED_TRUE_POSITIVE' ? 'default' : 'secondary'} className="text-xs">
-                              {vuln.verificationStatus.replace(/_/g, ' ').substring(0, 20)}
-                            </Badge>
-                          </td>
-                          <td className="p-3 text-xs text-muted-foreground tabular-nums">
-                            {new Date(vuln.discoveredAt).toLocaleDateString()}
-                          </td>
-                        </tr>
-                      ))}
-                      
-                      {(!data?.recentVulns || data.recentVulns.length === 0) && (
-                        <tr>
-                          <td colSpan={7} className="p-16 text-center text-muted-foreground">
-                            <div className="flex flex-col items-center gap-4">
-                              <ShieldCheck className="h-16 w-16 text-green-500/40" />
-                              <div>
-                                <p className="text-lg font-semibold">No vulnerabilities discovered</p>
-                                <p className="text-sm">Execute a scan to find potential security issues</p>
-                              </div>
-                            </div>
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </ScrollArea>
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          {/* ===== ENGINES TAB ===== */}
-          <TabsContent value="engines" className="space-y-6">
-            <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
-              <ScanEngineCard
-                name="Port Scanner"
-                description="Professional Nmap-compatible TCP/UDP port scanner with service fingerprinting"
-                icon={Network}
-                status="ready"
-                features={['Async TCP Connect', 'UDP Probing', 'Banner Grabbing', 'Service Version', 'OS Detection', 'Rate Limiting']}
-              />
-              <ScanEngineCard
-                name="Web Vulnerability Scanner"
-                description="OWASP ZAP/Burp Suite style active vulnerability scanner with 70+ payloads"
-                icon={Webhook}
-                status="ready"
-                features={['SQL Injection', 'Reflected XSS', 'Stored XSS', 'SSRF Testing', 'Path Traversal', 'Command Injection', 'XXE Detection', 'SSTI Detection']}
-              />
-              <ScanEngineCard
-                name="TLS/SSL Analyzer"
-                description="Complete certificate analysis with SSL Labs-style grading system"
-                icon={Lock}
-                status="ready"
-                features={['Certificate Chain', 'Protocol Versions', 'Cipher Suites', 'Vulnerability Scan', 'Security Config', 'Grade Scoring']}
-              />
-              <ScanEngineCard
-                name="Directory Discovery"
-                content="Fast path brute-force and hidden file/directory detection"
-                icon={FolderOpen}
-                status="ready"
-                features={['Common Paths', 'Backup Files', 'Config Files', 'Sensitive Data', 'Custom Wordlists']}
-              />
-              <ScanEngineCard
-                name="Subdomain Enumeration"
-                description="DNS-based subdomain discovery and enumeration module"
-                icon={Wifi}
-                status="ready"
-                features={['DNS Records', 'Wildcard DNS', 'Subdomain Brute', 'Certificate Transparency']}
-              />
-              <ScanEngineCard
-                name="Technology Fingerprinter"
-                description="Wappalyzer-like technology stack identification engine"
-                icon={Cpu}
-                status="ready"
-                features={['CMS Detection', 'Framework ID', 'JS Libraries', 'Server Headers', 'Analytics']}
-              />
-            </div>
-
-            {/* Capabilities Matrix */}
-            <Card className="border-border/50">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-lg">
-                  <Settings className="h-5 w-5 text-primary" />
-                  Detection Capability Matrix
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="border-b">
-                        <th className="text-left p-3 font-semibold sticky left-0 bg-card">Attack Type</th>
-                        <th className="text-center p-3 font-semibold">Detection</th>
-                        <th className="text-center p-3 font-semibold">Verification</th>
-                        <th className="text-center p-3 font-semibold">Payloads</th>
-                        <th className="text-center p-3 font-semibold">OWASP</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {[
-                        { type: 'SQL Injection', detect: '✓', verify: '✓', payloads: '25+', owasp: 'A03' },
-                        { type: 'XSS', detect: '✓', verify: '✓', payloads: '19+', owasp: 'A03' },
-                        { type: 'SSRF', detect: '✓', verify: '○', payloads: '10+', owasp: 'A10' },
-                        { type: 'Path Traversal', detect: '✓', verify: '✓', payloads: '14+', owasp: 'A01' },
-                        { type: 'Cmd Injection', detect: '✓', verify: '◑', payloads: '10+', owasp: 'A03' },
-                        { type: 'XXE', detect: '✓', verify: '○', payloads: '6+', owasp: 'A05' },
-                        { type: 'SSTI', detect: '✓', verify: '✓', payloads: '8+', owasp: 'A03' },
-                        { type: 'CSRF', detect: '○', verify: '○', payloads: '4+', owasp: 'A08' },
-                        { type: 'Broken Auth', detect: '○', verify: '○', payloads: '-', owasp: 'A07' },
-                        { type: 'Info Disclosure', detect: '✓', verify: '✓', payloads: '35+', owasp: 'A09' },
-                      ].map((row) => (
-                        <tr key={row.type} className="group border-b hover:bg-accent/30">
-                          <td className="p-3 font-medium left-0 bg-card sticky">{row.type}</td>
-                          <td className="p-3 text-center"><span className={row.detect === '✓' ? 'text-green-500' : 'text-muted-foreground'}>{row.detect}</span></td>
-                          <td className="p-3 text-center"><span className={row.verify === '✓' ? 'text-green-500' : row.verify === '○' ? 'text-yellow-500' : 'text-muted-foreground'}>{row.verify}</span></td>
-                          <td className="p-3 text-center font-mono text-xs">{row.payloads}</td>
-                          <td className="p-3 text-center font-mono text-xs">{row.owasp}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          {/* ===== ASSETS TAB ===== */}
-          <TabsContent value="assets" className="space-y-6">
-            <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-4">
-              {Object.entries(data?.assetsByType || {}).map(([type, count], i) => (
-                <Card key={type} className="hover:border-primary/30 transition-colors">
-                  <CardContent className="pt-6 pb-4">
-                    <div className="flex items-center justify-between mb-3">
-                      <div className="p-2 rounded-lg bg-primary/10">
-                        {type === 'host' && <Server className="h-5 w-5 text-primary" />}
-                        {type === 'url' && <Globe className="h-5 w-5 text-primary" />}
-                        {type === 'subdomain' && <Wifi className="h-5 w-5 text-primary" />}
-                        {type === 'network_range' && <Network className="h-5 w-5 text-primary" />}
-                        {!['host', 'url', 'subdomain', 'network_range'].includes(type) && <Database className="h-5 w-5 text-primary" />}
-                      </div>
-                      <Badge variant="secondary" className="ml-2">{count}</Badge>
-                    </div>
-                    <p className="text-sm font-medium capitalize text-center">{type.replace('_', ' ')}</p>
-                  </CardContent>
-                </Card>
-              ))}
-              
-              {(!data?.assetsByType || Object.keys(data.assetsByType).length === 0) && (
-                <Card className="col-span-full md:col-span-2 lg:col-span-4">
-                  <CardContent className="py-12 text-center text-muted-foreground">
-                    <Server className="h-12 w-12 mx-auto mb-3 opacity-30" />
-                    <p className="font-medium">No assets discovered</p>
-                    <p className="text-sm mt-1">Run a scan to populate the asset inventory</p>
-                  </CardContent>
-                </Card>
-              )}
-            </div>
-          </TabsContent>
-
-          {/* ===== REPORTS TAB ===== */}
-          <TabsContent value="reports" className="space-y-6">
-            <div className="grid md:grid-cols-2 gap-6">
-              <Card className="border-gradient-to-br from-primary/5 via-purple-500/5 to-transparent hover:shadow-xl transition-shadow">
-                <CardContent className="pt-8 pb-6 space-y-4">
-                  <div className="flex items-center gap-4">
-                    <div className="p-3 rounded-xl bg-gradient-to-br from-primary to-purple-600 text-white shadow-lg">
-                      <FileText className="h-8 w-8" />
-                    </div>
-                    <div>
-                      <h3 className="font-bold text-lg">Executive Report</h3>
-                      <p className="text-sm text-muted-foreground">Stakeholder summary</p>
-                    </div>
-                  </div>
-                  
-                  <ul className="space-y-2 text-sm text-muted-foreground pl-14">
-                    <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-green-500" /> Executive Summary</li>
-                    <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-green-500" /> Risk Assessment</li>
-                    <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-green-500" /> Top Findings</li>
-                    <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-green-500" /> Remediation Priorities</li>
-                    <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-green-500" /> Compliance Mapping</li>
-                  </ul>
-                  
-                  <Button className="w-full" variant="outline">
-                    <Download className="h-4 w-4 mr-2" />
-                    Generate Report
-                  </Button>
-                </CardContent>
-              </Card>
-
-              <Card className="border-gradient-to-br from-orange-500/5 via-red-500/5 to-transparent hover:shadow-xl transition-shadow">
-                <CardContent className="pt-8 pb-6 space-y-4">
-                  <div className="flex items-center gap-4">
-                    <div className="p-3 rounded-xl bg-gradient-to-br from-orange-500 to-red-600 text-white shadow-lg">
-                      <Terminal className="h-8 w-8" />
-                    </div>
-                    <div>
-                      <h3 className="font-bold text-lg">Technical Report</h3>
-                      <p className="text-sm text-muted-foreground">Security team details</p>
-                    </div>
-                  </div>
-                  
-                  <ul className="space-y-2 text-sm text-muted-foreground pl-14">
-                    <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-green-500" /> Complete Findings</li>
-                    <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-green-500" /> Proof of Concept</li>
-                    <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-green-500" /> Request/Response</li>
-                    <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-green-500" /> Attack Paths</li>
-                    <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-green-500" /> Raw Data</li>
-                  </ul>
-                  
-                  <Button className="w-full" variant="outline">
-                    <Download className="h-4 w-4 mr-2" />
-                    Generate Report
-                  </Button>
-                </CardContent>
-              </Card>
-            </div>
-
-            {/* Report Formats */}
-            <Card className="border-border/50">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-lg">
-                  <Download className="h-5 w-5 text-primary" />
-                  Export Options
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                  {[
-                    { format: 'PDF', icon: FileText, color: 'bg-red-500/10 text-red-500' },
-                    { format: 'HTML', icon: Globe, color: 'bg-blue-500/10 text-blue-500' },
-                    { format: 'JSON', icon: Database, color: 'bg-green-500/10 text-green-500' },
-                    { format: 'CSV', icon: BarChart3, color: 'bg-purple-500/10 text-purple-500' },
-                  ].map((fmt) => (
-                    <Button key={fmt.format} variant="outline" className="gap-2 h-auto">
-                      <div className={`p-1.5 rounded ${fmt.color}`}>
-                        <fmt.icon className="h-4 w-4" />
-                      </div>
-                      {fmt.format}
-                    </Button>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-          </TabsContent>
-        </Tabs>
-      </main>
-
-      {/* Footer - Professional */}
-      <footer className="border-t bg-card mt-auto">
-        <div className="container mx-auto px-4 py-6">
-          <div className="flex flex-col md:flex-row items-center justify-between gap-4 text-sm text-muted-foreground">
-            <div className="flex items-center gap-3">
-              <div className="flex items-center gap-2 font-bold text-foreground">
-                <Shield className="h-4 w-4" />
-                SECURITI Platform
               </div>
-              <Separator orientation="vertical" className="h-4" />
-              <span>Enterprise Security Audit v2.0</span>
+
+              {/* Tools by Category */}
+              {TOOL_CATEGORIES.map(category => {
+                const tools = SECURITY_TOOLS.filter(t => t.category === category.id);
+                const CategoryIcon = category.icon;
+
+                return (
+                  <div key={category.id} className="space-y-4">
+                    <div className="flex items-center gap-3">
+                      <div className={`p-2 rounded-lg bg-${category.color.split('-')[1]}-500/10`}>
+                        <CategoryIcon className={`h-5 w-5 ${category.color}`} />
+                      </div>
+                      <div>
+                        <h2 className="text-lg font-semibold">{category.label}</h2>
+                        <p className="text-sm text-muted-foreground">{tools.length} tools available</p>
+                      </div>
+                      <Separator className="flex-1 ml-4" />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                      {tools.map(tool => (
+                        <ToolCard key={tool.id} tool={tool} onLaunch={handleLaunchTool} />
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
-            
-            <div className="flex items-center gap-4 text-xs">
-              <span className="flex items-center gap-1">
-                <Lock className="h-3.5 w-3.5" />
-                Self-Contained • No External Tools
-              </span>
-              <Separator orientation="vertical" className="h-4" />
-              <span>Built with Next.js, TypeScript & shadcn/ui</span>
-              <Separator orientation="vertical" className="h-4" />
-              <span>© {new Date().getFullYear()}</span>
+          )}
+
+          {/* ===== ASSETS VIEW ===== */}
+          {activeView === 'assets' && (
+            <div className="space-y-6 max-w-7xl mx-auto">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div>
+                  <h1 className="text-2xl font-bold tracking-tight">Asset Inventory</h1>
+                  <p className="text-sm text-muted-foreground mt-1">
+                    {data?.totalAssets || 0} assets in scope • Risk assessment by asset
+                  </p>
+                </div>
+              </div>
+
+              {/* Assets by Type */}
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                {Object.entries(data?.assetsByType || {}).map(([type, count]) => (
+                  <Card key={type} className="hover:border-primary/30 transition-all hover:shadow-md">
+                    <CardContent className="pt-6 pb-4">
+                      <div className="flex items-center justify-between mb-3">
+                        <div className="p-2 rounded-lg bg-primary/10">
+                          {type === 'host' && <Server className="h-5 w-5 text-primary" />}
+                          {type === 'url' && <Globe className="h-5 w-5 text-primary" />}
+                          {type === 'subdomain' && <Wifi className="h-5 w-5 text-primary" />}
+                          {type === 'network_range' && <Network className="h-5 w-5 text-primary" />}
+                          {!['host', 'url', 'subdomain', 'network_range'].includes(type) && (
+                            <Database className="h-5 w-5 text-primary" />
+                          )}
+                        </div>
+                        <Badge variant="secondary" className="text-lg font-bold px-3 py-1">
+                          {count}
+                        </Badge>
+                      </div>
+                      <p className="text-sm font-medium capitalize text-center">
+                        {type.replace('_', ' ')}
+                      </p>
+                    </CardContent>
+                  </Card>
+                ))}
+
+                {(!data?.assetsByType || Object.keys(data.assetsByType).length === 0) && (
+                  <Card className="col-span-full">
+                    <CardContent className="py-12 text-center text-muted-foreground">
+                      <Server className="h-12 w-12 mx-auto mb-3 opacity-30" />
+                      <p className="font-medium">No assets discovered</p>
+                      <p className="text-sm mt-1">Run a scan to populate the asset inventory</p>
+                    </CardContent>
+                  </Card>
+                )}
+              </div>
+
+              {/* Asset Risk Heatmap */}
+              <Card className="border-border/50">
+                <CardHeader>
+                  <CardTitle className="text-base font-semibold flex items-center gap-2">
+                    <Flame className="h-5 w-5 text-orange-500" />
+                    Asset Risk Heatmap
+                  </CardTitle>
+                  <CardDescription>Assets colored by their overall risk score</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
+                    {/* Sample assets for demonstration */}
+                    {Array.from({ length: 12 }).map((_, i) => {
+                      const riskLevel = Math.floor(Math.random() * 100);
+                      const getRiskColor = (risk: number) => {
+                        if (risk >= 80) return 'bg-red-500/20 border-red-500/50 text-red-500';
+                        if (risk >= 60) return 'bg-orange-500/20 border-orange-500/50 text-orange-500';
+                        if (risk >= 40) return 'bg-yellow-500/20 border-yellow-500/50 text-yellow-500';
+                        if (risk >= 20) return 'bg-blue-500/20 border-blue-500/50 text-blue-500';
+                        return 'bg-green-500/20 border-green-500/50 text-green-500';
+                      };
+
+                      const sampleHostnames = [
+                        'web-prod-01', 'api-server-02', 'db-master-01',
+                        'mail-gateway', 'cdn-edge-03', 'auth-service',
+                        'backup-node', 'monitoring-01', 'dev-staging',
+                        'legacy-app', 'file-server', 'vpn-gateway'
+                      ];
+
+                      return (
+                        <div 
+                          key={i}
+                          className={`p-3 rounded-lg border text-center cursor-pointer hover:scale-105 transition-all ${getRiskColor(riskLevel)}`}
+                        >
+                          <Server className="h-6 w-6 mx-auto mb-2 opacity-60" />
+                          <p className="text-xs font-mono font-medium truncate">{sampleHostnames[i]}</p>
+                          <p className="text-lg font-bold tabular-nums mt-1">{riskLevel}</p>
+                          <p className="text-[10px] opacity-70">risk score</p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  
+                  {/* Legend */}
+                  <div className="flex items-center justify-center gap-4 mt-6 pt-4 border-t border-border/50">
+                    <span className="text-xs text-muted-foreground">Risk Level:</span>
+                    {[
+                      { label: 'Low', color: 'bg-green-500' },
+                      { label: 'Medium', color: 'bg-blue-500' },
+                      { label: 'Moderate', color: 'bg-yellow-500' },
+                      { label: 'High', color: 'bg-orange-500' },
+                      { label: 'Critical', color: 'bg-red-500' },
+                    ].map(level => (
+                      <div key={level.label} className="flex items-center gap-1.5">
+                        <div className={`w-3 h-3 rounded ${level.color}`} />
+                        <span className="text-xs">{level.label}</span>
+                      </div>
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+            </div>
+          )}
+
+          {/* ===== REPORTS VIEW ===== */}
+          {activeView === 'reports' && (
+            <div className="space-y-6 max-w-7xl mx-auto">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div>
+                  <h1 className="text-2xl font-bold tracking-tight">Reports & Exports</h1>
+                  <p className="text-sm text-muted-foreground mt-1">
+                    Generate professional security audit reports
+                  </p>
+                </div>
+              </div>
+
+              {/* Report Types */}
+              <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
+                {/* Executive Report */}
+                <Card className="border-border/50 hover:shadow-xl transition-shadow group">
+                  <CardContent className="pt-8 pb-6 space-y-4">
+                    <div className="flex items-center gap-4">
+                      <div className="p-3 rounded-xl bg-gradient-to-br from-primary to-purple-600 text-white shadow-lg group-hover:scale-110 transition-transform">
+                        <FileText className="h-8 w-8" />
+                      </div>
+                      <div>
+                        <h3 className="font-bold text-lg">Executive Report</h3>
+                        <p className="text-sm text-muted-foreground">Stakeholder summary</p>
+                      </div>
+                    </div>
+                    
+                    <ul className="space-y-2 text-sm text-muted-foreground pl-14">
+                      <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> Executive Summary</li>
+                      <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> Risk Assessment</li>
+                      <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> Top Findings</li>
+                      <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> Remediation Priorities</li>
+                      <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> Compliance Mapping</li>
+                    </ul>
+                    
+                    <Button className="w-full" variant="outline">
+                      <Download className="h-4 w-4 mr-2" />
+                      Generate PDF
+                    </Button>
+                  </CardContent>
+                </Card>
+
+                {/* Technical Report */}
+                <Card className="border-border/50 hover:shadow-xl transition-shadow group">
+                  <CardContent className="pt-8 pb-6 space-y-4">
+                    <div className="flex items-center gap-4">
+                      <div className="p-3 rounded-xl bg-gradient-to-br from-orange-500 to-red-600 text-white shadow-lg group-hover:scale-110 transition-transform">
+                        <Terminal className="h-8 w-8" />
+                      </div>
+                      <div>
+                        <h3 className="font-bold text-lg">Technical Report</h3>
+                        <p className="text-sm text-muted-foreground">Security team details</p>
+                      </div>
+                    </div>
+                    
+                    <ul className="space-y-2 text-sm text-muted-foreground pl-14">
+                      <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> Complete Findings</li>
+                      <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> Proof of Concept</li>
+                      <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> Request/Response</li>
+                      <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> Attack Paths</li>
+                      <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> Raw Data</li>
+                    </ul>
+                    
+                    <Button className="w-full" variant="outline">
+                      <Download className="h-4 w-4 mr-2" />
+                      Generate PDF
+                    </Button>
+                  </CardContent>
+                </Card>
+
+                {/* Compliance Report */}
+                <Card className="border-border/50 hover:shadow-xl transition-shadow group">
+                  <CardContent className="pt-8 pb-6 space-y-4">
+                    <div className="flex items-center gap-4">
+                      <div className="p-3 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-lg group-hover:scale-110 transition-transform">
+                        <ClipboardCheck className="h-8 w-8" />
+                      </div>
+                      <div>
+                        <h3 className="font-bold text-lg">Compliance Report</h3>
+                        <p className="text-sm text-muted-foreground">Regulatory alignment</p>
+                      </div>
+                    </div>
+                    
+                    <ul className="space-y-2 text-sm text-muted-foreground pl-14">
+                      <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> OWASP ASVS</li>
+                      <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> PCI-DSS</li>
+                      <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> NIST 800-53</li>
+                      <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> CIS Benchmarks</li>
+                      <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> SOC 2</li>
+                    </ul>
+                    
+                    <Button className="w-full" variant="outline">
+                      <Download className="h-4 w-4 mr-2" />
+                      Generate PDF
+                    </Button>
+                  </CardContent>
+                </Card>
+              </div>
+
+              {/* Export Formats */}
+              <Card className="border-border/50">
+                <CardHeader>
+                  <CardTitle className="text-base font-semibold flex items-center gap-2">
+                    <Download className="h-5 w-5 text-primary" />
+                    Export Options
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3">
+                    {[
+                      { format: 'PDF', icon: FileText, desc: 'Professional report', color: 'bg-red-500/10 text-red-500' },
+                      { format: 'HTML', icon: Globe, desc: 'Interactive view', color: 'bg-blue-500/10 text-blue-500' },
+                      { format: 'JSON', icon: Database, desc: 'Machine-readable', color: 'bg-green-500/10 text-green-500' },
+                      { format: 'CSV', icon: BarChart3, desc: 'Spreadsheet ready', color: 'bg-purple-500/10 text-purple-500' },
+                      { format: 'XML', icon: CodeXml, desc: 'Structured data', color: 'bg-orange-500/10 text-orange-500' },
+                      { format: 'Markdown', icon: FileText, desc: 'Documentation', color: 'bg-slate-500/10 text-slate-500' },
+                    ].map(fmt => (
+                      <Button 
+                        key={fmt.format} 
+                        variant="outline" 
+                        className="gap-2 h-auto flex-col py-4 hover:bg-accent"
+                      >
+                        <div className={`p-2 rounded-lg ${fmt.color}`}>
+                          <fmt.icon className="h-5 w-5" />
+                        </div>
+                        <div className="text-center">
+                          <span className="font-semibold">{fmt.format}</span>
+                          <p className="text-[10px] text-muted-foreground mt-0.5">{fmt.desc}</p>
+                        </div>
+                      </Button>
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+
+              {/* Scheduled Reports */}
+              <Card className="border-border/50">
+                <CardHeader>
+                  <CardTitle className="text-base font-semibold flex items-center gap-2">
+                    <Calendar className="h-5 w-5 text-primary" />
+                    Scheduled Reports
+                  </CardTitle>
+                  <CardDescription>Automate report generation and delivery</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <div className="text-center py-8 text-muted-foreground">
+                    <Calendar className="h-12 w-12 mx-auto mb-3 opacity-30" />
+                    <p className="font-medium">No scheduled reports</p>
+                    <p className="text-sm mt-1">Set up automated report delivery</p>
+                    <Button variant="outline" className="mt-4">
+                      <Plus className="h-4 w-4 mr-2" />
+                      Schedule Report
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+            </div>
+          )}
+        </main>
+
+        {/* Footer */}
+        <footer className="border-t bg-card mt-auto">
+          <div className="container mx-auto px-4 py-4">
+            <div className="flex flex-col md:flex-row items-center justify-between gap-4 text-sm text-muted-foreground">
+              <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2 font-bold text-foreground">
+                  <Shield className="h-4 w-4" />
+                  SECURITI Platform
+                </div>
+                <Separator orientation="vertical" className="h-4" />
+                <span>Enterprise Security Audit v3.0</span>
+              </div>
+              
+              <div className="flex items-center gap-4 text-xs">
+                <span className="flex items-center gap-1">
+                  <Lock className="h-3.5 w-3.5" />
+                  Self-Contained • No External Tools
+                </span>
+                <Separator orientation="vertical" className="h-4" />
+                <span>{SECURITY_TOOLS.length} Security Tools</span>
+                <Separator orientation="vertical" className="h-4" />
+                <span>© {new Date().getFullYear()}</span>
+              </div>
             </div>
           </div>
-        </div>
-      </footer>
+        </footer>
+      </div>
+
+      {/* Tool Launcher Modal */}
+      <ToolLauncherModal
+        tool={selectedTool}
+        open={toolModalOpen}
+        onClose={() => setToolModalOpen(false)}
+      />
     </div>
+  );
+}
+
+// Missing icons - add shims
+function Trash2(props: React.SVGProps<SVGSVGElement>) {
+  return (
+    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <polyline points="3 6 5 6 21 6"></polyline>
+      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+      <line x1="10" y1="11" x2="10" y2="17"></line>
+      <line x1="14" y1="11" x2="14" y2="17"></line>
+    </svg>
+  );
+}
+
+function History(props: React.SVGProps<SVGSVGElement>) {
+  return (
+    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <circle cx="12" cy="12" r="10"></circle>
+      <polyline points="12 6 12 12 16 14"></polyline>
+    </svg>
   );
 }
