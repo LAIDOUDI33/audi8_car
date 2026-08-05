@@ -1,0 +1,584 @@
+// Enterprise Security Audit & Penetration Testing Application
+// Complete Database Schema - 100% Self-Contained Security Platform
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ASSET MANAGEMENT
+// ============================================================================
+
+/// Core asset representing a target in the audit scope
+model Asset {
+  id          String   @id @default(cuid())
+  ipAddress   String?  @unique // IPv4/IPv6 address
+  hostname    String?  // DNS hostname (if resolvable)
+  macAddress  String?  // MAC address (if on local network)
+  assetType   AssetType @default(HOST) // HOST, SUBDOMAIN, NETWORK_RANGE, URL
+  osGuess     String?  // OS fingerprinting result
+  status      AssetStatus @default(PENDING) // PENDING, SCANNING, COMPLETED, ERROR
+  
+  // Relationships
+  services    Service[]
+  vulnerabilities Vulnerability[]
+  scanTargets ScanTarget[]
+  attackPathNodes AttackPathNode[]
+  
+  // Metadata
+  firstSeen   DateTime @default(now())
+  lastScanned DateTime?
+  tags        String?  // JSON array of tags for grouping
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  @@index([ipAddress])
+  @@index([hostname])
+  @@index([assetType])
+  @@index([status])
+}
+
+enum AssetType {
+  HOST
+  SUBDOMAIN
+  NETWORK_RANGE
+  URL
+}
+
+enum AssetStatus {
+  PENDING
+  SCANNING
+  COMPLETED
+  ERROR
+}
+
+// ============================================================================
+// SERVICE DISCOVERY
+// ============================================================================
+
+/// Open port/service discovered on an asset
+model Service {
+  id            String      @id @default(cuid())
+  assetId       String
+  asset         Asset       @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  
+  port          Int         // Port number (1-65535)
+  protocol      Protocol    @default(TCP) // TCP, UDP
+  state         ServiceState @default(OPEN) // OPEN, FILTERED, CLOSED, OPEN_FILTERED
+  
+  service       String?     // Detected service name (e.g., "http", "ssh", "ftp")
+  product       String?     // Product name (e.g., "Apache", "OpenSSH")
+  version       String?     // Version string (e.g., "2.4.41")
+  banner        String?     // Raw banner response from service
+  confidence    Float       @default(0.0) // 0.0-1.0 confidence in fingerprint
+  
+  // SSL/TLS specific
+  isSsl         Boolean     @default(false)
+  sslVersion    String?
+  sslCipher     String?
+  certificate   String?     // PEM encoded certificate (truncated)
+  
+  // Timing
+  detectedAt    DateTime    @default(now())
+  
+  // Relationships
+  vulnerabilities Vulnerability[]
+  
+  @@unique([assetId, port, protocol]) // Prevent duplicate entries
+  @@index([port])
+  @@index([service])
+  @@index([state])
+}
+
+enum Protocol {
+  TCP
+  UDP
+}
+
+enum ServiceState {
+  OPEN
+  FILTERED
+  CLOSED
+  OPEN_FILTERED
+}
+
+// ============================================================================
+// VULNERABILITY MANAGEMENT
+// ============================================================================
+
+/// Discovered vulnerability with full context
+model Vulnerability {
+  id              String          @id @default(cuid())
+  assetId         String
+  asset           Asset           @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  serviceId       String?
+  service         Service?        @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+  
+  // Classification
+  title           String          // Human-readable vulnerability name
+  description     String?         // Detailed description
+  category        VulnCategory    // Type of vulnerability
+  severity        Severity        @default(INFO) // CVSS-based severity
+  cvssScore       Float?          // 0.0-10.0 CVSS score
+  cvssVector      String?         // CVSS v3.1 vector string
+  
+  // Standard mappings
+  cveId           String?         // CVE identifier if known
+  cweId           String?         // CWE identifier
+  owaspCategory   String?         // OWASP Top 10 category
+  attackPattern   String?         // MITRE ATT&CK technique ID
+  
+  // Detection details
+  location        String?         // URL, parameter, or path where found
+  payloadUsed     String?         // Payload that triggered detection
+  rawResponse     String?         // Server response showing vulnerability
+  requestDetails  String?         // Full request that was sent (JSON)
+  
+  // Verification
+  verificationStatus VerificationStatus @default(UNVERIFIED)
+  verifiedAt      DateTime?
+  proofOfConcept  String?         // Safe PoC output
+  falsePositive   Boolean         @default(false)
+  confidence      Float           @default(0.5) // 0.0-1.0 confidence score
+  
+  // Remediation
+  remediation     String?         // How to fix
+  references      String?         // JSON array of reference URLs
+  
+  // Relationships
+  attackPathEdges AttackPathEdge[] // Edges where this vuln is exploited
+  
+  // Metadata
+  discoveredAt    DateTime        @default(now())
+  discoveredBy    String          @default("automated") // Scanner module name
+  
+  @@index([assetId])
+  @@index([severity])
+  @@index([category])
+  @@index([verificationStatus])
+  @@index([cveId])
+  @@map("vulnerabilities")
+}
+
+enum VulnCategory {
+  // Injection
+  SQL_INJECTION
+  COMMAND_INJECTION
+  XPATH_INJECTION
+  LDAP_INJECTION
+  NOSQL_INJECTION
+  SSTI // Server-Side Template Injection
+  
+  // XSS
+  REFLECTED_XSS
+  STORED_XSS
+  DOM_BASED_XSS
+  
+  // File attacks
+  LOCAL_FILE_INCLUSION
+  REMOTE_FILE_INCLUSION
+  PATH_TRAVERSAL
+  ARBITRARY_FILE_READ
+  ARBITRARY_FILE_WRITE
+  
+  // Access control
+  BROKEN_ACCESS_CONTROL
+  IDOR // Insecure Direct Object Reference
+  PRIVILEGE_ESCALATION
+  
+  // External interactions
+  SSRF // Server-Side Request Forgery
+  OPEN_REDIRECT
+  
+  // Info disclosure
+  INFORMATION_DISCLOSURE
+  SENSITIVE_DATA_EXPOSURE
+  SERVER_INFO_LEAKAGE
+  GIT_DISCLOSURE
+  ENV_DISCLOSURE
+  BACKUP_FILE_DISCLOSURE
+  
+  // Authentication/Session
+  WEAK_AUTHENTICATION
+  SESSION_FIXATION
+  CSRF
+  CLICKJACKING
+  
+  // Configuration
+  SECURITY_MISCONFIGURATION
+  DEFAULT_CREDENTIALS
+  MISSING_SECURITY_HEADERS
+  TLS_MISCONFIGURATION
+  CORS_MISCONFIGURATION
+  
+  // Crypto
+  WEAK_CRYPTOGRAPHY
+  CERTIFICATE_ERROR
+  
+  // Network
+  OPEN_PORT
+  SERVICE_VULNERABILITY
+  DEFAULT_CREDENTIALS_SERVICE
+  
+  // Other
+  DENIAL_OF_SERVICE
+  UNKNOWN
+}
+
+enum Severity {
+  CRITICAL // 9.0-10.0
+  HIGH     // 7.0-8.9
+  MEDIUM   // 4.0-6.9
+  LOW      // 0.1-3.9
+  INFO     // 0.0 (Informational)
+}
+
+enum VerificationStatus {
+  UNVERIFIED
+  VERIFIED_TRUE_POSITIVE
+  VERIFIED_FALSE_POSITIVE
+  CONFIRMED_MANUAL
+  ERROR_DURING_VERIFICATION
+}
+
+// ============================================================================
+// SCAN MANAGEMENT
+// ============================================================================
+
+/// Audit scan job configuration and tracking
+model Scan {
+  id              String        @id @default(cuid())
+  name            String        // Human-readable scan name
+  scanType        ScanType      @default(COMPREHENSIVE)
+  status          ScanStatus    @default(QUEUED)
+  
+  // Scope definition
+  targets         ScanTarget[]  // Assets being scanned
+  
+  // Configuration (JSON)
+  config          String?       // JSON object with scan parameters
+  
+  // Progress tracking
+  progress        Float         @default(0.0) // 0.0-100.0 percentage
+  currentPhase    String?       // Current scanning phase
+  startedAt       DateTime?
+  completedAt     DateTime?
+  
+  // Results summary
+  totalAssets     Int           @default(0)
+  scannedAssets   Int           @default(0)
+  totalServices   Int           @default(0)
+  totalVulns      Int           @default(0)
+  vulnsBySeverity String?       // JSON object {critical: N, high: N, ...}
+  
+  // Error handling
+  errorMessage    String?
+  errorDetails    String?
+  
+  // Relationships
+  report          Report?
+  
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  
+  @@index([status])
+  @@index([scanType])
+  @@index([createdAt])
+}
+
+/// Individual target within a scan
+model ScanTarget {
+  id          String   @id @default(cuid())
+  scanId      String
+  scan        Scan     @relation(fields: [scanId], references: [id], onDelete: Cascade)
+  assetId     String?
+  asset       Asset?   @relation(fields: [assetId], references: [id], onDelete: SetNull)
+  
+  targetValue String   // IP, hostname, URL, or CIDR range
+  targetType  TargetType @default(IP)
+  
+  status      TargetStatus @default(PENDING)
+  progress    Float    @default(0.0)
+  error       String?
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  @@index([scanId])
+  @@index([status])
+}
+
+enum ScanType {
+  PORT_SCAN           // Network port scanning only
+  SERVICE_DETECT      // Service fingerprinting
+  WEB_SCAN            // Web application vulnerability scan
+  COMPREHENSIVE       // Full audit (port + service + web)
+  STEALTH             // Slow, quiet scanning
+  CUSTOM              // User-defined scan profile
+}
+
+enum ScanStatus {
+  QUEUED
+  RUNNING
+  PAUSED
+  COMPLETED
+  CANCELLED
+  FAILED
+  PARTIAL             // Completed with some errors
+}
+
+enum TargetType {
+  IP
+  HOSTNAME
+  URL
+  CIDR_RANGE
+}
+
+enum TargetStatus {
+  PENDING
+  SCANNING
+  COMPLETED
+  ERROR
+  SKIPPED
+}
+
+// ============================================================================
+// ATTACK PATH MAPPING (Graph Structure)
+// ============================================================================
+
+/// Node in attack path graph (represents an asset or state)
+model AttackPathNode {
+  id          String       @id @default(cuid())
+  graphId     String       // Graph/session identifier
+  assetId     String?
+  asset       Asset?       @relation(fields: [assetId], references: [id])
+  
+  nodeType    NodeType     @default(ASSET)
+  label       String       // Display label
+  properties  String?      // JSON object with node properties
+  
+  // Position for visualization
+  posX        Float?
+  posY        Float?
+  
+  // Relationships
+  edgesAsSource AttackPathEdge[] @relation("SourceNode")
+  edgesAsTarget AttackPathEdge[] @relation("TargetNode")
+  
+  createdAt   DateTime     @default(now())
+  
+  @@index([graphId])
+  @@index([nodeType])
+}
+
+/// Edge in attack path graph (represents exploitation step)
+model AttackPathEdge {
+  id          String       @id @default(cuid())
+  graphId     String       // Graph/session identifier
+  
+  sourceId    String
+  source      AttackPathNode @relation("SourceNode", fields: [sourceId], references: [id], onDelete: Cascade)
+  
+  targetId    String
+  target      AttackPathNode @relation("TargetNode", fields: [targetId], references: [id], onDelete: Cascade)
+  
+  vulnerabilityId String?
+  vulnerability   Vulnerability? @relation(fields: [vulnerabilityId], references: [id])
+  
+  edgeType    EdgeType     @default(EXPLOITS)
+  label       String       // Edge label (e.g., "uses default creds")
+  weight      Float        @default(1.0) // Edge weight for path analysis
+  properties  String?      // JSON with additional data
+  
+  createdAt   DateTime     @default(now())
+  
+  @@index([graphId])
+  @@index([vulnerabilityId])
+}
+
+enum NodeType {
+  ASSET
+  VULNERABILITY
+  CREDENTIAL
+  NETWORK_ZONE
+  ENTRY_POINT
+  OBJECTIVE
+}
+
+enum EdgeType {
+  EXPLOITS         // Vulnerability exploitation
+  CONNECTS_TO      // Network connection
+  USES_CREDENTIALS // Authentication relationship
+  ALLOWS_ACCESS_TO // Access granted
+  LEADS_TO         // General progression
+}
+
+// ============================================================================
+// REPORTING
+// ============================================================================
+
+/// Generated audit report
+model Report {
+  id              String        @id @default(cuid())
+  scanId          String        @unique
+  scan            Scan          @relation(fields: [scanId], references: [id], onDelete: Cascade)
+  
+  title           String
+  executiveSummary String?      // Markdown formatted summary
+  methodology     String?       // Testing methodology used
+  findingsSummary String?       // JSON with aggregated findings
+  
+  // Report sections (Markdown/HTML)
+  assetOverview   String?       // Discovered assets section
+  networkFindings String?       // Network-level findings
+  webFindings     String?       // Web application findings
+  attackPaths     String?       // Attack path analysis
+  
+  // Statistics
+  riskScore       Float?        // Overall risk score 0-100
+  recommendations String?       // Remediation recommendations
+  
+  // Output
+  format          ReportFormat  @default(MARKDOWN)
+  content         String?       // Full generated report
+  pdfPath         String?       // Path to generated PDF (if applicable)
+  
+  generatedAt     DateTime      @default(now())
+  
+  @@index([scanId])
+  @@index([generatedAt])
+}
+
+enum ReportFormat {
+  MARKDOWN
+  HTML
+  PDF
+  JSON
+  CSV
+}
+
+// ============================================================================
+// SIGNATURE DATABASE (for service fingerprinting)
+// ============================================================================
+
+/// Service signature for banner matching
+model ServiceSignature {
+  id              String        @id @default(cuid())
+  service         String        // Service name (e.g., "ssh", "http", "ftp")
+  product         String?       // Product name pattern (regex)
+  versionPattern  String?       // Version regex pattern
+  bannerPattern   String        // Regex to match against banner
+  bannerRegex     String        // Compiled regex (same as pattern)
+  confidence      Float         @default(0.8) // Match confidence
+  cpeIdentifier   String?       // Common Platform Enumeration
+  
+  // Categorization
+  category        String?       // Service category
+  description     String?       // Human-readable description
+  
+  // Default ports this service runs on
+  defaultPorts    String?       // JSON array of common ports
+  
+  // Known CVEs for this service pattern
+  knownCves       String?       // JSON array of CVE IDs
+  
+  isActive        Boolean       @default(true)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  
+  @@index([service])
+  @@index([category])
+  @@index([isActive])
+}
+
+// ============================================================================
+// PAYLOAD DATABASE (for vulnerability scanning)
+// ============================================================================
+
+/// Attack payload for vulnerability testing
+model Payload {
+  id              String        @id @default(cuid())
+  category        VulnCategory  // What type of vuln this tests
+  name            String        // Human-readable name
+  payload         String        // Actual payload string
+  encoding        PayloadEncoding @default(NONE) // Encoding applied before sending
+  
+  // Effectiveness
+  successRate     Float         @default(0.0) // Historical success rate
+  severityIfFound Severity      @default(HIGH) // Severity if this payload works
+  
+  // Metadata
+  description     String?       // When/how to use this
+  platform        String?       // Target platform (if specific)
+  source          String?       // Source/reference
+  
+  isActive        Boolean       @default(true)
+  createdAt       DateTime      @default(now())
+  
+  @@index([category])
+  @@index([isActive])
+}
+
+enum PayloadEncoding {
+  NONE
+  URL_ENCODED
+  BASE64
+  HTML_ENTITY
+  DOUBLE_URL_ENCODED
+  UNICODE
+  HEX
+}
+
+// ============================================================================
+// AUDIT LOGGING
+// ============================================================================
+
+/// Comprehensive audit trail
+model AuditLog {
+  id              String        @id @default(cuid())
+  
+  // Action details
+  action          String        // Action performed
+  category        AuditCategory @default(API_CALL)
+  actor           String?       // User or system that performed action
+  resourceId      String?       // Resource affected
+  resourceType    String?       // Type of resource
+  
+  // Details
+  details         String?       // JSON object with action details
+  ipAddress       String?       // Source IP (for API calls)
+  userAgent       String?       // User agent
+  
+  // Outcome
+  success         Boolean       @default(true)
+  errorMessage    String?
+  
+  // Timing
+  duration        Int?          // Duration in milliseconds
+  timestamp       DateTime      @default(now())
+  
+  @@index([action])
+  @@index([category])
+  @@index([timestamp])
+  @@index([resourceId])
+}
+
+enum AuditCategory {
+  SCAN_START
+  SCAN_COMPLETE
+  SCAN_CANCEL
+  VULN_FOUND
+  VULN_VERIFIED
+  API_CALL
+  AUTHENTICATION
+  AUTHORIZATION
+  EXPORT
+  SYSTEM
+  ERROR
+}
