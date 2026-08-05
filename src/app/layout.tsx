@@ -14,24 +14,22 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Z.ai Code Scaffold - AI-Powered Development",
-  description: "Modern Next.js scaffold optimized for AI-powered development with Z.ai. Built with TypeScript, Tailwind CSS, and shadcn/ui.",
-  keywords: ["Z.ai", "Next.js", "TypeScript", "Tailwind CSS", "shadcn/ui", "AI development", "React"],
-  authors: [{ name: "Z.ai Team" }],
+  title: "Enterprise Security Audit Platform",
+  description: "100% Self-Contained Enterprise Security Audit & Penetration Testing Platform. Native port scanning, web vulnerability detection, and attack path mapping without external tools.",
+  keywords: ["Security", "Penetration Testing", "Vulnerability Scanner", "Port Scanner", "SQL Injection", "XSS", "SSRF", "Next.js", "TypeScript"],
+  authors: [{ name: "Security Audit Team" }],
   icons: {
-    icon: "https://z-cdn.chatglm.cn/z-ai/static/logo.svg",
+    icon: "/favicon.ico",
   },
   openGraph: {
-    title: "Z.ai Code Scaffold",
-    description: "AI-powered development with modern React stack",
-    url: "https://chat.z.ai",
-    siteName: "Z.ai",
+    title: "Enterprise Security Audit Platform",
+    description: "100% Self-Contained Native Scanning - No External Tools Required",
     type: "website",
   },
   twitter: {
     card: "summary_large_image",
-    title: "Z.ai Code Scaffold",
-    description: "AI-powered development with modern React stack",
+    title: "Enterprise Security Audit Platform",
+    description: "Native Port Scanning, Web Vulnerability Detection, Attack Path Mapping",
   },
 };
 
