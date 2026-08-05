@@ -1052,3 +1052,96 @@ export class NativeServiceFingerprinter extends EventEmitter {
 // ============================================================================
 
 export default NativeServiceFingerprinter;
+
+// ============================================================================
+// HTTP SERVER - Microservice Endpoint
+// ============================================================================
+
+const SERVER_PORT = parseInt(process.env.PORT || '3009', 10);
+
+const server = Bun.serve({
+  port: SERVER_PORT,
+  async fetch(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    
+    // CORS headers
+    const corsHeaders = {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    };
+    
+    if (req.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: corsHeaders });
+    }
+    
+    // Health check
+    if (url.pathname === '/health' && req.method === 'GET') {
+      return Response.json({
+        status: 'ok',
+        service: 'service-fingerprinter',
+        version: '1.0.0',
+        timestamp: new Date().toISOString(),
+        endpoints: ['/health', '/api/execute'],
+      }, { headers: corsHeaders });
+    }
+    
+    // Execute endpoint
+    if (url.pathname === '/api/execute' && req.method === 'POST') {
+      try {
+        const body = await req.json();
+        const { target, ip, port, ports, timeout } = body;
+        
+        if (!target || !ip) {
+          return Response.json({ 
+            success: false, 
+            error: 'Missing required parameters: target and ip' 
+          }, { status: 400, headers: corsHeaders });
+        }
+        
+        const fingerprinter = new NativeServiceFingerprinter({ timeout });
+        
+        let result;
+        
+        if (port) {
+          // Fingerprint single port
+          result = await fingerprinter.fingerprintPort(target, ip, port);
+        } else if (ports && Array.isArray(ports)) {
+          // Fingerprint multiple ports
+          const openPorts = ports.map((p: number) => ({ 
+            port: p, 
+            protocol: 'tcp' as const 
+          }));
+          
+          // Set a timeout for fingerprinting (5 minutes max)
+          const fingerprintPromise = fingerprinter.fingerprintTarget(target, ip, openPorts);
+          const timeoutPromise = new Promise((_, reject) => 
+            setTimeout(() => reject(new Error('Fingerprinting timeout exceeded (5 minutes)')), 300000)
+          );
+          
+          result = await Promise.race([fingerprintPromise, timeoutPromise]);
+        } else {
+          return Response.json({ 
+            success: false, 
+            error: 'Missing required parameter: port or ports array' 
+          }, { status: 400, headers: corsHeaders });
+        }
+        
+        return Response.json({
+          success: true,
+          data: result,
+        }, { headers: corsHeaders });
+      } catch (error) {
+        return Response.json({ 
+          success: false, 
+          error: error instanceof Error ? error.message : String(error) 
+        }, { status: 500, headers: corsHeaders });
+      }
+    }
+    
+    return Response.json({ error: 'Not Found' }, { status: 404, headers: corsHeaders });
+  },
+});
+
+console.log(`[service-fingerprinter] Service running on port ${SERVER_PORT}`);
+export { server };

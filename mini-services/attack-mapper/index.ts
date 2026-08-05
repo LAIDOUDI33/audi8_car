@@ -1050,3 +1050,86 @@ export class NativeAttackMapper extends EventEmitter {
 // ============================================================================
 
 export default NativeAttackMapper;
+
+// ============================================================================
+// HTTP SERVER - Microservice Endpoint
+// ============================================================================
+
+const SERVER_PORT = parseInt(process.env.PORT || '3012', 10);
+
+const server = Bun.serve({
+  port: SERVER_PORT,
+  async fetch(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    
+    // CORS headers
+    const corsHeaders = {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    };
+    
+    if (req.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: corsHeaders });
+    }
+    
+    // Health check
+    if (url.pathname === '/health' && req.method === 'GET') {
+      return Response.json({
+        status: 'ok',
+        service: 'attack-mapper',
+        version: '1.0.0',
+        timestamp: new Date().toISOString(),
+        endpoints: ['/health', '/api/execute'],
+      }, { headers: corsHeaders });
+    }
+    
+    // Execute endpoint
+    if (url.pathname === '/api/execute' && req.method === 'POST') {
+      try {
+        const body = await req.json();
+        const { scanData } = body;
+        
+        if (!scanData) {
+          return Response.json({ 
+            success: false, 
+            error: 'Missing required parameter: scanData' 
+          }, { status: 400, headers: corsHeaders });
+        }
+        
+        // Validate scanData structure
+        if (!scanData.assets || !Array.isArray(scanData.assets)) {
+          return Response.json({ 
+            success: false, 
+            error: 'scanData must contain an assets array' 
+          }, { status: 400, headers: corsHeaders });
+        }
+        
+        const mapper = new NativeAttackMapper();
+        
+        // Set a timeout for mapping (5 minutes max)
+        const mapPromise = Promise.resolve(mapper.buildGraph(scanData));
+        const timeoutPromise = new Promise((_, reject) => 
+          setTimeout(() => reject(new Error('Mapping timeout exceeded (5 minutes)')), 300000)
+        );
+        
+        const result = await Promise.race([mapPromise, timeoutPromise]);
+        
+        return Response.json({
+          success: true,
+          data: result,
+        }, { headers: corsHeaders });
+      } catch (error) {
+        return Response.json({ 
+          success: false, 
+          error: error instanceof Error ? error.message : String(error) 
+        }, { status: 500, headers: corsHeaders });
+      }
+    }
+    
+    return Response.json({ error: 'Not Found' }, { status: 404, headers: corsHeaders });
+  },
+});
+
+console.log(`[attack-mapper] Service running on port ${SERVER_PORT}`);
+export { server };

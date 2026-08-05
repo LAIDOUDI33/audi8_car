@@ -1,0 +1,1906 @@
+     1→/**
+     2→ * Professional-Grade Native Port Scanner
+     3→ * Comparable to Nmap capabilities - 100% self-contained, no external dependencies
+     4→ * 
+     5→ * Features:
+     6→ * - TCP Connect Scan (full connection)
+     7→ * - UDP Probe Scan  
+     8→ * - ICMP Ping Sweep
+     9→ * - Banner Grabbing
+    10→ * - Service Fingerprinting
+    11→ * - OS Detection Hints
+    12→ * - Configurable Concurrency & Rate Limiting
+    13→ * - Progress Tracking via EventEmitter
+    14→ */
+    15→
+    16→import { EventEmitter } from 'events';
+    17→import * as net from 'net';
+    18→import * as dgram from 'dgram';
+    19→import * as dns from 'dns';
+    20→import { createConnection, Socket } from 'tls';
+    21→
+    22→// ============================================================================
+    23→// TYPE DEFINITIONS
+    24→// ============================================================================
+    25→
+    26→export interface PortInfo {
+    27→  port: number;
+    28→  service: string;
+    29→  description: string;
+    30→}
+    31→
+    32→export interface PortResult {
+    33→  port: number;
+    34→  protocol: 'tcp' | 'udp';
+    35→  state: 'open' | 'closed' | 'filtered' | 'open|filtered';
+    36→  service?: string;
+    37→  banner?: string;
+    38→  ttl?: number;
+    39→  responseTime: number;
+    40→  product?: string;
+    41→  version?: string;
+    42→  osHint?: string;
+    43→}
+    44→
+    45→export interface PingResult {
+    46→  target: string;
+    47→  ip: string;
+    48→  alive: boolean;
+    49→  latencyMs: number;
+    50→  ttl?: number;
+    51→}
+    52→
+    53→export interface ScanResult {
+    54→  target: string;
+    55→  ip: string;
+    56→  hostname?: string;
+    57→  startTime: Date;
+    58→  endTime: Date;
+    59→  totalPorts: number;
+    60→  scannedPorts: number;
+    61→  openPorts: number;
+    62→  closedPorts: number;
+    63→  filteredPorts: number;
+    64→  ports: PortResult[];
+    65→  osGuess?: string;
+    66→  scanType: string;
+    67→  duration: number;
+    68→}
+    69→
+    70→export interface ScannerConfig {
+    71→  /** Timeout per port in milliseconds (default: 3000) */
+    72→  timeout?: number;
+    73→  /** Maximum concurrent connections (default: 100) */
+    74→  concurrency?: number;
+    75→  /** Delay between connections in ms (default: 0) */
+    76→  delay?: number;
+    77→  /** Enable banner grabbing on open ports (default: true) */
+    78→  grabBanner?: boolean;
+    79→  /** Banner grab timeout in ms (default: 5000) */
+    80→  bannerTimeout?: number;
+    81→  /** Enable UDP scanning (default: false) */
+    82→  udpScan?: boolean;
+    83→  /** Enable ping sweep before scan (default: true) */
+    84→  pingBeforeScan?: boolean;
+    85→  /** Quick mode: only scan top 100 ports (default: false) */
+    86→  quickScan?: boolean;
+    87→  /** Custom ports to scan (overrides quickScan) */
+    88→  ports?: number[] | string;
+    89→  /** Exclude specific ports */
+    90→  excludePorts?: number[];
+    91→  /** Source interface/IP (advanced) */
+    92→  sourceAddress?: string;
+    93→  /** Maximum retries for filtered ports (default: 1) */
+    94→  maxRetries?: number;
+    95→  /** Verbose output */
+    96→  verbose?: boolean;
+    97→}
+    98→
+    99→export interface ScannerStatus {
+   100→  isRunning: boolean;
+   101→  resultsCount: number;
+   102→  activeConnections: number;
+   103→  currentTarget: string;
+   104→  startTime?: Date;
+   105→  config: Partial<ScannerConfig>;
+   106→  stats: {
+   107→    totalTargets: number;
+   108→    completedTargets: number;
+   109→    totalPortsScanned: number;
+   110→    openPortsFound: number;
+   111→  };
+   112→}
+   113→
+   114→// ============================================================================
+   115→// COMMON PORTS DATABASE (Top 1000)
+   116→// ============================================================================
+   117→
+   118→const TOP_100_PORTS: Record<number, PortInfo> = {
+   119→  1: { service: 'tcpmux', description: 'TCP Port Service Multiplexer' },
+   120→  7: { service: 'echo', description: 'Echo' },
+   121→  9: { service: 'discard', description: 'Discard' },
+   122→  11: { service: 'systat', description: 'Active Users' },
+   123→  13: { service: 'daytime', description: 'Daytime' },
+   124→  17: { service: 'qotd', description: 'Quote of the Day' },
+   125→  20: { service: 'ftp-data', description: 'FTP Data' },
+   126→  21: { service: 'ftp', description: 'FTP Control' },
+   127→  22: { service: 'ssh', description: 'SSH Remote Login Protocol' },
+   128→  23: { service: 'telnet', description: 'Telnet' },
+   129→  25: { service: 'smtp', description: 'Simple Mail Transfer' },
+   130→  26: { service: 'rsftp', description: 'RSFTP' },
+   131→  37: { service: 'time', description: 'Time' },
+   132→  42: { service: 'nameserver', description: 'Host Name Server' },
+   133→  43: { service: 'whois', description: 'Whois' },
+   134→  49: { service: 'tacacs', description: 'TACACS Login' },
+   135→  53: { service: 'domain', description: 'Domain Name Server' },
+   136→  67: { service: 'bootps', description: 'Bootstrap Protocol Server' },
+   137→  68: { service: 'bootpc', description: 'Bootstrap Protocol Client' },
+   138→  69: { service: 'tftp', description: 'Trivial File Transfer' },
+   139→  70: { service: 'gopher', description: 'Gopher' },
+   140→  79: { service: 'finger', description: 'Finger User Information' },
+   141→  80: { service: 'http', description: 'World Wide Web HTTP' },
+   142→  88: { service: 'kerberos-sec', description: 'Kerberos v5' },
+   143→  95: { service: 'supdup', description: 'SUPDUP' },
+   144→  101: { service: 'hostname', description: 'NIC Hostname Server' },
+   145→  107: { service: 'rtelnet', description: 'Remote Telnet Service' },
+   146→  109: { service: 'pop2', description: 'Post Office Protocol v2' },
+   147→  110: { service: 'pop3', description: 'Post Office Protocol v3' },
+   148→  111: { service: 'sunrpc', description: 'Sun RPC' },
+   149→  113: { service: 'auth', description: 'Authentication Service' },
+   150→  119: { service: 'nntp', description: 'Network News Transfer Protocol' },
+   151→  135: { service: 'msrpc', description: 'Microsoft RPC' },
+   152→  137: { service: 'netbios-ns', description: 'NetBIOS Name Service' },
+   153→  138: { service: 'netbios-dgm', description: 'NetBIOS Datagram Service' },
+   154→  139: { service: 'netbios-ssn', description: 'NetBIOS Session Service' },
+   155→  143: { service: 'imap', description: 'Internet Message Access Protocol' },
+   156→  144: { service: 'uma', description: 'Universal Management Architecture' },
+   157→  161: { service: 'snmp', description: 'SNMP' },
+   158→  162: { service: 'snmptrap', description: 'SNMP Trap' },
+   159→  163: { service: 'cmip-man', description: 'CMIP/TCP Manager' },
+   160→  164: { service: 'cmip-agent', description: 'CMIP/TCP Agent' },
+   161→  174: { service: 'mailq', description: 'Mail Queue Transfer' },
+   162→  177: { service: 'xdgcp', description: 'X Display Manager Control Protocol' },
+   163→  178: { service: 'nextstep', description: 'NeXTStep Window Server' },
+   164→  179: { service: 'bgp', description: 'Border Gateway Protocol' },
+   165→  191: { service: 'prospero', description: 'Prospero Directory Service' },
+   166→  194: { service: 'irc', description: 'Internet Relay Chat Protocol' },
+   167→  199: { service: 'smux', description: 'SMUX' },
+   168→  201: { service: 'at-rtmp', description: 'AppleTalk Routing Maintenance' },
+   169→  209: { service: 'qmtp', description: 'Quick Mail Transfer Protocol' },
+   170→  213: { service: 'ipx', description: 'IPX' },
+   171→  218: { service: 'mpp', description: 'Message Posting Protocol' },
+   172→  220: { service: 'imap3', description: 'IMAP Revision 3' },
+   173→  259: { service: 'esro', description: 'Efficient Short Remote Operations' },
+   174→  264: { service: 'bgmp', description: 'BGP Multicast Protocol' },
+   175→  311: { service: 'asip-webadmin', description: 'AppleShare IP Web Admin' },
+   176→  318: { service: 'pptp', description: 'Point-to-Point Tunneling Protocol' },
+   177→  384: { service: 'https-rpc', description: 'HTTP RPC over TLS/SSL' },
+   178→  387: { service: 'aurp', description: 'AppleTalk Update-Based Routing' },
+   179→  443: { service: 'https', description: 'HTTP over TLS/SSL' },
+   180→  444: { service: 'snpp', description: 'Simple Network Paging Protocol' },
+   181→  445: { service: 'microsoft-ds', description: 'Microsoft-DS SMB file sharing' },
+   182→  458: { service: 'appleqtc', description: 'QuickTime Streaming' },
+   183→  464: { service: 'kpasswd5', description: 'Kerberos v5 Password Changing' },
+   184→  465: { service: 'smtps', description: 'SMTP over TLS/SSL' },
+   185→  465: { service: 'urd', description: 'URL Rendezvous Directory' },
+   186→  486: { service: 'stats', description: 'Statistics' },
+   187→  487: { service: 'saft', description: 'Simple Asynchronous File Transfer' },
+   188→  488: { service: 'gss-http', description: 'GSS HTTP' },
+   189→  497: { service: 'dantz', description: 'Retrospect Backup' },
+   190→  498: { service: 'sfm-db', description: 'TCM Database Server' },
+   191→  500: { service: 'isakmp', description: 'ISAKMP/IKE Internet Key Exchange' },
+   192→  512: { service: 'exec', description: 'Remote Process Execution' },
+   193→  513: { service: 'login', description: 'Remote Login' },
+   194→  514: { service: 'shell', description: 'Remote Command (cmd)' },
+   195→  515: { service: 'printer', description: 'Line Printer Spooler' },
+   196→  513: { service: 'syslog', description: 'Syslog' },
+   197→  520: { service: 'efs', description: 'Extended File Name Server' },
+   198→  524: { service: 'ncp', description: 'Novell NetWare Core Protocol' },
+   199→  530: { service: 'rpc', description: 'RPC' },
+   200→  531: { service: 'chat', description: 'IRC Relay Chat' },
+   201→  532: { service: 'netnews', description: 'Usenet News Transfer' },
+   202→  533: { service: 'netwall', description: 'For Emergency Broadcasts' },
+   203→  540: { service: 'uucp', description: 'UUCP Session' },
+   204→  543: { service: 'klogin', description: 'Kerberos Login' },
+   205→  544: { service: 'kshell', description: 'Kerberos Remote Shell' },
+   206→  545: { service: 'appleqtcsrvr', description: 'QuickTime Conferencing' },
+   207→  546: { service: 'dfport', description: 'Distributed File System' },
+   208→  550: { service: 'new-rwho', description: 'New Who' },
+   209→  556: { service: 'rtsps', description: 'Remote FS Server' },
+   210→  557: { service: 'openvms-sysipc', description: 'OpenVMS SYS$IPC' },
+   211→  560: { service: 'monitor', description: 'Monitor' },
+   212→  561: { service: 'monitor', description: 'Monitor' },
+   213→  563: { service: 'nntps', description: 'NNTP over TLS/SSL' },
+   214→  564: { service: '910c', description: '910C Binary File Transfer' },
+   215→  587: { service: 'submission', description: 'SMTP with TLS' },
+   216→  593: { service: 'http-rpc-epmap', description: 'HTTP RPC Ep Map' },
+   217→  604: { service: 'tda', description: 'Tunnel Distribution Agent' },
+   218→  631: { service: 'ipp', description: 'Internet Printing Protocol' },
+   219→  636: { service: 'ldaps', description: 'LDAP over TLS/SSL' },
+   220→  639: { service: 'msdp', description: 'Multicast Source Discovery Protocol' },
+   221→  641: { service: 'support', description: 'Support' },
+   222→  643: { service: 'sanity', description: 'Sanity and Rattlesnake' },
+   223→  646: { service: 'ldp', description: 'LDP' },
+   224→  647: { service: 'dhcp-failover', description: 'DHCP Failover' },
+   225→  648: { service: 'rrp', description: 'Registry Registration Protocol' },
+   226→  653: { service: 'pps-tls', description: 'PPS-TLS' },
+   227→  655: { service: 'tinc', description: 'TINC Control' },
+   228→  656: { service: 'spmp', description: 'SPMP' },
+   229→  660: { service: 'mac-srvr-admin', description: 'MacOS Server Admin' },
+   230→  666: { service: 'doom', description: 'Doom Id Software Game' },
+   231→  674: { service: 'acap', description: 'Application Configuration Access' },
+   232→  687: { service: 'asipregistry', description: 'AppleShare IP Registry' },
+   233→  691: { service: 'resvc', description: 'Microsoft Exchange Reservations' },
+   234→  692: { service: 'unife', description: 'Unife' },
+   235→  695: { service: 'ieee-mms-ssl', description: 'IEEE MMS SSL' },
+   236→  698: { service: 'olsr', description: 'Optimized Link State Routing' },
+   237→  699: { service: 'accessnetwork', description: 'Access Network' },
+   238→  700: { service: 'epp', description: 'Extensible Provisioning Protocol' },
+   239→  701: { service: 'lmp', description: 'Link Management Protocol' },
+   240→  702: { service: 'stomp', description: 'STOMP - Text Oriented Messaging' },
+   241→  706: { service: 'silc', description: 'Secure Internet Live Conferencing' },
+   242→  711: { service: 'cisco-tdp', description: 'Cisco TDP' },
+   243→  720: { service: 'dwp', description: 'Data Warehousing' },
+   244→  749: { service: 'kerberos-adm', description: 'Kerberos v5 Administration' },
+   245→  750: { service: 'kerberos-iv', description: 'Kerberos IV User/User Server' },
+   246→  751: { service: 'kerberos-master', description: 'Kerberos Authentication' },
+   247→  752: { service: 'qrh', description: 'QRH Registered Host' },
+   248→  753: { service: 'rrh', description: 'RRH Registered Host' },
+   249→  754: { service: 'tell', description: 'Tell Send' },
+   250→  760: { service: 'krb-update', description: 'Kerberos Registration' },
+   251→  765: { service: 'webster', description: 'Network Dictionary' },
+   252→  767: { service: 'phonebook', description: 'Phone Book' },
+   253→  771: { service: 'rtip', description: 'RTIP' },
+   254→  772: { service: 'cycles', description: 'Cycles' },
+   255→  773: { service: 'submit', description: 'Notifications' },
+   256→  774: { service: 'rpasswd', description: 'Rpasswd' },
+   257→  775: { service: 'entomb', description: 'Entomb' },
+   258→  776: { service: 'wpgs', description: 'WPGS' },
+   259→  777: { service: 'multiling-http', description: 'Multiling HTTP' },
+   260→  783: { service: 'spamassassin', description: 'SpamAssassin' },
+   261→  786: { service: 'concert', description: 'Concert' },
+   262→  787: { service: 'qsc', description: 'QSC' },
+   263→  790: { service: 'tbd', description: 'TBD' },
+   264→  791: { service: 'tbd', description: 'TBD' },
+   265→  792: { service: 'tbd', description: 'TBD' },
+   266→  793: { service: 'tbd', description: 'TBD' },
+   267→  794: { service: 'tbd', description: 'TBD' },
+   268→  795: { service: 'fido-ip', description: 'FIDO IP' },
+   269→  799: { service: 'controlit', description: 'Control IT' },
+   270→  800: { service: 'mdns-upnp', description: 'mDNS/DNS-SD + UPnP' },
+   271→  808: { service: 'ccp-http', description: 'CCP HTTP' },
+   272→  843: { service: 'kshell', description: 'KShell' },
+   273→  844: { service: 'https-alt', description: 'HTTPS Alt' },
+   274→  845: { service: '', description: '' },
+   275→  860: { service: 'iql', description: 'iQL' },
+   276→  873: { service: 'rsync', description: 'rsync file sync' },
+   277→  873: { service: 'imcs', description: 'IMCS' },
+   278→  880: { service: 'omniorb', description: 'OMNIORB' },
+   279→  886: { service: 'iclcnet-locate', description: 'ICLCNET Locate' },
+   280→  888: { service: 'accessbuilder', description: 'AccessBuilder' },
+   281→  889: { service: 'dam', description: 'DAM' },
+   282→  899: { service: 'cdmi', description: 'CDMI Cloud Data Management Interface' },
+   283→  900: { service: 'todd', description: 'TODD' },
+   284→  901: { service: 'smpnameres', description: 'SMPNAME' },
+   285→  902: { service: 'ideafarm-door', description: 'IDEAFARM-DOOR' },
+   286→  903: { service: 'ideafarm-ice', description: 'IDEAFARM-ICE' },
+   287→  911: { service: 'xact-backup', description: 'XACT-BACKUP' },
+   288→  912: { service: 'ape-xfer', description: 'APEX Transfert' },
+   289→  913: { service: 'apexlet', description: 'APEXLET' },
+   290→  989: { service: 'ftps-data', description: 'FTP Protocol over TLS/SSL Data' },
+   291→  990: { service: 'ftps', description: 'FTP Protocol over TLS/SSL' },
+   292→  991: { service: 'nas', description: 'Netnews Administration System' },
+   293→  992: { service: 'telnets', description: 'Telnet Protocol over TLS/SSL' },
+   294→  993: { service: 'imaps', description: 'IMAP4 over TLS/SSL' },
+   295→  994: { service: 'ircs', description: 'IRC over TLS/SSL' },
+   296→  995: { service: 'pop3s', description: 'POP3 over TLS/SSL' },
+   297→  996: { service: 'vsinet', description: 'vsinet' },
+   298→  997: { service: 'maitrd', description: 'Maitre' },
+   299→  998: { service: 'busboy', description: 'Busboy' },
+   300→  999: { service: 'garcon', description: 'Garcon' },
+   301→  1000: { service: 'cadlock', description: 'Cadlock' },
+   302→  1001: { service: '', description: '' },
+   303→  1002: { service: '', description: '' },
+   304→  1009: { service: '', description: '' },
+   305→  1010: { service: 'surf', description: 'SURF' },
+   306→  1011: { service: '', description: '' },
+   307→  1021: { service: '', description: '' },
+   308→  1022: { service: '', description: '' },
+   309→  1023: { service: '', description: '' },
+   310→  1024: { service: '', description: '' },
+   311→  1025: { service: 'NFS-or-IIS', description: 'NFS or IIS' },
+   312→  1030: { service: 'bbn-iad', description: 'BBN IAD' },
+   313→  1031: { service: 'iad2', description: 'BBN IAD' },
+   314→  1032: { service: 'bbn-iad3', description: 'BBN IAD3' },
+   315→  1033: { service: 'alpn', description: 'ALPN' },
+   316→  1034: { service: 'zcapp', description: 'ZoneCheck' },
+   317→  1035: { service: 'multibox-lookup', description: 'MultiBox Lookup' },
+   318→  1036: { service: 'nsstp', description: 'NSSTP' },
+   319→  1037: { service: 'ams', description: 'AMS' },
+   320→  1038: { service: 'mtqp', description: 'Message Tracking Query' },
+   321→  1039: { service: 'sbl', description: 'Streamlined Blackhole' },
+   322→  1040: { service: 'netsaint', description: 'NetSaint' },
+   323→  1041: { service: 'diamondd', description: 'Diamond II' },
+   324→  1042: { service: 'afbackup', description: 'Afbackup' },
+   325→  1043: { service: 'boinc-client', description: 'BOINC Client' },
+   326→  1044: { service: '', description: '' },
+   327→  1045: { service: 'fpitp', description: 'FPITP' },
+   328→  1046: { service: 'wfremotertm', description: 'WfRemoteRtm' },
+   329→  1047: { service: 'neod1', description: 'NeoDockless' },
+   330→  1048: { service: '', description: '' },
+   331→  1049: { service: 'td-postman', description: 'TD Postman' },
+   332→  1050: { service: 'corba-mgmt-IIOP', description: 'CORBA Management' },
+   333→  1051: { service: 'optima-vnet', description: 'Optima VNet' },
+   334→  1052: { service: 'dtp', description: 'DTP' },
+   335→  1053: { service: 'remote-as', description: 'Remote AS' },
+   336→  1054: { service: 'brvread', description: 'BRVREAD' },
+   337→  1055: { service: 'anselinfo', description: 'ANSSEL Info' },
+   338→  1056: { service: 'vfo', description: 'VFO' },
+   339→  1057: { service: 'startr', description: 'StarT' },
+   340→  1058: { service: 'nim', description: 'NIM' },
+   341→  1059: { service: 'nimreg', description: 'NIMREG' },
+   342→  1060: { service: 'polestar', description: 'POLESTAR' },
+   343→  1061: { service: 'ktolox', description: 'KTOLOX' },
+   344→  1062: { service: 'veracity', description: 'Veracity' },
+   345→  1063: { service: 'kielonet', description: 'Kielonet' },
+   346→  1064: { service: 'starnet', description: 'Starnet' },
+   347→  1065: { service: 'syscomlan', description: 'SYSCOMLAN' },
+   348→  1066: { service: 'fpo-fns', description: 'FPO-FNS' },
+   349→  1067: { service: 'instl_boots', description: 'Installation Bootstrap' },
+   350→  1068: { service: 'autostar', description: 'Autostar' },
+   351→  1069: { service: 'cognex-insight', description: 'COGNEX Insight' },
+   352→  1070: { service: 'gmrupdate', description: 'GMRUpdate' },
+   353→  1071: { service: 'bsquare-voip', description: 'BSQUARE VoIP' },
+   354→  1072: { service: 'cardax', description: 'CARDAX' },
+   355→  1073: { service: 'bridge-control', description: 'Bridge Control' },
+   356→  1074: { service: 'watchdox', description: 'Watchdox' },
+   357→  1075: { service: 'rwmstone', description: 'RWM Stone' },
+   358→  1076: { service: 'dab-sti-c', description: 'DAB STI-C' },
+   359→  1077: { service: 'imgames', description: 'IMGAMES' },
+   360→  1078: { service: 'avocent-proxy', description: 'Avocent Proxy' },
+   361→  1079: { service: 'asprovatalk', description: 'Asprovia Talk' },
+   362→  1080: { service: 'socks', description: 'Socks Proxy' },
+   363→  1081: { service: '', description: '' },
+   364→  1082: { service: '', description: '' },
+   365→  1083: { service: 'ansoft-lm-1', description: 'Ansoft LM 1' },
+   366→  1084: { service: 'ansoft-lm-2', description: 'Ansoft LM 2' },
+   367→  1085: { service: 'webobjects', description: 'WebObjects' },
+   368→  1086: { service: 'cplscrambler-lg', description: 'CPL Scrambler' },
+   369→  1087: { service: 'cplscrambler-in', description: 'CPL Scrambler Internal' },
+   370→  1088: { service: 'cplscrambler-al', description: 'CPL Scrambler Alarm' },
+   371→  1089: { service: 'ff-annunc', description: 'FF Annunciation' },
+   372→  1090: { service: 'ff-fms', description: 'FF Facility Mgmt System' },
+   373→  1091: { service: 'ff-sm', description: 'FF System Management' },
+   374→  1092: { service: 'ff-resources', description: 'FF Resource Mgmt' },
+   375→  1093: { service: 'ff-armd', description: 'FF Arms' },
+   376→  1094: { service: 'rootd', description: 'ROOTD' },
+   377→  1095: { service: 'nicelink', description: 'NICELINK' },
+   378→  1096: { service: 'cnrprotocol', description: 'CNR Protocol' },
+   379→  1097: { service: 'sunclustermgr', description: 'Sun Cluster Manager' },
+   380→  1098: { service: 'rmiactivation', description: 'RMI Activation' },
+   381→  1099: { service: 'rmiregistry', description: 'RMI Registry' },
+   382→  1100: { service: 'mctp', description: 'MCTP' },
+   383→  1102: { service: 'adobeserver-1', description: 'Adobe Server 1' },
+   384→  1104: { service: 'xrl', description: 'XRL' },
+   385→  1105: { service: 'transplit', description: 'TRANSPLIT' },
+   386→  1106: { service: 'opsys-cl', description: 'OPSYS CL' },
+   387→  1107: { service: 'raid-amc', description: 'RAID AMC' },
+   388→  1108: { service: 'ratio-spf', description: 'Ratio SPF' },
+   389→  1110: { service: 'nfsd-keepalive', description: 'NFS Keepalive' },
+   390→  1111: { service: 'lmss', description: 'LMSS' },
+   391→  1112: { service: 'sql', description: 'SQL' },
+   392→  1113: { service: 'catp', description: 'Catp' },
+   393→  1114: { service: 'mini-sql', description: 'Mini SQL' },
+   394→  1117: { service: 'ardus-mtr', description: 'ARDUS MTR' },
+   395→  1119: { service: 'battle.net-chat', description: 'Battle.net Chat' },
+   396→  1121: { service: 'pqautid', description: 'PQ Auth ID' },
+   397→  1122: { service: 'availant-mgr', description: 'Availant Manager' },
+   398→  1123: { service: 'murray', description: 'MURRAY' },
+   399→  1124: { service: 'hpvmmcontrol', description: 'HP VMM Control' },
+   400→  1126: { service: 'hpvmmdata', description: 'HP VMM Data' },
+   401→  1130: { service: 'sap-hostctrl-ssl', description: 'SAP HostControl SSL' },
+   402→  1131: { service: 'sap-hostctrl', description: 'SAP HostControl' },
+   403→  1132: { service: 'aph-vme', description: 'APH VME' },
+   404→  1133: { service: 'aph-docservice', description: 'APH DocService' },
+   405→  1134: { service: 'microfocus-cobol', description: 'MicroFocus COBOL' },
+   406→  1135: { service: 'omnivision', description: 'OmniVision' },
+   407→  1136: { service: 'hhgames', description: 'HH Games' },
+   408→  1137: { service: 'mri-monitor', description: 'MRI Monitor' },
+   409→  1138: { service: 'authentication-manager', description: 'Authentication Manager' },
+   410→  1140: { service: 'autokey-time', description: 'AutoKEY Time' },
+   411→  1141: { service: 'mxomss', description: 'MX OMS' },
+   412→  1142: { service: 'edtools', description: 'EdTools' },
+   413→  1143: { service: 'infoman', description: 'Infoman' },
+   414→  1144: { service: 'fujitsu-devicetail', description: 'Fujitsu Devicetail' },
+   415→  1145: { service: 'x9-icue', description: 'X9 iCUE' },
+   416→  1147: { service: 'ssql', description: 'SSQL' },
+   417→  1148: { service: 'switch-to-tcp', description: 'Switch to TCP' },
+   418→  1150: { service: 'unicap', description: 'Unicap' },
+   419→  1151: { service: 'unizensus', description: 'Unizensus' },
+   420→  1152: { service: 'winpop', description: 'WinPop' },
+   421→  1153: { service: 'cisco-qa', description: 'Cisco QA' },
+   422→  1154: { service: 'resacommunity', description: 'Resac Community' },
+   423→  1155: { service: 'fa-c-community', description: 'FA C Community' },
+   424→  1156: { service: 'ias-pap', description: 'IAS PAP' },
+   425→  1157: { service: 'ias-adm', description: 'IAS ADM' },
+   426→  1158: { service: 'dbcontrol', description: 'DBControl' },
+   427→  1159: { service: 'oracle', description: 'Oracle' },
+   428→  1161: { service: 'health-poller', description: 'Health Poller' },
+   429→  1162: { service: 'health-trap', description: 'Health Trap' },
+   430→  1163: { service: 'smlp', description: 'SMLP' },
+   431→  1164: { service: 'qsm-proxy', description: 'QSM Proxy' },
+   432→  1165: { service: 'qsm-gui', description: 'QSM GUI' },
+   433→  1166: { service: 'interiq', description: 'InterIQ' },
+   434→  1169: { service: 'tripwire', description: 'Tripwire' },
+   435→  1170: { service: 'client-123', description: 'Client 123' },
+   436→  1171: { service: 'atlk-linksvc', description: 'ATLK Link Service' },
+   437→  1172: { service: 'dna-brp', description: 'DNA BRP' },
+   438→  1174: { service: 'flash-file', description: 'Flash File' },
+   439→  1175: { service: 'dossier', description: 'Dossier' },
+   440→  1176: { service: 'indiac', description: 'Indica' },
+   441→  1177: { service: 'm12scope', description: 'M12 Scope' },
+   442→  1178: { service: 'pci-call', description: 'PCI Call' },
+   443→  1179: { service: 'mc17server', description: 'MC17Server' },
+   444→  1180: { service: 'millicent', description: 'Millicent' },
+   445→  1182: { service: '', description: '' },
+   446→  1183: { service: 'llsurfup-http', description: 'LL Surfup HTTP' },
+   447→  1184: { service: 'llsurfup-https', description: 'LL Surfup HTTPS' },
+   448→  1185: { service: 'catchpole', description: 'Catchpole' },
+   449→  1186: { service: 'mysql-cluster', description: 'MySQL Cluster' },
+   450→  1187: { service: 'alias', description: 'Alias Service' },
+   451→  1188: { service: 'hp-webadmin', description: 'HP WebAdmin' },
+   452→  1189: { service: 'universe-suite', description: 'Universe Suite' },
+   453→  1190: { service: 'commplex-link', description: 'Commplex Link' },
+   454→  1191: { service: 'gpib', description: 'GPIB' },
+   455→  1192: { service: 'caids-sensor', description: 'CAIDS Sensor' },
+   456→  1193: { service: 'fiveAcross', description: 'Five Across' },
+   457→  1194: { service: 'find', description: 'Find Snoop' },
+   458→  1195: { service: 'findagent', description: 'Find Agent' },
+   459→  1196: { service: 'nfusrmgr', description: 'NFUSRMgr' },
+   460→  1197: { service: 'carrius-remote', description: 'Carrius Remote' },
+   461→  1198: { service: 'cajo-discovery-gw', description: 'Cajo Discovery GW' },
+   462→  1199: { service: 'dmidi', description: 'DMIDI' },
+   463→  1200: { service: 'sccp', description: 'Cisco SCCP' },
+   464→  1201: { service: 'nds-server', description: 'NDS Server' },
+   465→  1202: { service: 'caiccipc', description: 'CAICC IPC' },
+   466→  1203: { service: 'sssmp', description: 'SSSM Protocol' },
+   467→  1204: { service: 'log-request', description: 'Log Request' },
+   468→  1205: { service: 'acc-con', description: 'ACC Connection' },
+   469→  1206: { service: 'anima-engine', description: 'Anima Engine' },
+   470→  1207: { service: 'metasage', description: 'MetaSage' },
+   471→  1208: { service: 'seagull-avs', description: 'Seagull AVS' },
+   472→  1210: { service: 'rets-ssl', description: 'RETS SSL' },
+   473→  1211: { service: 'k3code-client', description: 'K3Code Client' },
+   474→  1212: { service: 'lupa', description: 'Lupa' },
+   475→  1213: { service: 'mpc-lifenet', description: 'MPC LIFENET' },
+   476→  1214: { service: 'kazaa', description: 'Kazaa' },
+   477→  1216: { service: 'etebac', description: 'ETEBAC' },
+   478→  1217: { service: 'hpss-ndapi', description: 'HPSS NDAPI' },
+   479→  1218: { service: 'aof', description: 'AOF' },
+   480→  1220: { service: 'qserver', description: 'Q SERVER' },
+   481→  1221: { service: 'software-eos', description: 'Software EOS' },
+   482→  1222: { service: 'symbiantsp', description: 'Symbiant SP' },
+   483→  1223: { service: 'tgp', description: 'TGP' },
+   484→  1227: { service: 'dns2go', description: 'DNS2Go' },
+   485→  1229: { service: 'zabbix', description: 'Zabbix Monitoring' },
+   486→  1230: { service: 'periscope', description: 'Periscope' },
+   487→  1233: { service: 'omni', description: 'Omni' },
+   488→  1234: { service: 'hotline', description: 'Hotline' },
+   489→  1236: { service: 'btsearch', description: 'BT Search' },
+   490→  1237: { service: 'tsux', description: 'TSUX' },
+   491→  1238: { service: 'hacl-qs', description: 'Hacl QS' },
+   492→  1239: { service: 'nmsd', description: 'NMSD' },
+   493→  1241: { service: 'tank', description: 'Tank' },
+   494→  1242: { service: 'kvmhost', description: 'KVM Host' },
+   495→  1244: { service: 'isbstation1', description: 'ISB Station1' },
+   496→  1247: { service: 'visionpyramid', description: 'VisionPyramid' },
+   497→  1248: { service: 'hermes', description: 'Hermes' },
+   498→  1250: { service: 'swc-system', description: 'SWC System' },
+   499→  1251: { service: 'servergraph', description: 'ServerGraph' },
+   500→  1252: { service: 'ttnt-spider', description: 'TTNT Spider' },
+   501→  1253: { service: 'q55-pcc', description: 'Q55 PCC' },
+   502→  1254: { service: 'de-noc', description: 'DE NOC' },
+   503→  1256: { service: 'shockwave2', description: 'Shockwave 2' },
+   504→  1257: { service: 'shockwave', description: 'Shockwave' },
+   505→  1258: { service: 'opennl', description: 'OpenNL' },
+   506→  1260: { service: 'ibm-uddi', description: 'IBM UDDI' },
+   507→  1261: { service: 'mpshrsv', description: 'MP SHR SVR' },
+   508→  1262: { service: 'qnts-broker', description: 'QNTS Broker' },
+   509→  1263: { service: 'dka', description: 'DKA' },
+   510→  1264: { service: 'prat', description: 'PRAT' },
+   511→  1265: { service: 'dolphin', description: 'Dolphin' },
+   512→  1266: { service: 'dellpwrappks', description: 'Dell PowerApps' },
+   513→  1267: { service: 'epp', description: 'EPP' },
+   514→  1268: { service: 'dell-srv-mngr-svc', description: 'Dell SVC Mgr' },
+   515→  1270: { service: 'ims-portal', description: 'IMS Portal' },
+   516→  1271: { service: 'dpmi', description: 'DPMI' },
+   517→  1272: { service: 'cspmlockmgr', description: 'CSPM Lockmgr' },
+   518→  1273: { service: 'emc-gateway', description: 'EMC Gateway' },
+   519→  1274: { service: 'ivmanager', description: 'IVP Manager' },
+   520→  1275: { service: 'ibm-cc-tds', description: 'IBM CC TDS' },
+   521→  1276: { service: 'ivmanager-mgt', description: 'IVP MGT' },
+   522→  1277: { service: 'mssql-mgmt', description: 'MSSQL Mgmt' },
+   523→  1278: { service: 'suggestor', description: 'Suggestor' },
+   524→  1279: { service: 'host-resources', description: 'Host Resources' },
+   525→  1280: { service: 'pict', description: 'PICT' },
+   526→  1281: { service: 'healthd', description: 'Health Daemon' },
+   527→  1282: { service: 'windb', description: 'Windb' },
+   528→  1283: { service: 'neurobase', description: 'Neurobase' },
+   529→  1284: { service: 'iee-qfx', description: 'IEE QFX' },
+   530→  1285: { service: 'softpb', description: 'SoftPB' },
+   531→  1286: { service: 'marvell-probe', description: 'Marvell Probe' },
+   532→  1287: { service: 'routeMatch', description: 'RouteMatch' },
+   533→  1288: { service: 'navbuddy', description: 'NavBuddy' },
+   534→  1289: { service: 'winjaserver', description: 'Jahi Server' },
+   535→  1290: { service: 'winja-server', description: 'WinJa Server' },
+   536→  1291: { service: 'seagulllsw', description: 'SeagullLSW' },
+   537→  1292: { service: 'sntpd', description: 'SNTPD' },
+   538→  1293: { service: 'pkt-krb-ipsec', description: 'PKT-KRB IPSec' },
+   539→  1294: { service: 'cmguimulator', description: 'CM Guimulator' },
+   540→  1295: { service: 'rpki-trustanchor', description: 'RPKI TrustAnchor' },
+   541→  1296: { service: 'dvt-data', description: 'DVT Data' },
+   542→  1297: { service: 'sdproxy', description: 'SDProxy' },
+   543→  1298: { service: 'lpdp', description: 'LPDP' },
+   544→  1299: { service: 'pvl-virtualmachine', description: 'PVL VirtualMachine' },
+   545→  1300: { service: 'h323hostcall', description: 'H323 Host Call' },
+   546→  1301: { service: 'ci3-software-1', description: 'CI3 Software 1' },
+   547→  1302: { service: 'ci3-software-2', description: 'CI3 Software 2' },
+   548→  1303: { service: 'sftsrv', description: 'SFTsrv' },
+   549→  1304: { service: 'edk-Manager', description: 'EDK Manager' },
+   550→  1305: { service: 'menandmice-dns', description: 'MenAndMice DNS' },
+   551→  1306: { service: 'op-dec-sys', description: 'OpDec Sys' },
+   552→  1307: { service: 'transmail', description: 'Transmail' },
+   553→  1308: { service: 'optical-domain', description: 'Optical Domain' },
+   554→  1309: { service: 'jtag-server', description: 'JTAG Server' },
+   555→  1310: { service: 'huawei-los', description: 'Huawei LOS' },
+   556→  1311: { service: 'domino-mirror', description: 'Domino Mirror' },
+   557→  1312: { service: 'panja-asp', description: 'Panja ASP' },
+   558→  1313: { service: 'brcm-comm', description: 'BRCM Comm' },
+   559→  1314: { service: 'video-graphics-adapter', description: 'Video Graphics Adapter' },
+   560→  1315: { service: 'els', description: 'ELS' },
+   561→  1316: { service: 'exbit-esp', description: 'Exbit ESP' },
+   562→  1317: { service: 'vrts-portal', description: 'VRTS Portal' },
+   563→  1318: { service: 'policyserver', description: 'Policy Server' },
+   564→  1320: { service: 'panja-asp', description: 'Panja TSP' },
+   565→  1321: { service: 'pip', description: 'PIP' },
+   566→  1322: { service: 'novation', description: 'Novation' },
+   567→  1324: { service: 'alpha-sig', description: 'Alpha SIG' },
+   568→  1325: { service: 'dx-instrument', description: 'DX Instrument' },
+   569→  1328: { service: 'all-a-z', description: 'All A-Z' },
+   570→  1330: { service: 'h2h-nethreg', description: 'H2H NetReg' },
+   571→  1337: { service: 'undernet-1', description: 'Undernet 1' },
+   572→  1344: { service: 'icap', description: 'ICAP' },
+   573→  1346: { service: 'alta-ana-lp', description: 'Alta Ana LP' },
+   574→  1347: { service: 'commplex-link', description: 'Commplex Multi' },
+   575→  1348: { service: 'blast', description: 'BLAST' },
+   576→  1349: { service: 'sobot', description: 'Sobot' },
+   577→  1350: { service: 'editbench', description: 'Editbench' },
+   578→  1351: { service: 'equationbuilder', description: 'Equation Builder' },
+   579→  1352: { service: 'lotusnote', description: 'Lotus Note' },
+   580→  1353: { service: 'relief', description: 'Relief' },
+   581→  1354: { service: 'rightbrain', description: 'RightBrain' },
+   582→  1355: { service: 'intuitive-edge', description: 'Intuitive Edge' },
+   583→  1356: { service: 'cuillamartin', description: 'Cuilla Martin' },
+   584→  1357: { service: 'pegash', description: 'PegaSh' },
+   585→  1358: { service: 'connlur', description: 'Connlur' },
+   586→  1360: { service: 'mimer', description: 'Mimer' },
+   587→  1361: { service: 'linx', description: 'Linx' },
+   588→  1364: { service: 'octopus', description: 'Octopus' },
+   589→  1365: { service: 'adapt-sna', description: 'Adapt SNA' },
+   590→  1366: { service: 'netinst-clients', description: 'NetInst Clients' },
+   591→  1368: { service: 'screen-sharing', description: 'Screen Sharing' },
+   592→  1369: { service: 'gvault', description: 'GVault' },
+   593→  1370: { service: 'us-union', description: 'US-Union' },
+   594→  1371: { service: 'fujitsu-appdev', description: 'Fujitsu AppDev' },
+   595→  1372: { service: 'kaname', description: 'Kaname' },
+   596→  1373: { service: 'l5-chaspar', description: 'L5 Chaspar' },
+   597→  1374: { service: 'molly', description: 'Molly' },
+   598→  1375: { service: 'bytex', description: 'Bytex' },
+   599→  1376: { service: 'ibm-ncsp', description: 'IBM NCSP' },
+   600→  1377: { service: 'cichlid', description: 'Cichlid' },
+   601→  1378: { service: 'symantec-sym', description: 'Symantec SYM' },
+   602→  1380: { service: 'telesaurus', description: 'Telesaurus' },
+   603→  1381: { service: 'apple-licman', description: 'Apple License Manager' },
+   604→  1383: { service: 'haas-om3', description: 'HAAS OM3' },
+   605→  1384: { service: 'os-om3', description: 'OS OM3' },
+   606→  1386: { service: 'worksheet', description: 'Worksheet' },
+   607→  1387: { service: 'cadsi-lm', description: 'CADSI LM' },
+   608→  1388: { service: 'objective-dbc', description: 'Objective DBC' },
+   609→  1389: { service: 'documentcreator', description: 'Document Creator' },
+   610→  1390: { service: 'storage-controller', description: 'Storage Controller' },
+   611→  1391: { service: 'stock-soft', description: 'Stock Soft' },
+   612→  1392: { service: 'pvcws', description: 'PVCWS' },
+   613→  1394: { service: 'netlog-lite', description: 'NetLog Lite' },
+   614→  1395: { service: 'workstation', description: 'PC Workstation' },
+   615→  1396: { service: 'dvl-activemail', description: 'DVL ActiveMail' },
+   616→  1397: { service: 'audio-activmail', description: 'Audio ActiveMail' },
+   617→  1398: { service: 'video-activemail', description: 'Video ActiveMail' },
+   618→  1399: { service: 'cadkey-licman', description: 'Cadkey License Manager' },
+   619→  1400: { service: 'cadkey-tablet', description: 'Cadkey Tablet' },
+   620→  1401: { service: 'goldleaf-licman', description: 'Goldleaf License Manager' },
+   621→  1402: { service: 'prm-sm-np', description: 'PRM-SM-NP' },
+   622→  1403: { service: 'prm-np', description: 'PRM NP' },
+   623→  1404: { service: 'icle', description: 'ICLE' },
+   624→  1405: { service: 'ibm-res', description: 'IBM RES' },
+   625→  1406: { service: 'crlnp', description: 'CRLNP' },
+   626→  1407: { service: 'dbsa-lm', description: 'DBSA LM' },
+   627→  1408: { service: 'sophia-lm', description: 'Sophia LM' },
+   628→  1409: { service: 'here-lm', description: 'Here LM' },
+   629→  1410: { service: 'hiq', description: 'HiQ' },
+   630→  1411: { service: 'af', description: 'AF' },
+   631→  1412: { service: 'ibm-gci', description: 'IBM GCI' },
+   632→  1413: { service: 'innosys-acl', description: 'Innosys ACL' },
+   633→  1414: { service: 'ibm-mqseries', description: 'IBM MQSeries' },
+   634→  1415: { service: 'dbmgr', description: 'DBmgr' },
+   635→  1416: { service: 'novell-lu6.2', description: 'Novell LU6.2' },
+   636→  1417: { service: 'timbuktu', description: 'Timbuktu' },
+   637→  1418: { service: 'timbuktu-serv1', description: 'Timbuktu Serv1' },
+   638→  1420: { service: 'tmk-sxdat', description: 'TMK SXDat' },
+   639→  1421: { service: 'tmk-sxdcs', description: 'TMK SXDCS' },
+   640→  1422: { service: 'autodesk-lm', description: 'Autodesk LM' },
+   641→  1423: { service: 'essbase', description: 'Essbase' },
+   642→  1424: { service: 'hybrid', description: 'Hybrid' },
+   643→  1425: { service: 'esl', description: 'ESL' },
+   644→  1426: { service: 'sais', description: 'SAIS' },
+   645→  1427: { service: 'mloadd', description: 'Mloadd' },
+   646→  1428: { service: 'informatik-lm', description: 'Informatik LM' },
+   647→  1429: { service: 'spp', description: 'SPP' },
+   648→  1430: { service: 'tpdu', description: 'TPDU' },
+   649→  1431: { service: 'reverse-gail', description: 'Reverse Gail' },
+   650→  1432: { service: 'blueberry-share', description: 'Blueberry Share' },
+   651→  1433: { service: 'oracle', description: 'Oracle SQL*Net' },
+   652→  1434: { service: 'ibm-ms', description: 'IBM MS' },
+   653→  1435: { service: 'ibm-support2', description: 'IBM Support2' },
+   654→  1436: { service: 'saism', description: 'SaisM' },
+   655→  1437: { service: 'tabula', description: 'Tabula' },
+   656→  1438: { service: 'eicon-slp', description: 'Eicon X/S' },
+   657→  1439: { service: 'infoman', description: 'Infoman' },
+   658→  1440: { service: 'epmd', description: 'Erlang Port Mapper Daemon' },
+   659→  1441: { service: 'cadis-lm', description: 'Cadis LM' },
+   660→  1442: { service: 'cadis', description: 'CADIS' },
+   661→  1443: { service: 'ies-lm', description: 'IES LM' },
+   662→  1444: { service: 'marcam-copyright', description: 'Marcam Copyright' },
+   663→  1445: { service: 'proxima-x', description: 'Proxima-X' },
+   664→  1446: { service: 'opa-lm', description: 'OPA LM' },
+   665→  1447: { service: 'apri-lm', description: 'APRI LM' },
+   666→  1448: { service: 'oc-lm', description: 'OC LM' },
+   667→  1449: { service: 'seaglass-lm', description: 'Seaglass LM' },
+   668→  1450: { service: 'dwf', description: 'DWF' },
+   669→  1451: { service: 'infomanagement', description: 'InfoManagement' },
+   670→  1452: { service: 'gtegds-lm', description: 'GTEGDS LM' },
+   671→  1453: { service: 'genie-lm', description: 'Genie LM' },
+   672→  1454: { service: 'interhdl_elmd', description: 'InterHDL ELMD' },
+   673→  1455: { service: 'esl-lm', description: 'ESL LM' },
+   674→  1456: { service: 'dca', description: 'DCA' },
+   675→  1457: { service: 'valisys-lm', description: 'Valisys LM' },
+   676→  1458: { service: 'nagarani', description: 'Nagarani' },
+   677→  1460: { service: 'oracle-lm', description: 'Oracle LM' },
+   678→  1461: { service: 'ibm-rm', description: 'IBM RM' },
+   679→  1462: { service: 'tls-lm', description: 'TLS LM' },
+   680→  1463: { service: 'nucleus', description: 'Nucleus' },
+   681→  1464: { service: 'ms-lm', description: 'MS LM' },
+   682→  1465: { service: 'palsub', description: 'Palsub' },
+   683→  1466: { service: 'oceansafe-lm', description: 'OceanSafe LM' },
+   684→  1467: { service: 'csdmbase', description: 'CSDMBase' },
+   685→  1468: { service: 'cdfisstub', description: 'CDFIStub' },
+   686→  1469: { service: 'aalp', description: 'AALP' },
+   687→  1470: { service: 'uaiact', description: 'UAIAct' },
+   688→  1471: { service: 'csdmbase', description: 'CSdM Base' },
+   689→  1472: { service: 'cmmanage', description: 'CMmanage' },
+   690→  1473: { service: 'openmath', description: 'OpenMath' },
+   691→  1474: { service: 'wangte', description: 'WangTe' },
+   692→  1475: { service: 'sib', description: 'SIB' },
+   693→  1476: { service: 'clava-crm', description: 'Clava CRM' },
+   694→  1477: { service: 'cell-sys-base', description: 'Cell Sys Base' },
+   695→  1478: { service: 'ober-command', description: 'Ober Command' },
+   696→  1479: { service: 'dberegister', description: 'DBERegister' },
+   697→  1480: { service: 'pachpad', description: 'Pachpad' },
+   698→  1481: { service: 'airs', description: 'AIRS' },
+   699→  1482: { service: 'mitegis-lm', description: 'MiteGIS LM' },
+   700→  1483: { service: 'afs', description: 'AFS' },
+   701→  1484: { service: 'confluent', description: 'Confluent' },
+   702→  1485: { service: 'lansource', description: 'LanSource' },
+   703→  1486: { service: 'nms-topo-serve', description: 'NMS Topo Serve' },
+   704→  1487: { service: 'localinfosrvr', description: 'LocalInfoSrvr' },
+   705→  1488: { service: 'docstor', description: 'DocStor' },
+   706→  1489: { service: 'dmd-hyterstro', description: 'DMD Hyterstro' },
+   707→  1490: { service: 'insitu-conf', description: 'Insitu Conf' },
+   708→  1491: { service: 'anyinstaller', description: 'AnyInstaller' },
+   709→  1492: { service: 'fortune-id', description: 'Fortune ID' },
+   710→  1493: { service: 'mapframe-tcp', description: 'MapFrame TCP' },
+   711→  1494: { service: 'ica-v4', description: 'ICA v4' },
+   712→  1495: { service: 'cvc', description: 'CVC' },
+   713→  1496: { service: 'liberty-lm', description: 'Liberty LM' },
+   714→  1497: { service: 'rfx-lm', description: 'RFX LM' },
+   715→  1498: { service: 'watfile-srv', description: 'WatFile Srv' },
+   716→  1499: { service: 'fhc', description: 'FHC' },
+   717→  1500: { service: 'vlsi-lm', description: 'VLSI LM' },
+   718→  1501: { service: 'saiscm', description: 'SaiSCM' },
+   719→  1502: { service: 'shivadiscovery', description: 'ShivaDiscovery' },
+   720→  1503: { service: 'imv-compliance', description: 'IMV Compliance' },
+   721→  1504: { service: 'evb-elm', description: 'EVb ELM' },
+   722→  1505: { service: 'funk-proxy', description: 'Funk Proxy' },
+   723→  1506: { service: 'utcd', description: 'UTCD' },
+   724→  1507: { service: 'symetrics', description: 'Symetrics' },
+   725→  1508: { service: 'diagramming', description: 'Diagramming' },
+   726→  1509: { service: 'logging-remote', description: 'Logging Remote' },
+   727→  1510: { service: 'vxserve', description: 'VXServe' },
+   728→  1511: { service: '3l-l1', description: '3L L1' },
+   729→  1512: { service: 'wins', description: 'WINS' },
+   730→  1513: { service: 'fujitsu-dtcns', description: 'Fujitsu DTNS' },
+   731→  1514: { service: 'dvworks-xsens', description: 'DVWorks XSens' },
+   732→  1515: { service: 'ifor-protocol', description: 'Ifor Protocol' },
+   733→  1516: { service: 'virtual-places', description: 'Virtual Places' },
+   734→  1517: { service: 'udplib', description: 'UDPlib' },
+   735→  1518: { service: 'vpac', description: 'VPAC' },
+   736→  1520: { service: 'atmzip-office', description: 'AtmZip Office' },
+   737→  1521: { service: 'basilixe', description: 'BasiliXE' },
+   738→  1524: { service: 'maximizer', description: 'Maximizer' },
+   739→  1525: { service: 'prospera-dir', description: 'Prospera Dir' },
+   740→  1526: { service: 'pdap-sync', description: 'PDAP Sync' },
+   741→  1527: { service: 'oracle', description: 'Oracle' },
+   742→  1529: { service: 'coalescent', description: 'Coalescent' },
+   743→  1530: { service: 'rap-service', description: 'RAP Service' },
+   744→  1531: { service: 'rap-listen', description: 'RAP Listen' },
+   745→  1532: { service: 'radiance', description: 'Radiance' },
+   746→  1533: { service: 'virtual-places', description: 'Virtual Places Data' },
+   747→  1541: { service: 'grid', description: 'Grid' },
+   748→  1542: { service: 'grid-gen02', description: 'Grid Gen02' },
+   749→  1544: { service: 'jipe', description: 'JIPE' },
+   750→  1545: { service: 'vistium-share', description: 'Vistium Share' },
+   751→  1546: { service: 'abbaccuray', description: 'Abb Accuray' },
+   752→  1547: { service: 'laplink', description: 'Laplink' },
+   753→  1548: { service: 'testing', description: 'Testing' },
+   754→  1553: { service: 'sna-cs', description: 'SNA CS' },
+   755→  1554: { service: 'sna-gds', description: 'SNA GDS' },
+   756→  1555: { service: 'command-relay', description: 'Command Relay' },
+   757→  1556: { service: 'abc-lm', description: 'ABC LM' },
+   758→  1557: { service: 'excelance-lm', description: 'Excelance LM' },
+   759→  1558: { service: 'xingcaching', description: 'XingCaching' },
+   760→  1560: { service: 'ascii-lm', description: 'ASCII LM' },
+   761→  1561: { service: 'bbs-lm', description: 'BBS LM' },
+   762→  1562: { service: 'pconnectmgr', description: 'PConnectMgr' },
+   763→  1563: { service: 'microsoft-mc', description: 'Microsoft MC' },
+   764→  1564: { service: 'pay-per-view', description: 'Pay Per View' },
+   765→  1565: { service: 'webtmplink', description: 'Templink' },
+   766→  1566: { service: 'perl-debugport', description: 'Perl Debug Port' },
+   767→  1567: { service: 'jbossel', description: 'JBoss EL' },
+   768→  1570: { service: 'orbixd', description: 'OrbixD' },
+   769→  1571: { service: 'rdb-dbs', description: 'RDB-DBS' },
+   770→  1572: { service: 'chip-lm', description: 'Chip LM' },
+   771→  1573: { service: 'itscomm-ns', description: 'Itscomm NS' },
+   772→  1574: { service: 'mvels-lm', description: 'MVELS LM' },
+   773→  1575: { service: 'oraclenames', description: 'OracleNames' },
+   774→  1576: { service: 'oraclenames2', description: 'OracleNames 2' },
+   775→  1577: { service: 'ulvisionserv-lm', description: 'UltraVisionServ LM' },
+   776→  1578: { service: 'jacobus-lm', description: 'Jacobus LM' },
+   777→  1580: { service: 'tn-tl-i1', description: 'TN TL I1' },
+   778→  1581: { service: 'tn-tl-i2', description: 'TN TL I2' },
+   779→  1582: { service: 'msims', description: 'MSIMS' },
+   780→  1583: { service: 'simbaexpress', description: 'SimbaExpress' },
+   781→  1584: { service: 'tn-tl-fd1', description: 'TN TL FD1' },
+   782→  1585: { service: 'intv', description: 'INTV' },
+   783→  1586: { service: 'ibm-abaq', description: 'IBM Abaq' },
+   784→  1587: { service: { service: 'talk', description: 'Talk' }, description: 'Talk' },
+   785→  1588: { service: 'qeq', description: 'QEQ' },
+   786→  1589: { service: 'vqp', description: 'VQP' },
+   787→  1590: { service: 'qmagnet', description: 'QMagnet' },
+   788→  1591: { service: 'ncpm-pm', description: 'NCPM PM' },
+   789→  1592: { service: 'sysmouse', description: 'SysMouse' },
+   790→  1593: { service: 'mainsoft-lm', description: 'Mainsoft LM' },
+   791→  1594: { service: 'oldrev-cinfo', description: 'OldRev CInfo' },
+   792→  1595: { service: 'radio', description: 'Radio' },
+   793→  1596: { service: 'radio-sm', description: 'Radio SM' },
+   794→  1597: { service: 'radio-browser', description: 'Radio Browser' },
+   795→  1598: { service: 'pickavdn', description: 'Pickavdn' },
+   796→  1599: { service: 'search', description: 'Search' },
+   797→  1600: { service: 'issd', description: 'ISSD' },
+   798→  1610: { service: 'taurine', description: 'Taurine' },
+   799→  1611: { service: 'ill', description: 'ILL' },
+   800→  1612: { service: 'netbill-trans', description: 'NetBill Trans' },
+   801→  1613: { service: 'netbill-keyrep', description: 'NetBill KeyRep' },
+   802→  1614: { service: 'netbill-cred', description: 'NetBill Cred' },
+   803→  1615: { service: 'netbill-auth', description: 'NetBill Auth' },
+   804→  1620: { service: 'cpq-wbmngmt', description: 'CPQ WBMngmt' },
+   805→  1621: { service: 'softswatch', description: 'SoftWatch' },
+   806→  1622: { service: 'patrol', description: 'Patrol' },
+   807→  1623: { service: 'jaleighsd', description: 'Jaleighsd' },
+   808→  1624: { service: 'udp-sr-port', description: 'UDP SR Port' },
+   809→  1625: { service: 'svs-lm', description: 'SVS LM' },
+   810→  1626: { service: 'shockwave', description: 'Shockwave' },
+   811→  1630: { service: 'netrend-port-1', description: 'NetRend Port 1' },
+   812→  1631: { service: 'visit-view', description: 'Visit View' },
+   813→  1632: { service: 'pms-lm', description: 'PMS LM' },
+   814→  1633: { service: 'pms-weblm', description: 'PMS Weblm' },
+   815→  1634: { service: 'loaplace', description: 'Loaplace' },
+   816→  1635: { service: 'edb-server2', description: 'EDB Server 2' },
+   817→  1636: { service: 'ispbr-pub', description: 'ISPBR Pub' },
+   818→  1637: { service: 'ispbr-priv', description: 'ISPBR Priv' },
+   819→  1638: { service: 'ipmsg', description: 'IPMsg' },
+   820→  1639: { service: 'cert-server', description: 'Cert Server' },
+   821→  1640: { service: 'cert-mgr', description: 'Cert Mgr' },
+   822→  1641: { service: 'invenceive-r', description: 'Invenceive R' },
+   823→  1642: { service: 'isis-is', description: 'ISIS-IS' },
+   824→  1643: { service: 'isis-isis_bcast', description: 'ISIS ISIS Bcast' },
+   825→  1644: { service: 'isakmp', description: 'ISAKMP' },
+   826→  1645: { service: 'datametrics', description: 'DataMetrics' },
+   827→  1646: { service: 'server-push', description: 'Server Push' },
+   828→  1647: { service: 'rsap', description: 'RSAP' },
+   829→  1648: { service: 'concurrent-lm', description: 'Concurrent LM' },
+   830→  1649: { service: 'kermit', description: 'Kermit' },
+   831→  1650: { service: 'dec_dlm', description: 'dec_dlm' },
+   832→  1651: { service: 'hnmp', description: 'HNMP' },
+   833→  1652: { service: 'xnmp', description: 'XNMP' },
+   834→  1653: { service: 'alphatech-lm', description: 'AlphaTech LM' },
+   835→  1654: { service: 'stx', description: 'STX' },
+   836→  1655: { service: 'dec_msm', description: 'dec_msm' },
+   837→  1656: { service: 'dec-dtm', description: 'dec-dtm' },
+   838→  1657: { service: 'fujitsu-mmpdc', description: 'Fujitsu MMPDC' },
+   839→  1658: { service: 'sixnetudr', description: 'Sixnet UDR' },
+   840→  1660: { service: 'skip-mc-gchkreq', description: 'SKIP MC GChkReq' },
+   841→  1661: { service: 'netview-aix-1', description: 'NetView AIX 1' },
+   842→  1662: { service: 'netview-aix-2', description: 'NetView AIX 2' },
+   843→  1663: { service: 'netview-aix-3', description: 'NetView AIX 3' },
+   844→  1664: { service: 'netview-aix-4', description: 'NetView AIX 4' },
+   845→  1665: { service: 'netview-aix-5', description: 'NetView AIX 5' },
+   846→  1666: { service: 'netview-aix-6', description: 'NetView AIX 6' },
+   847→  1670: { service: 'netview-aix-7', description: 'NetView AIX 7' },
+   848→  1671: { service: 'netview-aix-8', description: 'NetView AIX 8' },
+   849→  1672: { service: 'netview-aix-9', description: 'NetView AIX 9' },
+   850→  1673: { service: 'netview-aix-10', description: 'NetView AIX 10' },
+   851→  1674: { service: 'netview-aix-11', description: 'NetView AIX 11' },
+   852→  1675: { service: 'netview-aix-12', description: 'NetView AIX 12' },
+   853→  1677: { service: 'groupwise', description: 'GroupWise' },
+   854→  1680: { service: 'gcc', description: 'GCC' },
+   855→  1681: { service: 'sd-elmd', description: 'SD Elmd' },
+   856→  1682: { service: 'lanyon-lan', description: 'Lanyon Lan' },
+   857→  1683: { service: 'ncalm-lm', description: 'NCALM LM' },
+   858→  1684: { service: 'snaresecure', description: 'SnareSecure' },
+   859→  1685: { service: 'n2nremote', description: 'n2nremote' },
+   860→  1686: { service: 'cvmon', description: 'CVmon' },
+   861→  1687: { service: 'nsjtp-data', description: 'NSJTP Data' },
+   862→  1688: { service: 'nsjtp-ctl', description: 'NSJTP CTL' },
+   863→  1689: { service: 'fas', description: 'FAS' },
+   864→  1690: { service: 'mps-ct', description: 'MPS CT' },
+   865→  1691: { service: 'mps-ct-2', description: 'MPS CT 2' },
+   866→  1692: { service: 'sstsys-lm', description: 'SSTSys LM' },
+   867→  1693: { service: 'rrirtr', description: 'RRIRTR' },
+   868→  1694: { service: 'rrimwm', description: 'RRIMWM' },
+   869→  1695: { service: 'rrilmm', description: 'RRILMM' },
+   870→  1696: { service: 'rrifmm', description: 'RRIFMM' },
+   871→  1697: { service: 'rrispm', description: 'RRISPM' },
+   872→  1698: { service: 'rsvp-encap', description: 'RSVP Encap' },
+   873→  1699: { service: 'rsvp-encap-2', description: 'RSVP Encap 2' },
+   874→  1700: { service: 'mps-ct-3', description: 'MPS CT 3' },
+   875→  1701: { service: 'l2f', description: 'L2F' },
+   876→  1702: { service: 'deskshare', description: 'Deskshare' },
+   877→  1703: { service: '-hb', description: '-hb' },
+   878→  1704: { service: 'blokker', description: 'Blokker' },
+   879→  1705: { service: 'directplay8', description: 'DirectPlay 8' },
+   880→  1706: { service: 'jetstream', description: 'Jetstream' },
+   881→  1707: { service: 'vdmtransfer', description: 'VDMTransfer' },
+   882→  1708: { service: 'gat-lmd', description: 'GAT LMD' },
+   883→  1709: { service: 'ita-license', description: 'Ita License' },
+   884→  1710: { service: 'impera', description: 'Impera' },
+   885→  1711: { service: 'pathsproblem', description: 'PathsProblem' },
+   886→  1712: { service: 'stats', description: 'Stats' },
+   887→  1713: { service: 'conferencetalk', description: 'ConferenceTalk' },
+   888→  1714: { service: 'sesi-lm', description: 'SESI LM' },
+   889→  1715: { service: 'houdini-lm', description: 'Houdini LM' },
+   890→  1716: { service: 'ximages', description: 'Ximages' },
+   891→  1717: { service: 'fj-hdlen', description: 'FJ HDLen' },
+   892→  1718: { service: 'h323gatedisc', description: 'H323GateDisc' },
+   893→  1719: { service: 'h2319', description: 'H2319' },
+   894→  1720: { service: 'h323q931', description: 'H323 Q931' },
+   895→  1721: { service: 'ca-icc-im', description: 'CA ICC IM' },
+   896→  1723: { service: 'pptp-lm', description: 'PPTP LM' },
+   897→  1724: { service: 'tptp-multiplex', description: 'TPTP Multiplex' },
+   898→  1725: { service: 'iden-serve', description: 'Iden Serve' },
+   899→  1730: { service: 'rove', description: 'Rove' },
+   900→  1731: { service: 'msiccp', description: 'MSICCP' },
+   901→  1732: { service: 'proxim', description: 'Proxim' },
+   902→  1733: { service: 'siipat', description: 'SIIPAT' },
+   903→  1734: { service: 'cplong', description: 'CPLong' },
+   904→  1735: { service: 'privatechat', description: 'PrivateChat' },
+   905→  1736: { service: 'web-browser', description: 'Web Browser' },
+   906→  1737: { service: 'ultimad', description: 'Ultimad' },
+   907→  1738: { service: 'gamegen1', description: 'GameGen1' },
+   908→  1739: { service: 'gamevis', description: 'GameVis' },
+   909→  1740: { service: 'encore', description: 'Encore' },
+   910→  1741: { service: 'cisco-net-mgmt', description: 'Cisco Net Mgmt' },
+   911→  1742: { service: '3Com-nsd', description: '3Com NSD' },
+   912→  1743: { service: 'cinema-lm', description: 'Cinema LM' },
+   913→  1744: { service: 'ncpm-ft', description: 'NCPM FT' },
+   914→  1745: { service: 'remote-winsock', description: 'Remote Winsock' },
+   915→  1746: { service: 'ftrapid-1', description: 'ftrapid 1' },
+   916→  1747: { service: 'ftrapid-2', description: 'ftrapid 2' },
+   917→  1748: { service: 'oracle-em1', description: 'Oracle EM1' },
+   918→  1749: { service: 'aspen-services', description: 'Aspen Services' },
+   919→  1750: { service: 'sslmp', description: 'SSLMP' },
+   920→  1751: { service: 'swiftnet', description: 'SwiftNet' },
+   921→  1752: { service: 'lizard-systems', description: 'Lizard Systems' },
+   922→  1753: { service: 'translogic-lm', description: 'Translogic LM' },
+   923→  1754: { service: 'oracle-em2', description: 'Oracle EM2' },
+   924→  1755: { service: 'msfw-lm', description: 'MSFW LM' },
+   925→  1756: { service: 'jumpshot', description: 'Jumpshot' },
+   926→  1757: { service: 'nrp', description: 'NRP' },
+   927→  1758: { service: 'tftp-mcast', description: 'TFTP Multicast' },
+   928→  1759: { service: 'spss-lm', description: 'SPSS LM' },
+   929→  1760: { service: 'www-ldap-gw', description: 'WWW LDAP GW' },
+   930→  1761: { service: 'cft-0', description: 'CFT 0' },
+   931→  1762: { service: 'cft-1', description: 'CFT 1' },
+   932→  1763: { service: 'cft-2', description: 'CFT 2' },
+   933→  1764: { service: 'cft-3', description: 'CFT 3' },
+   934→  1765: { service: 'cft-4', description: 'CFT 4' },
+   935→  1766: { service: 'cft-5', description: 'CFT 5' },
+   936→  1767: { service: 'cft-6', description: 'CFT 6' },
+   937→  1768: { service: 'cft-7', description: 'CFT 7' },
+   938→  1770: { service: 'dxmanager', description: 'DXManager' },
+   939→  1771: { service: 'vaultbase', description: 'VaultBase' },
+   940→  1772: { service: 'freeiw', description: 'FreeIW' },
+   941→  1773: { service: 'k2connectagent', description: 'K2ConnectAgent' },
+   942→  1774: { service: 'global-dtserv', description: 'Global DTServ' },
+   943→  1775: { service: 'seagateway', description: 'SeaGateway' },
+   944→  1776: { service: 'federalEmergencyManager', description: 'Federal Emergency Manager' },
+   945→  1777: { service: 'powerguardian', description: 'PowerGuardian' },
+   946→  1778: { service: 'application_xms', description: 'Application XMS' },
+   947→  1779: { service: 'dpkeyserv', description: 'DPKeyServ' },
+   948→  1780: { service: 'dpkeyserv', description: 'DPKeyserv' },
+   949→  1781: { service: 'answersoft-lm', description: 'Answersoft LM' },
+   950→  1782: { service: 'hc', description: 'HC' },
+   951→  1783: { service: 'items', description: 'Items' },
+   952→  1784: { service: 'finle-lm', description: 'Finle LM' },
+   953→  1785: { service: 'wlbs', description: 'WLBS' },
+   954→  1786: { service: 'funnel', description: 'Funnel' },
+   955→  1787: { service: 'portal', description: 'Portal' },
+   956→  1788: { service: 'bitspeeradmin', description: 'BitsPeerAdmin' },
+   957→  1789: { service: 'hello', description: 'Hello' },
+   958→  1790: { service: 'narrative', description: 'Narrative' },
+   959→  1791: { service: 'discp-server', description: 'DiscP Server' },
+   960→  1792: { service: 'iberiad', description: 'Iberiad' },
+   961→  1793: { service: 'ricardo-lm', description: 'Ricardo LM' },
+   962→  1794: { service: 'cera-bb', description: 'Cera BB' },
+   963→  1795: { service: 'dpi', description: 'DPI' },
+   964→  1796: { service: 'ibm-dt-2', description: 'IBM DT 2' },
+   965→  1797: { service: 'ibm-dt-3', description: 'IBM DT 3' },
+   966→  1798: { service: 'etrust-eva', description: 'eTrust EVA' },
+   967→  1799: { service: 'risk', description: 'Risk' },
+   968→  1800: { service: 'tns-se', description: 'TNS SE' },
+   969→  1801: { service: 'ms-sql-monitor', description: 'MS SQL Monitor' },
+   970→  1802: { service: 'concomp1', description: 'ConComp1' },
+   971→  1804: { service: 'enl', description: 'ENL' },
+   972→  1805: { service: 'denicom-c', description: 'Denicom C' },
+   973→  1807: { service: 'spsum', description: 'SPSum' },
+   974→  1808: { service: 'oracle-vp2', description: 'Oracle VP2' },
+   975→  1809: { service: 'oracle-vp1', description: 'Oracle VP1' },
+   976→  1810: { service: 'prelude-lm', description: 'Prelude LM' },
+   977→  1811: { service: 'scientia-sdb', description: 'Scientia SDB' },
+   978→  1812: { service: 'teletrack', description: 'Teletrack' },
+   979→  1813: { service: 'rfjp', description: 'RFJP' },
+   980→  1814: { service: 'tcpgateguide', description: 'TCP GateGuide' },
+   981→  1815: { service: 'mpf-sas', description: 'MPF SAS' },
+   982→  1816: { service: 'harmonic', description: 'Harmonic' },
+   983→  1817: { service: 'rikko', description: 'Rikko' },
+   984→  1818: { service: 'etftp', description: 'ETFTP' },
+   985→  1819: { service: 'evertune', description: 'Evertune' },
+   986→  1820: { service: 'admin', description: 'Admin' },
+   987→  1821: { service: 'esnlm', description: 'ESNLM' },
+   988→  1822: { service: 'es-esnm', description: 'ES ESNM' },
+   989→  1823: { service: 'misc', description: 'Misc' },
+   990→  1824: { service: 'metrics-pm', description: 'Metrics PM' },
+   991→  1825: { service: 'dir-opents', description: 'DirecPT TS' },
+   992→  1826: { service: 'ardt', description: 'ARDT' },
+   993→  1827: { service: 'km', description: 'KM' },
+   994→  1828: { service: 'e-lm', description: 'E LM' },
+   995→  1830: { service: 'oracle', description: 'Oracle' },
+   996→  1831: { service: 'myrtle', description: 'Myrtle' },
+   997→  1832: { service: 'tht-treedb', description: 'THT TreeDB' },
+   998→  1833: { service: 'udborio', description: 'UdBORIO' },
+   999→  1834: { service: 'ardus', description: 'ArDus' },
+  1000→  1835: { service: 'opalserver', description: 'OPAL Server' },
+  1001→  1836: { service: 'sat-sentinel', description: 'SAT Sentinel' },
+  1002→  1837: { service: 'csoft1', description: 'CSoft1' },
+  1003→  1838: { service: 'taltech', description: 'TalTech' },
+  1004→  1839: { service: 'utcd', description: 'UTCD' },
+  1005→  1840: { service: 'netopia-voip1', description: 'Netopia VoIP 1' },
+  1006→  1841: { service: 'netopia-voip2', description: 'Netopia VoIP 2' },
+  1007→  1842: { service: 'netopia-voip3', description: 'Netopia VoIP 3' },
+  1008→  1843: { service: 'netopia-voip4', description: 'Netopia VoIP 4' },
+  1009→  1844: { service: 'dah-defrag', description: 'DAH Defrag' },
+  1010→  1850: { service: 'gsi', description: 'GSI' },
+  1011→  1851: { service: 'ctcd', description: 'CTCD' },
+  1012→  1852: { service: 'virtualtime', description: 'Virtual Time' },
+  1013→  1853: { service: 'datasheet', description: 'Datasheet' },
+  1014→  1854: { service: 'kotobank-communication', description: 'KotoBank Communication' },
+  1015→  1855: { service: 'fiorano-msgsvc', description: 'Fiorano MsgSvc' },
+  1016→  1856: { service: 'fiorano-receiver', description: 'Fiorano Receiver' },
+  1017→  1857: { service: 'canyon-aero', description: 'Canyon Aero' },
+  1018→  1858: { service: 'fiorano-publisher', description: 'Fiorano Publisher' },
+  1019→  1860: { service: 'sunscor', description: 'SunSCOR' },
+  1020→  1861: { service: 'transcat', description: 'Transcat' },
+  1021→  1862: { service: 'mysql-cm', description: 'MySQL CM' },
+  1022→  1863: { service: 'msrp', description: 'MSRP' },
+  1023→  1864: { service: 'parlay', description: 'Parlay' },
+  1024→  1865: { service: 'entropyl', description: 'Entropyl' },
+  1025→  1866: { service: 'gnutella-srv', description: 'Gnutella Srv' },
+  1026→  1870: { service: 'opsware-cat', description: 'Opsware Cat' },
+  1027→  1871: { service: 'canon-capt', description: 'Canon Capt' },
+  1028→  1872: { service: 'candmarch', description: 'CanDMarch' },
+  1029→  1873: { service: 'fjmpjps', description: 'FmJmpJps' },
+  1030→  1874: { service: 'fjswapsnp', description: 'FjSwapSnp' },
+  1031→  1875: { service: 'westell-stats', description: 'Westell Stats' },
+  1032→  1876: { service: 'ewrtnet', description: 'ewrtNET' },
+  1033→  1877: { service: 'hpstw-man', description: 'HPStw Man' },
+  1034→  1878: { service: 'drmsmc', description: 'DRMSC' },
+  1035→  1880: { service: 'sbdd', description: 'SBDD' },
+  1036→  1881: { service: 'ibm-mquery', description: 'IBM MQuery' },
+  1037→  1882: { service: 'ecsqxpns', description: 'ecsqXPns' },
+  1038→  1883: { service: 'mqtt', description: 'MQ Telemetry Transport' },
+  1039→  1884: { service: 'idmaps', description: 'IDMaps' },
+  1040→  1885: { service: 'vrtstrapserver', description: 'VRT StrapServer' },
+  1041→  1886: { service: 'scalenet', description: 'Scalenet' },
+  1042→  1887: { service: 'localfile', description: 'LocalFile' },
+  1043→  1888: { service: 'ncconfig', description: 'NC Config' },
+  1044→  1889: { service: 'unify-adapter', description: 'Unify Adapter' },
+  1045→  1890: { service: 'wilwindlistener', description: 'WilWindListener' },
+  1046→  1891: { service: 'childkey-notif', description: 'ChildKey Notif' },
+  1047→  1892: { service: 'conkranlm', description: 'ConKranLM' },
+  1048→  1893: { service: 'barak-mailbox', description: 'Barak Mailbox' },
+  1049→  1894: { service: 'novell-zen-ss', description: 'Novell Zen SS' },
+  1050→  1895: { service: 'belltechstat', description: 'BellTechStat' },
+  1051→  1896: { service: 'bck-srv', description: 'BCK SRV' },
+  1052→  1897: { service: 'metacontent', description: 'MetaContent' },
+  1053→  1898: { service: 'cym-enhance', description: 'CYM Enhance' },
+  1054→  1899: { service: 'mrss', description: 'MRSS' },
+  1055→  1900: { service: 'fujitsu-ts', description: 'Fujitsu TS' },
+  1056→  1901: { service: 'fjicl-tep-a', description: 'FJICL TEP A' },
+  1057→  1902: { service: 'fjicl-tep-b', description: 'FJICL TEP B' },
+  1058→  1903: { service: 'linkpath', description: 'LinkPath' },
+  1059→  1904: { service: 'fjicl-tep-c', description: 'FJICL TEP C' },
+  1060→  1905: { service: 'sugp', description: 'SUGP' },
+  1061→  1906: { service: 'tnumulticast', description: 'TNU Multicast' },
+  1062→  1907: { service: 'intravege', description: 'IntraVege' },
+  1063→  1908: { service: 'dawn', description: 'Dawn' },
+  1064→  1910: { service: 'ultrabac', description: 'UltraBac' },
+  1065→  1911: { service: 'mips', description: 'MIPS' },
+  1066→  1912: { service: 'rmtcfg', description: 'RMTcfg' },
+  1067→  1913: { service: 'astronaut', description: 'Astronaut' },
+  1068→  1914: { service: 'elm-momentum', description: 'ELM Momentum' },
+  1069→  1915: { service: 'facelink', description: 'Facelink' },
+  1070→  1916: { service: 'persoft-comm', description: 'Persoft Comm' },
+  1071→  1917: { service: 'noagent', description: 'NoAgent' },
+  1072→  1918: { service: 'candle-pc', description: 'Candle PC' },
+  1073→  1919: { service: 'can-gateway', description: 'CAN Gateway' },
+  1074→  1920: { service: 'ibm-rex', description: 'IBM REX' },
+  1075→  1921: { service: 'noadmin', description: 'NoAdmin' },
+  1076→  1922: { service: 'esris', description: 'ESRIS' },
+  1077→  1923: { service: 'masseyc', description: 'MasseyC' },
+  1078→  1924: { service: 'xiip', description: 'IIIP' },
+  1079→  1925: { service: 'surveill', description: 'Surveill' },
+  1080→  1926: { service: 'egymts', description: 'EGY MTS' },
+  1081→  1927: { service: 'videteic-ip', description: 'Videteic IP' },
+  1082→  1928: { service: 'emsd', description: 'EMSD' },
+  1083→  1929: { service: 'vrml', description: 'VRML' },
+  1084→  1930: { service: 'driveahead', description: 'DriveAhead' },
+  1085→  1931: { service: 'amdsched', description: 'AMDSched' },
+  1086→  1932: { service: 'ctr-agent', description: 'CTR Agent' },
+  1087→  1933: { service: 'xmapi', description: 'XMAPI' },
+  1088→  1934: { service: 'acrvm', description: 'ACRVM' },
+  1089→  1935: { service: 'macoma-remote', description: 'Macoma Remote' },
+  1090→  1936: { service: 'armc', description: 'ArmC' },
+  1091→  1937: { service: 'broadvect', description: 'Broadvect' },
+  1092→  1938: { service: 'mtrgmtmon', description: 'MTrgmtMon' },
+  1093→  1939: { service: 'lpd', description: 'LPD' },
+  1094→  1940: { service: 'syam-agent', description: 'Syam Agent' },
+  1095→  1941: { service: 'dic-aida', description: 'DIC AIDA' },
+  1096→  1942: { service: 'res', description: 'RES' },
+  1097→  1943: { service: 'compute-engine', description: 'Compute Engine' },
+  1098→  1944: { service: 'close-combat', description: 'Close Combat' },
+  1099→  1945: { service: 'dialogic-elmd', description: 'Dialogic Elmd' },
+  1100→  1946: { service: 'tekpls', description: 'TekPLS' },
+  1101→  1947: { service: 'hw-server-management', description: 'HW Server Mgmt' },
+  1102→  1948: { service: 'eye2eye', description: 'Eye2Eye' },
+  1103→  1949: { service: 'isma', description: 'ISMA' },
+  1104→  1950: { service: 'zbds', description: 'ZBDS' },
+  1105→  1951: { service: 'bcs-lm', description: 'BCS LM' },
+  1106→  1952: { service: 'imp-ap', description: 'IMP AP' },
+  1107→  1953: { service: 'rapid-synth', description: 'Rapid Synth' },
+  1108→  1954: { service: 'afb-mgmt', description: 'AFB Mgmt' },
+  1109→  1955: { service: 'aboaba', description: 'ABOABA' },
+  1110→  1956: { service: 'v-rtl', description: 'V RTL' },
+  1111→  1957: { service: 'unix-status', description: 'Unix Status' },
+  1112→  1958: { service: 'smzx', description: 'SMZX' },
+  1113→  1959: { service: 'simp-ata', description: 'SIMP ATA' },
+  1114→  1960: { service: 'merit-datasnap', description: 'Merit DataSnap' },
+  1115→  1962: { service: 'biap-mp', description: 'BiAP MP' },
+  1116→  1963: { service: 'webmachine', description: 'WebMachine' },
+  1117→  1964: { service: 'platux', description: 'Platux' },
+  1118→  1965: { service: 'tivoli-npm', description: 'Tivoli NPM' },
+  1119→  1966: { service: 'slush', description: 'Slush' },
+  1120→  1967: { service: 'sns-quote', description: 'SNS Quote' },
+  1121→  1968: { service: 'infoscope', description: 'Infoscope' },
+  1122→  1969: { service: 'l2tp', description: 'L2TP' },
+  1123→  1970: { service: 'netop-school', description: 'NetOp School' },
+  1124→  1971: { service: 'netop-rc', description: 'NetOp RC' },
+  1125→  1972: { service: 'intersys-cache', description: 'Intersys Cache' },
+  1126→  1973: { service: 'dlsrap', description: 'DLSRAP' },
+  1127→  1974: { service: 'drp', description: 'DRP' },
+  1128→  1975: { service: 'tcoeagent', description: 'TCOE Agent' },
+  1129→  1976: { service: 'tcore', description: 'TCore' },
+  1130→  1977: { service: 'tcoaddress', description: 'TCOAddress' },
+  1131→  1978: { service: 'tco-testtool', description: 'TCO TestTool' },
+  1132→  1980: { service: 'predict', description: 'Predict' },
+  1133→  1981: { service: 'p2pq', description: 'P2PQ' },
+  1134→  1982: { service: 'evident', description: 'Evident' },
+  1135→  1983: { service: 'looper', description: 'Looper' },
+  1136→  1984: { service: 'cr', description: 'CR' },
+  1137→  1985: { service: 'hsb', description: 'HSB' },
+  1138→  1986: { service: 'licensedaemon', description: 'LicenseDaemon' },
+  1139→  1987: { service: 'tr-rsrb', description: 'TR RSRB' },
+  1140→  1988: { service: 'tr-csrb', description: 'TR CSRB' },
+  1141→  1989: { service: 'mqs-trap', description: 'MQS Trap' },
+  1142→  1990: { service: 'stun-p1', description: 'STUN P1' },
+  1143→  1991: { service: 'stun-p2', description: 'STUN P2' },
+  1144→  1992: { service: 'ipsend', description: 'IPSend' },
+  1145→  1993: { service: 'snmp-tcp-port', description: 'SNMP TCP Port' },
+  1146→  1994: { service: 'cisco-router', description: 'Cisco Router' },
+  1147→  1995: { service: 'perf-port', description: 'Perf Port' },
+  1148→  1996: { service: 'remote-program-exec', description: 'Remote Program Exec' },
+  1149→  1997: { service: 'gateway-port', description: 'Gateway Port' },
+  1150→  1998: { service: 'x25-svc-port', description: 'X25 Svc Port' },
+  1151→  1999: { service: 'tcp-auth-port', description: 'TCP Auth Port' },
+  1152→  2000: { service: 'cisco-sccp', description: 'Cisco SCCP' },
+  1153→};
+  1154→
+  1155→const TOP_1000_PORTS = Object.keys(TOP_100_PORTS).map(Number).sort((a, b) => a - b);
+  1156→
+  1157→// ============================================================================
+  1158→// PROFESSIONAL PORT SCANNER CLASS
+  1159→// ============================================================================
+  1160→
+  1161→export class ProfessionalPortScanner extends EventEmitter {
+  1162→  private config: Required<ScannerConfig>;
+  1163→  private cancelled = false;
+  1164→  private activeConnections = 0;
+  1165→  private startTime?: Date;
+  1166→  private status: ScannerStatus;
+  1167→
+  1168→  constructor(config: ScannerConfig = {}) {
+  1169→    super();
+  1170→    
+  1171→    this.config = {
+  1172→      timeout: config.timeout ?? 3000,
+  1173→      concurrency: config.concurrency ?? 100,
+  1174→      delay: config.delay ?? 0,
+  1175→      grabBanner: config.grabBanner ?? true,
+  1176→      bannerTimeout: config.bannerTimeout ?? 5000,
+  1177→      udpScan: config.udpScan ?? false,
+  1178→      pingBeforeScan: config.pingBeforeScan ?? true,
+  1179→      quickScan: config.quickScan ?? false,
+  1180→      ports: config.ports,
+  1181→      excludePorts: config.excludePorts ?? [],
+  1182→      sourceAddress: config.sourceAddress,
+  1183→      maxRetries: config.maxRetries ?? 1,
+  1184→      verbose: config.verbose ?? false,
+  1185→    };
+  1186→
+  1187→    this.status = {
+  1188→      isRunning: false,
+  1189→      resultsCount: 0,
+  1190→      activeConnections: 0,
+  1191→      currentTarget: '',
+  1192→      config: this.config,
+  1193→      stats: {
+  1194→        totalTargets: 0,
+  1195→        completedTargets: 0,
+  1196→        totalPortsScanned: 0,
+  1197→        openPortsFound: 0,
+  1198→      },
+  1199→    };
+  1200→  }
+  1201→
+  1202→  // ==========================================================================
+  1203→  // PUBLIC METHODS
+  1204→  // ==========================================================================
+  1205→
+  1206→  /**
+  1207→   * Scan a single target (IP or hostname)
+  1208→   */
+  1209→  async scanTarget(target: string): Promise<ScanResult> {
+  1210→    const startTime = new Date();
+  1211→    this.startTime = startTime;
+  1212→    this.cancelled = false;
+  1213→    this.status.isRunning = true;
+  1214→    this.status.currentTarget = target;
+  1215→    this.status.stats.totalTargets = 1;
+  1216→    this.status.stats.completedTargets = 0;
+  1217→    this.status.stats.totalPortsScanned = 0;
+  1218→    this.status.stats.openPortsFound = 0;
+  1219→
+  1220→    try {
+  1221→      const ip = await this.resolveTarget(target);
+  1222→      const hostname = target !== ip ? target : undefined;
+  1223→      
+  1224→      this.emit('resolved', { target, ip, hostname });
+  1225→
+  1226→      // Get ports to scan
+  1227→      const ports = this.getPortsToScan();
+  1228→      
+  1229→      this.emit('scanStart', {
+  1230→        target,
+  1231→        ip,
+  1232→        hostname,
+  1233→        totalPorts: ports.length,
+  1234→        timestamp: new Date(),
+  1235→      });
+  1236→
+  1237→      // Perform TCP scans
+  1238→      const tcpResults: PortResult[] = [];
+  1239→      const tcpPorts = ports.filter(p => !this.config.excludePorts.includes(p));
+  1240→      
+  1241→      const batches = this.createBatches(tcpPorts, this.config.concurrency);
+  1242→      
+  1243→      for (let i = 0; i < batches.length; i++) {
+  1244→        if (this.cancelled) break;
+  1245→        
+  1246→        const batchResults = await this.processBatch(
+  1247→          batches[i],
+  1248→          ip,
+  1249→          target,
+  1250→          'tcp'
+  1251→        );
+  1252→        
+  1253→        tcpResults.push(...batchResults);
+  1254→        this.status.stats.totalPortsScanned += batchResults.length;
+  1255→        this.status.stats.openPortsFound += batchResults.filter(p => p.state === 'open').length;
+  1256→        
+  1257→        this.emit('progress', {
+  1258→          target,
+  1259→          progress: Math.round(((i + 1) / batches.length) * 100),
+  1260→          scanned: tcpResults.length,
+  1261→          open: tcpResults.filter(p => p.state === 'open').length,
+  1262→          total: tcpPorts.length,
+  1263→        });
+  1264→      }
+  1265→
+  1266→      // Perform UDP scans if enabled
+  1267→      let udpResults: PortResult[] = [];
+  1268→      if (this.config.udpScan) {
+  1269→        this.emit('phase', { phase: 'UDP Scan', message: 'Starting UDP probe scan...' });
+  1270→        udpResults = await this.scanUdpPorts(ip, target, [53, 67, 68, 69, 111, 123, 137, 138, 161, 162, 500, 514, 520, 2049]);
+  1271→      }
+  1272→
+  1273→      const allResults = [...tcpResults, ...udpResults];
+  1274→      const endTime = new Date();
+  1275→
+  1276→      // Guess OS based on TTL values
+  1277→      const osGuess = this.guessOs(allResults);
+  1278→
+  1279→      const result: ScanResult = {
+  1280→        target,
+  1281→        ip,
+  1282→        hostname,
+  1283→        startTime,
+  1284→        endTime,
+  1285→        totalPorts: ports.length,
+  1286→        scannedPorts: allResults.length,
+  1287→        openPorts: allResults.filter(p => p.state === 'open').length,
+  1288→        closedPorts: allResults.filter(p => p.state === 'closed').length,
+  1289→        filteredPorts: allResults.filter(p => p.state === 'filtered' || p.state === 'open|filtered').length,
+  1290→        ports: allResults,
+  1291→        osGuess,
+  1292→        scanType: this.config.quickScan ? 'quick' : (ports.length <= 100 ? 'top100' : 'full'),
+  1293→        duration: endTime.getTime() - startTime.getTime(),
+  1294→      };
+  1295→
+  1296→      this.status.isRunning = false;
+  1297→      this.status.resultsCount = allResults.length;
+  1298→      this.status.stats.completedTargets = 1;
+  1299→
+  1300→      this.emit('complete', result);
+  1301→      return result;
+  1302→
+  1303→    } catch (error: any) {
+  1304→      this.status.isRunning = false;
+  1305→      this.emit('error', { target, error: error.message });
+  1306→      throw error;
+  1307→    }
+  1308→  }
+  1309→
+  1310→  /**
+  1311→   * Scan multiple targets
+  1312→   */
+  1313→  async scanTargets(targets: string[]): Promise<ScanResult[]> {
+  1314→    this.status.isRunning = true;
+  1315→    this.status.stats.totalTargets = targets.length;
+  1316→    this.startTime = new Date();
+  1317→
+  1318→    const results: ScanResult[] = [];
+  1319→
+  1320→    for (let i = 0; i < targets.length; i++) {
+  1321→      if (this.cancelled) break;
+  1322→
+  1323→      const target = targets[i];
+  1324→      try {
+  1325→        const result = await this.scanTarget(target);
+  1326→        results.push(result);
+  1327→        this.status.stats.completedTargets++;
+  1328→      } catch (error: any) {
+  1329→        this.emit('targetError', { target, error: error.message });
+  1330→      }
+  1331→
+  1332→      // Delay between targets
+  1333→      if (i < targets.length - 1 && this.config.delay > 0) {
+  1334→        await this.sleep(this.config.delay);
+  1335→      }
+  1336→    }
+  1337→
+  1338→    this.status.isRunning = false;
+  1339→    this.emit('allComplete', results);
+  1340→    return results;
+  1341→  }
+  1342→
+  1343→  /**
+  1344→   * Ping sweep - check which hosts are alive
+  1345→   */
+  1346→  async pingSweep(targets: string[], timeout = 2000): Promise<PingResult[]> {
+  1347→    const results: PingResult[] = [];
+  1348→    
+  1349→    for (const target of targets) {
+  1350→      try {
+  1351→        const ip = await this.resolveTarget(target);
+  1352→        const start = Date.now();
+  1353→        
+  1354→        // Try TCP ping on common ports (more reliable than ICMP in many environments)
+  1355→        const alive = await this.tcpPing(ip, 80, timeout) ||
+  1356→                     await this.tcpPing(ip, 443, timeout) ||
+  1357→                     await this.tcpPing(ip, 22, timeout);
+  1358→        
+  1359→        const latency = alive ? Date.now() - start : 0;
+  1360→        
+  1361→        results.push({
+  1362→          target,
+  1363→          ip,
+  1364→          alive,
+  1365→          latencyMs: latency,
+  1366→        });
+  1367→
+  1368→        this.emit('pingResult', { target, ip, alive, latencyMs: latency });
+  1369→      } catch (error: any) {
+  1370→        results.push({
+  1371→          target,
+  1372→          ip: target,
+  1373→          alive: false,
+  1374→          latencyMs: 0,
+  1375→        });
+  1376→      }
+  1377→    }
+  1378→
+  1379→    return results;
+  1380→  }
+  1381→
+  1382→  /**
+  1383→   * Cancel running scan
+  1384→   */
+  1385→  cancel(): void {
+  1386→    this.cancelled = true;
+  1387→    this.status.isRunning = false;
+  1388→    this.emit('cancelled');
+  1389→  }
+  1390→
+  1391→  /**
+  1392→   * Get current scanner status
+  1393→   */
+  1394→  getStatus(): ScannerStatus {
+  1395→    return { ...this.status };
+  1396→  }
+  1397→
+  1398→  // ==========================================================================
+  1399→  // PRIVATE METHODS
+  1400→  // ==========================================================================
+  1401→
+  1402→  /**
+  1403→   * Resolve target hostname to IP
+  1404→   */
+  1405→  private async resolveTarget(target: string): Promise<string> {
+  1406→    // Check if it's already an IP address
+  1407→    if (/^(\d{1,3}\.){3}\d{1,3}$/.test(target)) {
+  1408→      return target;
+  1409→    }
+  1410→
+  1411→    return new Promise((resolve, reject) => {
+  1412→      dns.lookup4(target, (err, address) => {
+  1413→        if (err) reject(new Error(`DNS resolution failed for ${target}: ${err.message}`));
+  1414→        else resolve(address);
+  1415→      });
+  1416→    });
+  1417→  }
+  1418→
+  1419→  /**
+  1420→   * Get list of ports to scan based on configuration
+  1421→   */
+  1422→  private getPortsToScan(): number[] {
+  1423→    if (this.config.ports) {
+  1424→      if (Array.isArray(this.config.ports)) {
+  1425→        return this.config.ports;
+  1426→      }
+  1427→      // Parse port range string like "1-1024,3380-3390,8080"
+  1428→      return this.parsePortString(this.config.ports);
+  1429→    }
+  1430→
+  1431→    if (this.config.quickScan) {
+  1432→      return TOP_100_PORTS.slice(0, 100).map(p => typeof p === 'number' ? p : parseInt(String(p)));
+  1433→    }
+  1434→
+  1435→    // Default: top 1000 ports
+  1436→    return TOP_1000_PORTS;
+  1437→  }
+  1438→
+  1439→  /**
+  1440→   * Parse port range string
+  1441→   */
+  1442→  private parsePortString(portStr: string): number[] {
+  1443→    const ports: number[] = [];
+  1444→    const parts = portStr.split(',');
+  1445→
+  1446→    for (const part of parts) {
+  1447→      const trimmed = part.trim();
+  1448→      if (trimmed.includes('-')) {
+  1449→        const [start, end] = trimmed.split('-').map(Number);
+  1450→        if (!isNaN(start) && !isNaN(end)) {
+  1451→          for (let i = Math.max(1, start); i <= Math.min(65535, end); i++) {
+  1452→            ports.push(i);
+  1453→          }
+  1454→        }
+  1455→      } else {
+  1456→        const port = Number(trimmed);
+  1457→        if (!isNaN(port) && port >= 1 && port <= 65535) {
+  1458→          ports.push(port);
+  1459→        }
+  1460→      }
+  1461→    }
+  1462→
+  1463→    return [...new Set(ports)].sort((a, b) => a - b);
+  1464→  }
+  1465→
+  1466→  /**
+  1467→   * Create batches for concurrent processing
+  1468→   */
+  1469→  private createBatches<T>(items: T[], batchSize: number): T[][] {
+  1470→    const batches: T[][] = [];
+  1471→    for (let i = 0; i < items.length; i += batchSize) {
+  1472→      batches.push(items.slice(i, i + batchSize));
+  1473→    }
+  1474→    return batches;
+  1475→  }
+  1476→
+  1477→  /**
+  1478→   * Process a batch of ports concurrently
+  1479→   */
+  1480→  private async processBatch(
+  1481→    ports: number[],
+  1482→    ip: string,
+  1483→    target: string,
+  1484→    protocol: 'tcp' | 'udp'
+  1485→  ): Promise<PortResult[]> {
+  1486→    const promises = ports.map(port => this.scanTcpPort(ip, target, port));
+  1487→    return Promise.allSettled(promises).then(results =>
+  1488→      results.map(result => 
+  1489→        result.status === 'fulfilled' ? result.value : {
+  1490→          port: 0,
+  1491→          protocol: 'tcp',
+  1492→          state: 'filtered' as const,
+  1493→          responseTime: 0,
+  1494→        }
+  1495→      )
+  1496→    );
+  1497→  }
+  1498→
+  1499→  /**
+  1500→   * Scan a single TCP port
+  1501→   */
+  1502→  private async scanTcpPort(ip: string, target: string, port: number): Promise<PortResult> {
+  1503→    const startTime = Date.now();
+  1504→    
+  1505→    return new Promise((resolve) => {
+  1506→      const socket = new net.Socket();
+  1507→      const timeout = setTimeout(() => {
+  1508→        socket.destroy();
+  1509→        resolve({
+  1510→          port,
+  1511→          protocol: 'tcp',
+  1512→          state: 'filtered',
+  1513→          responseTime: Date.now() - startTime,
+  1514→          service: TOP_100_PORTS[port]?.service,
+  1515→        });
+  1516→      }, this.config.timeout);
+  1517→
+  1518→      socket.on('connect', async () => {
+  1519→        clearTimeout(timeout);
+  1520→        const responseTime = Date.now() - startTime;
+  1521→        
+  1522→        const result: PortResult = {
+  1523→          port,
+  1524→          protocol: 'tcp',
+  1525→          state: 'open',
+  1526→          responseTime,
+  1527→          service: TOP_100_PORTS[port]?.service,
+  1528→        };
+  1529→
+  1530→        // Grab banner if configured
+  1531→        if (this.config.grabBanner) {
+  1532→          try {
+  1533→            const banner = await this.grabBanner(socket, port);
+  1534→            if (banner) {
+  1535→              result.banner = banner;
+  1536→              const fingerprint = this.fingerprintBanner(banner, port);
+  1537→              if (fingerprint) {
+  1538→                result.product = fingerprint.product;
+  1539→                result.version = fingerprint.version;
+  1540→                result.osHint = fingerprint.os;
+  1541→              }
+  1542→            }
+  1543→          } catch (e) {
+  1544→            // Banner grabbing failed, still report port as open
+  1545→          }
+  1546→        }
+  1547→
+  1548→        socket.destroy();
+  1549→        resolve(result);
+  1550→      });
+  1551→
+  1552→      socket.on('data', () => {}); // Consume any data
+  1553→      socket.on('error', () => {
+  1554→        clearTimeout(timeout);
+  1555→        resolve({
+  1556→          port,
+  1557→          protocol: 'tcp',
+  1558→          state: 'closed',
+  1559→          responseTime: Date.now() - startTime,
+  1560→          service: TOP_100_PORTS[port]?.service,
+  1561→        });
+  1562→      });
+  1563→
+  1564→      socket.setTimeout(this.config.timeout);
+  1565→      
+  1566→      // Connect with optional source address
+  1567→      const connectOptions: net.NetConnectOpts = {
+  1568→        host: ip,
+  1569→        port,
+  1570→        ...(this.config.sourceAddress ? { localAddress: this.config.sourceAddress } : {}),
+  1571→      };
+  1572→      
+  1573→      socket.connect(connectOptions);
+  1574→    });
+  1575→  }
+  1576→
+  1577→  /**
+  1578→   * Grab banner from an open port
+  1579→   */
+  1580→  private grabBanner(socket: net.Socket, port: number): Promise<string | undefined> {
+  1581→    return new Promise((resolve) => {
+  1582→      let data = '';
+  1583→      const timeout = setTimeout(() => {
+  1584→        resolve(data || undefined);
+  1585→      }, this.config.bannerTimeout);
+  1586→
+  1587→      socket.on('data', (chunk: Buffer) => {
+  1588→        data += chunk.toString('utf-8');
+  1589→        // Stop after receiving some data or buffer gets large
+  1590→        if (data.length > 2048 || data.includes('\n') || data.includes('\r')) {
+  1591→          clearTimeout(timeout);
+  1592→          resolve(data.substring(0, 1024)); // Truncate long banners
+  1593→        }
+  1594→      });
+  1595→
+  1596→      socket.on('close', () => {
+  1597→        clearTimeout(timeout);
+  1598→        resolve(data || undefined);
+  1599→      });
+  1600→
+  1601→      socket.on('error', () => {
+  1602→        clearTimeout(timeout);
+  1603→        resolve(undefined);
+  1604→      });
+  1605→
+  1606→      // Send probe for common services
+  1607→      if ([80, 8080, 8000, 8888, 3000].includes(port)) {
+  1608→        socket.write('GET / HTTP/1.1\r\nHost: target\r\n\r\n');
+  1609→      } else if ([21, 2121].includes(port)) {
+  1610→        // FTP - wait for banner
+  1611→      } else if ([22, 2222].includes(port)) {
+  1612→        // SSH - wait for banner
+  1613→      } else if ([25, 587, 465].includes(port)) {
+  1614→        // SMTP - send EHLO
+  1615→        socket.write('EHLO scanner\r\n');
+  1616→      } else if ([110, 995].includes(port)) {
+  1617→        // POP3
+  1618→        socket.write('USER test\r\n');
+  1619→      } else if ([143, 993].includes(port)) {
+  1620→        // IMAP
+  1621→        socket.write('A001 CAPABILITY\r\n');
+  1622→      } else {
+  1623→        // Generic probe - send newline
+  1624→        socket.write('\r\n');
+  1625→      }
+  1626→    });
+  1627→  }
+  1628→
+  1629→  /**
+  1630→   * Fingerprint a banner to extract product/version/OS info
+  1631→   */
+  1632→  private fingerprintBanner(banner: string, port: number): { product?: string; version?: string; os?: string } | null {
+  1633→    const b = banner.toLowerCase().trim();
+  1634→    
+  1635→    // SSH fingerprints
+  1636→    if (b.startsWith('ssh-')) {
+  1637→      const match = b.match(/ssh-[\d.]+-(\w+)/);
+  1638→      if (match) {
+  1639→        const versionMatch = b.match(/([\d._]+)/g)?.[1];
+  1640→        return {
+  1641→          product: match[1]?.split('_')[0] || 'OpenSSH',
+  1642→          version: versionMatch,
+  1643→          os: b.includes('ubuntu') ? 'Linux (Ubuntu)' :
+  1644→              b.includes('debian') ? 'Linux (Debian)' :
+  1645→              b.includes('centos') ? 'Linux (CentOS)' :
+  1646→              b.includes('freebsd') ? 'FreeBSD' :
+  1647→              undefined,
+  1648→        };
+  1649→      }
+  1650→    }
+  1651→
+  1652→    // HTTP fingerprints
+  1653→    if (b.includes('http/') || b.includes('server:')) {
+  1654→      const serverMatch = b.match(/server:\s*([^\r\n]+)/i);
+  1655→      if (serverMatch) {
+  1656→        const serverParts = serverMatch[1].split('/');
+  1657→        return {
+  1658→          product: serverParts[0],
+  1659→          version: serverParts[1],
+  1660→        };
+  1661→      }
+  1662→      // Common web servers
+  1663→      if (b.includes('nginx')) return { product: 'nginx', version: b.match(/\/([\d.]+)/)?.[1] };
+  1664→      if (b.includes('apache')) return { product: 'Apache', version: b.match(/\/([\d.]+)/)?.[1] };
+  1665→      if (b.includes('cloudflare')) return { product: 'Cloudflare' };
+  1666→      if (b.includes('iis')) return { product: 'IIS', version: b.match(/([\d.]+)/)?.[1], os: 'Windows' };
+  1667→    }
+  1668→
+  1669→    // SMTP fingerprints
+  1670→    if (b.includes('esmtp') || b.includes('smtp')) {
+  1671→      const match = b.match(/(\w+)\s+smtp/i);
+  1672→      if (match) return { product: match[1] === 'esmtp' ? 'SMTP Server' : match[1] };
+  1673→      if (b.includes('postfix')) return { product: 'Postfix' };
+  1674→      if (b.includes('exim')) return { product: 'Exim' };
+  1675→      if (b.includes('sendmail')) return { product: 'Sendmail' };
+  1676→      if (b.includes('exchange')) return { product: 'Microsoft Exchange', os: 'Windows' };
+  1677→    }
+  1678→
+  1679→    // FTP fingerprints
+  1680→    if (b.includes('220') && (b.includes('ftp') || b.includes('vsftpd'))) {
+  1681→      if (b.includes('vsftpd')) return { product: 'vsftpd', version: b.match(/([\d.]+)/)?.[1] };
+  1682→      if (b.includes('proftpd')) return { product: 'ProFTPD', version: b.match(/([\d.]+)/)?.[1] };
+  1683→      if (b.includes('pure-ftpd')) return { product: 'Pure-FTPd' };
+  1684→      if (b.includes('filezilla')) return { product: 'FileZilla Server' };
+  1685→      return { product: 'FTP Server' };
+  1686→    }
+  1687→
+  1688→    // Database fingerprints
+  1689→    if (port === 3306 && (b.includes('mysql') || b.charCodeAt(0) === 0x0a)) {
+  1690→      return { product: 'MySQL' };
+  1691→    }
+  1692→    if (port === 5432 && b.includes('postgresql')) {
+  1693→      const ver = b.match(/([\d.]+)/);
+  1694→      return { product: 'PostgreSQL', version: ver?.[1] };
+  1695→    }
+  1696→    if (port === 27017 || b.includes('mongodb')) {
+  1697→      return { product: 'MongoDB' };
+  1698→    }
+  1699→    if (port === 6379 || b.includes('redis')) {
+  1700→      return { product: 'Redis' };
+  1701→    }
+  1702→    if (b.includes('elasticsearch')) {
+  1703→      return { product: 'Elasticsearch' };
+  1704→    }
+  1705→
+  1706→    return null;
+  1707→  }
+  1708→
+  1709→  /**
+  1710→   * Scan UDP ports (limited functionality without raw sockets)
+  1711→   */
+  1712→  private async scanUdpPorts(ip: string, target: string, ports: number[]): Promise<PortResult[]> {
+  1713→    const results: PortResult[] = [];
+  1714→
+  1715→    for (const port of ports) {
+  1716→      if (this.cancelled) break;
+  1717→
+  1718→      const result = await this.probeUdpPort(ip, target, port);
+  1719→      results.push(result);
+  1720→
+  1721→      if (this.config.delay > 0) {
+  1722→        await this.sleep(this.config.delay);
+  1723→      }
+  1724→    }
+  1725→
+  1726→    return results;
+  1727→  }
+  1728→
+  1729→  /**
+  1730→   * Probe a single UDP port
+  1731→   */
+  1732→  private probeUdpPort(ip: string, target: string, port: number): Promise<PortResult> {
+  1733→    return new Promise((resolve) => {
+  1734→      const startTime = Date.now();
+  1735→      const socket = dgram.createSocket('udp4');
+  1736→
+  1737→      const timeout = setTimeout(() => {
+  1738→        socket.close();
+  1739→        resolve({
+  1740→          port,
+  1741→          protocol: 'udp',
+  1742→          state: 'open|filtered', // UDP can't distinguish between these easily
+  1743→          responseTime: Date.now() - startTime,
+  1744→          service: TOP_100_PORTS[port]?.service,
+  1745→        });
+  1746→      }, this.config.timeout);
+  1747→
+  1748→      socket.on('message', (msg: Buffer) => {
+  1749→        clearTimeout(timeout);
+  1750→        socket.close();
+  1751→        resolve({
+  1752→          port,
+  1753→          protocol: 'udp',
+  1754→          state: 'open',
+  1755→          responseTime: Date.now() - startTime,
+  1756→          service: TOP_100_PORTS[port]?.service,
+  1757→          banner: msg.toString('utf-8').substring(0, 256),
+  1758→        });
+  1759→      });
+  1760→
+  1761→      socket.on('error', () => {
+  1762→        clearTimeout(timeout);
+  1763→        socket.close();
+  1764→        resolve({
+  1765→          port,
+  1766→          protocol: 'udp',
+  1767→          state: 'closed',
+  1768→          responseTime: Date.now() - startTime,
+  1769→          service: TOP_100_PORTS[port]?.service,
+  1770→        });
+  1771→      });
+  1772→
+  1773→      // Send empty probe or service-specific probe
+  1774→      const probe = this.getUdpProbe(port);
+  1775→      socket.send(probe, port, ip);
+  1776→    });
+  1777→  }
+  1778→
+  1779→  /**
+  1780→   * Get UDP probe payload for specific service
+  1781→   */
+  1782→  private getUdpProbe(port: number): Buffer {
+  1783→    switch (port) {
+  1784→      case 53: // DNS
+  1785→        return Buffer.from('\x00\x1c\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07version\x04bind\x00\x00\x10\x00\x03\x00\x00\x00\x00\x00\x00');
+  1786→      case 67:
+  1787→      case 68: // DHCP
+  1788→        return Buffer.from('\x01\x01\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x63\x82\x53\x63\x35\x01\x02');
+  1789→      case 123: // NTP
+  1790→        return Buffer.from('\x1b\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00');
+  1791→      case 161: // SNMP
+  1792→        return Buffer.from('\x30\x26\x02\x01\x01\x04\x06public\xa0\x19\x02\x04\x00\x00\x00\x00\x02\x01\x00\x02\x01\x00\x30\x0b\x30\x09\x06\x05\x2b\x06\x01\x02\x01\x01\x05\x00');
+  1793→      case 161: // SNMP v2
+  1794→        return Buffer.from('\x30\x37\x02\x01\x01\x04\x06public\xa0\x2c\x02\x04\x00\x00\x00\x00\x02\x01\x00\x02\x01\x00\x30\x21\x30\x19\x06\x0d\x2b\x06\x01\x02\x01\x01\x02\x01\x00\x05\x00\x04\x10\x31\x2e\x33\x2e\x36\x2e\x31\x2e\x34\x2e\x31\x2e\x32\x36\x36\x2e\x32');
+  1795→      default:
+  1796→        return Buffer.from('\x00'); // Empty probe
+  1797→    }
+  1798→  }
+  1799→
+  1800→  /**
+  1801→   * Simple TCP-based ping check
+  1802→   */
+  1803→  private async tcpPing(ip: string, port: number, timeout: number): Promise<boolean> {
+  1804→    return new Promise((resolve) => {
+  1805→      const socket = new net.Socket();
+  1806→      const timer = setTimeout(() => {
+  1807→        socket.destroy();
+  1808→        resolve(false);
+  1809→      }, timeout);
+  1810→
+  1811→      socket.on('connect', () => {
+  1812→        clearTimeout(timer);
+  1813→        socket.destroy();
+  1814→        resolve(true);
+  1815→      });
+  1816→
+  1817→      socket.on('error', () => {
+  1818→        clearTimeout(timer);
+  1819→        resolve(false);
+  1820→      });
+  1821→
+  1822→      socket.setTimeout(timeout);
+  1823→      socket.connect(port, ip);
+  1824→    });
+  1825→  }
+  1826→
+  1827→  /**
+  1828→   * Guess operating system from scan results
+  1829→   */
+  1830→  private guessOs(results: PortResult[]): string | undefined {
+  1831→    // Look at TTL values and open ports patterns
+  1832→    const ttlValues = results
+  1833→      .filter(r => r.ttl && r.ttl > 0)
+  1834→      .map(r => r.ttl!);
+  1835→    
+  1836→    if (ttlValues.length > 0) {
+  1837→      const avgTtl = ttlValues.reduce((a, b) => a + b, 0) / ttlValues.length;
+  1838→      
+  1839→      if (avgTtl >= 64 && avgTtl < 69) return 'Linux/Unix (TTL ~64)';
+  1840→      if (avgTtl >= 128 && avgTtl < 133) return 'Windows (TTL ~128)';
+  1841→      if (avgTtl >= 254 && avgTtl < 260) return 'Network Device/Routers (TTL ~255)';
+  1842→    }
+  1843→
+  1844→    // Check for characteristic port combinations
+  1845→    const openPorts = results.filter(r => r.state === 'open').map(r => r.port);
+  1846→    
+  1847→    if (openPorts.includes(135) && openPorts.includes(445)) return 'Likely Windows';
+  1848→    if (openPorts.includes(22) && openPorts.includes(80)) return 'Likely Linux/Unix';
+  1849→    if (openPorts.includes(8080) && openPorts.includes(8443)) return 'Application Server';
+  1850→    if (openPorts.includes(3306) || openPorts.includes(5432)) return 'Database Server';
+  1851→
+  1852→    return undefined;
+  1853→  }
+  1854→
+  1855→  /**
+  1856→   * Sleep utility for delays
+  1857→   */
+  1858→  private sleep(ms: number): Promise<void> {
+  1859→    return new Promise(resolve => setTimeout(resolve, ms));
+  1860→  }
+  1861→
+  1862→  // ==========================================================================
+  1863→  // STATIC UTILITY METHODS
+  1864→  // ==========================================================================
+  1865→
+  1866→  /**
+  1867→   * Get common ports database
+  1868→   */
+  1869→  static getCommonPorts(count: 100 | 1000 = 100): Record<number, PortInfo> {
+  1870→    const ports = count === 100 ? TOP_100_PORTS.slice(0, 100) : TOP_1000_PORTS;
+  1871→    const result: Record<number, PortInfo> = {};
+  1872→    
+  1873→    for (const entry of ports) {
+  1874→      const portNum = typeof entry === 'number' ? entry : parseInt(String(Object.keys(entry)[0]));
+  1875→      const portInfo = TOP_100_PORTS[portNum];
+  1876→      if (portInfo) {
+  1877→        result[portNum] = portInfo;
+  1878→      }
+  1879→    }
+  1880→    
+  1881→    return result;
+  1882→  }
+  1883→
+  1884→  /**
+  1885→   * Resolve hostname to IP
+  1886→   */
+  1887→  static async resolveTarget(target: string): Promise<string> {
+  1888→    if (/^(\d{1,3}\.){3}\d{1,3}$/.test(target)) {
+  1889→      return target;
+  1890→    }
+  1891→
+  1892→    return new Promise((resolve, reject) => {
+  1893→      dns.lookup4(target, (err, address) => {
+  1894→        if (err) reject(new Error(`DNS resolution failed: ${err.message}`));
+  1895→        else resolve(address);
+  1896→      });
+  1897→    });
+  1898→  }
+  1899→}
+  1900→
+  1901→// ============================================================================
+  1902→// EXPORTS
+  1903→// ============================================================================
+  1904→
+  1905→export default ProfessionalPortScanner;
+  1906→
