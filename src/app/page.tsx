@@ -168,6 +168,26 @@ type ToolCategory =
   | 'core';
 
 // ============================================================================
+// SAFE JSON PARSING HELPER - Handles HTML responses gracefully
+// ============================================================================
+async function safeJsonParse<T = any>(response: Response): Promise<T | null> {
+  const contentType = response.headers.get('content-type') || '';
+  
+  // Check if response is actually JSON
+  if (!contentType.includes('application/json')) {
+    console.warn('[SECURITI] Received non-JSON response:', contentType);
+    return null;
+  }
+  
+  try {
+    return await response.json();
+  } catch (error) {
+    console.error('[SECURITI] Failed to parse JSON:', error);
+    return null;
+  }
+}
+
+// ============================================================================
 // SECURITY TOOLS CONFIGURATION (30+ Tools)
 // ============================================================================
 
@@ -1123,9 +1143,9 @@ function ToolLauncherModal({
         }),
       });
       
-      const result = await response.json();
+      const result = await safeJsonParse(response);
       
-      if (result.success) {
+      if (result && result.success) {
         onClose();
         // Could show success toast here
       }
@@ -1295,9 +1315,9 @@ export default function SecurityAuditDashboard() {
   const fetchDashboardData = useCallback(async () => {
     try {
       const response = await fetch('/api/dashboard');
-      const result = await response.json();
+      const result = await safeJsonParse(response);
       
-      if (result.success) {
+      if (result && result.success) {
         setDashboardData(result.data);
       }
     } catch (error) {
@@ -1342,9 +1362,9 @@ export default function SecurityAuditDashboard() {
         }),
       });
 
-      const result = await response.json();
+      const result = await safeJsonParse(response);
       
-      if (result.success) {
+      if (result && result.success) {
         // Execute the scan immediately
         await fetch(`/api/scans/${result.data.id}`, { method: 'POST' });
         
@@ -1355,7 +1375,7 @@ export default function SecurityAuditDashboard() {
         
         setActiveView('scans');
       } else {
-        alert(`Error: ${result.error}`);
+        alert(`Error: ${result?.error || 'Unknown error'}`);
       }
     } catch (error) {
       console.error('Failed to create scan:', error);
