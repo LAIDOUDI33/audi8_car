@@ -98,7 +98,7 @@ interface DashboardData {
   completedScans: number;
   queuedScans: number;
   riskScore: number;
-  totalServices?: number;
+  totalServices: number;
   toolStatus: Record<string, string>;
   recentActivity: Array<{ id: string; type: string; message: string; timestamp: string; severity?: string }>;
   topAssets: Array<{ id: string; name: string; vulnCount: number; riskScore: number }>;
@@ -775,7 +775,7 @@ function ToolCard({ tool, onLaunch }: { tool: SecurityTool; onLaunch: (tool: Sec
           
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2 mb-1">
-              <h3 className="font-semibold text-sm truncate">{tool.name}</h3>
+              <h3 className="font-semibold text-sm" title={tool.name}>{tool.name}</h3>
               <div className={`
                 w-2 h-2 rounded-full shrink-0
                 ${tool.status === 'running' ? 'bg-blue-500 animate-pulse' : ''}
@@ -783,7 +783,7 @@ function ToolCard({ tool, onLaunch }: { tool: SecurityTool; onLaunch: (tool: Sec
                 ${tool.status === 'offline' ? 'bg-gray-400' : ''}
               `} />
             </div>
-            <p className="text-xs text-muted-foreground line-clamp-2 leading-relaxed">{tool.description}</p>
+            <p className="text-xs text-muted-foreground leading-relaxed">{tool.description}</p>
             
             <div className="flex items-center gap-2 mt-2">
               <Badge variant="outline" className="text-[10px] font-mono px-1.5 py-0">

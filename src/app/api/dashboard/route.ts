@@ -196,6 +196,9 @@ export async function GET() {
         // Risk assessment
         riskScore,
         
+        // Services count
+        totalServices,
+        
         // Tool status
         toolStatus,
         
