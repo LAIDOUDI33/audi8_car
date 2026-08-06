@@ -328,7 +328,8 @@ function buildRecentActivity(
       type: log.resourceType?.toLowerCase() || 'system',
       message: `${log.action}: ${log.resourceType} ${log.resourceId ? `(${log.resourceId.substring(0, 8)}...)` : ''}`,
       timestamp: log.timestamp.toISOString(),
-      severity: log.severity?.toLowerCase(),
+      severity: log.action?.includes('CRITICAL') ? 'critical' : 
+               log.action?.includes('HIGH') || log.action?.includes('VULN') ? 'high' : undefined,
     });
   }
 

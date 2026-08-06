@@ -300,7 +300,7 @@ const SECURITY_TOOLS: SecurityTool[] = [
     color: 'from-amber-500 to-orange-500'
   },
   {
-    id: 'cmd-injection',
+    id: 'cmdi-scanner',
     name: 'Command Injection',
     description: 'OS command injection detection with multiple shell variants',
     icon: Terminal,
@@ -322,7 +322,7 @@ const SECURITY_TOOLS: SecurityTool[] = [
     color: 'from-pink-500 to-rose-500'
   },
   {
-    id: 'path-traversal',
+    id: 'path-traversal-scanner',
     name: 'Path Traversal',
     description: 'Local/Remote file inclusion scanner with encoding bypass',
     icon: FolderTree,
@@ -390,7 +390,7 @@ const SECURITY_TOOLS: SecurityTool[] = [
     color: 'from-yellow-500 to-amber-500'
   },
   {
-    id: 'fuzzing-engine',
+    id: 'fuzzer',
     name: 'Fuzzing Engine',
     description: 'Web application fuzzer with 2000+ payloads for parameter discovery',
     icon: Zap,
@@ -425,7 +425,7 @@ const SECURITY_TOOLS: SecurityTool[] = [
     color: 'from-orange-600 to-red-600'
   },
   {
-    id: 'post-exploitation',
+    id: 'post-exploit',
     name: 'Post-Exploitation',
     description: 'Privilege escalation and lateral movement testing',
     icon: Skull,
@@ -489,7 +489,7 @@ const SECURITY_TOOLS: SecurityTool[] = [
     description: 'Professional TCP/UDP port scanning with service version detection',
     icon: Network,
     category: 'core',
-    port: 3001,
+    port: 3008,
     status: 'online',
     features: ['TCP Connect', 'SYN Scan', 'UDP Scan', 'Service Version', 'OS Detection', 'Scripting'],
     color: 'from-primary to-purple-600'
@@ -500,7 +500,7 @@ const SECURITY_TOOLS: SecurityTool[] = [
     description: 'Service and application version identification engine',
     icon: Fingerprint,
     category: 'core',
-    port: 3002,
+    port: 3009,
     status: 'online',
     features: ['Banner Grabbing', 'Probe Matching', 'Version Detection', 'OS Fingerprint', 'Service Scripts'],
     color: 'from-violet-600 to-purple-600'
@@ -511,7 +511,7 @@ const SECURITY_TOOLS: SecurityTool[] = [
     description: 'General-purpose web vulnerability assessment scanner',
     icon: Globe,
     category: 'core',
-    port: 3003,
+    port: 3010,
     status: 'online',
     features: ['Crawler', 'Form Analysis', 'Link Checking', 'Ajax Support', 'Authentication'],
     color: 'from-blue-500 to-indigo-500'
@@ -522,7 +522,7 @@ const SECURITY_TOOLS: SecurityTool[] = [
     description: 'Complete SSL/TLS certificate analysis with grading system',
     icon: LockKeyholeOpen,
     category: 'core',
-    port: 3010,
+    port: 3013,
     status: 'online',
     features: ['Certificate Chain', 'Protocol Versions', 'Cipher Suites', 'Vuln Scan', 'Grade Scoring'],
     color: 'from-green-500 to-teal-500'
@@ -533,7 +533,7 @@ const SECURITY_TOOLS: SecurityTool[] = [
     description: 'False positive elimination through exploit verification',
     icon: ShieldCheck,
     category: 'core',
-    port: 3004,
+    port: 3011,
     status: 'online',
     features: ['Safe Exploitation', 'Evidence Capture', 'Confidence Scoring', 'Auto-Verify', 'Manual Review'],
     color: 'from-emerald-500 to-green-500'
@@ -544,7 +544,7 @@ const SECURITY_TOOLS: SecurityTool[] = [
     description: 'Attack path graph generation and visualization',
     icon: Map,
     category: 'core',
-    port: 3005,
+    port: 3012,
     status: 'online',
     features: ['Attack Graphs', 'Path Analysis', 'Risk Scoring', 'Mitigation', 'Visualization'],
     color: 'from-red-500 to-pink-500'
@@ -1149,8 +1149,8 @@ function ToolLauncherModal({
     
     setIsLaunching(true);
     try {
-      // Call the tool's mini-service
-      const response = await fetch(`/?XTransformPort=${tool.port}`, {
+      // Call the tool execution API gateway (proper backend route)
+      const response = await fetch(`/api/tools/${tool.id}/execute`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1163,10 +1163,14 @@ function ToolLauncherModal({
       
       if (result && result.success) {
         onClose();
-        // Could show success toast here
+        // Show success indication
+        alert(`${tool.name} launched successfully!\n\nMode: ${result.meta?.mode || 'live'}\nExecution Time: ${result.meta?.executionTimeMs || 'N/A'}ms`);
+      } else {
+        alert(`Error: ${result?.error || 'Failed to launch tool'}`);
       }
     } catch (error) {
       console.error('Failed to launch tool:', error);
+      alert('Failed to launch tool. Check console for details.');
     } finally {
       setIsLaunching(false);
     }
@@ -1381,8 +1385,13 @@ export default function SecurityAuditDashboard() {
       const result = await safeJsonParse(response);
       
       if (result && result.success) {
-        // Execute the scan immediately
-        await fetch(`/api/scans/${result.data.id}`, { method: 'POST' });
+        // Execute the scan immediately with action=execute
+        const execResponse = await fetch(`/api/scans/${result.data.id}`, { 
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'execute' }),
+        });
+        const execResult = await safeJsonParse(execResponse);
         
         // Reset form and refresh data
         setScanName('');

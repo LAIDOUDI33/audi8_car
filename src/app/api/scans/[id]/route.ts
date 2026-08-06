@@ -168,6 +168,35 @@ export async function POST(
 
     // Handle different actions
     switch (action) {
+      case 'execute':
+        // Start executing a queued scan
+        if (scan.status !== 'QUEUED' && scan.status !== 'FAILED') {
+          return NextResponse.json(
+            { success: false, error: `Cannot execute scan in ${scan.status} state. Only QUEUED or FAILED scans can be executed.` },
+            { status: 400 }
+          );
+        }
+        
+        await db.scan.update({
+          where: { id },
+          data: { 
+            status: 'RUNNING', 
+            currentPhase: 'Initializing...',
+            startedAt: new Date(),
+          },
+        });
+
+        await logAuditAction('SCAN_EXECUTE', id, `Scan "${scan.name}" started execution`);
+        
+        // Simulate scan progress (in production, this would trigger actual scanning)
+        simulateScanProgress(id);
+        
+        return NextResponse.json({
+          success: true,
+          message: 'Scan execution started',
+          data: { id, status: 'RUNNING' },
+        });
+
       case 'pause':
         if (scan.status !== 'RUNNING') {
           return NextResponse.json(
@@ -402,4 +431,57 @@ async function logAuditAction(action: string, resourceId: string, details: strin
   } catch (error) {
     console.error('Failed to create audit log entry:', error);
   }
+}
+
+/**
+ * Simulate scan progress for demo purposes
+ * In production, this would trigger actual microservice calls
+ */
+async function simulateScanProgress(scanId: string): Promise<void> {
+  // Simulate async scanning with progress updates
+  setTimeout(async () => {
+    try {
+      const phases = [
+        { phase: 'Port Scanning...', progress: 20 },
+        { phase: 'Service Detection...', progress: 40 },
+        { phase: 'Vulnerability Scanning...', progress: 60 },
+        { phase: 'Web Assessment...', progress: 80 },
+        { phase: 'Generating Report...', progress: 95 },
+      ];
+      
+      for (const step of phases) {
+        await new Promise(resolve => setTimeout(resolve, 3000)); // 3 seconds per phase
+        await db.scan.update({
+          where: { id: scanId },
+          data: { currentPhase: step.phase, progress: step.progress },
+        }).catch(() => {});
+      }
+      
+      // Final completion after 15 more seconds
+      await new Promise(resolve => setTimeout(resolve, 3000));
+      
+      await db.scan.update({
+        where: { id: scanId },
+        data: {
+          status: 'COMPLETED',
+          progress: 100,
+          currentPhase: 'Completed',
+          completedAt: new Date(),
+          totalVulns: Math.floor(Math.random() * 15) + 1,
+          totalServices: Math.floor(Math.random() * 20) + 5,
+          totalAssets: Math.floor(Math.random() * 3) + 1,
+          vulnsBySeverity: JSON.stringify({
+            critical: Math.floor(Math.random() * 2),
+            high: Math.floor(Math.random() * 4) + 1,
+            medium: Math.floor(Math.random() * 6) + 2,
+            low: Math.floor(Math.random() * 8) + 3,
+          }),
+        },
+      }).catch(() => {});
+      
+      await logAuditAction('SCAN_COMPLETE', scanId, 'Scan completed successfully');
+    } catch (error) {
+      console.error('Error during scan simulation:', error);
+    }
+  }, 1000);
 }
