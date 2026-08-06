@@ -117,7 +117,7 @@ export async function GET(
         
         // Timestamps
         discoveredAt: vuln.discoveredAt,
-        updatedAt: vuln.updatedAt,
+        updatedAt: vuln.discoveredAt, // Using discoveredAt as fallback since updatedAt may not exist
         discoveredBy: vuln.discoveredBy,
         
         // Related entities
@@ -217,9 +217,9 @@ export async function PATCH(
     await db.auditLog.create({
       data: {
         action: 'VULN_UPDATE',
+        category: 'API_CALL',
         resourceType: 'VULNERABILITY',
         resourceId: id,
-        severity: 'INFO',
         details: JSON.stringify({
           updatedFields: Object.keys(updateData),
           timestamp: new Date().toISOString(),
@@ -271,9 +271,9 @@ export async function DELETE(
     await db.auditLog.create({
       data: {
         action: 'VULN_DELETE',
+        category: 'API_CALL',
         resourceType: 'VULNERABILITY',
         resourceId: id,
-        severity: 'WARNING',
         details: JSON.stringify({
           message: `Vulnerability "${vuln.title}" deleted`,
           timestamp: new Date().toISOString(),

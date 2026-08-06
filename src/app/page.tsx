@@ -74,7 +74,7 @@ import {
   ClipboardCheck, Scale, PieChart, TrendingUp,
   Timer, Map, Navigation, Satellite, RadioTower,
   Braces, CodeXml, Link2Off, FolderTree, KeyRound,
-  Users, FileWarning, Browser, Package, GitBranch,
+  Users, FileWarning, Monitor as BrowserIcon, Package, GitBranch,
   Palette, Sun, Moon, Monitor, Bell, Info,
   Pause, SkipForward, RotateCcw, MoreVertical,
   Maximize2, Minimize2, ZoomIn, ListFilter,
@@ -86,16 +86,33 @@ import {
 // ============================================================================
 
 interface DashboardData {
+  // Flat properties from API
+  totalAssets: number;
+  totalVulnerabilities: number;
+  criticalCount: number;
+  highCount: number;
+  mediumCount: number;
+  lowCount: number;
+  totalScans: number;
+  activeScans: number;
+  completedScans: number;
+  queuedScans: number;
+  riskScore: number;
+  totalServices?: number;
+  toolStatus: Record<string, string>;
+  recentActivity: Array<{ id: string; type: string; message: string; timestamp: string; severity?: string }>;
+  topAssets: Array<{ id: string; name: string; vulnCount: number; riskScore: number }>;
+  complianceSummary: { owaspScore: number; pciDssScore: number; nistScore: number; overallScore: number };
+  
+  // Nested objects
   overview: {
     totalScans: number;
     runningScans: number;
     completedScans: number;
-    failedScans: number;
     totalAssets: number;
     totalServices: number;
     totalVulns: number;
     riskScore: number;
-    avgScanDuration: number;
   };
   severityBreakdown: {
     critical: number;
@@ -108,7 +125,6 @@ interface DashboardData {
   criticalVulns: VulnerabilityItem[];
   assetsByType: Record<string, number>;
   recentVulns: VulnerabilityItem[];
-  topVulnerableAssets: AssetRiskItem[];
 }
 
 interface ScanItem {
@@ -1453,7 +1469,7 @@ export default function SecurityAuditDashboard() {
           onMenuClick={() => setSidebarOpen(true)}
           onToggleTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
           theme={theme}
-          runningScans={data?.runningScans || 0}
+          runningScans={data?.activeScans || 0}
           onRefresh={() => {
             setIsRefreshing(true);
             fetchDashboardData();
@@ -1487,7 +1503,7 @@ export default function SecurityAuditDashboard() {
               <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
                 <StatCard
                   title="Total Vulns"
-                  value={data?.totalVulns || 0}
+                  value={data?.totalVulnerabilities || 0}
                   icon={Bug}
                   subtitle={`${data?.severityBreakdown.critical || 0} critical`}
                   trend="up"
@@ -1502,7 +1518,7 @@ export default function SecurityAuditDashboard() {
                 />
                 <StatCard
                   title="Active Scans"
-                  value={data?.runningScans || 0}
+                  value={data?.activeScans || 0}
                   icon={Radar}
                   subtitle={`${data?.completedScans || 0} completed`}
                   color="info"

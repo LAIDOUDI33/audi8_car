@@ -86,8 +86,8 @@ export async function POST(request: NextRequest) {
         targets: {
           create: targets.map((target: string) => ({
             targetValue: target,
-            targetType: getTargetType(target),
-            status: 'PENDING',
+            targetType: getTargetType(target) as 'IP' | 'HOSTNAME' | 'URL' | 'CIDR_RANGE',
+            status: 'PENDING' as const,
           })),
         },
       },

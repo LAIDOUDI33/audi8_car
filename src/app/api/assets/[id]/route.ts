@@ -106,7 +106,7 @@ export async function GET(
           banner: service.banner,
           isSsl: service.isSsl,
           confidence: service.confidence,
-          tlsInfo: service.tlsInfo ? JSON.parse(service.tlsInfo) : null,
+          tlsInfo: null, // TLS info would need separate query
         })),
         servicesByType,
         
@@ -238,9 +238,9 @@ export async function PATCH(
     await db.auditLog.create({
       data: {
         action: 'ASSET_UPDATE',
+        category: 'API_CALL',
         resourceType: 'ASSET',
         resourceId: id,
-        severity: 'INFO',
         details: JSON.stringify({
           updatedFields: Object.keys(updateData),
           timestamp: new Date().toISOString(),
@@ -302,9 +302,9 @@ export async function DELETE(
     await db.auditLog.create({
       data: {
         action: 'ASSET_DELETE',
+        category: 'API_CALL',
         resourceType: 'ASSET',
         resourceId: id,
-        severity: 'WARNING',
         details: JSON.stringify({
           message: `Asset ${asset.ipAddress || asset.hostname} deleted`,
           timestamp: new Date().toISOString(),

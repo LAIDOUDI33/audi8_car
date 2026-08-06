@@ -167,9 +167,9 @@ export async function DELETE(
     await db.auditLog.create({
       data: {
         action: 'REPORT_DELETE',
+        category: 'API_CALL',
         resourceType: 'REPORT',
         resourceId: id,
-        severity: 'WARNING',
         details: JSON.stringify({
           message: `Report "${report.title}" deleted`,
           scanId: report.scanId,
@@ -262,9 +262,9 @@ export async function POST(
     await db.auditLog.create({
       data: {
         action: 'REPORT_REGENERATE',
+        category: 'API_CALL',
         resourceType: 'REPORT',
         resourceId: id,
-        severity: 'INFO',
         details: JSON.stringify({
           message: `Report regenerated`,
           timestamp: new Date().toISOString(),

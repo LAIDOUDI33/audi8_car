@@ -42,7 +42,7 @@ export async function GET() {
 
     const services = serviceChecks
       .map(result => (result.status === 'fulfilled' ? result.value : null))
-      .filter(Boolean);
+      .filter((s): s is NonNullable<typeof s> => s !== null);
 
     const onlineServices = services.filter(s => s.status === 'online').length;
     const totalServicesChecked = services.length;

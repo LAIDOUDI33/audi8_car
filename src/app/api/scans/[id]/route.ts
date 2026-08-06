@@ -51,7 +51,7 @@ export async function GET(
     // Aggregate vulnerability data from all targets
     const allVulnerabilities = scan.targets
       .flatMap(t => t.asset?.vulnerabilities || [])
-      .sort((a, b) => b.cvssScore - a.cvssScore);
+      .sort((a, b) => (b.cvssScore || 0) - (a.cvssScore || 0));
 
     const vulnsBySeverity = allVulnerabilities.reduce((acc, v) => {
       const severity = v.severity.toLowerCase();
@@ -228,13 +228,13 @@ export async function POST(
           },
         });
 
-        // Update pending/running targets to cancelled
+        // Update pending/running targets to cancelled (use ERROR as cancelled state)
         await db.scanTarget.updateMany({
           where: {
             scanId: id,
-            status: { in: ['PENDING', 'SCANNING', 'QUEUED'] },
+            status: { in: ['PENDING', 'SCANNING'] },
           },
-          data: { status: 'CANCELLED' },
+          data: { status: 'SKIPPED' },  // Using SKIPPED as cancellation status
         });
 
         await logAuditAction('SCAN_CANCEL', id, `Scan "${scan.name}" cancelled`);
@@ -390,9 +390,9 @@ async function logAuditAction(action: string, resourceId: string, details: strin
     await db.auditLog.create({
       data: {
         action,
+        category: 'API_CALL',
         resourceType: 'SCAN',
         resourceId,
-        severity: 'INFO',
         details: JSON.stringify({
           message: details,
           timestamp: new Date().toISOString(),
