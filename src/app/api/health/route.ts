@@ -5,7 +5,7 @@
 
 import { NextResponse } from 'next/server';
 import { db } from '@/lib/db';
-import { TOOL_REGISTRY } from '../dashboard/route';
+import { TOOL_REGISTRY } from '@/lib/tool-registry';
 
 export async function GET() {
   const startTime = Date.now();

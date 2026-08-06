@@ -6,54 +6,7 @@
 
 import { NextResponse } from 'next/server';
 import { db } from '@/lib/db';
-
-// ============================================================================
-// Tool Registry - All 30+ security tools with their ports and metadata
-// Ports verified against actual microservice configurations
-// ============================================================================
-const TOOL_REGISTRY: Record<string, { port: number; category: string; description: string }> = {
-  // Core Services (Ports 3008-3012)
-  'port-scanner': { port: 3008, category: 'Core', description: 'TCP/UDP port scanning with banner grabbing' },
-  'service-fingerprinter': { port: 3009, category: 'Core', description: 'Service detection and OS fingerprinting' },
-  'web-scanner': { port: 3010, category: 'Core', description: 'Web vulnerability scanning (OWASP Top 10)' },
-  'exploit-verifier': { port: 3011, category: 'Core', description: 'False positive elimination & verification' },
-  'attack-mapper': { port: 3012, category: 'Core', description: 'Attack path mapping & MITRE ATT&CK' },
-  'tls-analyzer': { port: 3013, category: 'Core', description: 'SSL/TLS certificate & cipher analysis' },
-
-  // Reconnaissance Suite (Ports 3020-3023, 3062)
-  'dns-enumerator': { port: 3020, category: 'Reconnaissance', description: 'DNS enumeration & zone transfer' },
-  'subdomain-scanner': { port: 3021, category: 'Reconnaissance', description: 'Subdomain discovery & enumeration' },
-  'tech-detector': { port: 3022, category: 'Reconnaissance', description: 'Technology stack fingerprinting' },
-  'waf-detector': { port: 3023, category: 'Reconnaissance', description: 'WAF/IDS/IPS detection (50+ signatures)' },
-  'host-discovery': { port: 3062, category: 'Reconnaissance', description: 'Network host discovery & ping sweep' },
-
-  // Discovery Tools (Ports 3030-3031)
-  'directory-buster': { port: 3030, category: 'Discovery', description: 'Directory/file brute forcing' },
-  'fuzzer': { port: 3031, category: 'Discovery', description: 'Intelligent fuzzing engine' },
-
-  // Vulnerability Scanners (Ports 3040-3049)
-  'sqli-scanner': { port: 3040, category: 'Vulnerability Scanner', description: 'SQL Injection (500+ payloads)' },
-  'xss-scanner': { port: 3041, category: 'Vulnerability Scanner', description: 'Cross-Site Scripting (1000+ payloads)' },
-  'ssrf-scanner': { port: 3042, category: 'Vulnerability Scanner', description: 'Server-Side Request Forgery' },
-  'cmdi-scanner': { port: 3043, category: 'Vulnerability Scanner', description: 'Command Injection detection' },
-  'xxe-scanner': { port: 3044, category: 'Vulnerability Scanner', description: 'XML External Entity injection' },
-  'path-traversal-scanner': { port: 3045, category: 'Vulnerability Scanner', description: 'Path Traversal/LFI/RFI' },
-  'csrf-scanner': { port: 3046, category: 'Vulnerability Scanner', description: 'CSRF token analysis' },
-  'headers-scanner': { port: 3047, category: 'Vulnerability Scanner', description: 'Security headers auditor' },
-  'auth-scanner': { port: 3048, category: 'Vulnerability Scanner', description: 'Authentication security tester' },
-  'disclosure-scanner': { port: 3049, category: 'Vulnerability Scanner', description: 'Information disclosure scanner' },
-
-  // Attack & Exploitation Tools (Ports 3050-3054)
-  'brute-forcer': { port: 3050, category: 'Attack', description: 'Credential brute force attacks' },
-  'hash-cracker': { port: 3051, category: 'Attack', description: 'Hash cracking (MD5,SHA,BCrypt etc)' },
-  'post-exploit': { port: 3052, category: 'Attack', description: 'Post-exploitation & privilege escalation' },
-  'api-scanner': { port: 3053, category: 'Attack', description: 'REST/GraphQL API security' },
-  'container-scanner': { port: 3054, category: 'Attack', description: 'Docker container security' },
-
-  // Advanced Modules (Ports 3060-3061)
-  'cloud-scanner': { port: 3060, category: 'Advanced', description: 'Cloud infrastructure (AWS/Azure/GCP)' },
-  'compliance-checker': { port: 3061, category: 'Advanced', description: 'OWASP/PCI-DSS/NIST/CIS compliance' },
-};
+import { TOOL_REGISTRY } from '@/lib/tool-registry';
 
 // ============================================================================
 // GET /api/dashboard - Get dashboard statistics and overview data

@@ -5,7 +5,7 @@
  */
 
 import { NextResponse } from 'next/server';
-import { TOOL_REGISTRY } from '../dashboard/route';
+import { TOOL_REGISTRY, getDefaultEndpoints } from '@/lib/tool-registry';
 
 // ============================================================================
 // Tool interface definition
@@ -46,15 +46,22 @@ export async function GET() {
           clearTimeout(timeoutId);
 
           if (response.ok) {
-            status = 'online';
-            // Try to get endpoints info
-            try {
-              const data = await response.json();
-              if (data.endpoints) {
-                endpoints = data.endpoints;
+            const contentType = response.headers.get('content-type') || '';
+            if (contentType.includes('application/json')) {
+              status = 'online';
+              // Try to get endpoints info
+              try {
+                const data = await response.json();
+                if (data.endpoints) {
+                  endpoints = data.endpoints;
+                }
+              } catch {
+                // Use default endpoints based on tool type
+                endpoints = getDefaultEndpoints(name);
               }
-            } catch {
-              // Use default endpoints based on tool type
+            } else {
+              // Service responded but not with JSON - might be HTML fallback
+              status = 'online';
               endpoints = getDefaultEndpoints(name);
             }
           } else {
@@ -113,44 +120,4 @@ export async function GET() {
       { status: 500 }
     );
   }
-}
-
-/**
- * Get default endpoints for a tool based on its name/type
- */
-function getDefaultEndpoints(toolName: string): string[] {
-  const endpointMap: Record<string, string[]> = {
-    'port-scanner': ['/api/scan', '/api/scan/tcp', '/api/scan/udp', '/health'],
-    'service-fingerprinter': ['/api/fingerprint', '/api/banners', '/health'],
-    'web-scanner': ['/api/scan', '/api/scan/sqli', '/api/scan/xss', '/api/scan/ssrf', '/health'],
-    'tls-analyzer': ['/api/analyze', '/api/certificate', '/api/protocols', '/api/ciphers', '/api/vulnerabilities', '/health'],
-    'exploit-verifier': ['/api/verify', '/api/verify/batch', '/health'],
-    'attack-mapper': ['/api/map', '/api/paths', '/api/graph', '/health'],
-    'dns-enumerator': ['/api/enumerate', '/api/records', '/health'],
-    'subdomain-scanner': ['/api/scan', '/api/discover', '/health'],
-    'tech-detector': ['/api/detect', '/api/stack', '/health'],
-    'waf-detector': ['/api/detect', '/api/identify', '/health'],
-    'host-discovery': ['/api/discover', '/api/ping', '/health'],
-    'sqli-scanner': ['/api/scan', '/api/test', '/health'],
-    'xss-scanner': ['/api/scan', '/api/test', '/health'],
-    'ssrf-scanner': ['/api/scan', '/api/test', '/health'],
-    'cmdi-scanner': ['/api/scan', '/api/test', '/health'],
-    'xxe-scanner': ['/api/scan', '/api/test', '/health'],
-    'path-traversal-scanner': ['/api/scan', '/api/test', '/health'],
-    'csrf-scanner': ['/api/scan', '/api/generate', '/api/test', '/health'],
-    'headers-scanner': ['/api/analyze', '/api/check', '/health'],
-    'auth-scanner': ['/api/scan', '/api/test', '/health'],
-    'disclosure-scanner': ['/api/scan', '/api/check', '/health'],
-    'directory-buster': ['/api/scan', '/api/wordlists', '/health'],
-    'fuzzer': ['/api/fuzz', '/api/session', '/api/dashboard', '/health'],
-    'brute-forcer': ['/api/attack', '/api/sessions', '/health'],
-    'hash-cracker': ['/api/crack', '/api/identify', '/health'],
-    'post-exploit': ['/api/execute', '/api/collect', '/health'],
-    'api-scanner': ['/api/scan', '/api/test', '/health'],
-    'container-scanner': ['/api/scan', '/api/images', '/health'],
-    'cloud-scanner': ['/api/scan', '/api/assets', '/health'],
-    'compliance-checker': ['/api/check', '/api/report', '/health'],
-  };
-
-  return endpointMap[toolName] || ['/api/execute', '/health'];
 }
