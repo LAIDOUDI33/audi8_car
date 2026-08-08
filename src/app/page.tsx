@@ -481,6 +481,39 @@ const SECURITY_TOOLS: SecurityTool[] = [
     features: ['OWASP Top 10', 'PCI-DSS', 'NIST 800-53', 'CIS Benchmarks', 'SOC 2', 'HIPAA'],
     color: 'from-emerald-500 to-green-600'
   },
+  {
+    id: 'db-scanner',
+    name: 'Database Security Scanner',
+    description: 'MySQL, PostgreSQL, MongoDB, Redis, MSSQL security configuration auditor',
+    icon: Database,
+    category: 'advanced',
+    port: 3063,
+    status: 'online',
+    features: ['MySQL Audit', 'PostgreSQL Check', 'MongoDB Scan', 'Redis Security', 'MSSQL Assessment', 'CIS Benchmarks'],
+    color: 'from-orange-500 to-red-600'
+  },
+  {
+    id: 'ad-enumerator',
+    name: 'AD/LDAP Enumerator',
+    description: 'Active Directory and LDAP security assessment with attack path analysis',
+    icon: Users,
+    category: 'advanced',
+    port: 3064,
+    status: 'online',
+    features: ['User Enumeration', 'Group Analysis', 'Kerberos Checks', 'Trust Mapping', 'Privilege Escalation', 'DACL Audit'],
+    color: 'from-indigo-600 to-purple-700'
+  },
+  {
+    id: 'wireless-scanner',
+    name: 'Wireless Scanner',
+    description: 'WiFi network security assessment and rogue access point detection',
+    icon: Wifi,
+    category: 'reconnaissance',
+    port: 3065,
+    status: 'online',
+    features: ['WPA/WPA2 Audit', 'WPS Detection', 'Rogue AP', 'Signal Analysis', 'Encryption Check', 'Attack Feasibility'],
+    color: 'from-teal-500 to-cyan-600'
+  },
 
   // CORE SERVICES
   {
