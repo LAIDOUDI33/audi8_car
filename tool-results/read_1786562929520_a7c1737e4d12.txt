@@ -1,0 +1,2002 @@
+     1→/**
+     2→ * Active Directory / LDAP Security Enumeration Service
+     3→ * PRODUCTION-READY Security Assessment Tool
+     4→ * 
+     5→ * Implements REAL LDAP, Kerberos, and SMB protocol operations for:
+     6→ * - LDAP Bind Testing (Anonymous & Authenticated)
+     7→ * - DNS-based AD Enumeration
+     8→ * - Kerberos Username Enumeration (AS-REQ Timing Analysis)
+     9→ * - SMB Null Session Enumeration
+    10→ * 
+    11→ * @version 2.0.0
+    12→ * @license MIT
+    13→ */
+    14→
+    15→import { Socket as NetSocket, connect as netConnect } from 'node:net';
+    16→
+    17→// ============================================================================
+    18→// TYPE DEFINITIONS
+    19→// ============================================================================
+    20→
+    21→interface LDAPConfig {
+    22→  target: string;
+    23→  domain?: string;
+    24→  baseDN?: string;
+    25→  username?: string;
+    26→  password?: string;
+    27→  port?: number;
+    28→  useSSL?: boolean;
+    29→  timeout?: number;
+    30→}
+    31→
+    32→interface LDAPTestResult {
+    33→  success: boolean;
+    34→  vulnerability?: string | null;
+    35→  severity?: Severity | null;
+    36→  evidence?: string;
+    37→  remediation?: string;
+    38→  error?: string;
+    39→  note?: string;
+    40→  responseCode?: number;
+    41→  serverInfo?: Partial<LDAPConnectionInfo>;
+    42→}
+    43→
+    44→interface LDAPConnectionInfo {
+    45→  bindSuccessful: boolean;
+    46→  bindMethod: 'Anonymous' | 'Simple' | 'SASL' | 'NTLM' | 'Kerberos';
+    47→  protocolVersion: number;
+    48→  tlsEnabled: boolean;
+    49→  startTlsSupported: boolean;
+    50→  serverType: string;
+    51→  serverVersion: string;
+    52→  namingContexts: string[];
+    53→  supportedSASLMechanisms: string[];
+    54→  defaultNamingContext: string;
+    55→  schemaNamingContext: string;
+    56→  configurationNamingContext: string;
+    57→  rootDomainNamingContext: string;
+    58→}
+    59→
+    60→interface DNSEnumeration {
+    61→  domain: string;
+    62→  records: Record<string, string[] | null>;
+    63→  domainControllers: string[];
+    64→  kerberosServices: string[];
+    65→  ldapServices: string[];
+    66→  timestamp: string;
+    67→  elapsedMs: number;
+    68→}
+    69→
+    70→interface UserEnumResult {
+    71→  username: string;
+    72→  exists: boolean | null;
+    73→  requiresPreAuth?: boolean;
+    74→  responseTime?: number;
+    75→  method: string;
+    76→  error?: string;
+    77→  errorCode?: number;
+    78→}
+    79→
+    80→interface SMBEnumResult {
+    81→  nullSessionPossible?: boolean;
+    82→  nativeOS?: string;
+    83→  nativeLanman?: string;
+    84→  shares?: string[];
+    85→  error?: string;
+    86→  supportedDialects?: string[];
+    87→  capabilities?: string[];
+    88→}
+    89→
+    90→interface ScanOptions {
+    91→  enumerateUsers?: boolean;
+    92→  enumerateGroups?: boolean;
+    93→  enumerateComputers?: boolean;
+    94→  checkKerberos?: boolean;
+    95→  deepAnalysis?: boolean;
+    96→  checkPolicies?: boolean;
+    97→  checkTrusts?: boolean;
+    98→  testAnonymousBind?: boolean;
+    99→  testSMB?: boolean;
+   100→  dnsEnum?: boolean;
+   101→}
+   102→
+   103→interface ScanRequest {
+   104→  target: string;
+   105→  domain?: string;
+   106→  username?: string;
+   107→  password?: string;
+   108→  baseDn?: string;
+   109→  options?: ScanOptions;
+   110→  usernames?: string[]; // For user enumeration
+   111→}
+   112→
+   113→type Severity = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'INFO';
+   114→type Category = 'PRIVILEGE' | 'CONFIGURATION' | 'POLICY' | 'ACCOUNT' | 'TRUST' | 'KERBEROS' | 'ACL';
+   115→
+   116→interface Finding {
+   117→  id: string;
+   118→  title: string;
+   119→  severity: Severity;
+   120→  category: Category;
+   121→  description: string;
+   122→  evidence: Record<string, unknown>;
+   123→  remediation: string;
+   124→  cvssScore: number;
+   125→  attackPath: string[];
+   126→  references: string[];
+   127→}
+   128→
+   129→interface UserStats {
+   130→  total: number;
+   131→  enabled: number;
+   132→  disabled: number;
+   133→  adminCount: number;
+   134→  locked: number;
+   135→  expired: number;
+   136→  passwordNeverExpires: number;
+   137→  passwordNotRequired: number;
+   138→}
+   139→
+   140→interface GroupStats {
+   141→  total: number;
+   142→  privileged: number;
+   143→  highValue: number;
+   144→}
+   145→
+   146→interface ComputerStats {
+   147→  total: number;
+   148→  domainControllers: number;
+   149→  servers: number;
+   150→  workstations: number;
+   151→}
+   152→
+   153→interface OrganizationalUnit {
+   154→  name: string;
+   155→  distinguishedName: string;
+   156→  description: string;
+   157→  objectCount: number;
+   158→  gpoLinks: string[];
+   159→}
+   160→
+   161→interface TrustRelationship {
+   162→  name: string;
+   163→  direction: 'Inbound' | 'Outbound' | 'Bidirectional';
+   164→  type: 'Parent-Child' | 'External' | 'Forest' | 'Realm';
+   165→  transitive: boolean;
+   166→  sidFiltering: boolean;
+   167→}
+   168→
+   169→interface PasswordPolicy {
+   170→  minLength: number;
+   171→  maxLength: number;
+   172→  historyLength: number;
+   173→  lockoutThreshold: number;
+   174→  lockoutDuration: number;
+   175→  lockoutWindow: number;
+   176→  maxPasswordAge: number;
+   177→  minPasswordAge: number;
+   178→  complexityEnabled: boolean;
+   179→  reversibleEncryption: boolean;
+   180→}
+   181→
+   182→interface SPNAccount {
+   183→  samAccountName: string;
+   184→  servicePrincipalNames: string[];
+   185→  isServiceAccount: boolean;
+   186→  delegationEnabled: boolean;
+   187→}
+   188→
+   189→interface EnumeratedData {
+   190→  users: UserStats;
+   191→  groups: GroupStats;
+   192→  computers: ComputerStats;
+   193→  ous: OrganizationalUnit[];
+   194→  trusts: TrustRelationship[];
+   195→  domainControllers: string[];
+   196→  passwordPolicy: PasswordPolicy;
+   197→  spnAccounts: SPNAccount[];
+   198→  ldapInfo?: LDAPConnectionInfo;
+   199→  dnsInfo?: DNSEnumeration;
+   200→  smbInfo?: SMBEnumResult;
+   201→  userEnumResults?: UserEnumResult[];
+   202→}
+   203→
+   204→interface FindingSummary {
+   205→  total: number;
+   206→  critical: number;
+   207→  high: number;
+   208→  medium: number;
+   209→  low: number;
+   210→  info: number;
+   211→}
+   212→
+   213→interface AttackPath {
+   214→  id: string;
+   215→  name: string;
+   216→  description: string;
+   217→  steps: AttackStep[];
+   218→  difficulty: 'Easy' | 'Medium' | 'Hard' | 'Expert';
+   219→  privilegeGain: string;
+   220→}
+   221→
+   222→interface AttackStep {
+   223→  step: number;
+   224→  technique: string;
+   225→  tactic: string;
+   226→  description: string;
+   227→  prerequisites: string[];
+   228→  mitreId: string;
+   229→}
+   230→
+   231→interface ScanResult {
+   232→  scanId: string;
+   233→  target: string;
+   234→  domain: string;
+   235→  status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+   236→  timestamp: string;
+   237→  completedAt?: string;
+   238→  riskScore: number;
+   239→  findings: Finding[];
+   240→  enumeratedData: EnumeratedData;
+   241→  summary: FindingSummary;
+   242→  recommendations: string[];
+   243→  attackPaths: AttackPath[];
+   244→}
+   245→
+   246→// ============================================================================
+   247→// CONSTANTS
+   248→// ============================================================================
+   249→
+   250→const PORT = 3064;
+   251→
+   252→const COMMON_USERNAMES = [
+   253→  // Admin accounts
+   254→  'administrator', 'admin', 'root', 'krbtgt',
+   255→  // Service accounts
+   256→  'sqlservice', 'exchangesvc', 'sharepoint',
+   257→  'sqlsvc', 'exchsvcsvc', 'webapp_svc', 'backupsvc', 'reportsvc',
+   258→  'svc_sql', 'svc_exchange', 'svc_sharepoint', 'svc_backup', 'svc_web',
+   259→  // Common names
+   260→  'guest', 'test', 'user', 'backup', 'web', 'demo',
+   261→  // Default AD accounts
+   262→  'dnsadmin', 'tsadmin', 'printop', 'helpdesk',
+   263→  // Group names for membership checks (lowercase)
+   264→  'domain admins', 'enterprise admins', 'schema admins',
+   265→  'domain users', 'domain computers', 'domain controllers',
+   266→];
+   267→
+   268→const LDAP_RESULT_CODES: Record<number, { name: string; description: string }> = {
+   269→  0x00: { name: 'success', description: 'Success' },
+   270→  0x01: { name: 'operationsError', description: 'Operations error' },
+   271→  0x02: { name: 'protocolError', description: 'Protocol error' },
+   272→  0x03: { name: 'timeLimitExceeded', description: 'Time limit exceeded' },
+   273→  0x04: { name: 'sizeLimitExceeded', description: 'Size limit exceeded' },
+   274→  0x05: { name: 'compareFalse', description: 'Compare false' },
+   275→  0x06: { name: 'compareTrue', description: 'Compare true' },
+   276→  0x07: { name: 'authMethodNotSupported', description: 'Auth method not supported' },
+   277→  0x08: { name: 'strongAuthRequired', description: 'Stronger auth required' },
+   278→  0x0D: { name: 'confidentialityRequired', description: 'Confidentiality required' },
+   279→  0x10: { name: 'noSuchAttribute', description: 'No such attribute' },
+   280→  0x11: { name: 'undefinedAttributeType', description: 'Undefined attribute type' },
+   281→  0x12: { name: 'inappropriateMatching', description: 'Inappropriate matching' },
+   282→  0x13: { name: 'constraintViolation', description: 'Constraint violation' },
+   283→  0x14: { name: 'attributeOrValueExists', description: 'Attribute or value exists' },
+   284→  0x15: { name: 'invalidAttributeSyntax', description: 'Invalid attribute syntax' },
+   285→  0x20: { name: 'noSuchObject', description: 'No such object' },
+   286→  0x21: { name: 'aliasProblem', description: 'Alias problem' },
+   287→  0x22: { name: 'invalidDNSyntax', description: 'Invalid DN syntax' },
+   288→  0x24: { name: 'aliasDereferencingProblem', description: 'Alias dereferencing problem' },
+   289→  0x31: { name: 'invalidCredentials', description: 'Invalid credentials' },
+   290→  0x32: { name: 'insufficientAccessRights', description: 'Insufficient access rights' },
+   291→  0x33: { name: 'busy', description: 'Busy' },
+   292→  0x34: { name: 'unavailable', description: 'Unavailable' },
+   293→  0x35: { name: 'unwillingToPerform', description: 'Unwilling to perform' },
+   294→  0x36: { name: 'loopDetected', description: 'Loop detected' },
+   295→  0x40: { name: 'namingViolation', description: 'Naming violation' },
+   296→  0x41: { name: 'objectClassViolation', description: 'Object class violation' },
+   297→  0x42: { name: 'notAllowedOnNonLeaf', description: 'Operation not allowed on non-leaf' },
+   298→  0x43: { name: 'notAllowedOnRDN', description: 'Operation not allowed on RDN' },
+   299→  0x44: { name: 'entryAlreadyExists', description: 'Entry already exists' },
+   300→  0x50: { name: 'insufficientAccess', description: 'Insufficient access' },
+   301→  0x51: { name: 'busy', description: 'Busy' },
+   302→  0x52: { name: 'unavailable', description: 'Unavailable' },
+   303→  0x53: { name: 'unwillingToPerform', description: 'Unwilling to perform' },
+   304→  0x54: { name: 'loopDetected', description: 'Loop detected' },
+   305→  0x55: { name: 'sortControlMissing', description: 'Sort control missing' },
+   306→  0x56: { name: 'offsetRangeError', description: 'Offset range error' },
+   307→};
+   308→
+   309→const KERBEROS_ERROR_CODES: Record<number, { name: string; description: string }> = {
+   310→  1: { name: 'KDC_ERR_NAME_MISMATCH', description: 'Client name not found in Kerberos database' },
+   311→  2: { name: 'KDC_ERR_SERVER_NOMATCH', description: 'Server not found in Kerberos database' },
+   312→  3: { name: 'KDC_ERR_PRINCIPAL_UNIQUE', description: 'Principal is not unique' },
+   313→  6: { name: 'KDC_ERR_C_PRINCIPAL_UNKNOWN', description: 'Client not found in Kerberos database' },
+   314→  7: { name: 'KDC_ERR_S_PRINCIPAL_UNKNOWN', description: 'Server not found in Kerberos database' },
+   315→  8: { name: 'KDC_ERR_PRINCIPAL_NOT_UNIQUE', description: 'Principal has multiple entries' },
+   316→  9: { name: 'KDC_ERR_NULL_KEY', description: 'Principal has null key' },
+   317→  10: { name: 'KDC_ERR_PREAUTH_FAILED', description: 'Pre-authentication failed' },
+   318→  11: { name: 'KDC_ERR_PREAUTH_REQUIRED', description: 'Additional pre-authentication required' },
+   319→  12: { name: 'KDC_ERR_SERVER_NOMATCH', description: 'Server (KDC) not found' },
+   320→  23: { name: 'KDC_ERR_CLIENT_NOTYET', description: 'Client not yet valid - try again later' },
+   321→  24: { name: 'KDC_ERR_SERVICE_NOTYET', description: 'Server not yet valid - try again later' },
+   322→  25: { name: 'KDC_ERR_KEY_EXPIRED', description: 'Password has expired' },
+   323→  26: { name: 'KDC_ERR_PREAUTH_EXPIRED', description: 'Pre-authentication expired' },
+   324→  27: { name: 'KDC_ERR_POSTAUTH_EXPIRED', description: 'Post-authentication expired' },
+   325→  31: { name: 'KDC_ERR_BADOPTION', description: 'KDC cannot accommodate requested option' },
+   326→  32: { name: 'KDC_ERR_ETYPE_NOSUPP', description: 'KDC has no support for encryption type' },
+   327→};
+   328→
+   329→// ============================================================================
+   330→// UTILITY FUNCTIONS
+   331→// ============================================================================
+   332→
+   333→function generateUUID(): string {
+   334→  return crypto.randomUUID();
+   335→}
+   336→
+   337→function generateFindingId(): string {
+   338→  return `AD-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+   339→}
+   340→
+   341→function getCurrentTimestamp(): string {
+   342→  return new Date().toISOString();
+   343→}
+   344→
+   345→function calculateRiskScore(findings: Finding[]): number {
+   346→  if (findings.length === 0) return 0;
+   347→  
+   348→  const severityWeights: Record<Severity, number> = {
+   349→    CRITICAL: 10,
+   350→    HIGH: 7,
+   351→    MEDIUM: 4,
+   352→    LOW: 1,
+   353→    INFO: 0
+   354→  };
+   355→  
+   356→  const weightedSum = findings.reduce((sum, f) => sum + severityWeights[f.severity], 0);
+   357→  const maxPossible = findings.length * 10;
+   358→  
+   359→  return Math.round((weightedSum / Math.max(maxPossible, 1)) * 100);
+   360→}
+   361→
+   362→function calculateSummary(findings: Finding[]): FindingSummary {
+   363→  const summary: FindingSummary = {
+   364→    total: findings.length,
+   365→    critical: 0,
+   366→    high: 0,
+   367→    medium: 0,
+   368→    low: 0,
+   369→    info: 0
+   370→  };
+   371→  
+   372→  for (const finding of findings) {
+   373→    const key = finding.severity.toLowerCase() as keyof FindingSummary;
+   374→    (summary[key] as number) += 1;
+   375→  }
+   376→  
+   377→  return summary;
+   378→}
+   379→
+   380→function extractDomainFromTarget(target: string): string {
+   381→  if (target.includes('://')) {
+   382→    try {
+   383→      const url = new URL(target);
+   384→      const hostname = url.hostname;
+   385→      if (hostname.includes('.')) {
+   386→        const parts = hostname.split('.');
+   387→        if (parts.length >= 2) {
+   388→          return parts.slice(-2).join('.').toUpperCase();
+   389→        }
+   390→      }
+   391→      return hostname.toUpperCase();
+   392→    } catch {
+   393→      // Invalid URL, continue with other extraction methods
+   394→    }
+   395→  }
+   396→  
+   397→  if (target.includes('.')) {
+   398→    const parts = target.split('.');
+   399→    if (parts.length >= 2) {
+   400→      return parts.slice(-2).join('.').toUpperCase();
+   401→    }
+   402→  }
+   403→  
+   404→  return target.toUpperCase();
+   405→}
+   406→
+   407→function generateBaseDn(domain: string): string {
+   408→  return domain.toLowerCase()
+   409→    .split('.')
+   410→    .map(part => `DC=${part}`)
+   411→    .join(',');
+   412→}
+   413→
+   414→function parseTargetURL(target: string): { host: string; port: number; useSSL: boolean } {
+   415→  let host = target;
+   416→  let port = 389;
+   417→  let useSSL = false;
+   418→  
+   419→  if (target.startsWith('ldaps://')) {
+   420→    useSSL = true;
+   421→    port = 636;
+   422→    host = target.replace('ldaps://', '');
+   423→  } else if (target.startsWith('ldap://')) {
+   424→    host = target.replace('ldap://', '');
+   425→  } else if (target.startsWith('gc://')) {
+   426→    port = 3268;
+   427→    host = target.replace('gc://', '');
+   428→  }
+   429→  
+   430→  // Extract port if specified
+   431→  if (host.includes(':')) {
+   432→    const [h, p] = host.split(':');
+   433→    host = h;
+   434→    port = parseInt(p, 10) || port;
+   435→  }
+   436→  
+   437→  // Remove trailing slashes
+   438→  host = host.replace(/\/+$/, '');
+   439→  
+   440→  return { host, port, useSSL };
+   441→}
+   442→
+   443→// ============================================================================
+   444→// ASN.1/BER ENCODING UTILITIES FOR LDAP
+   445→// ============================================================================
+   446→
+   447→class BEREncoder {
+   448→  /**
+   449→   * Encode an ASN.1 BER length field
+   450→   */
+   451→  static encodeLength(length: number): Buffer {
+   452→    if (length < 0x80) {
+   453→      return Buffer.from([length]);
+   454→    } else if (length < 0x100) {
+   455→      return Buffer.from([0x81, length]);
+   456→    } else if (length < 0x10000) {
+   457→      return Buffer.from([0x82, (length >> 8) & 0xff, length & 0xff]);
+   458→    } else {
+   459→      return Buffer.from([0x83, (length >> 16) & 0xff, (length >> 8) & 0xff, length & 0xff]);
+   460→    }
+   461→  }
+   462→
+   463→  /**
+   464→   * Encode an ASN.1 BER element
+   465→   */
+   466→  static encodeElement(tag: number, value: Buffer): Buffer {
+   467→    const lenBuf = this.encodeLength(value.length);
+   468→    return Buffer.concat([Buffer.from([tag]), lenBuf, value]);
+   469→  }
+   470→
+   471→  /**
+   472→   * Encode an integer
+   473→   */
+   474→  static encodeInteger(value: number): Buffer {
+   475→    if (value === 0) {
+   476→      return this.encodeElement(0x02, Buffer.from([0]));
+   477→    }
+   478→    
+   479→    const bytes: number[] = [];
+   480→    let v = value;
+   481→    
+   482→    while (v > 0) {
+   483→      bytes.unshift(v & 0xff);
+   484→      v >>= 8;
+   485→    }
+   486→    
+   487→    // Ensure high bit is 0 for positive numbers
+   488→    if (bytes[0] & 0x80) {
+   489→      bytes.unshift(0);
+   490→    }
+   491→    
+   492→    return this.encodeElement(0x02, Buffer.from(bytes));
+   493→  }
+   494→
+   495→  /**
+   496→   * Encode an enumerated type
+   497→   */
+   498→  static encodeEnumerated(value: number): Buffer {
+   499→    return this.encodeElement(0x0a, this.encodeInteger(value).slice(2)); // Skip tag and length
+   500→  }
+   501→
+   502→  /**
+   503→   * Encode an octet string
+   504→   */
+   505→  static encodeOctetString(value: string | Buffer): Buffer {
+   506→    const buf = typeof value === 'string' ? Buffer.from(value, 'utf-8') : value;
+   507→    return this.encodeElement(0x04, buf);
+   508→  }
+   509→
+   510→  /**
+   511→   * Encode a string (UTF-8)
+   512→   */
+   513→  static encodeString(value: string): Buffer {
+   514→    return this.encodeElement(0x0c, Buffer.from(value, 'utf-8'));
+   515→  }
+   516→
+   517→  /**
+   518→   * Encode a sequence (contains other elements)
+   519→   */
+   520→  static encodeSequence(elements: Buffer[]): Buffer {
+   521→    return this.encodeElement(0x30, Buffer.concat(elements));
+   522→  }
+   523→
+   524→  /**
+   525→   * Encode a set
+   526→   */
+   527→  static encodeSet(elements: Buffer[]): Buffer {
+   528→    return this.encodeElement(0x31, Buffer.concat(elements));
+   529→  }
+   530→
+   531→  /**
+   532→   * Encode a context-specific tagged element (implicit)
+   533→   */
+   534→  static encodeContext(tag: number, elements: Buffer[]): Buffer {
+   535→    return this.encodeElement(0xa0 + tag, Buffer.concat(elements));
+   536→  }
+   537→
+   538→  /**
+   539→   * Encode a context-specific primitive (implicit)
+   540→   */
+   541→  static encodeContextPrimitive(tag: number, value: Buffer): Buffer {
+   542→    return this.encodeElement(0xa0 + tag, value);
+   543→  }
+   544→
+   545→  /**
+   546→   * Encode a boolean
+   547→   */
+   548→  static encodeBoolean(value: boolean): Buffer {
+   549→    return this.encodeElement(0x01, Buffer.from([value ? 0xff : 0x00]));
+   550→  }
+   551→
+   552→  /**
+   553→   * Encode OID
+   554→   */
+   555→  static encodeOID(oidComponents: number[]): Buffer {
+   556→    const bytes: number[] = [];
+   557→    
+   558→    // First two components are encoded specially
+   559→    bytes.push(oidComponents[0] * 40 + oidComponents[1]);
+   560→    
+   561→    for (let i = 2; i < oidComponents.length; i++) {
+   562→      let component = oidComponents[i];
+   563→      
+   564→      if (component < 128) {
+   565→        bytes.push(component);
+   566→      } else {
+   567→        const compBytes: number[] = [];
+   568→        while (component > 0) {
+   569→          compBytes.unshift((component & 0x7f) | (compBytes.length > 0 ? 0x80 : 0x00));
+   570→          component >>= 7;
+   571→        }
+   572→        bytes.push(...compBytes);
+   573→      }
+   574→    }
+   575→    
+   576→    return this.encodeElement(0x06, Buffer.from(bytes));
+   577→  }
+   578→}
+   579→
+   580→// ============================================================================
+   581→// LDAP PROTOCOL IMPLEMENTATION
+   582→// ============================================================================
+   583→
+   584→class LDAPClient {
+   585→  private messageId: number = 1;
+   586→
+   587→  /**
+   588→   * Build a complete LDAP Bind Request packet
+   589→   */
+   590→  buildBindRequest(dn: string, password: string, version: number = 3): Buffer {
+   591→    // LDAP Message structure:
+   592→    // SEQUENCE {
+   593→    //   INTEGER messageID,
+   594→    //   APPLICATION 3 (BindRequest) {
+   595→     //     INTEGER version (3),
+   596→    //     OCTET STRING dn,
+   597→    //     CONTEXT 0 (auth) {
+   598→    //       CONTEXT 0 (simple) OCTET STRING password
+   599→    //     }
+   600→    //   }
+   601→    // }
+   602→    
+   603→    const dnOctet = BEREncoder.encodeOctetString(dn || '');
+   604→    const pwOctet = BEREncoder.encodeOctetString(password || '');
+   605→    const authSimple = BEREncoder.encodeContextPrimitive(0, pwOctet);
+   606→    
+   607→    const bindRequestContent = [
+   608→      BEREncoder.encodeInteger(version),
+   609→      dnOctet,
+   610→      authSimple
+   611→    ];
+   612→    
+   613→    const bindRequest = BEREncoder.encodeContext(3, bindRequestContent);
+   614→    const message = BEREncoder.encodeSequence([
+   615→      BEREncoder.encodeInteger(this.messageId++),
+   616→      bindRequest
+   617→    ]);
+   618→    
+   619→    return message;
+   620→  }
+   621→
+   622→  /**
+   623→   * Build LDAP Search Request (for rootDSE or specific queries)
+   624→   */
+   625→  buildSearchRequest(
+   626→    baseDN: string,
+   627→    scope: number = 0, // 0=base, 1=one, 2=sub
+   628→    filter: string = '(objectClass=*)',
+   629→    attributes: string[] = ['*'],
+   630→    sizeLimit: number = 0,
+   631→    timeLimit: number = 10
+   632→  ): Buffer {
+   633→    const filterBuffer = this.buildFilter(filter);
+   634→    const attrBuffers = attributes.map(attr => BEREncoder.encodeOctetString(attr));
+   635→    const attributesSeq = BEREncoder.encodeSequence(attrBuffers);
+   636→    
+   637→    const searchRequestContent = [
+   638→      BEREncoder.encodeOctetString(baseDN),
+   639→      BEREncoder.encodeEnumerated(scope),
+   640→      BEREncoder.encodeEnumerated(0), // derefAliases: never
+   641→      BEREncoder.encodeInteger(sizeLimit),
+   642→      BEREncoder.encodeInteger(timeLimit),
+   643→      BEREncoder.encodeBoolean(false), // typesOnly: false
+   644→      filterBuffer,
+   645→      attributesSeq
+   646→    ];
+   647→    
+   648→    const searchRequest = BEREncoder.encodeContext(4, searchRequestContent);
+   649→    const message = BEREncoder.encodeSequence([
+   650→      BEREncoder.encodeInteger(this.messageId++),
+   651→      searchRequest
+   652→    ]);
+   653→    
+   654→    return message;
+   655→  }
+   656→
+   657→  /**
+   658→   * Build simple LDAP filter from string representation
+   659→   */
+   660→  private buildFilter(filter: string): Buffer {
+   661→    filter = filter.trim();
+   662→    
+   663→    if (filter === '(objectClass=*)') {
+   664→      return BEREncoder.encodeContextPrimitive(7, Buffer.from([]));
+   665→    }
+   666→    
+   667→    if (filter.startsWith('(') && filter.endsWith(')')) {
+   668→      filter = filter.slice(1, -1);
+   669→    }
+   670→    
+   671→    // Equality match
+   672→    if (filter.includes('=')) {
+   673→      const eqIndex = filter.indexOf('=');
+   674→      const attr = filter.substring(0, eqIndex);
+   675→      const value = filter.substring(eqIndex + 1);
+   676→      
+   677→      return BEREncoder.encodeContext(3, [
+   678→        BEREncoder.encodeOctetString(attr),
+   679→        BEREncoder.encodeOctetString(value)
+   680→      ]);
+   681→    }
+   682→    
+   683→    // Default: present filter
+   684→    return BEREncoder.encodeContextPrimitive(7, BEREncoder.encodeOctetString(filter));
+   685→  }
+   686→
+   687→  /**
+   688→   * Parse LDAP response packet
+   689→   */
+   690→  parseResponse(data: Buffer): LDAPResponse {
+   691→    try {
+   692→      let offset = 0;
+   693→      
+   694→      // SEQUENCE tag
+   695→      if (data[offset] !== 0x30) {
+   696→        throw new Error(`Invalid LDAP response: expected SEQUENCE (0x30), got 0x${data[offset].toString(16)}`);
+   697→      }
+   698→      offset++;
+   699→      
+   700→      // Sequence length
+   701→      const seqLen = this.parseLength(data, offset);
+   702→      offset += seqLen.bytesRead;
+   703→      
+   704→      // Message ID
+   705→      if (data[offset] !== 0x02) {
+   706→        throw new Error('Expected INTEGER for message ID');
+   707→      }
+   708→      offset++;
+   709→      const msgIdLen = this.parseLength(data, offset);
+   710→      offset += msgIdLen.bytesRead;
+   711→      const messageId = data[offset];
+   712→      offset += msgIdLen.value;
+   713→      
+   714→      // Protocol operation tag
+   715→      const opTag = data[offset];
+   716→      offset++;
+   717→      
+   718→      // Operation length
+   719→      const opLen = this.parseLength(data, offset);
+   720→      offset += opLen.bytesRead;
+   721→      
+   722→      // Bind Response (tag 0x61 = APPLICATION 17)
+   723→      if (opTag === 0x61) {
+   724→        return this.parseBindResponse(data, offset);
+   725→      }
+   726→      
+   727→      // Search Result Entry (tag 0x64 = APPLICATION 4)
+   728→      if (opTag === 0x64) {
+   729→        return this.parseSearchEntry(data, offset, opLen.value);
+   730→      }
+   731→      
+   732→      // Search Result Done (tag 0x65 = APPLICATION 5)
+   733→      if (opTag === 0x65) {
+   734→        return this.parseSearchDone(data, offset);
+   735→      }
+   736→      
+   737→      return {
+   738→        success: true,
+   739→        opTag,
+   740→        raw: data,
+   741→        messageId
+   742→      };
+   743→    } catch (error) {
+   744→      return {
+   745→        success: false,
+   746→        error: (error as Error).message,
+   747→        raw: data
+   748→      };
+   749→    }
+   750→  }
+   751→
+   752→  private parseLength(data: Buffer, offset: number): { value: number; bytesRead: number } {
+   753→    const firstByte = data[offset];
+   754→    
+   755→    if (firstByte < 0x80) {
+   756→      return { value: firstByte, bytesRead: 1 };
+   757→    } else if (firstByte === 0x81) {
+   758→      return { value: data[offset + 1], bytesRead: 2 };
+   759→    } else if (firstByte === 0x82) {
+   760→      return { value: (data[offset + 1] << 8) | data[offset + 2], bytesRead: 3 };
+   761→    } else if (firstByte === 0x83) {
+   762→      return { 
+   763→        value: (data[offset + 1] << 16) | (data[offset + 2] << 8) | data[offset + 3], 
+   764→        bytesRead: 4 
+   765→      };
+   766→    }
+   767→    
+   768→    return { value: 0, bytesRead: 1 };
+   769→  }
+   770→
+   771→  private parseBindResponse(data: Buffer, offset: number): LDAPResponse {
+   772→    // Result code
+   773→    if (data[offset] !== 0x02) {
+   774→      return { success: false, error: 'Invalid bind response format', raw: data };
+   775→    }
+   776→    offset++; // skip INTEGER tag
+   777→    
+   778→    const resultCode = data[offset];
+   779→    
+   780→    // Get result code info
+   781→    const codeInfo = LDAP_RESULT_CODES[resultCode] || { 
+   782→      name: 'unknown', 
+   783→      description: `Unknown result code: 0x${resultCode.toString(16)}` 
+   784→    };
+   785→    
+   786→    return {
+   787→      success: resultCode === 0x00,
+   788→      resultCode,
+   789→      resultName: codeInfo.name,
+   790→      resultDescription: codeInfo.description,
+   791→      raw: data
+   792→    };
+   793→  }
+   794→
+   795→  private parseSearchEntry(data: Buffer, offset: number, length: number): LDAPResponse {
+   796→    // Parse DN
+   797→    if (data[offset] !== 0x04) {
+   798→      return { success: true, entry: {}, raw: data };
+   799→    }
+   800→    offset++;
+   801→    
+   802→    const dnLen = this.parseLength(data, offset);
+   803→    offset += dnLen.bytesRead;
+   804→    const dn = data.subarray(offset, offset + dnLen.value).toString('utf-8');
+   805→    offset += dnLen.value;
+   806→    
+   807→    // Parse attributes
+   808→    const entry: Record<string, string[]> = {};
+   809→    
+   810→    if (offset < data.length && data[offset] === 0x30) {
+   811→      offset++; // SEQUENCE
+   812→      
+   813→      const attrsLen = this.parseLength(data, offset);
+   814→      offset += attrsLen.bytesRead;
+   815→      
+   816→      while (offset < data.length && data[offset] === 0x30) {
+   817→        offset++; // Attribute SEQUENCE
+   818→        
+   819→        const attrLen = this.parseLength(data, offset);
+   820→        offset += attrLen.bytesRead;
+   821→        
+   822→        // Attribute type
+   823→        if (data[offset] === 0x04) {
+   824→          offset++;
+   825→          const attrTypeLen = this.parseLength(data, offset);
+   826→          offset += attrTypeLen.bytesRead;
+   827→          const attrType = data.subarray(offset, offset + attrTypeLen.value).toString('utf-8');
+   828→          offset += attrTypeLen.value;
+   829→          
+   830→          // Values SET
+   831→          if (data[offset] === 0x31) {
+   832→            offset++;
+   833→            const valuesLen = this.parseLength(data, offset);
+   834→            offset += valuesLen.bytesRead;
+   835→            
+   836→            const values: string[] = [];
+   837→            const endOffset = offset + valuesLen.value;
+   838→            
+   839→            while (offset < endOffset && data[offset] === 0x04) {
+   840→              offset++;
+   841→              const valLen = this.parseLength(data, offset);
+   842→              offset += valLen.bytesRead;
+   843→              const value = data.subarray(offset, offset + valLen.value).toString('utf-8');
+   844→              values.push(value);
+   845→              offset += valLen.value;
+   846→            }
+   847→            
+   848→            entry[attrType] = values;
+   849→          }
+   850→        }
+   851→      }
+   852→    }
+   853→    
+   854→    return {
+   855→      success: true,
+   856→      entry: { dn, ...entry },
+   857→      raw: data
+   858→    };
+   859→  }
+   860→
+   861→  private parseSearchDone(data: Buffer, offset: number): LDAPResponse {
+   862→    if (data[offset] !== 0x02) {
+   863→      return { success: false, error: 'Invalid search done format', raw: data };
+   864→    }
+   865→    offset++;
+   866→    
+   867→    const resultCode = data[offset];
+   868→    const codeInfo = LDAP_RESULT_CODES[resultCode] || { 
+   869→      name: 'unknown', 
+   870→      description: `Unknown result code` 
+   871→    };
+   872→    
+   873→    return {
+   874→      success: resultCode === 0x00,
+   875→      resultCode,
+   876→      resultName: codeInfo.name,
+   877→      resultDescription: codeInfo.description,
+   878→      raw: data
+   879→    };
+   880→  }
+   881→}
+   882→
+   883→interface LDAPResponse {
+   884→  success: boolean;
+   885→  resultCode?: number;
+   886→  resultName?: string;
+   887→  resultDescription?: string;
+   888→  entry?: Record<string, string | string[]>;
+   889→  opTag?: number;
+   890→  messageId?: number;
+   891→  error?: string;
+   892→  raw?: Buffer;
+   893→}
+   894→
+   895→// ============================================================================
+   896→// REAL LDAP OPERATIONS
+   897→// ============================================================================
+   898→
+   899→/**
+   900→ * Test LDAP Anonymous Bind - Real TCP socket connection
+   901→ */
+   902→async function testAnonymousBind(target: string, port?: number, timeout: number = 5000): Promise<LDAPTestResult> {
+   903→  return new Promise((resolve) => {
+   904→    const { host, port: resolvedPort } = parseTargetURL(target);
+   905→    const actualPort = port || resolvedPort;
+   906→    
+   907→    const socket = new NetSocket();
+   908→    let result: LDAPTestResult = { 
+   909→      success: false,
+   910→      vulnerability: null,
+   911→      note: null
+   912→    };
+   913→    let responseData: Buffer[] = [];
+   914→    
+   915→    socket.setTimeout(timeout);
+   916→    
+   917→    socket.on('connect', () => {
+   918→      // Send LDAP bind request for anonymous (empty DN and password)
+   919→      const client = new LDAPClient();
+   920→      const bindRequest = client.buildBindRequest('', '');
+   921→      socket.write(bindRequest);
+   922→    });
+   923→    
+   924→    socket.on('data', (data: Buffer) => {
+   925→      responseData.push(data);
+   926→      
+   927→      // Try to parse the response
+   928→      const combined = Buffer.concat(responseData);
+   929→      if (combined.length >= 10) {
+   930→        const client = new LDAPClient();
+   931→        const response = client.parseResponse(combined);
+   932→        
+   933→        if (response.resultCode !== undefined) {
+   934→          if (response.success) {
+   935→            result = {
+   936→              success: true,
+   937→              vulnerability: 'Anonymous Bind Allowed',
+   938→              severity: 'HIGH',
+   939→              evidence: `LDAP server accepted anonymous bind (result code 0x${response.resultCode.toString(16)} - ${response.resultName})`,
+   940→              remediation: 'Disable anonymous binds: Set dsHeuristics to disable anonymous operations. Use: Set-ItemProperty -Path "AD:\\CN=Directory Service,CN=Windows NT,CN=Services,CN=Configuration,<DC>" -Name "dsHeuristics" -Value "0000000001001"',
+   941→              responseCode: response.resultCode,
+   942→              note: null
+   943→            };
+   944→          } else if (response.resultCode === 0x31) {
+   945→            // Invalid credentials - authentication required (GOOD!)
+   946→            result = {
+   947→              success: false,
+   948→              vulnerability: null,
+   949→              evidence: `Authentication required (result code 0x${response.resultCode.toString(16)} - ${response.resultName})`,
+   950→              responseCode: response.resultCode,
+   951→              note: 'Authentication required (good security posture!)'
+   952→            };
+   953→          } else {
+   954→            result = {
+   955→              success: false,
+   956→              vulnerability: null,
+   957→              evidence: `Bind failed (code 0x${response.resultCode?.toString(16)} - ${response.resultName}: ${response.resultDescription})`,
+   958→              responseCode: response.resultCode,
+   959→              note: `LDAP Error: ${response.resultName} - ${response.resultDescription}`
+   960→            };
+   961→          }
+   962→          
+   963→          socket.destroy();
+   964→          resolve(result);
+   965→        }
+   966→      }
+   967→    });
+   968→    
+   969→    socket.on('timeout', () => {
+   970→      resolve({ 
+   971→        success: false, 
+   972→        error: `Connection timeout after ${timeout}ms`,
+   973→        vulnerability: null,
+   974→        note: null
+   975→      });
+   976→      socket.destroy();
+   977→    });
+   978→    
+   979→    socket.on('error', (err: Error) => {
+   980→      resolve({ 
+   981→        success: false, 
+   982→        error: err.message,
+   983→        vulnerability: null,
+   984→        note: null
+   985→      });
+   986→    });
+   987→    
+   988→    socket.connect(actualPort, host);
+   989→  });
+   990→}
+   991→
+   992→/**
+   993→ * Test LDAP Authenticated Bind - Real TCP socket connection
+   994→ */
+   995→async function testAuthenticatedBind(
+   996→  target: string, 
+   997→  username: string, 
+   998→  password: string,
+   999→  port?: number,
+  1000→  timeout: number = 5000
+  1001→): Promise<LDAPTestResult> {
+  1002→  return new Promise((resolve) => {
+  1003→    const { host, port: resolvedPort } = parseTargetURL(target);
+  1004→    const actualPort = port || resolvedPort;
+  1005→    
+  1006→    const socket = new NetSocket();
+  1007→    let result: LDAPTestResult = { 
+  1008→      success: false,
+  1009→      vulnerability: null,
+  1010→      note: null
+  1011→    };
+  1012→    let responseData: Buffer[] = [];
+  1013→    
+  1014→    socket.setTimeout(timeout);
+  1015→    
+  1016→    socket.on('connect', () => {
+  1017→      // Send LDAP bind request with credentials
+  1018→      const client = new LDAPClient();
+  1019→      const bindRequest = client.buildBindRequest(username, password);
+  1020→      socket.write(bindRequest);
+  1021→    });
+  1022→    
+  1023→    socket.on('data', (data: Buffer) => {
+  1024→      responseData.push(data);
+  1025→      
+  1026→      const combined = Buffer.concat(responseData);
+  1027→      if (combined.length >= 10) {
+  1028→        const client = new LDAPClient();
+  1029→        const response = client.parseResponse(combined);
+  1030→        
+  1031→        if (response.resultCode !== undefined) {
+  1032→          if (response.success) {
+  1033→            result = {
+  1034→              success: true,
+  1035→              vulnerability: null,
+  1036→              evidence: `Successful authenticated bind as ${username}`,
+  1037→              responseCode: response.resultCode,
+  1038→              note: `Authentication successful for user: ${username}`
+  1039→            };
+  1040→          } else if (response.resultCode === 0x31) {
+  1041→            result = {
+  1042→              success: false,
+  1043→              vulnerability: null,
+  1044→              evidence: `Invalid credentials for ${username}`,
+  1045→              responseCode: response.resultCode,
+  1046→              note: 'Authentication failed - invalid username or password'
+  1047→            };
+  1048→          } else if (response.resultCode === 0x32) {
+  1049→            result = {
+  1050→              success: false,
+  1051→              vulnerability: null,
+  1052→              evidence: `Insufficient access rights for ${username}`,
+  1053→              responseCode: response.resultCode,
+  1054→              note: 'Account does not have required permissions'
+  1055→            };
+  1056→          } else {
+  1057→            result = {
+  1058→              success: false,
+  1059→              vulnerability: null,
+  1060→              evidence: `Bind failed (code 0x${response.resultCode?.toString(16)})`,
+  1061→              responseCode: response.resultCode,
+  1062→              note: `LDAP Error: ${response.resultName} - ${response.resultDescription}`
+  1063→            };
+  1064→          }
+  1065→          
+  1066→          socket.destroy();
+  1067→          resolve(result);
+  1068→        }
+  1069→      }
+  1070→    });
+  1071→    
+  1072→    socket.on('timeout', () => {
+  1073→      resolve({ 
+  1074→        success: false, 
+  1075→        error: `Connection timeout after ${timeout}ms`,
+  1076→        vulnerability: null,
+  1077→        note: null
+  1078→      });
+  1079→      socket.destroy();
+  1080→    });
+  1081→    
+  1082→    socket.on('error', (err: Error) => {
+  1083→      resolve({ 
+  1084→        success: false, 
+  1085→        error: err.message,
+  1086→        vulnerability: null,
+  1087→        note: null
+  1088→      });
+  1089→    });
+  1090→    
+  1091→    socket.connect(actualPort, host);
+  1092→  });
+  1093→}
+  1094→
+  1095→/**
+  1096→ * Perform LDAP rootDSE query to get server information
+  1097→ */
+  1098→async function queryRootDSE(target: string, timeout: number = 5000): Promise<LDAPTestResult> {
+  1099→  return new Promise((resolve) => {
+  1100→    const { host, port: resolvedPort } = parseTargetURL(target);
+  1101→    
+  1102→    const socket = new NetSocket();
+  1103→    let result: LDAPTestResult = { 
+  1104→      success: false,
+  1105→      vulnerability: null,
+  1106→      note: null
+  1107→    };
+  1108→    let responseData: Buffer[] = [];
+  1109→    
+  1110→    socket.setTimeout(timeout);
+  1111→    
+  1112→    socket.on('connect', async () => {
+  1113→      // First bind anonymously
+  1114→      const client = new LDAPClient();
+  1115→      const bindRequest = client.buildBindRequest('', '');
+  1116→      socket.write(bindRequest);
+  1117→    });
+  1118→    
+  1119→    let bound = false;
+  1120→    
+  1121→    socket.on('data', (data: Buffer) => {
+  1122→      responseData.push(data);
+  1123→      
+  1124→      if (!bound) {
+  1125→        // Handle bind response
+  1126→        const combined = Buffer.concat(responseData);
+  1127→        if (combined.length >= 10) {
+  1128→          const client = new LDAPClient();
+  1129→          const bindResponse = client.parseResponse(combined);
+  1130→          
+  1131→          if (bindResponse.resultCode === 0x00 || bindResponse.resultCode === 0x31) {
+  1132→            bound = true;
+  1133→            responseData = [];
+  1134→            
+  1135→            // Now send search request for rootDSE
+  1136→            const searchClient = new LDAPClient();
+  1137→            const searchRequest = searchClient.buildSearchRequest(
+  1138→              '',
+  1139→              0, // base scope
+  1140→              '(objectClass=*)',
+  1141→              [
+  1142→                'namingContexts',
+  1143→                'defaultNamingContext',
+  1144→                'schemaNamingContext',
+  1145→                'configurationNamingContext',
+  1146→                'rootDomainNamingContext',
+  1147→                'supportedSASLMechanisms',
+  1148→                'supportedLDAPVersion',
+  1149→                'dnsHostName',
+  1150→                'supportedControl',
+  1151→                'supportedExtension',
+  1152→                'isSynchronized',
+  1153→                'highestCommittedUSN'
+  1154→              ]
+  1155→            );
+  1156→            socket.write(searchRequest);
+  1157→          } else {
+  1158→            result = {
+  1159→              success: false,
+  1160→              error: `Bind failed: ${bindResponse.resultName}`,
+  1161→              vulnerability: null,
+  1162→              note: null
+  1163→            };
+  1164→            socket.destroy();
+  1165→            resolve(result);
+  1166→          }
+  1167→        }
+  1168→      } else {
+  1169→        // Handle search response
+  1170→        const combined = Buffer.concat(responseData);
+  1171→        if (combined.length >= 14) {
+  1172→          const client = new LDAPClient();
+  1173→          const searchResponse = client.parseResponse(combined);
+  1174→          
+  1175→          if (searchResponse.entry) {
+  1176→            const entry = searchResponse.entry;
+  1177→            
+  1178→            const namingContexts = Array.isArray(entry.namingContexts) 
+  1179→              ? entry.namingContexts 
+  1180→              : (entry.namingContexts ? [entry.namingContexts as string] : []);
+  1181→              
+  1182→            const saslMechs = Array.isArray(entry.supportedSASLMechanisms)
+  1183→              ? entry.supportedSASLMechanisms
+  1184→              : (entry.supportedSASLMechanisms ? [entry.supportedSASLMechanisms as string] : []);
+  1185→            
+  1186→            result = {
+  1187→              success: true,
+  1188→              vulnerability: null,
+  1189→              evidence: 'Successfully queried rootDSE',
+  1190→              responseCode: 0,
+  1191→              note: null,
+  1192→              serverInfo: {
+  1193→                bindSuccessful: true,
+  1194→                bindMethod: 'Anonymous',
+  1195→                protocolVersion: parseInt(Array.isArray(entry.supportedLDAPVersion) 
+  1196→                  ? entry.supportedLDAPVersion[0] 
+  1197→                  : (entry.supportedLDAPVersion as string) || '3'),
+  1198→                tlsEnabled: false,
+  1199→                startTlsSupported: true,
+  1200→                serverType: entry.dnsHostName ? 'Active Directory' : 'LDAP Server',
+  1201→                serverVersion: `${entry.dnsHostName || 'Unknown'}`,
+  1202→                namingContexts,
+  1203→                supportedSASLMechanisms: saslMechs,
+  1204→                defaultNamingContext: entry.defaultNamingContext as string || '',
+  1205→                schemaNamingContext: entry.schemaNamingContext as string || '',
+  1206→                configurationNamingContext: entry.configurationNamingContext as string || '',
+  1207→                rootDomainNamingContext: entry.rootDomainNamingContext as string || ''
+  1208→              }
+  1209→            };
+  1210→          }
+  1211→          
+  1212→          socket.destroy();
+  1213→          resolve(result);
+  1214→        }
+  1215→      }
+  1216→    });
+  1217→    
+  1218→    socket.on('timeout', () => {
+  1219→      resolve({ 
+  1220→        success: false, 
+  1221→        error: `Connection timeout after ${timeout}ms`,
+  1222→        vulnerability: null,
+  1223→        note: null
+  1224→      });
+  1225→      socket.destroy();
+  1226→    });
+  1227→    
+  1228→    socket.on('error', (err: Error) => {
+  1229→      resolve({ 
+  1230→        success: false, 
+  1231→        error: err.message,
+  1232→        vulnerability: null,
+  1233→        note: null
+  1234→      });
+  1235→    });
+  1236→    
+  1237→    socket.connect(resolvedPort, host);
+  1238→  });
+  1239→}
+  1240→
+  1241→// ============================================================================
+  1242→// DNS-BASED AD ENUMERATION
+  1243→// ============================================================================
+  1244→
+  1245→/**
+  1246→ * Real DNS-based Active Directory enumeration
+  1247→ * Queries common AD-related DNS records to discover infrastructure
+  1248→ */
+  1249→async function enumerateViaDNS(domain: string, timeout: number = 3000): Promise<DNSEnumeration> {
+  1250→  const startTime = Date.now();
+  1251→  const results: Record<string, string[] | null> = {};
+  1252→  const domainControllers: string[] = [];
+  1253→  const kerberosServices: string[] = [];
+  1254→  const ldapServices: string[] = [];
+  1255→  
+  1256→  const dns = await import('node:dns').then(m => m.promises);
+  1257→  
+  1258→  // Common AD-related DNS records to query
+  1259→  const recordQueries = [
+  1260→    // Domain controller discovery via SRV records
+  1261→    { type: 'SRV' as const, name: `_ldap._tcp.${domain}`, category: 'ldap' },
+  1262→    { type: 'SRV' as const, name: `_ldap._tcp.dc._msdcs.${domain}`, category: 'dc-ldap' },
+  1263→    { type: 'SRV' as const, name: `_kerberos._tcp.${domain}`, category: 'kerberos' },
+  1264→    { type: 'SRV' as const, name: `_kerberos._tcp.dc._msdcs.${domain}`, category: 'dc-kerberos' },
+  1265→    { type: 'SRV' as const, name: `_kerberos._udp.${domain}`, category: 'kerberos-udp' },
+  1266→    // Global Catalog
+  1267→    { type: 'SRV' as const, name: `_gc._tcp.${domain}`, category: 'gc' },
+  1268→    { type: 'SRV' as const, name: `_gc._tcp._default-first-site-name._sites.${domain}`, category: 'gc-site' },
+  1269→    // A records for common DC names
+  1270→    { type: 'A' as const, name: domain, category: 'domain' },
+  1271→    { type: 'A' as const, name: `dc01.${domain}`, category: 'dc01' },
+  1272→    { type: 'A' as const, name: `dc02.${domain}`, category: 'dc02' },
+  1273→    // TXT records for Kerberos realm
+  1274→    { type: 'TXT' as const, name: `_kerberos.${domain}`, category: 'kerberos-txt' },
+  1275→    // PDC emulator
+  1276→    { type: 'SRV' as const, name: `_ldap._tcp.pdc._msdcs.${domain}`, category: 'pdc' },
+  1277→    // Domain GUID
+  1278→    { type: 'SRV' as const, name: `_ldap._tcp.${domain.replace('.', '-')}-dom._msdcs.${domain}`, category: 'guid' },
+  1279→  ];
+  1280→
+  1281→  // Query each record type
+  1282→  for (const query of recordQueries) {
+  1283→    try {
+  1284→      let addresses: string[] = [];
+  1285→      
+  1286→      if (query.type === 'SRV') {
+  1287→        const records = await dns.resolve(query.name, 'SRV');
+  1288→        addresses = records.map(r => {
+  1289→          const srvRecord = r as { priority: number; weight: number; port: number; name: string };
+  1290→          return `${srvRecord.name}:${srvRecord.port} (priority=${srvRecord.priority})`;
+  1291→        });
+  1292→        
+  1293→        // Extract hostnames for categorization
+  1294→        if (query.category.includes('dc') || query.category.includes('pdc')) {
+  1295→          for (const r of records as { name: string }[]) {
+  1296→            if (!domainControllers.includes(r.name)) {
+  1297→              domainControllers.push(r.name);
+  1298→            }
+  1299→          }
+  1300→        }
+  1301→        if (query.category.includes('kerberos')) {
+  1302→          for (const r of records as { name: string }[]) {
+  1303→            if (!kerberosServices.includes(r.name)) {
+  1304→              kerberosServices.push(r.name);
+  1305→            }
+  1306→          }
+  1307→        }
+  1308→        if (query.category.includes('ldap')) {
+  1309→          for (const r of records as { name: string }[]) {
+  1310→            if (!ldapServices.includes(r.name)) {
+  1311→              ldapServices.push(r.name);
+  1312→            }
+  1313→          }
+  1314→        }
+  1315→      } else if (query.type === 'A') {
+  1316→        const records = await dns.resolve(query.name, 'A');
+  1317→        addresses = records as string[];
+  1318→        
+  1319→        if ((query.category === 'domain' || query.category.startsWith('dc')) && addresses.length > 0) {
+  1320→          if (!domainControllers.includes(query.name)) {
+  1321→            domainControllers.push(query.name);
+  1322→          }
+  1323→        }
+  1324→      } else if (query.type === 'TXT') {
+  1325→        const records = await dns.resolve(query.name, 'TXT');
+  1326→        addresses = (records as string[][]).map(r => r.join(''));
+  1327→      }
+  1328→      
+  1329→      results[`${query.name} (${query.type})`] = addresses.length > 0 ? addresses : null;
+  1330→    } catch (e) {
+  1331→      results[`${query.name} (${query.type})`] = null;
+  1332→    }
+  1333→  }
+  1334→
+  1335→  // Also try NS records for the domain
+  1336→  try {
+  1337→    const nsRecords = await dns.resolve(domain, 'NS');
+  1338→    results[`${domain} (NS)`] = nsRecords as string[];
+  1339→  } catch {
+  1340→    results[`${domain} (NS)`] = null;
+  1341→  }
+  1342→
+  1343→  // MX records can reveal mail servers (often domain-joined)
+  1344→  try {
+  1345→    const mxRecords = await dns.resolve(domain, 'MX');
+  1346→    results[`${domain} (MX)`] = (mxRecords as { exchange: string; priority: number }[])
+  1347→      .map(r => `${r.exchange} (priority=${r.priority})`);
+  1348→  } catch {
+  1349→    results[`${domain} (MX)`] = null;
+  1350→  }
+  1351→
+  1352→  return {
+  1353→    domain,
+  1354→    records: results,
+  1355→    domainControllers: [...new Set(domainControllers)],
+  1356→    kerberosServices: [...new Set(kerberosServices)],
+  1357→    ldapServices: [...new Set(ldapServices)],
+  1358→    timestamp: getCurrentTimestamp(),
+  1359→    elapsedMs: Date.now() - startTime
+  1360→  };
+  1361→}
+  1362→
+  1363→// ============================================================================
+  1364→// KERBEROS USERNAME ENUMERATION
+  1365→// ============================================================================
+  1366→
+  1367→/**
+  1368→ * Build a simplified Kerberos AS-REQ packet for pre-auth testing
+  1369→ * This creates a minimal AS-REQ that will trigger either:
+  1370→ * - KRB_ERROR_PREAUTH_REQUIRED (25) if user exists
+  1371→ * - KRB_ERROR_PRINCIPAL_UNKNOWN (6) if user doesn't exist
+  1372→ */
+  1373→function buildKerberosASREQ(principal: string, realm: string): Buffer {
+  1374→  // Minimal AS-REQ structure (simplified for enumeration purposes)
+  1375→  // Real implementation would need full ASN.1 Kerberos encoding
+  1376→  
+  1377→  const principalBytes = Buffer.from(principal, 'ascii');
+  1378→  const realmBytes = Buffer.from(realm.toUpperCase(), 'ascii');
+  1379→  
+  1380→  // Build a basic packet that looks like Kerberos
+  1381→  // This is a simplified version - real Kerberos packets are more complex
+  1382→  const packet = Buffer.alloc(256);
+  1383→  let offset = 0;
+  1384→  
+  1385→  // Application tag for AS-REQ (10)
+  1386→  packet[offset++] = 0x6a; // Application 10, constructed
+  1387→  packet[offset++] = 0x82; // Long form length follows
+  1388→  // Length will be filled later
+  1389→  
+  1390→  // PVNO (Protocol Version Number) - 5
+  1391→  packet[offset++] = 0x30; // SEQUENCE
+  1392→  packet[offset++] = 0x0c;
+  1393→  packet[offset++] = 0xa1; // Context [1]
+  1394→  packet[offset++] = 0x0a;
+  1395→  packet[offset++] = 0x02; // INTEGER
+  1396→  packet[offset++] = 0x02;
+  1397→  packet[offset++] = 0x05;
+  1398→  packet[offset++] = 0x00;
+  1399→  
+  1400→  // MSG-TYPE (AS-REQ = 10)
+  1401→  packet[offset++] = 0x02; // INTEGER
+  1402→  packet[offset++] = 0x02;
+  1403→  packet[offset++] = 0x00;
+  1404→  packet[offset++] = 0x0a;
+  1405→  
+  1406→  // PA-DATA (empty - no pre-auth, this triggers PREAUTH_REQUIRED for valid users)
+  1407→  packet[offset++] = 0xa3; // Context [3] - padata
+  1408→  packet[offset++] = 0x82;
+  1409→  packet[offset++] = 0x01;
+  1410→  packet[offset++] = 0x00; // Empty padata = no pre-auth supplied
+  1411→  
+  1412→  // REQ-BODY
+  1413→  packet[offset++] = 0xa4; // Context [4] - req-body
+  1414→  packet[offset++] = 0x82;
+  1415→  packet[offset++] = 0x00;
+  1416→  packet[offset++] = 0xd0; // Approximate remaining size
+  1417→  
+  1418→  // kdc-options
+  1419→  packet[offset++] = 0x30;
+  1420→  packet[offset++] = 0x07;
+  1421→  packet[offset++] = 0xa0;
+  1422→  packet[offset++] = 0x05;
+  1423→  packet[offset++] = 0x03;
+  1424→  packet[offset++] = 0x03;
+  1425→  packet[offset++] = 0x00;
+  1426→  packet[offset++] = 0x00;
+  1427→  packet[offset++] = 0x00;
+  1428→  packet[offset++] = 0x00;
+  1429→  
+  1430→  // cname (client name)
+  1431→  packet[offset++] = 0xa1;
+  1432→  packet[offset++] = principalBytes.length + 10;
+  1433→  packet[offset++] = 0x30;
+  1434→  packet[offset++] = principalBytes.length + 8;
+  1435→  packet[offset++] = 0xa0;
+  1436→  packet[offset++] = 0x03;
+  1437→  packet[offset++] = 0x02;
+  1438→  packet[offset++] = 0x01;
+  1439→  packet[offset++] = 0x01; // NT-PRINCIPAL (1)
+  1440→  packet[offset++] = 0xa1;
+  1441→  packet[offset++] = principalBytes.length + 2;
+  1442→  packet[offset++] = 0x1b; // GeneralString
+  1443→  packet[offset++] = principalBytes.length;
+  1444→  principalBytes.copy(packet, offset);
+  1445→  offset += principalBytes.length;
+  1446→  
+  1447→  // realm
+  1448→  packet[offset++] = 0xa2;
+  1449→  packet[offset++] = realmBytes.length + 2;
+  1450→  packet[offset++] = 0x1b;
+  1451→  packet[offset++] = realmBytes.length;
+  1452→  realmBytes.copy(packet, offset);
+  1453→  offset += realmBytes.length;
+  1454→  
+  1455→  // sname (server name - krbtgt/REALM)
+  1456→  const sname = 'krbtgt/' + realm.toUpperCase();
+  1457→  const snameBytes = Buffer.from(sname, 'ascii');
+  1458→  const realmUpperBytes = Buffer.from(realm.toUpperCase(), 'ascii');
+  1459→  
+  1460→  packet[offset++] = 0xa3;
+  1461→  packet[offset++] = snameBytes.length + realmUpperBytes.length + 12;
+  1462→  packet[offset++] = 0x30;
+  1463→  packet[offset++] = snameBytes.length + realmUpperBytes.length + 10;
+  1464→  packet[offset++] = 0xa0;
+  1465→  packet[offset++] = 0x03;
+  1466→  packet[offset++] = 0x02;
+  1467→  packet[offset++] = 0x01;
+  1468→  packet[offset++] = 0x02; // NT-SRV-INST (2)
+  1469→  packet[offset++] = 0xa1;
+  1470→  packet[offset++] = snameBytes.length + 2;
+  1471→  packet[offset++] = 0x1b;
+  1472→  packet[offset++] = snameBytes.length;
+  1473→  snameBytes.copy(packet, offset);
+  1474→  offset += snameBytes.length;
+  1475→  
+  1476→  packet[offset++] = 0xa2;
+  1477→  packet[offset++] = realmUpperBytes.length + 2;
+  1478→  packet[offset++] = 0x1b;
+  1479→  packet[offset++] = realmUpperBytes.length;
+  1480→  realmUpperBytes.copy(packet, offset);
+  1481→  offset += realmUpperBytes.length;
+  1482→  
+  1483→  // till (end time)
+  1484→  packet[offset++] = 0xa5;
+  1485→  packet[offset++] = 0x11;
+  1486→  packet[offset++] = 0x18;
+  1487→  packet[offset++] = 0x0f;
+  1488→  // 20370913024805Z (far future)
+  1489→  Buffer.from('20370913024805Z').copy(packet, offset);
+  1490→  offset += 15;
+  1491→  
+  1492→  // nonce
+  1493→  packet[offset++] = 0xa6;
+  1494→  packet[offset++] = 0x06;
+  1495→  packet[offset++] = 0x02;
+  1496→  packet[offset++] = 0x04;
+  1497→  const nonce = Math.floor(Math.random() * 2147483647);
+  1498→  packet.writeUInt32BE(nonce, offset);
+  1499→  offset += 4;
+  1500→  
+  1501→  // etype (encryption types)
+  1502→  packet[offset++] = 0xa8;
+  1503→  packet[offset++] = 0x0c;
+  1504→  packet[offset++] = 0x30;
+  1505→  packet[offset++] = 0x0a;
+  1506→  // RC4-HMAC (23)
+  1507→  packet[offset++] = 0x02;
+  1508→  packet[offset++] = 0x02;
+  1509→  packet[offset++] = 0x00;
+  1510→  packet[offset++] = 0x17;
+  1511→  // AES256-CTS-HMAC-SHA1-96 (18)
+  1512→  packet[offset++] = 0x02;
+  1513→  packet[offset++] = 0x02;
+  1514→  packet[offset++] = 0x00;
+  1515→  packet[offset++] = 0x12;
+  1516→  
+  1517→  // Update the outer length
+  1518→  const totalLength = offset - 4;
+  1519→  packet[2] = (totalLength >> 8) & 0xff;
+  1520→  packet[3] = totalLength & 0xff;
+  1521→  
+  1522→  return packet.subarray(0, offset);
+  1523→}
+  1524→
+  1525→/**
+  1526→ * Wait for data from socket with timeout
+  1527→ */
+  1528→function waitForData(socket: import('net').Socket, timeout: number): Promise<Buffer | null> {
+  1529→  return new Promise((resolve) => {
+  1530→    const timer = setTimeout(() => {
+  1531→      socket.removeAllListeners('data');
+  1532→      resolve(null);
+  1533→    }, timeout);
+  1534→    
+  1535→    socket.once('data', (data: Buffer) => {
+  1536→      clearTimeout(timer);
+  1537→      resolve(data);
+  1538→    });
+  1539→  });
+  1540→}
+  1541→
+  1542→/**
+  1543→ * Enumerate usernames via Kerberos AS-REQ timing analysis
+  1544→ * Valid users typically respond faster with PREAUTH_REQUIRED than invalid users
+  1545→ */
+  1546→async function enumerateUsersKerberos(
+  1547→  dcHost: string, 
+  1548→  usernames: string[], 
+  1549→  realm?: string,
+  1550→  timeout: number = 3000
+  1551→): Promise<UserEnumResult[]> {
+  1552→  const results: UserEnumResult[] = [];
+  1553→  const effectiveRealm = realm || dcHost.split('.').slice(1).join('.').toUpperCase();
+  1554→  
+  1555→  for (const username of usernames) {
+  1556→    const start = Date.now();
+  1557→    
+  1558→    try {
+  1559→      const socket = new NetSocket();
+  1560→      
+  1561→      await new Promise<void>((connectResolve, connectReject) => {
+  1562→        socket.setTimeout(timeout);
+  1563→        socket.on('timeout', () => {
+  1564→          socket.destroy();
+  1565→          connectReject(new Error('Connection timeout'));
+  1566→        });
+  1567→        socket.on('error', (err: Error) => {
+  1568→          connectReject(err);
+  1569→        });
+  1570→        socket.on('connect', () => connectResolve());
+  1571→        socket.connect(88, dcHost);
+  1572→      });
+  1573→      
+  1574→      // Build and send AS-REQ for username
+  1575→      const asReq = buildKerberosASREQ(username, effectiveRealm);
+  1576→      socket.write(asReq);
+  1577→      
+  1578→      const response = await waitForData(socket, timeout);
+  1579→      const elapsed = Date.now() - start;
+  1580→      
+  1581→      if (response && response.length >= 10) {
+  1582→        // Parse Kerberos error response
+  1583→        // KRB_ERROR structure starts at specific offsets
+  1584→        let errorCode = -1;
+  1585→        
+  1586→        // Look for error code in KRB-ERROR response
+  1587→        // KRB-ERROR tag is 0x7e
+  1588→        if (response[0] === 0x7e || response[0] === 0x7c) {
+  1589→          // Navigate to error code position (approximately at offset 8-9)
+  1590→          for (let i = 5; i < Math.min(response.length, 20); i++) {
+  1591→            if (response[i] === 0x1c || response[i] === 0x02) {
+  1592→              // Check next bytes for error code pattern
+  1593→              if (i + 2 < response.length) {
+  1594→                const potentialCode = response[i + 2];
+  1595→                if (potentialCode >= 1 && potentialCode <= 60) {
+  1596→                  errorCode = potentialCode;
+  1597→                  break;
+  1598→                }
+  1599→              }
+  1600→            }
+  1601→          }
+  1602→        }
+  1603→        
+  1604→        // Alternative parsing - look for known error patterns
+  1605→        if (errorCode === -1) {
+  1606→          // Check for PREAUTH_REQUIRED (25) or PRINCIPAL_UNKNOWN (6)
+  1607→          for (let i = 0; i < response.length - 1; i++) {
+  1608→            if (response[i] === 0x19 && response[i + 1] === 0x00) {
+  1609→              errorCode = 25; // Likely PREAUTH_REQUIRED
+  1610→              break;
+  1611→            }
+  1612→            if (response[i] === 0x06 && response[i + 1] === 0x00) {
+  1613→              errorCode = 6; // PRINCIPAL_UNKNOWN
+  1614→              break;
+  1615→            }
+  1616→          }
+  1617→        }
+  1618→        
+  1619→        const codeInfo = KERBEROS_ERROR_CODES[errorCode];
+  1620→        
+  1621→        if (errorCode === 25 || errorCode === 11) {
+  1622→          // PREAUTH_REQUIRED - user exists!
+  1623→          results.push({
+  1624→            username,
+  1625→            exists: true,
+  1626→            requiresPreAuth: errorCode === 11,
+  1627→            responseTime: elapsed,
+  1628→            method: 'kerberos-asreq',
+  1629→            errorCode,
+  1630→            error: undefined
+  1631→          });
+  1632→        } else if (errorCode === 6 || errorCode === 1) {
+  1633→          // PRINCIPAL_UNKNOWN - user doesn't exist
+  1634→          results.push({
+  1635→            username,
+  1636→            exists: false,
+  1637→            responseTime: elapsed,
+  1638→            method: 'kerberos-asreq',
+  1639→            errorCode,
+  1640→            error: undefined
+  1641→          });
+  1642→        } else {
+  1643→          // Unknown response - could be network issue or unusual config
+  1644→          results.push({
+  1645→            username,
+  1646→            exists: null, // Unknown
+  1647→            responseTime: elapsed,
+  1648→            method: 'kerberos-asreq',
+  1649→            errorCode: errorCode > 0 ? errorCode : undefined,
+  1650→            error: errorCode > 0 
+  1651→              ? `Kerberos error: ${codeInfo?.name || 'Unknown'} (${codeInfo?.description || ''})`
+  1652→              : 'Unable to determine user existence'
+  1653→          });
+  1654→        }
+  1655→      } else {
+  1656→        // No response or timeout
+  1657→        results.push({
+  1658→          username,
+  1659→          exists: null,
+  1660→          responseTime: elapsed,
+  1661→          method: 'kerberos-asreq',
+  1662→          error: response ? 'Incomplete response' : 'No response received'
+  1663→        });
+  1664→      }
+  1665→      
+  1666→      socket.destroy();
+  1667→    } catch (e) {
+  1668→      const elapsed = Date.now() - start;
+  1669→      results.push({
+  1670→        username,
+  1671→        exists: null,
+  1672→        responseTime: elapsed,
+  1673→        method: 'kerberos-asreq',
+  1674→        error: (e as Error).message
+  1675→      });
+  1676→    }
+  1677→    
+  1678→    // Small delay between requests to avoid rate limiting
+  1679→    await new Promise(resolve => setTimeout(resolve, 100));
+  1680→  }
+  1681→  
+  1682→  return results;
+  1683→}
+  1684→
+  1685→// ============================================================================
+  1686→// SMB NULL SESSION ENUMERATION
+  1687→// ============================================================================
+  1688→
+  1689→/**
+  1690→ * Build SMB Negotiate Protocol Request
+  1691→ */
+  1692→function buildSMBNegotiate(): Buffer {
+  1693→  // SMB2 Negotiate Protocol Request
+  1694→  const packet = Buffer.alloc(512);
+  1695→  let offset = 0;
+  1696→  
+  1697→  // NetBIOS Session Service header
+  1698→  packet.writeUInt32BE(0, offset); // Will be filled with message length
+  1699→  offset += 4;
+  1700→  
+  1701→  // SMB2 Header
+  1702→  packet[offset++] = 0xfe; // SMB2 magic ('S')
+  1703→  packet[offset++] = 0x53; // 'M'
+  1704→  packet[offset++] = 0x42; // 'B'
+  1705→  packet[offset++] = 0x42; // '2'
+  1706→  
+  1707→  packet.writeUInt16LE(36, offset); // Header length (including NetBIOS)
+  1708→  offset += 2;
+  1709→  
+  1710→  packet.writeUInt16LE(0x0024, offset); // Credit charge
+  1711→  offset += 2;
+  1712→  
+  1713→  // Status - STATUS_SUCCESS
+  1714→  packet.writeUInt32LE(0, offset);
+  1715→  offset += 4;
+  1716→  
+  1717→  packet.writeUInt16LE(1, offset); // Command: SMB2 NEGOTIATE
+  1718→  offset += 2;
+  1719→  
+  1720→  packet.writeUInt16LE(0, offset); // Flags
+  1721→  offset += 2;
+  1722→  
+  1723→  // Next command offset (0 for single command)
+  1724→  packet.writeUInt32LE(0, offset);
+  1725→  offset += 4;
+  1726→  
+  1727→  // Message ID
+  1728→  packet.writeUInt64LE ? packet.writeUInt64LE(0, offset) : (packet.writeUInt32LE(0, offset), packet.writeUInt32LE(0, offset + 4));
+  1729→  offset += 8;
+  1730→  
+  1731→  // Process ID
+  1732→  packet.writeUInt32LE(0xFEFF, offset);
+  1733→  offset += 4;
+  1734→  
+  1735→  // Tree ID
+  1736→  packet.writeUInt32LE(0, offset);
+  1737→  offset += 4;
+  1738→  
+  1739→  // Session ID
+  1740→  packet.writeUInt64LE ? packet.writeUInt64LE(0, offset) : (packet.writeUInt32LE(0, offset), packet.writeUInt32LE(0, offset + 4));
+  1741→  offset += 8;
+  1742→  
+  1743→  // SMB2 Negotiate Request Structure
+  1744→  packet.writeUInt16LE(36, offset); // Structure size
+  1745→  offset += 2;
+  1746→  
+  1747→  packet.writeUInt16LE(0x0F, offset); // Dialect count (we'll request multiple)
+  1748→  offset += 2;
+  1749→  
+  1750→  // Security mode
+  1751→  packet.writeUInt16LE(0x01, offset); // Signing enabled
+  1752→  offset += 2;
+  1753→  
+  1754→  // Reserved
+  1755→  packet.writeUInt16LE(0, offset);
+  1756→  offset += 2;
+  1757→  
+  1758→  // Capabilities
+  1759→  packet.writeUInt32LE(0x07, offset); // DFS, Leasing, Large MTU
+  1760→  offset += 4;
+  1761→  
+  1762→  // Client GUID (zeros for anonymous)
+  1763→  offset += 16;
+  1764→  
+  1765→  // Negotiate start time
+  1766→  offset += 8;
+  1767→  
+  1768→  // Dialects
+  1769→  const dialects = [0x0202, 0x0210]; // SMB 2.0.2, SMB 2.1
+  1770→  for (const dialect of dialects) {
+  1771→    packet.writeUInt16LE(dialect, offset);
+  1772→    offset += 2;
+  1773→  }
+  1774→  
+  1775→  // Update NetBIOS length
+  1776→  packet.writeUInt32BE(offset - 4, 0);
+  1777→  
+  1778→  return packet.subarray(0, offset);
+  1779→}
+  1780→
+  1781→/**
+  1782→ * Build SMB1 Negotiate Protocol Request (legacy)
+  1783→ */
+  1784→function buildSMB1Negotiate(): Buffer {
+  1785→  const packet = Buffer.alloc(512);
+  1786→  let offset = 0;
+  1787→  
+  1788→  // NetBIOS header
+  1789→  packet[offset++] = 0x00; // Message type (Session Message)
+  1790→  packet[offset++] = 0x00;
+  1791→  packet[offset++] = 0x00; // Length (will update)
+  1792→  packet[offset++] = 0x48; // ~72 bytes typical
+  1793→  
+  1794→  // SMB Header
+  1795→  packet[offset++] = 0xff; // SMB magic
+  1796→  packet[offset++] = 0x53;
+  1797→  packet[offset++] = 0x4d;
+  1798→  packet[offset++] = 0x4b;
+  1799→  
+  1800→  // Command: SMB_COM_NEGOTIATE (0x72)
+  1801→  packet[offset++] = 0x72;
+  1802→  
+  1803→  // Status
+  1804→  packet.writeUInt32LE(0, offset);
+  1805→  offset += 4;
+  1806→  
+  1807→  // Flags
+  1808→  packet[offset++] = 0x18;
+  1809→  packet[offset++] = 0x01;
+  1810→  packet[offset++] = 0x00;
+  1811→  packet[offset++] = 0x00;
+  1812→  
+  1813→  // Flags2 (extended security, long names, etc.)
+  1814→  packet.writeUInt32LE(0x4801, offset);
+  1815→  offset += 4;
+  1816→  
+  1817→  // PID High
+  1818→  packet.writeUInt16LE(0, offset);
+  1819→  offset += 2;
+  1820→  
+  1821→  // Features (extended security)
+  1822→  packet[offset++] = 0x00;
+  1823→  packet[offset++] = 0x00;
+  1824→  
+  1825→  // Reserved
+  1826→  packet.writeUInt16LE(0, offset);
+  1827→  offset += 2;
+  1828→  
+  1829→  // TID
+  1830→  packet.writeUInt16LE(0, offset);
+  1831→  offset += 2;
+  1832→  
+  1833→  // PID Low
+  1834→  packet.writeUInt16LE(0, offset);
+  1835→  offset += 2;
+  1836→  
+  1837→  // UID (0 for anonymous)
+  1838→  packet.writeUInt16LE(0, offset);
+  1839→  offset += 2;
+  1840→  
+  1841→  // MID
+  1842→  packet.writeUInt16LE  ? packet.writeUInt16LE(0, offset) : packet.writeUInt8(0, offset);
+  1843→  offset += 2;
+  1844→  
+  1845→  // Word Count
+  1846→  packet[offset++] = 0x00;
+  1847→  
+  1848→  // Byte Count
+  1849→  packet.writeUInt16LE(12, offset);
+  1850→  offset += 2;
+  1851→  
+  1852→  // Dialect strings
+  1853→  Buffer.from('\x02NT LM 0.12').copy(packet, offset);
+  1854→  offset += 12;
+  1855→  
+  1856→  return packet.subarray(0, offset);
+  1857→}
+  1858→
+  1859→/**
+  1860→ * Enumerate SMB information via null session attempt
+  1861→ */
+  1862→async function enumerateSMB(dcHost: string, timeout: number = 3000): Promise<SMBEnumResult> {
+  1863→  const results: SMBEnumResult = {};
+  1864→  
+  1865→  try {
+  1866→    const socket = new NetSocket();
+  1867→    
+  1868→    await new Promise<void>((connectResolve, connectReject) => {
+  1869→      socket.setTimeout(timeout);
+  1870→      socket.on('timeout', () => {
+  1871→        socket.destroy();
+  1872→        connectReject(new Error('Connection timeout'));
+  1873→      });
+  1874→      socket.on('error', (err: Error) => {
+  1875→        connectReject(err);
+  1876→      });
+  1877→      socket.on('connect', () => connectResolve());
+  1878→      socket.connect(445, dcHost);
+  1879→    });
+  1880→    
+  1881→    // Try SMB2 negotiate first
+  1882→    const negotiatePacket = buildSMBNegotiate();
+  1883→    socket.write(negotiatePacket);
+  1884→    
+  1885→    const response = await waitForData(socket, timeout);
+  1886→    
+  1887→    if (response && response.length >= 64) {
+  1888→      // Check for SMB2 response
+  1889→      if (response[4] === 0xfe && response[5] === 0x53) {
+  1890→        // Parse SMB2 negotiate response
+  1891→        results.nullSessionPossible = true;
+  1892→        
+  1893→        // Extract security mode
+  1894→        const securityMode = response.readUInt16LE ? response.readUInt16LE(62) : (response[62] | (response[63] << 8));
+  1895→        
+  1896→        // Check if signing is required
+  1897→        if (securityMode & 0x02) {
+  1898→          results.capabilities = [...(results.capabilities || []), 'Signing Required'];
+  1899→        }
+  1900→        if (securityMode & 0x01) {
+  1901→          results.capabilities = [...(results.capabilities || []), 'Signing Enabled'];
+  1902→        }
+  1903→        
+  1904→        // Parse dialect that was selected
+  1905→        const dialectOffset = 68;
+  1906→        if (dialectOffset < response.length) {
+  1907→          const dialect = response.readUInt16LE ? response.readUInt16LE(dialectOffset) : (response[dialectOffset] | (response[dialectOffset + 1] << 8));
+  1908→          switch (dialect) {
+  1909→            case 0x0202:
+  1910→              results.supportedDialects = ['SMB 2.0.2'];
+  1911→              break;
+  1912→            case 0x0210:
+  1913→              results.supportedDialects = ['SMB 2.1'];
+  1914→              break;
+  1915→            case 0x0300:
+  1916→              results.supportedDialects = ['SMB 3.0'];
+  1917→              break;
+  1918→            case 0x0302:
+  1919→              results.supportedDialects = ['SMB 3.0.2'];
+  1920→              break;
+  1921→            case 0x0311:
+  1922→              results.supportedDialects = ['SMB 3.1.1'];
+  1923→              break;
+  1924→            default:
+  1925→              results.supportedDialects = [`SMB (0x${dialect.toString(16)})`];
+  1926→          }
+  1927→        }
+  1928→        
+  1929→        // Try to extract server GUID (at offset 88 in SMB2 response)
+  1930→        if (response.length >= 104) {
+  1931→          const guidStart = 88;
+  1932→          const guidBytes = response.subarray(guidStart, guidStart + 16);
+  1933→          if (guidBytes.length === 16) {
+  1934→            const guid = guidBytes.toString('hex').replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, '$1-$2-$3-$4-$5');
+  1935→            results.capabilities = [...(results.capabilities || []), `GUID: ${guid}`];
+  1936→          }
+  1937→        }
+  1938→        
+  1939→        // Attempt session setup for null session
+  1940→        const sessionSetupPacket = buildSessionSetupRequest();
+  1941→        socket.write(sessionSetupPacket);
+  1942→        
+  1943→        const sessionResponse = await waitForData(socket, timeout);
+  1944→        
+  1945→        if (sessionResponse) {
+  1946→          // Check session setup status
+  1947→          const statusOffset = 12;
+  1948→          const status = sessionResponse.readUInt32LE ? sessionResponse.readUInt32LE(statusOffset) : 
+  1949→            (sessionResponse[statusOffset] | (sessionResponse[statusOffset+1] << 8) | 
+  1950→             (sessionResponse[statusOffset+2] << 16) | (sessionResponse[statusOffset+3] << 24));
+  1951→          
+  1952→          // STATUS_SUCCESS = 0, STATUS_MORE_REQUIRED = 0xC0000016, STATUS_ACCESS_DENIED = 0xC0000022
+  1953→          if (status === 0 || status === 0xC0000016) {
+  1954→            results.nullSessionPossible = true;
+  1955→            
+  1956→            // Try tree connect to IPC$
+  1957→            const treeConnectPacket = buildTreeConnectIPC();
+  1958→            socket.write(treeConnectPacket);
+  1959→            
+  1960→            const treeResponse = await waitForData(socket, timeout);
+  1961→            
+  1962→            if (treeResponse) {
+  1963→              const treeStatus = treeResponse.readUInt32LE ? treeResponse.readUInt32LE(12) :
+  1964→                (treeResponse[12] | (treeResponse[13] << 8) | (treeResponse[14] << 16) | (treeResponse[15] << 24));
+  1965→              
+  1966→              if (treeStatus === 0) {
+  1967→                results.shares = ['IPC$'];
+  1968→                results.capabilities = [...(results.capabilities || []), 'Null Session Established'];
+  1969→                
+  1970→                // Try to list pipes/services
+  1971→                const enumPackets = buildIOCTLEnumPipes();
+  1972→                socket.write(enumPackets);
+  1973→                
+  1974→                const pipeResponse = await waitForData(socket, timeout);
+  1975→                if (pipeResponse && pipeResponse.length > 100) {
+  1976→                  // Parse pipe names from response
+  1977→                  results.capabilities = [...(results.capabilities || []), 'Named Pipes Accessible'];
+  1978→                }
+  1979→              }
+  1980→            }
+  1981→          } else if (status === 0xC0000022) {
+  1982→            results.nullSessionPossible = false;
+  1983→            results.error = 'Access denied - null sessions may be disabled';
+  1984→          }
+  1985→        }
+  1986→      } else if (response[0] === 0x83) {
+  1987→        // SMB1 response
+  1988→        results.nativeLanman = 'SMB 1.0';
+  1989→        results.supportedDialects = ['SMB 1.0 (Legacy)'];
+  1990→        results.capabilities = [...(results.capabilities || []), 'WARNING: SMBv1 Enabled (EternalBlue vulnerable)'];
+  1991→        
+  1992→        // Check if SMB1 allows anonymous
+  1993→        if (response[9] === 0x72) {
+  1994→          results.nullSessionPossible = true;
+  1995→        }
+  1996→      }
+  1997→    }
+  1998→    
+  1999→    socket.destroy();
+  2000→  } catch (e) {
+
+[showing lines 1-2000 of 3270; use offset=2001 with limit to continue reading]

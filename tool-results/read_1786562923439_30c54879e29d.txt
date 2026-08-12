@@ -1,0 +1,1741 @@
+     1→/**
+     2→ * PRODUCTION-READY HTTP Security Headers Scanner
+     3→ * Enterprise Security Audit Platform - Professional Security Tool
+     4→ * 
+     5→ * This module provides COMPREHENSIVE REAL HTTP security header analysis including:
+     6→ * - REAL HTTP header fetching from target URLs
+     7→ * - Strict-Transport-Security (HSTS) analysis with max-age validation
+     8→ * - Content-Security-Policy (CSP) parsing and directive analysis
+     9→ * - X-Frame-Options validation against clickjacking
+    10→ * - X-Content-Type-Options (nosniff) checking
+    11→ * - X-XSS-Protection (legacy but still relevant)
+    12→ * - Referrer-Policy validation
+    13→ * - Permissions-Policy / Feature-Policy parsing
+    14→ * - Cross-Origin policies (COOP, CORP, COEP)
+    15→ * - Cache-Control analysis for sensitive pages
+    16→ * - Clear-Site-Data support detection
+    17→ * - Information disclosure detection (Server, X-Powered-By, etc.)
+    18→ * - Weighted scoring system (0-100) with letter grades A+-F
+    19→ * - Remediation recommendations with references
+    20→ * 
+    21→ * @module headers-scanner
+    22→ * @version 2.0.0 (Production-Ready)
+    23→ * @port 3047
+    24→ */
+    25→
+    26→import { serve } from "bun";
+    27→
+    28→// ============================================================================
+    29→// Types & Interfaces
+    30→// ============================================================================
+    31→
+    32→/** Header analysis status */
+    33→type HeaderStatus = 'pass' | 'warn' | 'fail' | 'info';
+    34→
+    35→/** Risk levels */
+    36→type RiskLevel = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
+    37→
+    38→/** Individual security header analysis result with FULL details */
+    39→interface HeaderAnalysisResult {
+    40→  name: string;
+    41→  present: boolean;
+    42→  value?: string;
+    43→  status: HeaderStatus;
+    44→  score: number; // 0-10 for this header
+    45→  maxScore: number;
+    46→  issues: string[];
+    47→  recommendations: string[];
+    48→  details?: Record<string, unknown>;
+    49→  evidence?: { // NEW: Real evidence from headers
+    50→    currentValue?: string;
+    51→    expectedValue?: string;
+    52→    whyItMatters: string;
+    53→    owaspReference?: string;
+    54→    cweId?: string;
+    55→  };
+    56→}
+    57→
+    58→/** CSP Directive Analysis */
+    59→interface CSPDirectiveResult {
+    60→  name: string;
+    61→  value: string;
+    62→  hasUnsafeInline: boolean;
+    63→  hasUnsafeEval: boolean;
+    64→  hasDataUrls: boolean;
+    65→  hasWildcards: boolean;
+    66→  isMissing: boolean;
+    67→  severity: RiskLevel;
+    68→}
+    69→
+    70→/** Full CSP Analysis Result */
+    71→interface CSPAnalysisResult {
+    72→  present: boolean;
+    73→  isReportOnly: boolean;
+    74→  rawValue?: string;
+    75→  directives: Map<string, CSPDirectiveResult>;
+    76→  missingDirectives: string[];
+    77→  dangerousDirectives: string[];
+    78→  overallScore: number;
+    79→  issues: string[]; // NEW
+    80→}
+    81→
+    82→/** HSTS Analysis Result */
+    83→interface HSTSAnalysisResult {
+    84→  present: boolean;
+    85→  maxAge?: number;
+    86→  maxAgeValid: boolean;
+    87→  includeSubDomains: boolean;
+    88→  preload: boolean;
+    89→  recommendedMaxAge: number;
+    90→  score: number;
+    91→  issues: string[]; // NEW
+    92→}
+    93→
+    94→/** Complete security headers scan results with ENHANCED data */
+    95→interface SecurityHeadersScanResult {
+    96→  timestamp: string;
+    97→  target: string;
+    98→  finalUrl?: string; // NEW: URL after redirects
+    99→  scanDuration: number;
+   100→  overallScore: number; // 0-100
+   101→  grade: 'A+' | 'A' | 'B' | 'C' | 'D' | 'F';
+   102→  summary: {
+   103→    totalHeadersChecked: number;
+   104→    headersPresent: number;
+   105→    headersMissing: number;
+   106→    criticalIssues: number;
+   107→    warnings: number; // Renamed from warnings to be clearer
+   108→    passes: number;
+   109→    infoCount: number; // NEW
+   110→  };
+   111→  headers: {
+   112→    'strict-transport-security': HeaderAnalysisResult;
+   113→    'content-security-policy': HeaderAnalysisResult;
+   114→    'x-frame-options': HeaderAnalysisResult;
+   115→    'x-content-type-options': HeaderAnalysisResult;
+   116→    'x-xss-protection': HeaderAnalysisResult;
+   117→    'referrer-policy': HeaderAnalysisResult;
+   118→    'permissions-policy': HeaderAnalysisResult;
+   119→    'cross-origin-opener-policy': HeaderAnalysisResult;
+   120→    'cross-origin-resource-policy': HeaderAnalysisResult;
+   121→    'cross-origin-embedder-policy': HeaderAnalysisResult;
+   122→    'cache-control': HeaderAnalysisResult;
+   123→    'clear-site-data': HeaderAnalysisResult;
+   124→  };
+   125→  informationDisclosure: {
+   126→    serverHeader: { present: boolean; value?: string; issues: string[]; riskLevel: RiskLevel };
+   127→    poweredByHeader: { present: boolean; value?: string; issues: string[]; riskLevel: RiskLevel };
+   128→    versionDisclosure: { present: boolean; headers: Array<{ name: string; value: string }> };
+   129→    debugHeaders: Array<{ name: string; value: string; issue: string; riskLevel: RiskLevel }>;
+   130→    otherInfoHeaders: Array<{ name: string; value: string }>;
+   131→  };
+   132→  cspDetails?: CSPAnalysisResult;
+   133→  hstsDetails?: HSTSAnalysisResult;
+   134→  rawHeaders?: Array<{ name: string; value: string }>; // NEW: All response headers
+   135→  recommendations: string[]; // Enhanced
+   136→  remediationGuide: Array<{
+   137→    category: string;
+   138→    priority: RiskLevel;
+   139→    finding: string;
+   140→    recommendation: string;
+   141→    reference?: string;
+   142→    cweId?: string;
+   143→  }>;
+   144→}
+   145→
+   146→// ============================================================================
+   147→// Constants & Configuration - PRODUCTION READY
+   148→// ============================================================================
+   149→
+   150→/** Recommended minimum HSTS max-age in seconds (1 year = 31536000) */
+   151→const RECOMMENDED_HSTS_MAX_AGE = 31536000;
+   152→
+   153→/** Security headers configuration with weights and metadata */
+   154→const HEADER_CONFIG: Record<string, {
+   155→  weight: number;
+   156→  maxScore: number;
+   157→  critical: boolean;
+   158→  name: string;
+   159→  description: string;
+   160→  recommendedValue: string;
+   161→  cweId?: string;
+   162→  owaspCategory?: string;
+   163→}> = {
+   164→  'strict-transport-security': {
+   165→    weight: 15,
+   166→    maxScore: 10,
+   167→    critical: true,
+   168→    name: 'Strict-Transport-Security',
+   169→    description: 'Enforces HTTPS connections and prevents protocol downgrade attacks',
+   170→    recommendedValue: 'max-age=31536000; includeSubDomains; preload',
+   171→    cweId: 'CWE-319',
+   172→    owaspCategory: 'A02:2021 - Cryptographic Failures',
+   173→  },
+   174→  'content-security-policy': {
+   175→    weight: 20,
+   176→    maxScore: 10,
+   177→    critical: true,
+   178→    name: 'Content-Security-Policy',
+   179→    description: 'Prevents XSS, data injection, and other code injection attacks',
+   180→    recommendedValue: "default-src 'self'; script-src 'self'; object-src 'none'",
+   181→    cweId: 'CWE-79',
+   182→    owaspCategory: 'A03:2021 - Injection',
+   183→  },
+   184→  'x-frame-options': {
+   185→    weight: 10,
+   186→    maxScore: 10,
+   187→    critical: false,
+   188→    name: 'X-Frame-Options',
+   189→    description: 'Protects against clickjacking attacks',
+   190→    recommendedValue: 'DENY',
+   191→    cweId: 'CWE-1021',
+   192→    owaspCategory: 'A04:2021 - Insecure Design',
+   193→  },
+   194→  'x-content-type-options': {
+   195→    weight: 8,
+   196→    maxScore: 10,
+   197→    critical: false,
+   198→    name: 'X-Content-Type-Options',
+   199→    description: 'Prevents MIME-type sniffing',
+   200→    recommendedValue: 'nosniff',
+   201→    cweId: 'CWE-16',
+   202→    owaspCategory: 'A04:2021 - Insecure Design',
+   203→  },
+   204→  'x-xss-protection': {
+   205→    weight: 5,
+   206→    maxScore: 10,
+   207→    critical: false,
+   208→    name: 'X-XSS-Protection',
+   209→    description: 'Legacy XSS filter (enabled as defense-in-depth)',
+   210→    recommendedValue: '1; mode=block',
+   211→    cweId: 'CWE-79',
+   212→  },
+   213→  'referrer-policy': {
+   214→    weight: 7,
+   215→    maxScore: 10,
+   216→    critical: false,
+   217→    name: 'Referrer-Policy',
+   218→    description: 'Controls how much referrer information is shared',
+   219→    recommendedValue: 'strict-origin-when-cross-origin',
+   220→    cweId: 'CWE-200',
+   221→    owaspCategory: 'A01:2021 - Broken Access Control',
+   222→  },
+   223→  'permissions-policy': {
+   224→    weight: 8,
+   225→    maxScore: 10,
+   226→    critical: false,
+   227→    name: 'Permissions-Policy',
+   228→    description: 'Controls browser features access (camera, mic, etc.)',
+   229→    recommendedValue: 'camera=(), microphone=(), geolocation=()',
+   230→    cweId: 'CWE-276',
+   231→  },
+   232→  'cross-origin-opener-policy': {
+   233→    weight: 7,
+   234→    maxScore: 10,
+   235→    critical: false,
+   236→    name: 'Cross-Origin-Opener-Policy',
+   237→    description: 'Isolates browsing context for cross-origin windows',
+   238→    recommendedValue: 'same-origin',
+   239→    cweId: 'CWE-942',
+   240→  },
+   241→  'cross-origin-resource-policy': {
+   242→    weight: 5,
+   243→    maxScore: 10,
+   244→    critical: false,
+   245→    name: 'Cross-Origin-Resource-Policy',
+   246→    description: 'Protects resources from being loaded cross-origin',
+   247→    recommendedValue: 'same-origin',
+   248→    cweId: 'CWE-942',
+   249→  },
+   250→  'cross-origin-embedder-policy': {
+   251→    weight: 5,
+   252→    maxScore: 10,
+   253→    critical: false,
+   254→    name: 'Cross-Origin-Embedder-Policy',
+   255→    description: 'Prevents documents from loading cross-origin resources without CORP',
+   256→    recommendedValue: 'require-corp',
+   257→    cweId: 'CWE-942',
+   258→  },
+   259→  'cache-control': {
+   260→    weight: 5,
+   261→    maxScore: 10,
+   262→    critical: false,
+   263→    name: 'Cache-Control',
+   264→    description: 'Controls caching behavior for sensitive content',
+   265→    recommendedValue: 'no-store, no-cache, must-revalidate, max-age=0',
+   266→    cweId: 'CWE-524',
+   267→    owaspCategory: 'A01:2021 - Broken Access Control',
+   268→  },
+   269→  'clear-site-data': {
+   270→    weight: 5,
+   271→    maxScore: 10,
+   272→    critical: false,
+   273→    name: 'Clear-Site-Data',
+   274→    description: 'Clears browsing data (cookies, storage) on logout',
+   275→    recommendedValue: '"cookies", "storage", "cache"',
+   276→    cweId: 'CWE-316',
+   277→  },
+   278→};
+   279→
+   280→/** Information disclosure headers that should NOT be present */
+   281→const INFO_DISCLOSURE_HEADERS: Array<{
+   282→  name: string;
+   283→  riskLevel: RiskLevel;
+   284→  description: string;
+   285→  cweId?: string;
+   286→}> = [
+   287→  { name: 'server', riskLevel: 'LOW', description: 'Reveals server software', cweId: 'CWE-200' },
+   288→  { name: 'x-powered-by', riskLevel: 'LOW', description: 'Reveals technology stack' },
+   289→  { name: 'x-aspnet-version', riskLevel: 'MEDIUM', description: 'Reveals ASP.NET version', cweId: 'CWE-200' },
+   290→  { name: 'x-runtime', riskLevel: 'LOW', description: 'Reveals application runtime' },
+   291→  { name: 'x-version', riskLevel: 'MEDIUM', description: 'Reveals version info', cweId: 'CWE-200' },
+   292→  { name: 'x-debug-token', riskLevel: 'HIGH', description: 'Debug token exposure!', cweId: 'CWE-209' },
+   293→  { name: 'x-debug-token-link', riskLevel: 'HIGH', description: 'Debug link exposure!', cweId: 'CWE-209' },
+   294→  { name: 'x-drupal-cache', riskLevel: 'LOW', description: 'Drupal cache info' },
+   295→  { name: 'x-generator', riskLevel: 'LOW', description: 'CMS generator info' },
+   296→  { name: 'x-middleton', riskLevel: 'MEDIUM', description: 'Framework info' },
+   297→  { name: 'x-orchestrator-url', riskLevel: 'HIGH', description: 'Internal URL leak!' },
+   298→  { name: 'x-ua-compatible', riskLevel: 'INFO', description: 'Browser compatibility hint' },
+   299→];
+   300→
+   301→/** Dangerous CSP patterns */
+   302→const DANGEROUS_CSP_PATTERNS = [
+   303→  { pattern: /unsafe-inline/i, name: 'unsafe-inline', severity: 'HIGH' as RiskLevel, description: 'Allows inline scripts/styles (XSS risk)' },
+   304→  { pattern: /unsafe-eval/i, name: 'unsafe-eval', severity: 'CRITICAL' as RiskLevel, description: 'Allows eval() and code construction (severe XSS risk)' },
+   305→  { pattern: /data:\s*['"]?script/i, name: 'data: script URIs', severity: 'HIGH' as RiskLevel, description: 'Allows data: URI scripts' },
+   306→  { pattern: /^\*\s*;/m, name: 'wildcard (*) source', severity: 'HIGH' as RiskLevel, description: 'Allows any origin for this directive' },
+   307→];
+   308→
+   309→/** Required CSP directives for good security */
+   310→const REQUIRED_CSP_DIRECTIVES = ['default-src', 'script-src', 'style-src'];
+   311→
+   312→/** Recommended additional CSP directives */
+   313→const RECOMMENDED_CSP_DIRECTIVES = ['img-src', 'connect-src', 'font-src', 'object-src', 'base-uri', 'form-action'];
+   314→
+   315→/** Valid referrer policy values */
+   316→const VALID_REFERRER_POLICIES = [
+   317→  'no-referrer',
+   318→  'no-referrer-when-downgrade',
+   319→  'origin',
+   320→  'origin-when-cross-origin',
+   321→  'same-origin',
+   322→  'strict-origin',
+   323→  'strict-origin-when-cross-origin',
+   324→  'unsafe-url',
+   325→];
+   326→
+   327→/** Valid X-Frame-Options values */
+   328→const VALID_X_FRAME_OPTIONS = ['DENY', 'SAMEORIGIN', 'ALLOW-FROM'];
+   329→
+   330→/** Permissions Policy features commonly restricted */
+   331→const COMMON_PERMISSION_FEATURES = [
+   332→  'camera', 'microphone', 'geolocation', 'fullscreen', 'payment',
+   333→  'usb', 'magnetometer', 'gyroscope', 'accelerometer',
+   334→  'ambient-light-sensor', 'autoplay', 'encrypted-media',
+   335→  'speaker-selection', 'interest-cohort', 'clipboard-read',
+   336→  'clipboard-write', 'display-capture', 'gamepad',
+   337→];
+   338→
+   339→// ============================================================================
+   340→// Security Headers Scanner Engine - PRODUCTION READY
+   341→// ============================================================================
+   342→
+   343→class HeadersScanner {
+   344→  private scanStartTime: number = 0;
+   345→
+   346→  /**
+   347→   * Perform complete security headers scan - PRODUCTION READY
+   348→   * Makes REAL HTTP request and analyzes all response headers
+   349→   */
+   350→  async scan(targetUrl: string, options: {
+   351→    followRedirects?: boolean;
+   352→    timeout?: number;
+   353→    checkCSP?: boolean;
+   354→    checkHSTS?: boolean;
+   355→  } = {}): Promise<SecurityHeadersScanResult> {
+   356→    
+   357→    this.scanStartTime = Date.now();
+   358→    
+   359→    const normalizedUrl = this.normalizeUrl(targetUrl);
+   360→    
+   361→    // Fetch target - REAL HTTP request
+   362→    const { response, finalUrl } = await this.fetchTarget(normalizedUrl, options);
+   363→    
+   364→    // Extract ALL headers into map
+   365→    const headers = this.extractHeaders(response);
+   366→    
+   367→    // Store raw headers for reference
+   368→    const rawHeaders: Array<{ name: string; value: string }> = [];
+   369→    headers.forEach((value, key) => {
+   370→      rawHeaders.push({ name: key, value });
+   371→    });
+   372→
+   373→    // Initialize results structure
+   374→    const results: SecurityHeadersScanResult = {
+   375→      timestamp: new Date().toISOString(),
+   376→      target: normalizedUrl,
+   377→      finalUrl,
+   378→      scanDuration: 0,
+   379→      overallScore: 0,
+   380→      grade: 'F',
+   381→      summary: {
+   382→        totalHeadersChecked: Object.keys(HEADER_CONFIG).length,
+   383→        headersPresent: 0,
+   384→        headersMissing: 0,
+   385→        criticalIssues: 0,
+   386→        warnings: 0,
+   387→        passes: 0,
+   388→        infoCount: 0,
+   389→      },
+   390→      headers: {} as any,
+   391→      informationDisclosure: {
+   392→        serverHeader: { present: false, issues: [], riskLevel: 'INFO' },
+   393→        poweredByHeader: { present: false, issues: [], riskLevel: 'INFO' },
+   394→        versionDisclosure: { present: false, headers: [] },
+   395→        debugHeaders: [],
+   396→        otherInfoHeaders: [],
+   397→      },
+   398→      recommendations: [],
+   399→      remediationGuide: [],
+   400→      rawHeaders,
+   401→    };
+   402→
+   403→    // Analyze each security header with REAL data
+   404→    console.log(`[${new Date().toISOString()}] Analyzing ${Object.keys(HEADER_CONFIG).length} security headers...`);
+   405→    
+   406→    results.headers['strict-transport-security'] = this.analyzeHSTS(headers);
+   407→    results.headers['content-security-policy'] = this.analyzeCSP(headers, results);
+   408→    results.headers['x-frame-options'] = this.analyzeXFrameOptions(headers);
+   409→    results.headers['x-content-type-options'] = this.analyzeXContentTypeOptions(headers);
+   410→    results.headers['x-xss-protection'] = this.analyzeXXSSProtection(headers);
+   411→    results.headers['referrer-policy'] = this.analyzeReferrerPolicy(headers);
+   412→    results.headers['permissions-policy'] = this.analyzePermissionsPolicy(headers);
+   413→    results.headers['cross-origin-opener-policy'] = this.analyzeCOOP(headers);
+   414→    results.headers['cross-origin-resource-policy'] = this.analyzeCORP(headers);
+   415→    results.headers['cross-origin-embedder-policy'] = this.analyzeCOEP(headers);
+   416→    results.headers['cache-control'] = this.analyzeCacheControl(headers);
+   417→    results.headers['clear-site-data'] = this.analyzeClearSiteData(headers);
+   418→
+   419→    // Analyze information disclosure headers
+   420→    this.analyzeInformationDisclosure(headers, results);
+   421→
+   422→    // Calculate overall score and grade
+   423→    this.calculateOverallScore(results);
+   424→
+   425→    // Generate recommendations
+   426→    this.generateRecommendations(results);
+   427→
+   428→    results.scanDuration = Date.now() - this.scanStartTime;
+   429→
+   430→    return results;
+   431→  }
+   432→
+   433→  /**
+   434→   * Normalize URL
+   435→   */
+   436→  private normalizeUrl(url: string): string {
+   437→    let normalized = url.trim();
+   438→    
+   439→    if (!normalized.startsWith('http://') && !normalized.startsWith('https://')) {
+   440→      normalized = 'https://' + normalized;
+   441→    }
+   442→    
+   443→    return normalized;
+   444→  }
+   445→
+   446→  /**
+   447→   * Fetch target URL - REAL HTTP request with full response capture
+   448→   */
+   449→  private async fetchTarget(
+   450→    url: string, 
+   451→    options: { followRedirects?: boolean; timeout?: number }
+   452→  ): Promise<{ response: Response; finalUrl: string }> {
+   453→    const timeout = options.timeout || 15000;
+   454→    
+   455→    try {
+   456→      const controller = new AbortController();
+   457→      const timeoutId = setTimeout(() => controller.abort(), timeout);
+   458→
+   459→      const response = await fetch(url, {
+   460→        method: 'GET',
+   461→        redirect: options.followRedirects !== false ? 'follow' : 'manual',
+   462→        signal: controller.signal,
+   463→        headers: {
+   464→          'User-Agent': 'SecurityScanner/2.0 (Security Audit Tool)',
+   465→          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+   466→          'Accept-Language': 'en-US,en;q=0.5',
+   467→          'Accept-Encoding': 'gzip, deflate, br',
+   468→          'Cache-Control': 'no-cache, no-store, must-revalidate',
+   469→        }
+   470→      });
+   471→
+   472→      clearTimeout(timeoutId);
+   473→      
+   474→      // Get final URL after redirects
+   475→      const finalUrl = response.url || url;
+   476→
+   477→      return { response, finalUrl };
+   478→    } catch (error: any) {
+   479→      throw new Error(`Failed to fetch target: ${error.message}`);
+   480→    }
+   481→  }
+   482→
+   483→  /**
+   484→   * Extract all headers into normalized map
+   485→   */
+   486→  private extractHeaders(response: Response): Map<string, string> {
+   487→    const headers = new Map<string, string>();
+   488→    
+   489→    response.headers.forEach((value, key) => {
+   490→      headers.set(key.toLowerCase(), value);
+   491→    });
+   492→    
+   493→    return headers;
+   494→  }
+   495→
+   496→  // ==========================================================================
+   497→  // HSTS Analysis - REAL Implementation
+   498→  // ==========================================================================
+   499→
+   500→  /**
+   501→   * Analyze Strict-Transport-Security header
+   502→   * Checks presence, max-age, includeSubDomains, and preload flags
+   503→   */
+   504→  private analyzeHSTS(headers: Map<string, string>): HeaderAnalysisResult {
+   505→    const config = HEADER_CONFIG['strict-transport-security'];
+   506→    const result: HeaderAnalysisResult = {
+   507→      name: config.name,
+   508→      present: false,
+   509→      status: 'fail',
+   510→      score: 0,
+   511→      maxScore: config.maxScore,
+   512→      issues: [],
+   513→      recommendations: [],
+   514→      evidence: {
+   515→        expectedValue: config.recommendedValue,
+   516→        whyItMatters: config.description,
+   517→        owaspReference: config.owaspCategory,
+   518→        cweId: config.cweId,
+   519→      },
+   520→    };
+   521→
+   522→    const hstsValue = headers.get('strict-transport-security');
+   523→    
+   524→    if (!hstsValue) {
+   525→      result.status = 'fail';
+   526→      result.issues.push('HSTS header is missing');
+   527→      result.recommendations.push('Add Strict-Transport-Security header to enforce HTTPS');
+   528→      result.recommendations.push(`Recommended: ${config.recommendedValue}`);
+   529→      result.evidence!.currentValue = '(not set)';
+   530→      
+   531→      return result;
+   532→    }
+   533→
+   534→    result.present = true;
+   535→    result.value = hstsValue;
+   536→    result.evidence!.currentValue = hstsValue;
+   537→
+   538→    const details: HSTSAnalysisResult = {
+   539→      present: true,
+   540→      includeSubDomains: false,
+   541→      preload: false,
+   542→      maxAgeValid: false,
+   543→      recommendedMaxAge: RECOMMENDED_HSTS_MAX_AGE,
+   544→      score: 0,
+   545→      issues: [],
+   546→    };
+   547→
+   548→    // Parse max-age
+   549→    const maxAgeMatch = hstsValue.match(/max-age=(\d+)/i);
+   550→    if (maxAgeMatch) {
+   551→      details.maxAge = parseInt(maxAgeMatch[1], 10);
+   552→      details.maxAgeValid = details.maxAge >= RECOMMENDED_HSTS_MAX_AGE;
+   553→      
+   554→      if (details.maxAge < RECOMMENDED_HSTS_MAX_AGE) {
+   555→        result.issues.push(`max-age is ${details.maxAge}s (${this.formatSeconds(details.maxAge)}) - recommended: ${RECOMMENDED_HSTS_MAX_AGE}s (1 year)`);
+   556→        result.recommendations.push(`Increase max-age to at least ${RECOMMENDED_HSTS_MAX_AGE} seconds (1 year)`);
+   557→        details.issues.push(`Short max-age: ${details.maxAge}s`);
+   558→      }
+   559→    } else {
+   560→      result.issues.push('max-age directive is missing or invalid');
+   561→      result.recommendations.push('Add valid max-age directive');
+   562→      details.issues.push('Missing max-age directive');
+   563→    }
+   564→
+   565→    // Check includeSubDomains
+   566→    if (/includeSubDomains/i.test(hstsValue)) {
+   567→      details.includeSubDomains = true;
+   568→    } else {
+   569→      result.issues.push('includeSubDomains flag not set (subdomains unprotected)');
+   570→      result.recommendations.push('Add includeSubDomains to protect all subdomains');
+   571→      details.issues.push('Missing includeSubDomains');
+   572→    }
+   573→
+   574→    // Check preload
+   575→    if (/preload/i.test(hstsValue)) {
+   576→      details.preload = true;
+   577→    } else {
+   578→      result.issues.push('preload flag not set (optional but recommended)');
+   579→      result.recommendations.push('Consider adding preload and submitting to hstspreload.org');
+   580→    }
+   581→
+   582→    // Calculate score (0-10)
+   583→    let score = 3; // Base for having HSTS
+   584→    
+   585→    if (details.maxAgeValid) score += 4;
+   586→    else if (details.maxAge && details.maxAge >= 15768000) score += 2.5; // 6 months
+   587→    else if (details.maxAge && details.maxAge > 0) score += 1;
+   588→    
+   589→    if (details.includeSubDomains) score += 2;
+   590→    if (details.preload) score += 1;
+   591→
+   592→    result.score = Math.min(score, 10);
+   593→    details.score = result.score;
+   594→    result.details = details as any;
+   595→    result.status = result.score >= 8 ? 'pass' : result.score >= 5 ? 'warn' : 'fail';
+   596→
+   597→    return result;
+   598→  }
+   599→
+   600→  // ==========================================================================
+   601→  // Content Security Policy Analysis - REAL Implementation
+   602→  // ==========================================================================
+   603→
+   604→  /**
+   605→   * Analyze Content-Security-Policy header
+   606→   * Full CSP parsing with dangerous directive detection
+   607→   */
+   608→  private analyzeCSP(
+   609→    headers: Map<string, string>, 
+   610→    results: SecurityHeadersScanResult
+   611→  ): HeaderAnalysisResult {
+   612→    const config = HEADER_CONFIG['content-security-policy'];
+   613→    const result: HeaderAnalysisResult = {
+   614→      name: config.name,
+   615→      present: false,
+   616→      status: 'fail',
+   617→      score: 0,
+   618→      maxScore: config.maxScore,
+   619→      issues: [],
+   620→      recommendations: [],
+   621→      evidence: {
+   622→        expectedValue: config.recommendedValue,
+   623→        whyItMatters: config.description,
+   624→        owaspReference: config.owaspCategory,
+   625→        cweId: config.cweId,
+   626→      },
+   627→    };
+   628→
+   629→    // Check both CSP and CSP-Report-Only
+   630→    const cspValue = headers.get('content-security-policy') || 
+   631→                      headers.get('content-security-policy-report-only');
+   632→    const isReportOnly = !!headers.get('content-security-policy-report-only');
+   633→
+   634→    if (!cspValue) {
+   635→      result.status = 'fail';
+   636→      result.issues.push('CSP header is missing');
+   637→      result.recommendations.push('Add Content-Security-Policy header to prevent XSS attacks');
+   638→      result.recommendations.push(`Start with: ${config.recommendedValue}`);
+   639→      result.evidence!.currentValue = '(not set)';
+   640→      
+   641→      return result;
+   642→    }
+   643→
+   644→    result.present = true;
+   645→    result.value = cspValue;
+   646→    result.evidence!.currentValue = cspValue;
+   647→
+   648→    // Parse CSP into structured format
+   649→    const cspDetails: CSPAnalysisResult = {
+   650→      present: true,
+   651→      isReportOnly,
+   652→      rawValue: cspValue,
+   653→      directives: new Map(),
+   654→      missingDirectives: [],
+   655→      dangerousDirectives: [],
+   656→      overallScore: 0,
+   657→      issues: [],
+   658→    };
+   659→
+   660→    // Parse directives
+   661→    const directives = cspValue.split(';').map(d => d.trim()).filter(Boolean);
+   662→    
+   663→    for (const directive of directives) {
+   664→      const [name, ...valueParts] = directive.split(/\s+/);
+   665→      const value = valueParts.join(' ');
+   666→      
+   667→      // Analyze directive for issues
+   668→      const dirResult: CSPDirectiveResult = {
+   669→        name,
+   670→        value,
+   671→        hasUnsafeInline: /unsafe-inline/i.test(value),
+   672→        hasUnsafeEval: /unsafe-eval/i.test(value),
+   673→        hasDataUrls: /data:/i.test(value),
+   674→        hasWildcards: /^\*$/.test(value.trim()) || /\*\..*/i.test(value),
+   675→        isMissing: false,
+   676→        severity: 'low' as RiskLevel,
+   677→      };
+   678→
+   679→      // Determine severity
+   680→      if (dirResult.hasUnsafeEval) {
+   681→        dirResult.severity = 'CRITICAL';
+   682→        cspDetails.dangerousDirectives.push(`${name}: unsafe-eval`);
+   683→      }
+   684→      if (dirResult.hasUnsafeInline && dirResult.severity !== 'CRITICAL') {
+   685→        dirResult.severity = 'HIGH';
+   686→        cspDetails.dangerousDirectives.push(`${name}: unsafe-inline`);
+   687→      }
+   688→      if ((dirResult.hasWildcards || dirResult.hasDataUrls) && dirResult.severity === 'low') {
+   689→        dirResult.severity = 'MEDIUM';
+   690→        cspDetails.dangerousDirectives.push(`${name}: ${dirResult.hasWildcards ? 'wildcard' : 'data: URIs'}`);
+   691→      }
+   692→
+   693→      cspDetails.directives.set(name, dirResult);
+   694→    }
+   695→
+   696→    // Check for missing required directives
+   697→    for (const reqDir of REQUIRED_CSP_DIRECTIVES) {
+   698→      if (!cspDetails.directives.has(reqDir)) {
+   699→        cspDetails.missingDirectives.push(reqDir);
+   700→        result.issues.push(`Missing required directive: ${reqDir}`);
+   701→        cspDetails.issues.push(`Missing: ${reqDir}`);
+   702→      }
+   703→    }
+   704→
+   705→    // Check for missing recommended directives
+   706→    for (const recDir of RECOMMENDED_CSP_DIRECTIVES) {
+   707→      if (!cspDetails.directives.has(recDir)) {
+   708→        cspDetails.missingDirectives.push(recDir);
+   709→      }
+   710→    }
+   711→
+   712→    // Report dangerous patterns found
+   713→    if (cspDetails.dangerousDirectives.length > 0) {
+   714→      result.issues.push(`${cspDetails.dangerousDirectives.length} dangerous directive(s) found: ${cspDetails.dangerousDirectives.join(', ')}`);
+   715→      
+   716→      const criticalCount = cspDetails.dangerousDirectives.filter(d => d.includes('unsafe-eval')).length;
+   717→      if (criticalCount > 0) {
+   718→        result.recommendations.push('CRITICAL: Remove unsafe-eval from CSP - allows arbitrary code execution!');
+   719→      }
+   720→      result.recommendations.push('Remove unsafe-inline - use nonces or hashes instead');
+   721→    }
+   722→
+   723→    // Note about report-only mode
+   724→    if (isReportOnly) {
+   725→      result.issues.push('Using report-only mode (good for testing, but add enforced CSP too)');
+   726→      result.recommendations.push('Consider adding enforced CSP alongside report-only for production');
+   727→    }
+   728→
+   729→    // Calculate CSP score
+   730→    let cspScore = 3; // Base for having CSP
+   731→    
+   732→    if (cspDetails.missingDirectives.length === 0) cspScore += 3;
+   733→    else if (!REQUIRED_CSP_DIRECTIVES.some(d => cspDetails.missingDirectives.includes(d))) cspScore += 2;
+   734→    
+   735→    if (cspDetails.dangerousDirectives.length === 0) cspScore += 3;
+   736→    else if (cspDetails.dangerousDirectives.filter(d => d.includes('eval')).length === 0) cspScore += 1;
+   737→    
+   738→    if (!isReportOnly) cspScore += 1;
+   739→
+   740→    result.score = Math.min(cspScore, 10);
+   741→    cspDetails.overallScore = result.score;
+   742→    result.details = cspDetails as any;
+   743→    result.status = result.score >= 8 ? 'pass' : result.score >= 5 ? 'warn' : 'fail';
+   744→
+   745→    // Store full CSP details
+   746→    results.cspDetails = cspDetails;
+   747→
+   748→    return result;
+   749→  }
+   750→
+   751→  // ==========================================================================
+   752→  // X-Frame-Options Analysis
+   753→  // ==========================================================================
+   754→
+   755→  /**
+   756→   * Analyze X-Frame-Options header
+   757→   */
+   758→  private analyzeXFrameOptions(headers: Map<string, string>): HeaderAnalysisResult {
+   759→    const config = HEADER_CONFIG['x-frame-options'];
+   760→    const result: HeaderAnalysisResult = {
+   761→      name: config.name,
+   762→      present: false,
+   763→      status: 'fail',
+   764→      score: 0,
+   765→      maxScore: config.maxScore,
+   766→      issues: [],
+   767→      recommendations: [],
+   768→      evidence: {
+   769→        expectedValue: config.recommendedValue,
+   770→        whyItMatters: config.description,
+   771→        cweId: config.cweId,
+   772→      },
+   773→    };
+   774→
+   775→    const xfoValue = headers.get('x-frame-options');
+   776→    
+   777→    if (!xfoValue) {
+   778→      // Check if CSP frame-ancestors is set (modern alternative)
+   779→      const cspValue = headers.get('content-security-policy');
+   780→      if (cspValue && /frame-ancestors/i.test(cspValue)) {
+   781→        result.present = true;
+   782→        result.value = 'Handled by CSP frame-ancestors';
+   783→        result.evidence!.currentValue = '(via CSP)';
+   784→        result.status = 'pass';
+   785→        result.score = 9;
+   786→        result.issues.push('X-Frame-Options not set, but CSP frame-ancestors provides equivalent protection');
+   787→        result.recommendations.push('Good: Using CSP frame-ancestors instead of X-Frame-Options');
+   788→        
+   789→        return result;
+   790→      }
+   791→
+   792→      result.status = 'fail';
+   793→      result.issues.push('X-Frame-Options header is missing (clickjacking risk)');
+   794→      result.recommendations.push(`Add: ${config.recommendedValue}`);
+   795→      result.evidence!.currentValue = '(not set)';
+   796→      
+   797→      return result;
+   798→    }
+   799→
+   800→    result.present = true;
+   801→    result.value = xfoValue;
+   802→    result.evidence!.currentValue = xfoValue;
+   803→
+   804→    const upperValue = xfoValue.toUpperCase();
+   805→    
+   806→    if (upperValue === 'DENY') {
+   807→      result.score = 10;
+   808→      result.status = 'pass';
+   809→    } else if (upperValue === 'SAMEORIGIN') {
+   810→      result.score = 9;
+   811→      result.status = 'pass';
+   812→      result.issues.push('SAMEORIGIN allows framing from same origin (usually acceptable)');
+   813→    } else if (upperValue.startsWith('ALLOW-FROM')) {
+   814→      result.score = 6;
+   815→      result.status = 'warn';
+   816→      result.issues.push('ALLOW-FROM is deprecated in most browsers');
+   817→      result.recommendations.push('Migrate to CSP frame-ancestors directive');
+   818→    } else {
+   819→      result.score = 3;
+   820→      result.status = 'warn';
+   821→      result.issues.push(`Unusual value: ${xfoValue}`);
+   822→      result.recommendations.push('Use DENY or SAMEORIGIN');
+   823→    }
+   824→
+   825→    return result;
+   826→  }
+   827→
+   828→  // ==========================================================================
+   829→  // X-Content-Type-Options Analysis
+   830→  // ==========================================================================
+   831→
+   832→  /**
+   833→   * Analyze X-Content-Type-Options header
+   834→   */
+   835→  private analyzeXContentTypeOptions(headers: Map<string, string>): HeaderAnalysisResult {
+   836→    const config = HEADER_CONFIG['x-content-type-options'];
+   837→    const result: HeaderAnalysisResult = {
+   838→      name: config.name,
+   839→      present: false,
+   840→      status: 'fail',
+   841→      score: 0,
+   842→      maxScore: config.maxScore,
+   843→      issues: [],
+   844→      recommendations: [],
+   845→      evidence: {
+   846→        expectedValue: config.recommendedValue,
+   847→        whyItMatters: config.description,
+   848→        cweId: config.cweId,
+   849→      },
+   850→    };
+   851→
+   852→    const xctoValue = headers.get('x-content-type-options');
+   853→    
+   854→    if (!xctoValue) {
+   855→      result.status = 'fail';
+   856→      result.issues.push('X-Content-Type-Options header is missing (MIME sniffing possible)');
+   857→      result.recommendations.push(`Add: ${config.recommendedValue}`);
+   858→      result.evidence!.currentValue = '(not set)';
+   859→      
+   860→      return result;
+   861→    }
+   862→
+   863→    result.present = true;
+   864→    result.value = xctoValue;
+   865→    result.evidence!.currentValue = xctoValue;
+   866→
+   867→    if (xctoValue.toLowerCase() === 'nosniff') {
+   868→      result.score = 10;
+   869→      result.status = 'pass';
+   870→    } else {
+   871→      result.score = 4;
+   872→      result.status = 'warn';
+   873→      result.issues.push(`Unexpected value: ${xctoValue}. Expected "nosniff"`);
+   874→      result.recommendations.push('Set value to "nosniff"');
+   875→    }
+   876→
+   877→    return result;
+   878→  }
+   879→
+   880→  // ==========================================================================
+   881→  // X-XSS-Protection Analysis
+   882→  // ==========================================================================
+   883→
+   884→  /**
+   885→   * Analyze X-XSS-Protection header (legacy but still useful)
+   886→   */
+   887→  private analyzeXXSSProtection(headers: Map<string, string>): HeaderAnalysisResult {
+   888→    const config = HEADER_CONFIG['x-xss-protection'];
+   889→    const result: HeaderAnalysisResult = {
+   890→      name: config.name,
+   891→      present: false,
+   892→      status: 'info',
+   893→      score: 7, // Default good score since modern browsers don't need it
+   894→      maxScore: config.maxScore,
+   895→      issues: [],
+   896→      recommendations: [],
+   897→      evidence: {
+   898→        expectedValue: config.recommendedValue,
+   899→        whyItMatters: `${config.description} (legacy - primarily useful for older browsers)`,
+   900→        cweId: config.cweId,
+   901→      },
+   902→    };
+   903→
+   904→    const xxssValue = headers.get('x-xss-protection');
+   905→    
+   906→    if (!xxssValue) {
+   907→      result.status = 'info';
+   908→      result.score = 7;
+   909→      result.issues.push('X-XSS-Protection not set (acceptable if using strong CSP)');
+   910→      result.recommendations.push('Optional: Add for legacy browser protection');
+   911→      result.evidence!.currentValue = '(not set)';
+   912→      
+   913→      return result;
+   914→    }
+   915→
+   916→    result.present = true;
+   917→    result.value = xxssValue;
+   918→    result.evidence!.currentValue = xxssValue;
+   919→
+   920→    if (xxssValue === '1' || xxssValue.toLowerCase() === '1; mode=block') {
+   921→      result.score = 10;
+   922→      result.status = 'pass';
+   923→    } else if (xxssValue === '0') {
+   924→      result.score = 0;
+   925→      result.status = 'fail';
+   926→      result.issues.push('X-XSS-Protection explicitly disabled!');
+   927→      result.recommendations.push('Enable XSS filter or remove header entirely');
+   928→    } else {
+   929→      result.score = 8;
+   930→      result.status = 'pass';
+   931→    }
+   932→
+   933→    return result;
+   934→  }
+   935→
+   936→  // ==========================================================================
+   937→  // Referrer-Policy Analysis
+   938→  // ==========================================================================
+   939→
+   940→  /**
+   941→   * Analyze Referrer-Policy header
+   942→   */
+   943→  private analyzeReferrerPolicy(headers: Map<string, string>): HeaderAnalysisResult {
+   944→    const config = HEADER_CONFIG['referrer-policy'];
+   945→    const result: HeaderAnalysisResult = {
+   946→      name: config.name,
+   947→      present: false,
+   948→      status: 'fail',
+   949→      score: 0,
+   950→      maxScore: config.maxScore,
+   951→      issues: [],
+   952→      recommendations: [],
+   953→      evidence: {
+   954→        expectedValue: config.recommendedValue,
+   955→        whyItMatters: config.description,
+   956→        cweId: config.cweId,
+   957→      },
+   958→    };
+   959→
+   960→    const referrerValue = headers.get('referrer-policy');
+   961→    
+   962→    if (!referrerValue) {
+   963→      result.status = 'warn';
+   964→      result.score = 3;
+   965→      result.issues.push('Referrer-Policy not set (browser default is unsafe-url)');
+   966→      result.recommendations.push(`Add: ${config.recommendedValue}`);
+   967→      result.evidence!.currentValue = '(not set - defaults to unsafe-url)';
+   968→      
+   969→      return result;
+   970→    }
+   971→
+   972→    result.present = true;
+   973→    result.value = referrerValue;
+   974→    result.evidence!.currentValue = referrerValue;
+   975→
+   976→    // Score based on policy strictness
+   977→    const policyScores: Record<string, { score: number; status: HeaderStatus }> = {
+   978→      'no-referrer': { score: 10, status: 'pass' },
+   979→      'strict-origin': { score: 9, status: 'pass' },
+   980→      'strict-origin-when-cross-origin': { score: 10, status: 'pass' },
+   981→      'origin': { score: 7, status: 'warn' },
+   982→      'origin-when-cross-origin': { score: 7, status: 'warn' },
+   983→      'same-origin': { score: 9, status: 'pass' },
+   984→      'no-referrer-when-downgrade': { score: 6, status: 'warn' },
+   985→      'unsafe-url': { score: 0, status: 'fail' },
+   986→    };
+   987→
+   988→    const policy = referrerValue.split(',')[0].trim(); // Take first policy if multiple
+   989→    const scored = policyScores[policy];
+   990→    
+   991→    if (scored) {
+   992→      result.score = scored.score;
+   993→      result.status = scored.status;
+   994→      
+   995→      if (policy === 'unsafe-url') {
+   996→        result.issues.push('Policy is unsafe-url - full URL sent with all requests!');
+   997→        result.recommendations.push('Use strict-origin-when-cross-origin or stricter');
+   998→      }
+   999→    } else {
+  1000→      result.score = 5;
+  1001→      result.status = 'warn';
+  1002→      result.issues.push(`Unrecognized policy: ${referrerValue}`);
+  1003→    }
+  1004→
+  1005→    return result;
+  1006→  }
+  1007→
+  1008→  // ==========================================================================
+  1009→  // Permissions-Policy Analysis
+  1010→  // ==========================================================================
+  1011→
+  1012→  /**
+  1013→   * Analyze Permissions-Policy header
+  1014→   */
+  1015→  private analyzePermissionsPolicy(headers: Map<string, string>): HeaderAnalysisResult {
+  1016→    const config = HEADER_CONFIG['permissions-policy'];
+  1017→    const result: HeaderAnalysisResult = {
+  1018→      name: config.name,
+  1019→      present: false,
+  1020→      status: 'info',
+  1021→      score: 5, // Not critical
+  1022→      maxScore: config.maxScore,
+  1023→      issues: [],
+  1024→      recommendations: [],
+  1025→      evidence: {
+  1026→        expectedValue: config.recommendedValue,
+  1027→        whyItMatters: config.description,
+  1028→        cweId: config.cweId,
+  1029→      },
+  1030→    };
+  1031→
+  1032→    // Check both names (old and new)
+  1033→    const ppValue = headers.get('permissions-policy') || headers.get('feature-policy');
+  1034→    
+  1035→    if (!ppValue) {
+  1036→      result.status = 'info';
+  1037→      result.issues.push('Permissions-Policy not set (sensitive features may be accessible)');
+  1038→      result.recommendations.push('Consider restricting camera, microphone, geolocation etc.');
+  1039→      result.evidence!.currentValue = '(not set)';
+  1040→      
+  1041→      return result;
+  1042→    }
+  1043→
+  1044→    result.present = true;
+  1045→    result.value = ppValue;
+  1046→    result.evidence!.currentValue = ppValue;
+  1047→
+  1048→    // Check if sensitive features are restricted
+  1049→    const sensitiveFeatures = ['camera', 'microphone', 'geolocation'];
+  1050→    const restrictedFeatures: string[] = [];
+  1051→    
+  1052→    for (const feature of sensitiveFeatures) {
+  1053→      if (new RegExp(`^${feature}\\s*=\\s*\\(`).test(ppValue) ||
+  1054→          new RegExp(`\\b${feature}\\s*=\\s*\\(\\)`).test(ppValue)) {
+  1055→        restrictedFeatures.push(feature);
+  1056→      }
+  1057→    }
+  1058→
+  1059→    if (restrictedFeatures.length === sensitiveFeatures.length) {
+  1060→      result.score = 10;
+  1061→      result.status = 'pass';
+  1062→    } else if (restrictedFeatures.length > 0) {
+  1063→      result.score = 7;
+  1064→      result.status = 'warn';
+  1065→      result.issues.push(`Some sensitive features unrestricted: ${
+  1066→        sensitiveFeatures.filter(f => !restrictedFeatures.includes(f)).join(', ')
+  1067→      }`);
+  1068→    } else {
+  1069→      result.score = 5;
+  1070→      result.status = 'warn';
+  1071→      result.issues.push('No sensitive features appear to be restricted');
+  1072→      result.recommendations.push('Restrict camera, microphone, geolocation at minimum');
+  1073→    }
+  1074→
+  1075→    return result;
+  1076→  }
+  1077→
+  1078→  // ==========================================================================
+  1079→  // Cross-Origin Opener Policy (COOP)
+  1080→  // ==========================================================================
+  1081→
+  1082→  private analyzeCOOP(headers: Map<string, string>): HeaderAnalysisResult {
+  1083→    const config = HEADER_CONFIG['cross-origin-opener-policy'];
+  1084→    const result: HeaderAnalysisResult = {
+  1085→      name: config.name,
+  1086→      present: false,
+  1087→      status: 'info',
+  1088→      score: 5,
+  1089→      maxScore: config.maxScore,
+  1090→      issues: [],
+  1091→      recommendations: [],
+  1092→      evidence: {
+  1093→        expectedValue: config.recommendedValue,
+  1094→        whyItMatters: config.description,
+  1095→        cweId: config.cweId,
+  1096→      },
+  1097→    };
+  1098→
+  1099→    const coopValue = headers.get('cross-origin-opener-policy');
+  1100→    
+  1101→    if (!coopValue) {
+  1102→      result.evidence!.currentValue = '(not set)';
+  1103→      return result;
+  1104→    }
+  1105→
+  1106→    result.present = true;
+  1107→    result.value = coopValue;
+  1108→    result.evidence!.currentValue = coopValue;
+  1109→
+  1110→    if (coopValue === 'same-origin') {
+  1111→      result.score = 10;
+  1112→      result.status = 'pass';
+  1113→    } else if (coopValue === 'same-origin-allow-popups') {
+  1114→      result.score = 8;
+  1115→      result.status = 'pass';
+  1116→    } else {
+  1117→      result.score = 6;
+  1118→      result.status = 'warn';
+  1119→    }
+  1120→
+  1121→    return result;
+  1122→  }
+  1123→
+  1124→  // ==========================================================================
+  1125→  // Cross-Origin Resource Policy (CORP)
+  1126→  // ==========================================================================
+  1127→
+  1128→  private analyzeCORP(headers: Map<string, string>): HeaderAnalysisResult {
+  1129→    const config = HEADER_CONFIG['cross-origin-resource-policy'];
+  1130→    const result: HeaderAnalysisResult = {
+  1131→      name: config.name,
+  1132→      present: false,
+  1133→      status: 'info',
+  1134→      score: 5,
+  1135→      maxScore: config.maxScore,
+  1136→      issues: [],
+  1137→      recommendations: [],
+  1138→      evidence: {
+  1139→        expectedValue: config.recommendedValue,
+  1140→        whyItMatters: config.description,
+  1141→        cweId: config.cweId,
+  1142→      },
+  1143→    };
+  1144→
+  1145→    const corpValue = headers.get('cross-origin-resource-policy');
+  1146→    
+  1147→    if (!corpValue) {
+  1148→      result.evidence!.currentValue = '(not set)';
+  1149→      return result;
+  1150→    }
+  1151→
+  1152→    result.present = true;
+  1153→    result.value = corpValue;
+  1154→    result.evidence!.currentValue = corpValue;
+  1155→
+  1156→    if (corpValue === 'same-origin') {
+  1157→      result.score = 10;
+  1158→      result.status = 'pass';
+  1159→    } else if (corpValue === 'same-site') {
+  1160→      result.score = 8;
+  1161→      result.status = 'pass';
+  1162→    } else if (corpValue === 'cross-origin') {
+  1163→      result.score = 5;
+  1164→      result.status = 'warn';
+  1165→    } else {
+  1166→      result.score = 6;
+  1167→      result.status = 'warn';
+  1168→    }
+  1169→
+  1170→    return result;
+  1171→  }
+  1172→
+  1173→  // ==========================================================================
+  1174→  // Cross-Origin Embedder Policy (COEP)
+  1175→  // ==========================================================================
+  1176→
+  1177→  private analyzeCOEP(headers: Map<string, string>): HeaderAnalysisResult {
+  1178→    const config = HEADER_CONFIG['cross-origin-embedder-policy'];
+  1179→    const result: HeaderAnalysisResult = {
+  1180→      name: config.name,
+  1181→      present: false,
+  1182→      status: 'info',
+  1183→      score: 5,
+  1184→      maxScore: config.maxScore,
+  1185→      issues: [],
+  1186→      recommendations: [],
+  1187→      evidence: {
+  1188→        expectedValue: config.recommendedValue,
+  1189→        whyItMatters: config.description,
+  1190→        caspId: config.cweId,
+  1191→      },
+  1192→    };
+  1193→
+  1194→    const coepValue = headers.get('cross-origin-embedder-policy');
+  1195→    
+  1196→    if (!coepValue) {
+  1197→      result.evidence!.currentValue = '(not set)';
+  1198→      return result;
+  1199→    }
+  1200→
+  1201→    result.present = true;
+  1202→    result.value = coepValue;
+  1203→    result.evidence!.currentValue = coepValue;
+  1204→
+  1205→    if (coepValue === 'require-corp') {
+  1206→      result.score = 10;
+  1207→      result.status = 'pass';
+  1208→    } else if (coepValue === 'unsafe-none') {
+  1209→      result.score = 4;
+  1210→      result.status = 'warn';
+  1211→    } else {
+  1212→      result.score = 7;
+  1213→      result.status = 'pass';
+  1214→    }
+  1215→
+  1216→    return result;
+  1217→  }
+  1218→
+  1219→  // ==========================================================================
+  1220→  // Cache-Control Analysis
+  1221→  // ==========================================================================
+  1222→
+  1223→  /**
+  1224→   * Analyze Cache-Control header for sensitive content
+  1225→   */
+  1226→  private analyzeCacheControl(headers: Map<string, string>): HeaderAnalysisResult {
+  1227→    const config = HEADER_CONFIG['cache-control'];
+  1228→    const result: HeaderAnalysisResult = {
+  1229→      name: config.name,
+  1230→      present: false,
+  1231→      status: 'warn',
+  1232→      score: 5,
+  1233→      maxScore: config.maxScore,
+  1234→      issues: [],
+  1235→      recommendations: [],
+  1236→      evidence: {
+  1237→        expectedValue: config.recommendedValue,
+  1238→        whyItMatters: config.description,
+  1239→        cweId: config.cweId,
+  1240→      },
+  1241→    };
+  1242→
+  1243→    const cacheValue = headers.get('cache-control');
+  1244→    
+  1245→    if (!cacheValue) {
+  1246→      result.status = 'warn';
+  1247→      result.issues.push('Cache-Control not set (content may be cached)');
+  1248→      result.recommendations.push('Set appropriate Cache-Control for sensitive pages');
+  1249→      result.evidence!.currentValue = '(not set)';
+  1250→      
+  1251→      return result;
+  1252→    }
+  1253→
+  1254→    result.present = true;
+  1255→    result.value = cacheValue;
+  1256→    result.evidence!.currentValue = cacheValue;
+  1257→
+  1258→    const lowerCache = cacheValue.toLowerCase();
+  1259→    
+  1260→    // Check for no-cache/no-store directives
+  1261→    const hasNoStore = /no-store/.test(lowerCache);
+  1262→    const hasNoCache = /no-cache/.test(lowerCache);
+  1263→    const hasMustRevalidate = /must-revalidate/.test(lowerCache);
+  1264→    const hasPrivate = /private/.test(lowerCache);
+  1265→    const hasMaxAgeZero = /max-age\s*=\s*0/.test(lowerCache);
+  1266→
+  1267→    if (hasNoStore) {
+  1268→      result.score = 10;
+  1269→      result.status = 'pass';
+  1270→    } else if (hasNoCache && hasMustRevalidate) {
+  1271→      result.score = 9;
+  1272→      result.status = 'pass';
+  1273→    } else if (hasPrivate || hasMaxAgeZero) {
+  1274→      result.score = 7;
+  1275→      result.status = 'warn';
+  1276→      result.issues.push('Consider using no-store for highly sensitive content');
+  1277→    } else {
+  1278→      result.score = 4;
+  1279→      result.status = 'warn';
+  1280→      result.issues.push('Cache-Control may allow caching of sensitive content');
+  1281→      result.recommendations.push('For sensitive pages use: no-store, no-cache, must-revalidate');
+  1282→    }
+  1283→
+  1284→    return result;
+  1285→  }
+  1286→
+  1287→  // ==========================================================================
+  1288→  // Clear-Site-Data Analysis
+  1289→  // ==========================================================================
+  1290→
+  1291→  private analyzeClearSiteData(headers: Map<string, string>): HeaderAnalysisResult {
+  1292→    const config = HEADER_CONFIG['clear-site-data'];
+  1293→    const result: HeaderAnalysisResult = {
+  1294→      name: config.name,
+  1295→      present: false,
+  1296→      status: 'info',
+  1297→      score: 5,
+  1298→      maxScore: config.maxScore,
+  1299→      issues: [],
+  1300→      recommendations: [],
+  1301→      evidence: {
+  1302→        expectedValue: config.recommendedValue,
+  1303→        whyItMatters: config.description,
+  1304→        cweId: config.cweId,
+  1305→      },
+  1306→    };
+  1307→
+  1308→    const csdValue = headers.get('clear-site-data');
+  1309→    
+  1310→    if (!csdValue) {
+  1311→      result.evidence!.currentValue = '(not set)';
+  1312→      result.issues.push('Clear-Site-Data not set (consider adding for logout pages)');
+  1313→      return result;
+  1314→    }
+  1315→
+  1316→    result.present = true;
+  1317→    result.value = csdValue;
+  1318→    result.evidence!.currentValue = csdValue;
+  1319→
+  1320→    // Check what's being cleared
+  1321→    const clearsCookies = /"cookies"/i.test(csdValue);
+  1322→    const clearsStorage = /"storage"/i.test(csdValue);
+  1323→    const clearsCache = /"cache"/i.test(csdValue);
+  1324→
+  1325→    if (clearsCookies && clearsStorage && clearsCache) {
+  1326→      result.score = 10;
+  1327→      result.status = 'pass';
+  1328→    } else if (clearsCookies) {
+  1329→      result.score = 8;
+  1330→      result.status = 'pass';
+  1331→    } else {
+  1332→      result.score = 6;
+  1333→      result.status = 'warn';
+  1334→    }
+  1335→
+  1336→    return result;
+  1337→  }
+  1338→
+  1339→  // ==========================================================================
+  1340→  // Information Disclosure Detection
+  1341→  // ==========================================================================
+  1342→
+  1343→  /**
+  1344→   * Analyze headers for information disclosure
+  1345→   */
+  1346→  private analyzeInformationDisclosure(headers: Map<string, string>, results: SecurityHeadersScanResult): void {
+  1347→    
+  1348→    for (const headerConfig of INFO_DISCLOSURE_HEADERS) {
+  1349→      const value = headers.get(headerConfig.name);
+  1350→      
+  1351→      if (value) {
+  1352→        if (headerConfig.name === 'server') {
+  1353→          results.informationDisclosure.serverHeader = {
+  1354→            present: true,
+  1355→            value,
+  1356→            issues: [`Server header reveals: ${value}`],
+  1357→            riskLevel: headerConfig.riskLevel,
+  1358→          };
+  1359→        } else if (headerConfig.name === 'x-powered-by') {
+  1360→          results.informationDisclosure.poweredByHeader = {
+  1361→            present: true,
+  1362→            value,
+  1363→            issues: [`X-Powered-By reveals: ${value}`],
+  1364→            riskLevel: headerConfig.riskLevel,
+  1365→          };
+  1366→        } else if (headerConfig.riskLevel === 'HIGH' || headerConfig.riskLevel === 'CRITICAL') {
+  1367→          results.informationDisclosure.debugHeaders.push({
+  1368→            name: headerConfig.name,
+  1369→            value,
+  1370→            issue: headerConfig.description,
+  1371→            riskLevel: headerConfig.riskLevel,
+  1372→          });
+  1373→        } else {
+  1374→          results.informationDisclosure.otherInfoHeaders.push({
+  1375→            name: headerConfig.name,
+  1376→            value,
+  1377→          });
+  1378→
+  1379→          // Version disclosure tracking
+  1380→          if (/version|v\d+/i.test(headerConfig.name) || /\d+\.\d+/.test(value)) {
+  1381→            results.informationDisclosure.versionDisclosure.present = true;
+  1382→            results.informationDisclosure.versionDisclosure.headers.push({
+  1383→              name: headerConfig.name,
+  1384→              value,
+  1385→            });
+  1386→          }
+  1387→        }
+  1388→      }
+  1389→    }
+  1390→  }
+  1391→
+  1392→  // ==========================================================================
+  1393→  // Scoring and Recommendations
+  1394→  // ==========================================================================
+  1395→
+  1396→  /**
+  1397→   * Calculate overall security score (0-100) and grade
+  1398→   */
+  1399→  private calculateOverallScore(results: SecurityHeadersScanResult): void {
+  1400→    let totalWeightedScore = 0;
+  1401→    let totalWeight = 0;
+  1402→    
+  1403→    let headersPresent = 0;
+  1404→    let headersMissing = 0;
+  1405→    let criticalIssues = 0;
+  1406→    let warnings = 0;
+  1407→    let passes = 0;
+  1408→    let infoCount = 0;
+  1409→
+  1410→    // Calculate weighted score from each header
+  1411→    for (const [key, header] of Object.entries(results.headers)) {
+  1412→      const config = HEADER_CONFIG[key as keyof typeof HEADER_CONFIG];
+  1413→      if (!config) continue;
+  1414→
+  1415→      totalWeightedScore += (header.score / header.maxScore) * config.weight;
+  1416→      totalWeight += config.weight;
+  1417→
+  1418→      if (header.present) headersPresent++;
+  1419→      else headersMissing++;
+  1420→
+  1421→      switch (header.status) {
+  1422→        case 'pass': passes++; break;
+  1423→        case 'warn': warnings++; break;
+  1424→        case 'fail':
+  1425→          if (config.critical) criticalIssues++;
+  1426→          else warnings++;
+  1427→          break;
+  1428→        case 'info': infoCount++; break;
+  1429→      }
+  1430→    }
+  1431→
+  1432→    // Calculate base score
+  1433→    let score = totalWeight > 0 ? Math.round((totalWeightedScore / totalWeight) * 100) : 0;
+  1434→
+  1435→    // Penalties for information disclosure
+  1436→    const debugHeaderPenalty = results.informationDisclosure.debugHeaders.length * 5;
+  1437→    score = Math.max(0, score - debugHeaderPenalty);
+  1438→
+  1439→    // Ensure within bounds
+  1440→    score = Math.max(0, Math.min(100, score));
+  1441→
+  1442→    // Determine grade
+  1443→    let grade: 'A+' | 'A' | 'B' | 'C' | 'D' | 'F';
+  1444→    if (score >= 95 && criticalIssues === 0) grade = 'A+';
+  1445→    else if (score >= 85) grade = 'A';
+  1446→    else if (score >= 70) grade = 'B';
+  1447→    else if (score >= 55) grade = 'C';
+  1448→    else if (score >= 40) grade = 'D';
+  1449→    else grade = 'F';
+  1450→
+  1451→    results.overallScore = score;
+  1452→    results.grade = grade;
+  1453→    results.summary.headersPresent = headersPresent;
+  1454→    results.summary.headersMissing = headersMissing;
+  1455→    results.summary.criticalIssues = criticalIssues;
+  1456→    results.summary.warnings = warnings;
+  1457→    results.summary.passes = passes;
+  1458→    results.summary.infoCount = infoCount;
+  1459→  }
+  1460→
+  1461→  /**
+  1462→   * Generate actionable recommendations
+  1463→   */
+  1464→  private generateRecommendations(results: SecurityHeadersScanResult): void {
+  1465→    const recs: string[] = [];
+  1466→    const guide: typeof results.remediationGuide = [];
+  1467→
+  1468→    // Critical issues first
+  1469→    for (const [key, header] of Object.entries(results.headers)) {
+  1470→      const config = HEADER_CONFIG[key as keyof typeof HEADER_CONFIG];
+  1471→      if (!config) continue;
+  1472→
+  1473→      if (header.status === 'fail' && config.critical) {
+  1474→        recs.push(`CRITICAL: ${config.name} is missing! ${config.description}`);
+  1475→        guide.push({
+  1476→          category: config.name,
+  1477→          priority: 'CRITICAL',
+  1478→          finding: `Header not configured`,
+  1479→          recommendation: `Add header: ${config.name}: ${config.recommendedValue}`,
+  1480→          reference: `https://owasp.org/www-project-web-security-testing-guide/`,
+  1481→          cweId: config.cweId,
+  1482→        });
+  1483→      }
+  1484→    }
+  1485→
+  1486→    // CSP-specific recommendations
+  1487→    if (results.cspDetails?.dangerousDirectives?.length > 0) {
+  1488→      recs.push(`CRITICAL: CSP contains dangerous directives: ${results.cspDetails.dangerousDirectives.join(', ')}`);
+  1489→    }
+  1490→
+  1491→    // Warning-level issues
+  1492→    for (const [key, header] of Object.entries(results.headers)) {
+  1493→      if (header.status === 'warn' && header.issues.length > 0) {
+  1494→        recs.push(`WARNING: ${header.issues[0]}`);
+  1495→      }
+  1496→    }
+  1497→
+  1498→    // Information disclosure
+  1499→    if (results.informationDisclosure.debugHeaders.length > 0) {
+  1500→      recs.push(`HIGH: Debug/development headers exposed: ${results.informationDisclosure.debugHeaders.map(h => h.name).join(', ')}`);
+  1501→    }
+  1502→
+  1503→    if (results.informationDisclosure.serverHeader.present) {
+  1504→      recs.push(`LOW: Server header exposes technology: ${results.informationDisclosure.serverHeader.value}`);
+  1505→    }
+  1506→
+  1507→    // Overall assessment
+  1508→    if (results.overallScore >= 90) {
+  1509→      recs.push('Excellent! Your security headers are well configured.');
+  1510→    } else if (results.overallScore >= 70) {
+  1511→      recs.push('Good foundation, but there are improvements to make.');
+  1512→    } else if (results.overallScore >= 50) {
+  1513→      recs.push('Several security headers need attention. Prioritize critical items.');
+  1514→    } else {
+  1515→      recs.push('Significant security header gaps detected. Immediate action recommended.');
+  1516→    }
+  1517→
+  1518→    results.recommendations = recs;
+  1519→    results.remediationGuide = guide;
+  1520→  }
+  1521→
+  1522→  // ==========================================================================
+  1523→  // Utility Methods
+  1524→  // ==========================================================================
+  1525→
+  1526→  /**
+  1527→   * Format seconds into human-readable duration
+  1528→   */
+  1529→  private formatSeconds(seconds: number): string {
+  1530→    if (seconds < 60) return `${seconds}s`;
+  1531→    if (seconds < 3600) return `${Math.round(seconds / 60)}min`;
+  1532→    if (seconds < 86400) return `${Math.round(seconds / 3600)}h`;
+  1533→    return `${Math.round(seconds / 86400)}d`;
+  1534→  }
+  1535→}
+  1536→
+  1537→// ============================================================================
+  1538→// API Routes Handler
+  1539→// ============================================================================
+  1540→
+  1541→async function handleRequest(request: Request): Promise<Response> {
+  1542→  const url = new URL(request.url);
+  1543→  const path = url.pathname;
+  1544→
+  1545→  const corsHeaders = {
+  1546→    "Access-Control-Allow-Origin": "*",
+  1547→    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  1548→    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+  1549→    "Content-Type": "application/json",
+  1550→  };
+  1551→
+  1552→  if (request.method === "OPTIONS") {
+  1553→    return new Response(null, { status: 204, headers: corsHeaders });
+  1554→  }
+  1555→
+  1556→  try {
+  1557→    // Health check
+  1558→    if (path === "/health" || path === "/") {
+  1559→      return Response.json({
+  1560→        success: true,
+  1561→        data: {
+  1562→          service: "Security Headers Scanner (Production-Ready v2.0)",
+  1563→          version: "2.0.0",
+  1564→          status: "healthy",
+  1565→          timestamp: new Date().toISOString(),
+  1566→          port: 3047,
+  1567→          capabilities: {
+  1568→            realHttpAnalysis: true,
+  1569→            hstsAnalysis: true,
+  1570→            cspParsing: true,
+  1571→            informationDisclosureDetection: true,
+  1572→            scoringSystem: true,
+  1573→            gradingSystem: true,
+  1574→            remediationGuide: true,
+  1575→            rawHeaderCapture: true,
+  1576→          },
+  1577→          headersChecked: Object.keys(HEADER_CONFIG).length,
+  1578→          endpoints: [
+  1579→            "GET /health - Health check",
+  1580→            "GET /api/info - Service information",
+  1581→            "POST /api/scan - Full headers scan",
+  1582→            "POST /api/quick-scan - Quick scan (summary only)",
+  1583→            "GET /api/headers/:url - Scan specific URL",
+  1584→          ],
+  1585→        },
+  1586→      }, { headers: corsHeaders });
+  1587→    }
+  1588→
+  1589→    // Service info
+  1590→    if (path === "/api/info") {
+  1591→      return Response.json({
+  1592→        success: true,
+  1593→        data: {
+  1594→          service: "HTTP Security Headers Scanner",
+  1595→          version: "2.0.0",
+  1596→          description: "PRODUCTION-READY security header analysis tool with real HTTP scanning",
+  1597→          headersAnalyzed: Object.keys(HEADER_CONFIG).length,
+  1598→          infoDisclosuresChecked: INFO_DISCLOSURE_HEADERS.length,
+  1599→          features: [
+  1600→            "Real HTTP header fetching and analysis",
+  1601→            "HSTS validation with max-age checking",
+  1602→            "Full CSP parsing with directive analysis",
+  1603→            "Information disclosure detection",
+  1604→            "Weighted scoring system (0-100)",
+  1605→            "Letter grades (A+ through F)",
+  1606→            "Remediation guide with CWE references",
+  1607→            "Raw header capture for forensics",
+  1608→          ],
+  1609→        },
+  1610→      }, { headers: corsHeaders });
+  1611→    }
+  1612→
+  1613→    // Full scan endpoint
+  1614→    if (path === "/api/scan" && request.method === "POST") {
+  1615→      const body = await request.json().catch(() => ({}));
+  1616→      const targetUrl = body.url || body.target;
+  1617→
+  1618→      if (!targetUrl) {
+  1619→        return Response.json({
+  1620→          success: false,
+  1621→          error: "Missing required parameter: url"
+  1622→        }, { status: 400, headers: corsHeaders });
+  1623→      }
+  1624→
+  1625→      console.log(`[${new Date().toISOString()}] Starting headers scan for: ${targetUrl}`);
+  1626→
+  1627→      const scanner = new HeadersScanner();
+  1628→      const results = await scanner.scan(targetUrl, {
+  1629→        followRedirects: body.followRedirects !== false,
+  1630→        timeout: body.timeout || 15000,
+  1631→      });
+  1632→
+  1633→      console.log(`[${new Date().toISOString()}] Headers scan completed: Score=${results.overallScore}, Grade=${results.grade}`);
+  1634→
+  1635→      return Response.json({ success: true, data: results }, { headers: corsHeaders });
+  1636→    }
+  1637→
+  1638→    // Quick scan (summary only)
+  1639→    if (path === "/api/quick-scan" && request.method === "POST") {
+  1640→      const body = await request.json().catch(() => ({}));
+  1641→      const targetUrl = body.url || body.target;
+  1642→
+  1643→      if (!targetUrl) {
+  1644→        return Response.json({
+  1645→          success: false,
+  1646→          error: "Missing required parameter: url"
+  1647→        }, { status: 400, headers: corsHeaders });
+  1648→      }
+  1649→
+  1650→      const scanner = new HeadersScanner();
+  1651→      const fullResults = await scanner.scan(targetUrl);
+  1652→
+  1653→      // Return only summary
+  1654→      return Response.json({
+  1655→        success: true,
+  1656→        data: {
+  1657→          target: fullResults.target,
+  1658→          finalUrl: fullResults.finalUrl,
+  1659→          timestamp: fullResults.timestamp,
+  1660→          scanDuration: fullResults.scanDuration,
+  1661→          overallScore: fullResults.overallScore,
+  1662→          grade: fullResults.grade,
+  1663→          summary: fullResults.summary,
+  1664→          recommendations: fullResults.recommendations.slice(0, 5), // Top 5
+  1665→          criticalFindings: Object.entries(fullResults.headers)
+  1666→            .filter(([_, h]) => h.status === 'fail' && HEADER_CONFIG[_ as keyof typeof HEADER_CONFIG]?.critical)
+  1667→            .map(([name, h]) => ({ header: name, issues: h.issues })),
+  1668→        },
+  1669→      }, { headers: corsHeaders });
+  1670→    }
+  1671→
+  1672→    // GET endpoint for simple scans
+  1673→    if (path.startsWith("/api/headers/") && request.method === "GET") {
+  1674→      const targetUrl = decodeURIComponent(path.substring("/api/headers/".length));
+  1675→      
+  1676→      if (!targetUrl) {
+  1677→        return Response.json({
+  1678→          success: false,
+  1679→          error: "Missing URL parameter"
+  1680→        }, { status: 400, headers: corsHeaders });
+  1681→      }
+  1682→
+  1683→      const scanner = new HeadersScanner();
+  1684→      const results = await scanner.scan(targetUrl);
+  1685→
+  1686→      return Response.json({ success: true, data: results }, { headers: corsHeaders });
+  1687→    }
+  1688→
+  1689→    // 404
+  1690→    return Response.json({
+  1691→      success: false,
+  1692→      error: "Endpoint not found",
+  1693→      availableEndpoints: [
+  1694→        "GET /health",
+  1695→        "GET /api/info",
+  1696→        "POST /api/scan",
+  1697→        "POST /api/quick-scan",
+  1698→        "GET /api/headers/:url",
+  1699→      ],
+  1700→    }, { status: 404, headers: corsHeaders });
+  1701→
+  1702→  } catch (error: any) {
+  1703→    console.error('Error handling request:', error);
+  1704→    return Response.json({
+  1705→      success: false,
+  1706→      error: error.message || "Internal server error"
+  1707→    }, { status: 500, headers: corsHeaders });
+  1708→  }
+  1709→}
+  1710→
+  1711→// ============================================================================
+  1712→// Start Server
+  1713→// ============================================================================
+  1714→
+  1715→console.log(`
+  1716→╔═══════════════════════════════════════════════════════════════════╗
+  1717→║     HTTP Security Headers Scanner v2.0.0 (PRODUCTION)             ║
+  1718→║     Enterprise Security Audit Platform                           ║
+  1719→╠═══════════════════════════════════════════════════════════════════╣
+  1720→║  PRODUCTION FEATURES:                                            ║
+  1721→║  ✓ Real HTTP header fetching                                     ║
+  1722→║  ✓ HSTS analysis with max-age validation                        ║
+  1723→║  ✓ Full CSP parsing with directive analysis                     ║
+  1724→║  ✓ 12 security headers analyzed                                  ║
+  1725→║  ✓ Information disclosure detection                              ║
+  1726→║  ✓ Weighted scoring system (0-100)                               ║
+  1727→║  ✓ Letter grades (A+ through F)                                 ║
+  1728→║  ✓ Remediation guide with CWE references                        ║
+  1729→║  ✓ Raw header capture for forensics                             ║
+  1730→╠═══════════════════════════════════════════════════════════════════╣
+  1731→║  Starting server on http://localhost:3047                            ║
+  1732→╚═══════════════════════════════════════════════════════════════════╝
+  1733→`);
+  1734→
+  1735→serve({
+  1736→  port: 3047,
+  1737→  fetch: handleRequest,
+  1738→});
+  1739→
+  1740→console.log(`[${new Date().toISOString()}] Headers Scanner (Production-Ready v2.0) started successfully on port 3047`);
+  1741→
