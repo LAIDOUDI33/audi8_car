@@ -1908,7 +1908,20 @@ export default function SecurityAuditDashboard() {
       const totalVulns = vulns.length;
       const riskScore = data?.riskScore || 0;
       const generatedAt = new Date().toISOString();
-      const targetUrl = 'https://www.pappers.fr/dirigeant/francis_jouneau_1961-11';
+      
+      // Determine target URL dynamically from available data
+      let targetUrl: string;
+      if (reportPreviewData?.targets && reportPreviewData.targets.length > 0) {
+        // Get targets from selected scan's preview data
+        targetUrl = reportPreviewData.targets.map((t: any) => t.targetValue).filter(Boolean).join(', ') || 'Unknown Target';
+      } else if (selectedScanForReport) {
+        // Try to get target from recentScans data
+        const selectedScan = data?.recentScans?.find((s: ScanItem) => s.id === selectedScanForReport);
+        targetUrl = selectedScan?.target || scanTargets || target || 'Unknown Target';
+      } else {
+        // Use current input or scan targets
+        targetUrl = scanTargets || target || 'Unknown Target';
+      }
 
       let content: string;
       let filename: string;
@@ -2082,7 +2095,7 @@ export default function SecurityAuditDashboard() {
       totalVulns: vulns.length,
       riskScore: data?.riskScore || 0,
       generatedAt: new Date().toISOString(),
-      targetUrl: 'https://www.pappers.fr/dirigeant/francis_jouneau_1961-11'
+      targetUrl: scanTargets || target || 'Unknown Target'
     });
 
     downloadFile(reportContent, `security-scan-${scanName}-${new Date().toISOString().split('T')[0]}.html`, 'text/html');
@@ -2136,7 +2149,7 @@ export default function SecurityAuditDashboard() {
         totalVulns: vulns.length,
         riskScore: Math.min(100, (severityCounts.CRITICAL * 25 + severityCounts.HIGH * 15 + severityCounts.MEDIUM * 8)),
         generatedAt: new Date().toISOString(),
-        targetUrl: resultData?.target || 'https://www.pappers.fr/dirigeant/francis_jouneau_1961-11'
+        targetUrl: resultData?.target || target || 'Unknown Target'
       });
 
       downloadFile(reportContent, `tool-report-${toolId}-${new Date().toISOString().split('T')[0]}.html`, 'text/html');

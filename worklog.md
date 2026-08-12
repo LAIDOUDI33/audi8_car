@@ -1778,3 +1778,27 @@ Stage Summary:
 - **UI Verification**: ✅ Passed
 - **Real Vulnerabilities Found**: ✅ Multiple critical/high severity issues documented
 
+
+---
+Task ID: Security-Fix-001
+Agent: Main Developer
+Task: Fix hardcoded target URL in Security Audit Report generation
+
+Work Log:
+- Identified issue: targetUrl was hardcoded to 'https://www.pappers.fr/dirigeant/francis_jouneau_1961-11' in multiple locations
+- Fixed handleExportReport function (line ~1911): Now dynamically determines targetUrl from:
+  1. reportPreviewData.targets (if scan is selected and preview data exists)
+  2. selectedScanForReport from recentScans data
+  3. scanTargets state variable (user input for new scans)
+  4. target state variable (tool execution target)
+  5. Falls back to 'Unknown Target' only as last resort
+- Fixed generateReportFromDashboardData function (line ~2098): Now uses scanTargets || target || 'Unknown Target'
+- Fixed handleGenerateToolReport function (line ~2152): Now uses resultData?.target || target || 'Unknown Target'
+- Verified no remaining hardcoded target URLs in report generation code
+- Only remaining reference is placeholder text in input field (intentional example)
+
+Stage Summary:
+- Security Audit Report now correctly displays the scanned IP/URL/link name
+- Target is dynamically fetched from scan data instead of being hardcoded
+- Reports will show actual targets like "https://www.pappers.fr/dirigeant/francis_jouneau_1961-11" when that target is scanned
+- Files modified: src/app/page.tsx
