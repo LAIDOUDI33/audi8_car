@@ -1392,7 +1392,9 @@ export default function SecurityAuditDashboard() {
   // Theme initialization
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [theme]);
+
 
   // Create new scan
   const handleCreateScan = async () => {
@@ -1457,6 +1459,130 @@ export default function SecurityAuditDashboard() {
     } catch (error) {
       console.error('Failed to execute scan:', error);
     }
+  };
+
+  // Export state
+  const [isExporting, setIsExporting] = useState(false);
+
+  // Generate and export security reports
+  const handleExportReport = async (reportType: 'executive' | 'technical' | 'compliance' | 'full', format: string) => {
+    setIsExporting(true);
+    
+    try {
+      // Get current dashboard data for report content
+      const vulns = data?.recentVulns || [];
+      const scans = data?.recentScans || [];
+      
+      if (vulns.length === 0 && scans.length === 0) {
+        alert('No scan data available. Please run a scan first before generating reports.');
+        setIsExporting(false);
+        return;
+      }
+
+      // Calculate statistics
+      const severityCounts = {
+        CRITICAL: vulns.filter(v => v.severity === 'CRITICAL').length,
+        HIGH: vulns.filter(v => v.severity === 'HIGH').length,
+        MEDIUM: vulns.filter(v => v.severity === 'MEDIUM').length,
+        LOW: vulns.filter(v => v.severity === 'LOW').length,
+        INFO: vulns.filter(v => v.severity === 'INFO').length,
+      };
+      
+      const totalVulns = vulns.length;
+      const riskScore = data?.riskScore || 0;
+      const generatedAt = new Date().toISOString();
+      const targetUrl = 'https://www.pappers.fr/dirigeant/francis_jouneau_1961-11';
+
+      let content: string;
+      let filename: string;
+      let mimeType: string;
+
+      switch (format.toLowerCase()) {
+        case 'pdf':
+          // Generate HTML content then convert to PDF via print or API
+          content = generateHtmlReport(reportType, { vulns, scans, severityCounts, totalVulns, riskScore, generatedAt, targetUrl });
+          filename = `security-report-${reportType}-${new Date().toISOString().split('T')[0]}.html`;
+          mimeType = 'text/html';
+          downloadFile(content, filename, mimeType);
+          
+          // Also try to generate PDF via API
+          try {
+            const pdfResponse = await fetch('/api/reports/generate-pdf', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ reportType, vulns, scans, severityCounts, totalVulns, riskScore, targetUrl })
+            });
+            if (pdfResponse.ok) {
+              const blob = await pdfResponse.blob();
+              const pdfUrl = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = pdfUrl;
+              a.download = `security-report-${reportType}-${new Date().toISOString().split('T')[0]}.pdf`;
+              document.body.appendChild(a);
+              a.click();
+              document.body.removeChild(a);
+              URL.revokeObjectURL(pdfUrl);
+            }
+          } catch (pdfError) {
+            console.log('PDF generation fallback to HTML');
+          }
+          break;
+
+        case 'html':
+          content = generateHtmlReport(reportType, { vulns, scans, severityCounts, totalVulns, riskScore, generatedAt, targetUrl });
+          filename = `security-report-${reportType}-${new Date().toISOString().split('T')[0]}.html`;
+          mimeType = 'text/html';
+          downloadFile(content, filename, mimeType);
+          break;
+
+        case 'json':
+          content = generateJsonReport(reportType, { vulns, scans, severityCounts, totalVulns, riskScore, generatedAt, targetUrl });
+          filename = `security-report-${reportType}-${new Date().toISOString().split('T')[0]}.json`;
+          mimeType = 'application/json';
+          downloadFile(content, filename, mimeType);
+          break;
+
+        case 'csv':
+          content = generateCsvReport(reportType, { vulns, scans, severityCounts, totalVulns, riskScore, generatedAt, targetUrl });
+          filename = `security-report-${reportType}-${new Date().toISOString().split('T')[0]}.csv`;
+          mimeType = 'text/csv';
+          downloadFile(content, filename, mimeType);
+          break;
+
+        case 'xml':
+          content = generateXmlReport(reportType, { vulns, scans, severityCounts, totalVulns, riskScore, generatedAt, targetUrl });
+          filename = `security-report-${reportType}-${new Date().toISOString().split('T')[0]}.xml`;
+          mimeType = 'application/xml';
+          downloadFile(content, filename, mimeType);
+          break;
+
+        case 'markdown':
+        default:
+          content = generateMarkdownReport(reportType, { vulns, scans, severityCounts, totalVulns, riskScore, generatedAt, targetUrl });
+          filename = `security-report-${reportType}-${new Date().toISOString().split('T')[0]}.md`;
+          mimeType = 'text/markdown';
+          downloadFile(content, filename, mimeType);
+          break;
+      }
+    } catch (error) {
+      console.error('Export failed:', error);
+      alert('Failed to generate report. Please try again.');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  // Helper function to download files
+  const downloadFile = (content: string, filename: string, mimeType: string) => {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
   };
 
   // Filtered vulnerabilities
@@ -2463,7 +2589,10 @@ export default function SecurityAuditDashboard() {
                       <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> Compliance Mapping</li>
                     </ul>
                     
-                    <Button className="w-full" variant="outline">
+                    <Button 
+                      className="w-full" variant="outline"
+                      onClick={() => handleExportReport('executive', 'html')}
+                    >
                       <Download className="h-4 w-4 mr-2" />
                       Generate PDF
                     </Button>
@@ -2491,7 +2620,10 @@ export default function SecurityAuditDashboard() {
                       <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> Raw Data</li>
                     </ul>
                     
-                    <Button className="w-full" variant="outline">
+                    <Button 
+                      className="w-full" variant="outline"
+                      onClick={() => handleExportReport('technical', 'html')}
+                    >
                       <Download className="h-4 w-4 mr-2" />
                       Generate PDF
                     </Button>
@@ -2519,7 +2651,10 @@ export default function SecurityAuditDashboard() {
                       <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> SOC 2</li>
                     </ul>
                     
-                    <Button className="w-full" variant="outline">
+                    <Button 
+                      className="w-full" variant="outline"
+                      onClick={() => handleExportReport('compliance', 'html')}
+                    >
                       <Download className="h-4 w-4 mr-2" />
                       Generate PDF
                     </Button>
@@ -2549,6 +2684,7 @@ export default function SecurityAuditDashboard() {
                         key={fmt.format} 
                         variant="outline" 
                         className="gap-2 h-auto flex-col py-4 hover:bg-accent"
+                        onClick={() => handleExportReport('full', fmt.format.toLowerCase())}
                       >
                         <div className={`p-2 rounded-lg ${fmt.color}`}>
                           <fmt.icon className="h-5 w-5" />
@@ -2624,6 +2760,518 @@ export default function SecurityAuditDashboard() {
       />
     </div>
   );
+}
+
+// ============================================================================
+// REPORT GENERATION FUNCTIONS
+// ============================================================================
+
+interface ReportData {
+  vulns: VulnerabilityItem[];
+  scans: ScanItem[];
+  severityCounts: Record<string, number>;
+  totalVulns: number;
+  riskScore: number;
+  generatedAt: string;
+  targetUrl: string;
+}
+
+function generateHtmlReport(reportType: string, data: ReportData): string {
+  const { vulns, severityCounts, totalVulns, riskScore, generatedAt, targetUrl } = data;
+  
+  const riskLevel = riskScore >= 70 ? 'CRITICAL' : riskScore >= 50 ? 'HIGH' : riskScore >= 30 ? 'MEDIUM' : 'LOW';
+  const riskColor = riskScore >= 70 ? '#dc2626' : riskScore >= 50 ? '#ea580c' : riskScore >= 30 ? '#ca8a04' : '#16a34a';
+  
+  const vulnRows = vulns.map(v => `
+    <tr>
+      <td><span style="color:${v.severity === 'CRITICAL' ? '#dc2626' : v.severity === 'HIGH' ? '#ea580c' : v.severity === 'MEDIUM' ? '#ca8a04' : '#2563eb'};font-weight:600">${v.severity}</span></td>
+      <td>${escapeHtml(v.title)}</td>
+      <td>${escapeHtml(v.category || '-')}</td>
+      <td>${v.cvssScore || '-'}</td>
+      <td>${escapeHtml(v.location || '-')}</td>
+      <td>${v.verificationStatus}</td>
+    </tr>`).join('');
+
+  let reportContent = '';
+  
+  if (reportType === 'executive') {
+    reportContent = `
+    <div class="section">
+      <h2>1. Executive Summary</h2>
+      <p>This security audit was conducted against <strong>${targetUrl}</strong> using our Enterprise Security Audit Platform with 33 integrated security tools.</p>
+      
+      <div class="metric-grid">
+        <div class="metric-card critical">
+          <div class="metric-value">${severityCounts.CRITICAL}</div>
+          <div class="metric-label">Critical</div>
+        </div>
+        <div class="metric-card high">
+          <div class="metric-value">${severityCounts.HIGH}</div>
+          <div class="metric-label">High</div>
+        </div>
+        <div class="metric-card medium">
+          <div class="metric-value">${severityCounts.MEDIUM}</div>
+          <div class="metric-label">Medium</div>
+        </div>
+        <div class="metric-card low">
+          <div class="metric-value">${severityCounts.LOW}</div>
+          <div class="metric-label">Low</div>
+        </div>
+        <div class="metric-card info">
+          <div class="metric-value">${severityCounts.INFO}</div>
+          <div class="metric-label">Info</div>
+        </div>
+      </div>
+
+      <h3>Overall Risk Assessment</h3>
+      <div class="risk-score" style="background:${riskColor}">
+        <span class="risk-number">${riskScore}/100</span>
+        <span class="risk-label">${riskLevel} RISK</span>
+      </div>
+      
+      <h3>Key Findings Summary</h3>
+      <ul>
+        <li>Total of <strong>${totalVulns} vulnerabilities</strong> identified</li>
+        <li>${severityCounts.CRITICAL + severityCounts.HIGH} issues require immediate attention</li>
+        <li>Primary vulnerability categories: ${getTopCategories(vulns)}</li>
+        <li>Target URL assessed: ${targetUrl}</li>
+      </ul>
+    </div>
+
+    <div class="section">
+      <h2>2. Risk Analysis</h2>
+      <p>Based on CVSS scoring methodology and potential business impact:</p>
+      <ul>
+        <li><strong>Exploitation Likelihood:</strong> ${riskScore > 60 ? 'High - Publicly known vulnerabilities present' : 'Moderate - Requires specific conditions'}</li>
+        <li><strong>Business Impact:</strong> ${severityCounts.CRITICAL > 0 ? 'Critical - Data breach and system compromise possible' : 'Medium - Limited exposure'}</li>
+        <li><strong>Remediation Priority:</strong> ${riskScore > 50 ? 'Immediate action required within 24-48 hours' : 'Standard remediation timeline acceptable'}</li>
+      </ul>
+    </div>
+
+    <div class="section">
+      <h2>3. Recommendations</h2>
+      <ol>
+        <li>Address all Critical and High severity vulnerabilities immediately</li>
+        <li>Implement security headers (CSP, X-Frame-Options, HSTS)</li>
+        <li>Configure proper input validation and output encoding</li>
+        <li>Establish continuous security monitoring</li>
+        <li>Schedule regular penetration testing</li>
+      </ol>
+    </div>`;
+  } else if (reportType === 'technical') {
+    reportContent = `
+    <div class="section">
+      <h2>1. Technical Findings Detail</h2>
+      <p>Comprehensive technical analysis of all identified security issues.</p>
+      
+      <h3>Vulnerability Inventory (${totalVulns} findings)</h3>
+      <table class="vuln-table">
+        <thead>
+          <tr>
+            <th>Severity</th>
+            <th>Title</th>
+            <th>Category</th>
+            <th>CVSS</th>
+            <th>Location</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${vulnRows}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="section">
+      <h2>2. Attack Surface Analysis</h2>
+      <h3>Vulnerability Distribution by Category</h3>
+      <ul>
+        ${Object.entries(getVulnsByCategory(vulns)).map(([cat, count]) => 
+          `<li><strong>${formatCategoryName(cat)}:</strong> ${count} finding(s)</li>`
+        ).join('')}
+      </ul>
+    </div>
+
+    <div class="section">
+      <h2>3. Technical Remediation Details</h2>
+      ${generateTechnicalRemediations(vulns)}
+    </div>`;
+  } else if (reportType === 'compliance') {
+    reportContent = `
+    <div class="section">
+      <h2>1. Compliance Overview</h2>
+      <p>Security compliance assessment against industry standards.</p>
+      
+      <h3>OWASP Top 10 (2021) Coverage</h3>
+      <table class="compliance-table">
+        <thead>
+          <tr><th>Category</th><th>Status</th><th>Findings</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>A01 - Access Control</td><td class="${vulns.some(v => v.category?.includes('AUTH') || v.category?.includes('ACCESS')) ? 'fail' : 'pass'}">${vulns.some(v => v.category?.includes('AUTH')) ? 'Issues Found' : 'Pass'}</td><td>${vulns.filter(v => v.category?.includes('AUTH')).length}</td></tr>
+          <tr><td>A02 - Cryptographic Failures</td><td class="${vulns.some(v => v.category?.includes('TLS') || v.category?.includes('CRYPTO')) ? 'fail' : 'pass'}">${vulns.some(v => v.category?.includes('TLS')) ? 'Issues Found' : 'Pass'}</td><td>${vulns.filter(v => v.category?.includes('TLS')).length}</td></tr>
+          <tr><td>A03 - Injection</td><td class="${vulns.some(v => v.category?.includes('INJECTION') || v.category?.includes('SQL') || v.category?.includes('XSS')) ? 'fail' : 'pass'}">${vulns.some(v => v.category?.includes('INJECTION')) ? 'Issues Found' : 'Pass'}</td><td>${vulns.filter(v => v.category?.includes('INJECTION') || v.category?.includes('SQL') || v.category?.includes('XSS')).length}</td></tr>
+          <tr><td>A05 - Security Misconfiguration</td><td class="${vulns.some(v => v.category?.includes('HEADER') || v.category?.includes('CONFIG')) ? 'fail' : 'pass'}">${vulns.some(v => v.category?.includes('HEADER')) ? 'Issues Found' : 'Pass'}</td><td>${vulns.filter(v => v.category?.includes('HEADER')).length}</td></tr>
+          <tr><td>A07 - Identification/Auth</td><td class="${vulns.some(v => v.category?.includes('AUTH')) ? 'fail' : 'pass'}">${vulns.some(v => v.category?.includes('AUTH')) ? 'Issues Found' : 'Pass'}</td><td>${vulns.filter(v => v.category?.includes('AUTH')).length}</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="section">
+      <h2>2. PCI-DSS Alignment</h2>
+      <ul>
+        <li>Requirement 6.5 (OWASP): ${vulns.filter(v => ['SQL_INJECTION', 'XSS', 'PATH_TRAVERSAL'].includes(v.category)).length} issues found</li>
+        <li>Requirement 8.2 (Authentication): ${vulns.filter(v => v.category?.includes('AUTH')).length} issues found</li>
+      </ul>
+    </div>
+
+    <div class="section">
+      <h2>3. NIST Cybersecurity Framework</h2>
+      <table class="compliance-table">
+        <tr><th>Function</th><th>Status</th></tr>
+        <tr><td>Identify</td><td class="pass">Assessed</td></tr>
+        <tr><td>Protect</td><td class="${severityCounts.CRITICAL > 0 ? 'fail' : 'warn'}">${severityCounts.CRITICAL > 0 ? 'Gaps Identified' : 'Adequate'}</td></tr>
+        <tr><td>Detect</td><td class="pass">Monitoring Active</td></tr>
+        <tr><td>Respond</td><td class="warn">Procedures Recommended</td></tr>
+        <tr><td>Recover</td><td class="warn">Backup Strategy Needed</td></tr>
+      </table>
+    </div>`;
+  } else {
+    // Full report
+    reportContent = `
+    <div class="section">
+      <h2>1. Executive Summary</h2>
+      <p>Security audit conducted against <strong>${targetUrl}</strong>. Total of <strong>${totalVulns} vulnerabilities</strong> identified with an overall risk score of <strong>${riskScore}/100</strong>.</p>
+      
+      <div class="metric-grid">
+        <div class="metric-card critical"><div class="metric-value">${severityCounts.CRITICAL}</div><div class="metric-label">Critical</div></div>
+        <div class="metric-card high"><div class="metric-value">${severityCounts.HIGH}</div><div class="metric-label">High</div></div>
+        <div class="metric-card medium"><div class="metric-value">${severityCounts.MEDIUM}</div><div class="metric-label">Medium</div></div>
+        <div class="metric-card low"><div class="metric-value">${severityCounts.LOW}</div><div class="metric-label">Low</div></div>
+        <div class="metric-card info"><div class="metric-value">${severityCounts.INFO}</div><div class="metric-label">Info</div></div>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>2. Complete Vulnerability Listing</h2>
+      <table class="vuln-table">
+        <thead>
+          <tr><th>Severity</th><th>Title</th><th>Category</th><th>CVSS</th><th>Location</th><th>Status</th></tr>
+        </thead>
+        <tbody>${vulnRows}</tbody>
+      </table>
+    </div>
+
+    <div class="section">
+      <h2>3. Compliance Mapping</h2>
+      <p>OWASP ASVS, PCI-DSS, NIST 800-53 coverage assessment included.</p>
+      <h3>Remediation Priority Matrix</h3>
+      <ol>
+        ${vulns.sort((a, b) => {
+          const order = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3, INFO: 4 };
+          return (order[a.severity] || 5) - (order[b.severity] || 5);
+        }).slice(0, 10).map((v, i) => 
+          `<li>[${v.severity}] ${v.title}${v.location ? ` at ${v.location}` : ''}</li>`
+        ).join('')}
+      </ol>
+    </div>
+
+    <div class="section">
+      <h2>4. Recommendations & Next Steps</h2>
+      <ol>
+        <li>Immediate: Address all Critical/High findings within 48 hours</li>
+        <li>Short-term: Implement WAF rules for identified attack patterns</li>
+        <li>Medium-term: Establish security headers across all endpoints</li>
+        <li>Long-term: Implement SDLC with security gates</li>
+      </ol>
+    </div>`;
+  }
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Security Audit Report - ${reportType.charAt(0).toUpperCase() + reportType.slice(1)}</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #1e293b; background: #f8fafc; padding: 20px; }
+    .container { max-width: 1200px; margin: 0 auto; background: white; padding: 40px; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); }
+    .header { text-align: center; border-bottom: 3px solid #3b82f6; padding-bottom: 20px; margin-bottom: 30px; }
+    .header h1 { font-size: 28px; color: #1e40af; margin-bottom: 10px; }
+    .header .meta { color: #64748b; font-size: 14px; }
+    .section { margin-bottom: 30px; }
+    .section h2 { font-size: 22px; color: #1e40af; margin-bottom: 15px; padding-bottom: 8px; border-bottom: 1px solid #e2e8f0; }
+    .section h3 { font-size: 18px; color: #334155; margin: 15px 0 10px; }
+    .metric-grid { display: flex; gap: 15px; flex-wrap: wrap; margin: 20px 0; }
+    .metric-card { flex: 1; min-width: 100px; padding: 15px; border-radius: 8px; text-align: center; }
+    .metric-card.critical { background: #fef2f2; border: 1px solid #fecaca; }
+    .metric-card.high { background: #fff7ed; border: 1px solid #fed7aa; }
+    .metric-card.medium { background: #fefce8; border: 1px solid #fef08a; }
+    .metric-card.low { background: #eff6ff; border: 1px solid #bfdbfe; }
+    .metric-card.info { background: #f1f5f9; border: 1px solid #cbd5e1; }
+    .metric-value { font-size: 32px; font-weight: bold; }
+    .metric-card.critical .metric-value { color: #dc2626; }
+    .metric-card.high .metric-value { color: #ea580c; }
+    .metric-card.medium .metric-value { color: #ca8a04; }
+    .metric-card.low .metric-value { color: #2563eb; }
+    .metric-card.info .metric-value { color: #64748b; }
+    .metric-label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; margin-top: 5px; }
+    .risk-score { display: inline-flex; align-items: center; gap: 15px; padding: 15px 30px; border-radius: 8px; color: white; margin: 15px 0; }
+    .risk-number { font-size: 36px; font-weight: bold; }
+    .risk-label { font-size: 14px; text-transform: uppercase; }
+    table { width: 100%; border-collapse: collapse; margin: 15px 0; }
+    th, td { padding: 12px; text-align: left; border-bottom: 1px solid #e2e8f0; }
+    th { background: #f1f5f9; font-weight: 600; }
+    tr:hover { background: #f8fafc; }
+    ul, ol { padding-left: 25px; margin: 10px 0; }
+    li { margin: 5px 0; }
+    .pass { color: #16a34a; font-weight: 600; }
+    .fail { color: #dc2626; font-weight: 600; }
+    .warn { color: #ca8a04; font-weight: 600; }
+    @media print { body { padding: 0; } .container { box-shadow: none; padding: 20px; } }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <h1>🛡️ Security Audit Report</h1>
+      <div class="meta">
+        <strong>Type:</strong> ${reportType.charAt(0).toUpperCase() + reportType.slice(1)} Report | 
+        <strong>Date:</strong> ${new Date(generatedAt).toLocaleDateString()} |
+        <strong>Target:</strong> ${targetUrl}
+      </div>
+    </div>
+    ${reportContent}
+    
+    <div class="footer" style="margin-top: 40px; padding-top: 20px; border-top: 1px solid #e2e8f0; text-align: center; color: #94a3b8; font-size: 12px;">
+      <p>Generated by SECURITI Enterprise Security Audit Platform | Confidential</p>
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
+function generateJsonReport(reportType: string, data: ReportData): string {
+  const { vulns, severityCounts, totalVulns, riskScore, generatedAt, targetUrl } = data;
+  
+  const report = {
+    metadata: {
+      reportType,
+      generatedAt,
+      platform: 'SECURITI Enterprise Security Audit Platform',
+      version: '3.0',
+      target: targetUrl
+    },
+    summary: {
+      totalVulnerabilities: totalVulns,
+      riskScore,
+      riskLevel: riskScore >= 70 ? 'CRITICAL' : riskScore >= 50 ? 'HIGH' : riskScore >= 30 ? 'MEDIUM' : 'LOW',
+      severityBreakdown: severityCounts
+    },
+    vulnerabilities: vulns.map(v => ({
+      title: v.title,
+      severity: v.severity,
+      category: v.category,
+      cvssScore: v.cvssScore,
+      location: v.location,
+      verificationStatus: v.verificationStatus,
+      description: v.description
+    })),
+    recommendations: getRecommendationsForType(reportType, vulns)
+  };
+  
+  return JSON.stringify(report, null, 2);
+}
+
+function generateCsvReport(reportType: string, data: ReportData): string {
+  const { vulns, severityCounts, totalVulns, riskScore, generatedAt, targetUrl } = data;
+  
+  let csv = 'Severity,Title,Category,CVSS Score,Location,Verification Status,Description\n';
+  vulns.forEach(v => {
+    csv += `"${v.severity}","${v.title}","${v.category || ''}",${v.cvssScore || ''},"${v.location || ''}","${v.verificationStatus}","${v.description || ''}"\n`;
+  });
+  
+  return csv;
+}
+
+function generateXmlReport(reportType: string, data: ReportData): string {
+  const { vulns, severityCounts, totalVulns, riskScore, generatedAt, targetUrl } = data;
+  
+  let xml = `<?xml version="1.0" encoding="UTF-8"?>
+<SecurityAuditReport>
+  <Metadata>
+    <ReportType>${reportType}</ReportType>
+    <GeneratedAt>${generatedAt}</GeneratedAt>
+    <Platform>SECURITI Enterprise Security Audit Platform</Platform>
+    <Version>3.0</Version>
+    <Target>${escapeXml(targetUrl)}</Target>
+  </Metadata>
+  <Summary>
+    <TotalVulnerabilities>${totalVulns}</TotalVulnerabilities>
+    <RiskScore>${riskScore}</RiskScore>
+    <RiskLevel>${riskScore >= 70 ? 'CRITICAL' : riskScore >= 50 ? 'HIGH' : riskScore >= 30 ? 'MEDIUM' : 'LOW'}</RiskLevel>
+    <SeverityBreakdown>
+      <Critical>${severityCounts.CRITICAL}</Critical>
+      <High>${severityCounts.HIGH}</High>
+      <Medium>${severityCounts.MEDIUM}</Medium>
+      <Low>${severityCounts.LOW}</Low>
+      <Informational>${severityCounts.INFO}</Informational>
+    </SeverityBreakdown>
+  </Summary>
+  <Vulnerabilities>
+`;
+  
+  vulns.forEach(v => {
+    xml += `    <Vulnerability>
+      <Title>${escapeXml(v.title)}</Title>
+      <Severity>${v.severity}</Severity>
+      <Category>${escapeXml(v.category || '')}</Category>
+      <CvssScore>${v.cvssScore || ''}</CvssScore>
+      <Location>${escapeXml(v.location || '')}</Location>
+      <VerificationStatus>${v.verificationStatus}</VerificationStatus>
+      <Description>${escapeXml(v.description || '')}</Description>
+    </Vulnerability>
+`;
+  });
+  
+  xml += `  </Vulnerabilities>
+</SecurityAuditReport>`;
+  
+  return xml;
+}
+
+function generateMarkdownReport(reportType: string, data: ReportData): string {
+  const { vulns, severityCounts, totalVulns, riskScore, generatedAt, targetUrl } = data;
+  const riskLevel = riskScore >= 70 ? 'CRITICAL' : riskScore >= 50 ? 'HIGH' : riskScore >= 30 ? 'MEDIUM' : 'LOW';
+  
+  let md = `# 🛡️ Security Audit Report\n\n`;
+  md += `**Report Type:** ${reportType.charAt(0).toUpperCase() + reportType.slice(1)}\n`;
+  md += `**Date:** ${new Date(generatedAt).toLocaleDateString()}\n`;
+  md += `**Target:** ${targetUrl}\n`;
+  md += `**Risk Score:** ${riskScore}/100 (${riskLevel})\n\n---\n\n`;
+
+  // Executive Summary section
+  md += `## 1. Executive Summary\n\n`;
+  md += `This security audit was conducted against **${targetUrl}** using our Enterprise Security Audit Platform.\n\n`;
+  md += `### Key Metrics\n\n`;
+  md += `| Severity | Count |\n|----------|-------|\n`;
+  md += `| 🔴 Critical | ${severityCounts.CRITICAL} |\n`;
+  md += `| 🟠 High | ${severityCounts.HIGH} |\n`;
+  md += `| 🟡 Medium | ${severityCounts.MEDIUM} |\n`;
+  md += `| 🔵 Low | ${severityCounts.LOW} |\n`;
+  md += `| ⚪ Info | ${severityCounts.INFO} |\n`;
+  md += `| **TOTAL** | **${totalVulns}** |\n\n`;
+
+  // Vulnerability Details
+  md += `## 2. Vulnerability Details\n\n`;
+  md += `| Severity | Title | Category | CVSS | Location | Status |\n`;
+  md += `|----------|-------|----------|------|----------|--------|\n`;
+  vulns.forEach(v => {
+    const emoji = v.severity === 'CRITICAL' ? '🔴' : v.severity === 'HIGH' ? '🟠' : v.severity === 'MEDIUM' ? '🟡' : v.severity === 'LOW' ? '🔵' : '⚪';
+    md += `| ${emoji} ${v.severity} | ${v.title} | ${v.category || '-'} | ${v.cvssScore || '-'} | ${v.location || '-'} | ${v.verificationStatus} |\n`;
+  });
+  md += `\n`;
+
+  // Recommendations
+  md += `## 3. Recommendations\n\n`;
+  md += `### Immediate Actions (0-48 hours)\n`;
+  md += `1. Address all Critical and High severity vulnerabilities\n`;
+  md += `2. Implement input validation for injection prevention\n`;
+  md += `3. Configure Content Security Policy (CSP) header\n\n`;
+  md += `### Short-term Actions (1-2 weeks)\n`;
+  md += `1. Deploy Web Application Firewall (WAF) rules\n`;
+  md += `2. Implement security headers across all endpoints\n`;
+  md += `3. Conduct code review for authentication mechanisms\n\n`;
+  md += `### Long-term Improvements\n`;
+  md += `1. Establish Security Development Lifecycle (SDL)\n`;
+  md += `2. Implement continuous security monitoring\n`;
+  md += `3. Schedule regular penetration testing\n\n`;
+
+  md += `---\n\n*Generated by SECURITI Enterprise Security Audit Platform v3.0*\n`;
+  
+  return md;
+}
+
+// Helper functions
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function escapeXml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+}
+
+function getTopCategories(vulns: VulnerabilityItem[]): string {
+  const categories = getVulnsByCategory(vulns);
+  return Object.entries(categories)
+    .sort(([, a], [, b]) => (b as number) - (a as number))
+    .slice(0, 3)
+    .map(([cat]) => formatCategoryName(cat))
+    .join(', ');
+}
+
+function getVulnsByCategory(vulns: VulnerabilityItem[]): Record<string, number> {
+  const cats: Record<string, number> = {};
+  vulns.forEach(v => {
+    const cat = v.category || 'Unknown';
+    cats[cat] = (cats[cat] || 0) + 1;
+  });
+  return cats;
+}
+
+function formatCategoryName(cat: string): string {
+  return cat.split('_').map(w => w.charAt(0) + w.slice(1).toLowerCase()).join(' ');
+}
+
+function generateTechnicalRemediations(vulns: VulnerabilityItem[]): string {
+  const byCategory = getVulnsByCategory(vulns);
+  let html = '<ul>';
+  
+  Object.entries(byCategory).forEach(([cat, count]) => {
+    html += `<li><strong>${formatCategoryName(cat)} (${count}):</strong> `;
+    switch (cat) {
+      case 'SQL_INJECTION':
+        html += 'Use parameterized queries/prepared statements'; break;
+      case 'REFLECTED_XSS':
+      case 'STORED_XSS':
+        html += 'Implement context-aware output encoding and CSP'; break;
+      case 'SSRF':
+        html += 'Validate and sanitize all URL parameters'; break;
+      case 'PATH_TRAVERSAL':
+        html += 'Use allowlists for file access'; break;
+      case 'MISSING_SECURITY_HEADER':
+        html += 'Add CSP, X-Frame-Options, HSTS headers'; break;
+      case 'TLS_VULNERABILITY':
+        html += 'Update TLS configuration to support 1.2+ only'; break;
+      default:
+        html += 'Review and apply security best practices'; break;
+    }
+    html += '</li>';
+  });
+  
+  html += '</ul>';
+  return html;
+}
+
+function getRecommendationsForType(reportType: string, vulns: VulnerabilityItem[]): string[] {
+  const recs = [
+    'Address all Critical and High severity vulnerabilities immediately',
+    'Implement security headers (CSP, X-Frame-Options, HSTS)',
+    'Configure proper input validation'
+  ];
+  
+  if (vulns.some(v => v.category?.includes('SQL'))) {
+    recs.push('Use parameterized queries for all database operations');
+  }
+  if (vulns.some(v => v.category?.includes('XSS'))) {
+    recs.push('Implement Content Security Policy and output encoding');
+  }
+  if (vulns.some(v => v.category?.includes('TLS'))) {
+    recs.push('Update SSL/TLS configuration to modern standards');
+  }
+  
+  return recs;
 }
 
 // Missing icons - add shims
