@@ -21,7 +21,11 @@
 
 import { createConnection, Socket } from 'net';
 import { EventEmitter } from 'events';
-import { TlsSocket, connect as tlsConnect } from 'tls';
+// Bun-compatible TLS import
+import { connect as tlsConnect, type TLSSocket as TlsSocketType } from 'tls';
+
+// Type alias for compatibility
+type TlsSocket = TlsSocketType;
 
 // ============================================================================
 // TYPE DEFINITIONS
