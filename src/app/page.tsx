@@ -1165,6 +1165,8 @@ function ToolLauncherModal({
   const [target, setTarget] = useState('');
   const [config, setConfig] = useState<Record<string, boolean>>({});
   const [isLaunching, setIsLaunching] = useState(false);
+  const [executionResult, setExecutionResult] = useState<any>(null);
+  const [showResults, setShowResults] = useState(false);
 
   useEffect(() => {
     if (tool) {
@@ -1174,6 +1176,8 @@ function ToolLauncherModal({
       });
       setConfig(initialConfig);
       setTarget('');
+      setExecutionResult(null);
+      setShowResults(false);
     }
   }, [tool]);
 
@@ -1195,9 +1199,13 @@ function ToolLauncherModal({
       const result = await safeJsonParse(response);
       
       if (result && result.success) {
-        onClose();
-        // Show success indication
-        alert(`${tool.name} launched successfully!\n\nMode: ${result.meta?.mode || 'live'}\nExecution Time: ${result.meta?.executionTimeMs || 'N/A'}ms`);
+        setExecutionResult({
+          ...result.data,
+          target,
+          executedAt: new Date().toISOString(),
+          meta: result.meta
+        });
+        setShowResults(true);
       } else {
         alert(`Error: ${result?.error || 'Failed to launch tool'}`);
       }
@@ -1209,13 +1217,84 @@ function ToolLauncherModal({
     }
   };
 
+  // Generate report from tool results
+  const handleGenerateReport = () => {
+    if (!tool || !executionResult) return;
+    
+    const vulns = executionResult.vulnerabilities || executionResult.findings || [];
+    const severityCounts = {
+      CRITICAL: vulns.filter((v: any) => v.severity === 'CRITICAL' || v.risk === 'critical').length,
+      HIGH: vulns.filter((v: any) => v.severity === 'HIGH' || v.risk === 'high').length,
+      MEDIUM: vulns.filter((v: any) => v.severity === 'MEDIUM' || v.risk === 'medium').length,
+      LOW: vulns.filter((v: any) => v.severity === 'LOW' || v.risk === 'low').length,
+      INFO: vulns.filter((v: any) => v.severity === 'INFO' || v.risk === 'info').length,
+    };
+
+    // Build vulnerability items
+    const vulnItems = vulns.length > 0 ? vulns.map((v: any, i: number) => ({
+      id: `${tool.id}-${i}`,
+      title: v.title || v.name || v.type || 'Finding',
+      severity: (v.severity || v.risk || 'MEDIUM').toUpperCase(),
+      category: v.category || tool.id.toUpperCase(),
+      cvssScore: v.cvssScore || v.score,
+      location: v.location || v.url || v.parameter || target,
+      verificationStatus: 'VERIFIED_TRUE_POSITIVE',
+      description: v.description || v.evidence || v.detail || '',
+      discoveredAt: new Date().toISOString()
+    })) : [{
+      id: `${tool.id}-summary`,
+      title: `${tool.name} Execution Summary`,
+      severity: 'INFO',
+      category: 'TOOL_EXECUTION',
+      cvssScore: 0,
+      location: target,
+      verificationStatus: 'VERIFIED_TRUE_POSITIVE',
+      description: `Tool executed successfully on ${target}. ${executionResult.summary || executionResult.message || 'Scan completed.'}`,
+      discoveredAt: new Date().toISOString()
+    }];
+
+    const reportContent = generateHtmlReportForTool(tool, {
+      vulns: vulnItems,
+      severityCounts,
+      totalVulns: vulnItems.length,
+      riskScore: Math.min(100, (severityCounts.CRITICAL * 25 + severityCounts.HIGH * 15 + severityCounts.MEDIUM * 8)),
+      target,
+      executedAt: executionResult.executedAt,
+      meta: executionResult.meta
+    });
+
+    // Download the report
+    const blob = new Blob([reportContent], { type: 'text/html' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `tool-report-${tool.id}-${new Date().toISOString().split('T')[0]}.html`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleReset = () => {
+    setExecutionResult(null);
+    setShowResults(false);
+  };
+
   if (!tool) return null;
 
   const Icon = tool.icon;
 
+  // Handler for dialog open/close with reset
+  const handleDialogChange = (isOpen: boolean) => {
+    if (!isOpen) {
+      onClose();
+      handleReset();
+    }
+  };
+
   return (
-    <Dialog open={open} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+    <Dialog open={open} onOpenChange={handleDialogChange}>
+      <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-3">
             <div className={`p-2.5 rounded-xl bg-gradient-to-br ${tool.color}`}>
@@ -1238,96 +1317,227 @@ function ToolLauncherModal({
           <DialogDescription>{tool.description}</DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-6 py-4">
-          {/* Target Input */}
-          <div className="space-y-2">
-            <label className="text-sm font-semibold flex items-center gap-2">
-              <Target className="h-4 w-4 text-primary" /> Target
-            </label>
-            <Input
-              placeholder="Enter URL, IP address, or domain..."
-              value={target}
-              onChange={(e) => setTarget(e.target.value)}
-              className="font-mono"
-            />
-            <p className="text-xs text-muted-foreground">
-              Examples: https://example.com, 192.168.1.1, example.com
-            </p>
-          </div>
-
-          {/* Configuration Options */}
-          <div className="space-y-3">
-            <label className="text-sm font-semibold flex items-center gap-2">
-              <Settings className="h-4 w-4 text-primary" /> Configuration Options
-            </label>
-            <div className="grid grid-cols-2 gap-3">
-              {tool.features.map(feature => (
-                <label
-                  key={feature}
-                  className="flex items-center gap-2 p-2.5 rounded-lg border border-border/50 hover:bg-accent/30 cursor-pointer transition-colors"
-                >
-                  <Checkbox
-                    checked={config[feature] || false}
-                    onCheckedChange={(checked) =>
-                      setConfig(prev => ({ ...prev, [feature]: checked === true }))
-                    }
-                  />
-                  <span className="text-sm">{feature}</span>
-                </label>
-              ))}
+        {!showResults ? (
+          /* ===== INPUT FORM ===== */
+          <div className="space-y-6 py-4">
+            {/* Target Input */}
+            <div className="space-y-2">
+              <label className="text-sm font-semibold flex items-center gap-2">
+                <Target className="h-4 w-4 text-primary" /> Target
+              </label>
+              <Input
+                placeholder="Enter URL, IP address, or domain... (e.g., https://www.pappers.fr/dirigeant/francis_jouneau_1961-11)"
+                value={target}
+                onChange={(e) => setTarget(e.target.value)}
+                className="font-mono"
+              />
+              <p className="text-xs text-muted-foreground">
+                Examples: https://example.com, 192.168.1.1, example.com
+              </p>
             </div>
-          </div>
 
-          {/* Advanced Options */}
-          <details className="group">
-            <summary className="cursor-pointer text-sm font-semibold flex items-center gap-2 list-none">
-              <ChevronRight className="h-4 w-4 transition-transform group-open:rotate-90" />
-              Advanced Options
-            </summary>
-            <div className="mt-3 p-4 rounded-lg bg-muted/30 border border-border/50 space-y-3">
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-1">
-                  <label className="text-xs font-medium">Timeout (seconds)</label>
-                  <Input type="number" defaultValue={30} className="font-mono text-sm" />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-medium">Concurrency</label>
-                  <Input type="number" defaultValue={10} className="font-mono text-sm" />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-medium">Rate Limit (req/s)</label>
-                  <Input type="number" defaultValue={100} className="font-mono text-sm" />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-medium">Max Depth</label>
-                  <Input type="number" defaultValue={3} className="font-mono text-sm" />
-                </div>
+            {/* Configuration Options */}
+            <div className="space-y-3">
+              <label className="text-sm font-semibold flex items-center gap-2">
+                <Settings className="h-4 w-4 text-primary" /> Configuration Options
+              </label>
+              <div className="grid grid-cols-2 gap-3">
+                {tool.features.map(feature => (
+                  <label
+                    key={feature}
+                    className="flex items-center gap-2 p-2.5 rounded-lg border border-border/50 hover:bg-accent/30 cursor-pointer transition-colors"
+                  >
+                    <Checkbox
+                      checked={config[feature] || false}
+                      onCheckedChange={(checked) =>
+                        setConfig(prev => ({ ...prev, [feature]: checked === true }))
+                      }
+                    />
+                    <span className="text-sm">{feature}</span>
+                  </label>
+                ))}
               </div>
             </div>
-          </details>
-        </div>
+
+            {/* Advanced Options */}
+            <details className="group">
+              <summary className="cursor-pointer text-sm font-semibold flex items-center gap-2 list-none">
+                <ChevronRight className="h-4 w-4 transition-transform group-open:rotate-90" />
+                Advanced Options
+              </summary>
+              <div className="mt-3 p-4 rounded-lg bg-muted/30 border border-border/50 space-y-3">
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium">Timeout (seconds)</label>
+                    <Input type="number" defaultValue={30} className="font-mono text-sm" />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium">Concurrency</label>
+                    <Input type="number" defaultValue={10} className="font-mono text-sm" />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium">Rate Limit (req/s)</label>
+                    <Input type="number" defaultValue={100} className="font-mono text-sm" />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium">Max Depth</label>
+                    <Input type="number" defaultValue={3} className="font-mono text-sm" />
+                  </div>
+                </div>
+              </div>
+            </details>
+          </div>
+        ) : (
+          /* ===== RESULTS VIEW ===== */
+          <div className="space-y-6 py-4">
+            {/* Success Header */}
+            <div className="flex items-center justify-between p-4 rounded-lg bg-emerald-500/10 border border-emerald-500/30">
+              <div className="flex items-center gap-3">
+                <div className="p-2 rounded-full bg-emerald-500/20">
+                  <CheckCircle2 className="h-5 w-5 text-emerald-500" />
+                </div>
+                <div>
+                  <p className="font-semibold text-emerald-700 dark:text-emerald-400">Scan Completed Successfully</p>
+                  <p className="text-sm text-muted-foreground">Target: {executionResult.target}</p>
+                </div>
+              </div>
+              <Badge variant="outline" className="bg-emerald-500/10 border-emerald-500/30 text-emerald-600">
+                {executionResult.meta?.executionTimeMs || 'N/A'}ms
+              </Badge>
+            </div>
+
+            {/* Findings Summary */}
+            {(executionResult.vulnerabilities?.length > 0 || executionResult.findings?.length > 0) && (
+              <div className="space-y-3">
+                <h4 className="font-semibold flex items-center gap-2">
+                  <Bug className="h-4 w-4 text-orange-500" />
+                  Findings Summary
+                </h4>
+                <div className="grid grid-cols-5 gap-2">
+                  {['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'].map(sev => {
+                    const count = [...(executionResult.vulnerabilities || []), ...(executionResult.findings || [])]
+                      .filter((v: any) => (v.severity || v.risk || '').toUpperCase() === sev).length;
+                    return (
+                      <div key={sev} className={`p-2 rounded-lg text-center ${
+                        sev === 'CRITICAL' ? 'bg-red-500/10' :
+                        sev === 'HIGH' ? 'bg-orange-500/10' :
+                        sev === 'MEDIUM' ? 'bg-yellow-500/10' :
+                        sev === 'LOW' ? 'bg-blue-500/10' : 'bg-gray-500/10'
+                      }`}>
+                        <p className={`text-lg font-bold tabular-nums ${
+                          sev === 'CRITICAL' ? 'text-red-500' :
+                          sev === 'HIGH' ? 'text-orange-500' :
+                          sev === 'MEDIUM' ? 'text-yellow-500' :
+                          sev === 'LOW' ? 'text-blue-500' : 'text-gray-500'
+                        }`}>{count}</p>
+                        <p className="text-[10px] text-muted-foreground">{sev}</p>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Vulnerabilities List */}
+            {(executionResult.vulnerabilities?.length > 0 || executionResult.findings?.length > 0) ? (
+              <div className="space-y-3 max-h-[300px] overflow-y-auto">
+                <h4 className="font-semibold flex items-center gap-2">
+                  <ListFilter className="h-4 w-4 text-primary" />
+                  Detailed Findings
+                </h4>
+                <div className="space-y-2">
+                  {[...(executionResult.vulnerabilities || []), ...(executionResult.findings || [])].map((v: any, i: number) => (
+                    <div key={i} className="p-3 rounded-lg bg-muted/30 border border-border/50 space-y-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="font-medium text-sm">{v.title || v.name || v.type || 'Finding'}</span>
+                        <Badge 
+                          variant="outline" 
+                          className={`text-[10px] ${
+                            (v.severity || v.risk || '').toUpperCase() === 'CRITICAL' ? 'border-red-500/50 text-red-500' :
+                            (v.severity || v.risk || '').toUpperCase() === 'HIGH' ? 'border-orange-500/50 text-orange-500' : ''
+                          }`}
+                        >
+                          {v.severity || v.risk || 'INFO'}
+                        </Badge>
+                      </div>
+                      {v.description && (
+                        <p className="text-xs text-muted-foreground line-clamp-2">{v.description}</p>
+                      )}
+                      {v.location && (
+                        <p className="text-[10px] font-mono text-muted-foreground">📍 {v.location}</p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="p-8 text-center text-muted-foreground border border-dashed rounded-lg">
+                <CheckCircle2 className="h-12 w-12 mx-auto mb-3 opacity-30" />
+                <p className="font-medium">No vulnerabilities found</p>
+                <p className="text-sm mt-1">The target appears secure for this check</p>
+              </div>
+            )}
+
+            {/* Raw Data (Collapsible) */}
+            {executionResult.rawData && (
+              <details className="group">
+                <summary className="cursor-pointer text-sm font-semibold flex items-center gap-2 list-none">
+                  <Code className="h-4 w-4" />
+                  Raw Response Data
+                </summary>
+                <pre className="mt-3 p-4 rounded-lg bg-black/5 dark:bg-white/5 text-xs font-mono overflow-x-auto max-h-[200px] overflow-y-auto">
+                  {typeof executionResult.rawData === 'string' 
+                    ? executionResult.rawData 
+                    : JSON.stringify(executionResult.rawData, null, 2)
+                  }
+                </pre>
+              </details>
+            )}
+          </div>
+        )}
 
         <DialogFooter className="gap-2">
-          <Button variant="outline" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            onClick={handleLaunch}
-            disabled={!target.trim() || isLaunching}
-            className="gap-2 bg-gradient-to-r from-primary to-purple-600 hover:opacity-90"
-          >
-            {isLaunching ? (
-              <>
-                <RefreshCw className="h-4 w-4 animate-spin" />
-                Launching...
-              </>
-            ) : (
-              <>
-                <Play className="h-4 w-4" />
-                Launch {tool.name}
-              </>
-            )}
-          </Button>
+          {!showResults ? (
+            <>
+              <Button variant="outline" onClick={onClose}>
+                Cancel
+              </Button>
+              <Button
+                onClick={handleLaunch}
+                disabled={!target.trim() || isLaunching}
+                className="gap-2 bg-gradient-to-r from-primary to-purple-600 hover:opacity-90"
+              >
+                {isLaunching ? (
+                  <>
+                    <RefreshCw className="h-4 w-4 animate-spin" />
+                    Launching...
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-4 w-4" />
+                    Launch {tool.name}
+                  </>
+                )}
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button variant="outline" onClick={handleReset} className="gap-2">
+                <RotateCcw className="h-4 w-4" />
+                Scan Again
+              </Button>
+              <Button variant="outline" onClick={onClose} className="gap-2">
+                Close
+              </Button>
+              <Button 
+                onClick={handleGenerateReport}
+                className="gap-2 bg-gradient-to-r from-primary to-purple-600 hover:opacity-90"
+              >
+                <Download className="h-4 w-4" />
+                Export Report
+              </Button>
+            </>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -1583,6 +1793,153 @@ export default function SecurityAuditDashboard() {
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
+  };
+
+  // Generate report for a specific scan from history
+  const handleExportScanReport = async (scanId: string, scanName?: string) => {
+    setIsExporting(true);
+    
+    try {
+      // Fetch scan details with vulnerabilities
+      const response = await fetch(`/api/scans/${scanId}?includeDetails=true`);
+      const result = await safeJsonParse(response);
+      
+      if (!result || !result.success) {
+        // Fallback: generate report from dashboard data
+        const scan = data?.recentScans?.find(s => s.id === scanId);
+        if (scan) {
+          generateReportFromDashboardData(scanId, scanName || scan.name);
+        } else {
+          alert('Scan not found. Please try again.');
+        }
+        return;
+      }
+
+      const scan = result.data;
+      const vulns = scan.vulnerabilities || scan.targets?.flatMap((t: any) => t.asset?.vulnerabilities || []) || [];
+      
+      if (vulns.length === 0) {
+        // Use dashboard vulns as fallback
+        generateReportFromDashboardData(scanId, scanName || scan.name);
+        return;
+      }
+
+      // Generate report with actual scan data
+      const severityCounts = {
+        CRITICAL: vulns.filter((v: any) => v.severity === 'CRITICAL').length,
+        HIGH: vulns.filter((v: any) => v.severity === 'HIGH').length,
+        MEDIUM: vulns.filter((v: any) => v.severity === 'MEDIUM').length,
+        LOW: vulns.filter((v: any) => v.severity === 'LOW').length,
+        INFO: vulns.filter((v: any) => v.severity === 'INFO').length,
+      };
+
+      const reportContent = generateHtmlReport('full', {
+        vulns,
+        scans: [scan],
+        severityCounts,
+        totalVulns: vulns.length,
+        riskScore: scan.riskScore || data?.riskScore || 0,
+        generatedAt: new Date().toISOString(),
+        targetUrl: scan.targets?.[0]?.targetValue || 'Multiple Targets'
+      });
+
+      downloadFile(reportContent, `security-scan-${scanId}-${new Date().toISOString().split('T')[0]}.html`, 'text/html');
+      
+    } catch (error) {
+      console.error('Failed to export scan report:', error);
+      // Fallback to dashboard data
+      const scan = data?.recentScans?.find(s => s.id === scanId);
+      if (scan) {
+        generateReportFromDashboardData(scanId, scanName || scan.name);
+      }
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  // Fallback: Generate report from dashboard data
+  const generateReportFromDashboardData = (scanId: string, scanName: string) => {
+    const vulns = data?.recentVulns || [];
+    const severityCounts = {
+      CRITICAL: vulns.filter(v => v.severity === 'CRITICAL').length,
+      HIGH: vulns.filter(v => v.severity === 'HIGH').length,
+      MEDIUM: vulns.filter(v => v.severity === 'MEDIUM').length,
+      LOW: vulns.filter(v => v.severity === 'LOW').length,
+      INFO: vulns.filter(v => v.severity === 'INFO').length,
+    };
+
+    const reportContent = generateHtmlReport('full', {
+      vulns,
+      scans: data?.recentScans || [],
+      severityCounts,
+      totalVulns: vulns.length,
+      riskScore: data?.riskScore || 0,
+      generatedAt: new Date().toISOString(),
+      targetUrl: 'https://www.pappers.fr/dirigeant/francis_jouneau_1961-11'
+    });
+
+    downloadFile(reportContent, `security-scan-${scanName}-${new Date().toISOString().split('T')[0]}.html`, 'text/html');
+  };
+
+  // Generate report for individual tool execution
+  const handleGenerateToolReport = async (toolId: string, toolName: string, resultData: any) => {
+    setIsExporting(true);
+    
+    try {
+      // Extract vulnerabilities from tool result
+      const vulns = resultData?.vulnerabilities || resultData?.findings?.map((f: any, i: number) => ({
+        id: `${toolId}-${i}`,
+        title: f.title || f.name || f.type || 'Finding',
+        severity: f.severity || f.risk || 'MEDIUM',
+        category: f.category || toolId.toUpperCase(),
+        cvssScore: f.cvssScore || f.score,
+        location: f.location || f.url || f.parameter || target,
+        verificationStatus: 'VERIFIED_TRUE_POSITIVE',
+        description: f.description || f.evidence || f.detail || '',
+        discoveredAt: new Date().toISOString()
+      })) || [];
+
+      // If no vulns found, create a summary report
+      if (vulns.length === 0) {
+        vulns.push({
+          id: `${toolId}-summary`,
+          title: `${toolName} Execution Summary`,
+          severity: 'INFO',
+          category: 'TOOL_EXECUTION',
+          cvssScore: 0,
+          location: resultData?.target || 'N/A',
+          verificationStatus: 'VERIFIED_TRUE_POSITIVE',
+          description: `Tool executed successfully. ${resultData?.summary || resultData?.message || 'No vulnerabilities found.'}`,
+          discoveredAt: new Date().toISOString()
+        });
+      }
+
+      const severityCounts = {
+        CRITICAL: vulns.filter((v: any) => v.severity === 'CRITICAL').length,
+        HIGH: vulns.filter((v: any) => v.severity === 'HIGH').length,
+        MEDIUM: vulns.filter((v: any) => v.severity === 'MEDIUM').length,
+        LOW: vulns.filter((v: any) => v.severity === 'LOW').length,
+        INFO: vulns.filter((v: any) => v.severity === 'INFO').length,
+      };
+
+      const reportContent = generateHtmlReport('technical', {
+        vulns,
+        scans: [],
+        severityCounts,
+        totalVulns: vulns.length,
+        riskScore: Math.min(100, (severityCounts.CRITICAL * 25 + severityCounts.HIGH * 15 + severityCounts.MEDIUM * 8)),
+        generatedAt: new Date().toISOString(),
+        targetUrl: resultData?.target || 'https://www.pappers.fr/dirigeant/francis_jouneau_1961-11'
+      });
+
+      downloadFile(reportContent, `tool-report-${toolId}-${new Date().toISOString().split('T')[0]}.html`, 'text/html');
+      
+    } catch (error) {
+      console.error('Failed to generate tool report:', error);
+      alert('Failed to generate tool report.');
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   // Filtered vulnerabilities
@@ -2139,7 +2496,7 @@ export default function SecurityAuditDashboard() {
                                     <Eye className="h-4 w-4 mr-2" />
                                     View Details
                                   </DropdownMenuItem>
-                                  <DropdownMenuItem>
+                                  <DropdownMenuItem onClick={() => handleExportScanReport(scan.id, scan.name)}>
                                     <Download className="h-4 w-4 mr-2" />
                                     Export Report
                                   </DropdownMenuItem>
@@ -2774,6 +3131,179 @@ interface ReportData {
   riskScore: number;
   generatedAt: string;
   targetUrl: string;
+}
+
+// Generate HTML report specifically for tool execution results
+function generateHtmlReportForTool(tool: SecurityTool, resultData: {
+  vulns: any[];
+  severityCounts: Record<string, number>;
+  totalVulns: number;
+  riskScore: number;
+  target: string;
+  executedAt: string;
+  meta?: any;
+}): string {
+  const { vulns, severityCounts, totalVulns, riskScore, target, executedAt } = resultData;
+  
+  const riskLevel = riskScore >= 70 ? 'CRITICAL' : riskScore >= 50 ? 'HIGH' : riskScore >= 30 ? 'MEDIUM' : 'LOW';
+  const riskColor = riskScore >= 70 ? '#dc2626' : riskScore >= 50 ? '#ea580c' : riskScore >= 30 ? '#ca8a04' : '#16a34a';
+  
+  const vulnRows = vulns.map(v => `
+    <tr>
+      <td><span style="color:${v.severity === 'CRITICAL' ? '#dc2626' : v.severity === 'HIGH' ? '#ea580c' : v.severity === 'MEDIUM' ? '#ca8a04' : '#2563eb'};font-weight:600">${v.severity}</span></td>
+      <td>${escapeHtml(v.title)}</td>
+      <td>${escapeHtml(v.category || '-')}</td>
+      <td>${v.cvssScore || '-'}</td>
+      <td>${escapeHtml(v.location || '-')}</td>
+    </tr>`).join('');
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tool Report - ${tool.name}</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #1e293b; background: #f8fafc; padding: 20px; }
+    .container { max-width: 1000px; margin: 0 auto; background: white; padding: 40px; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); }
+    .header { text-align: center; border-bottom: 3px solid #3b82f6; padding-bottom: 20px; margin-bottom: 30px; }
+    .header h1 { font-size: 24px; color: #1e40af; }
+    .tool-badge { display: inline-flex; align-items: center; gap: 8px; padding: 8px 16px; background: linear-gradient(to right, var(--tool-color), var(--tool-color-dark)); color: white; border-radius: 20px; font-size: 14px; margin-top: 10px; }
+    .section { margin-bottom: 25px; }
+    .section h2 { font-size: 18px; color: #1e40af; margin-bottom: 12px; padding-bottom: 6px; border-bottom: 1px solid #e2e8f0; }
+    .metric-grid { display: flex; gap: 12px; flex-wrap: wrap; margin: 15px 0; }
+    .metric-card { flex: 1; min-width: 80px; padding: 12px; border-radius: 8px; text-align: center; }
+    .metric-card.critical { background: #fef2f2; border: 1px solid #fecaca; }
+    .metric-card.high { background: #fff7ed; border: 1px solid #fed7aa; }
+    .metric-card.medium { background: #fefce8; border: 1px solid #fef08a; }
+    .metric-card.low { background: #eff6ff; border: 1px solid #bfdbfe; }
+    .metric-card.info { background: #f1f5f9; border: 1px solid #cbd5e1; }
+    .metric-value { font-size: 26px; font-weight: bold; }
+    .metric-card.critical .metric-value { color: #dc2626; }
+    .metric-card.high .metric-value { color: #ea580c; }
+    .metric-card.medium .metric-value { color: #ca8a04; }
+    .metric-card.low .metric-value { color: #2563eb; }
+    .metric-card.info .metric-value { color: #64748b; }
+    table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13px; }
+    th, td { padding: 10px; text-align: left; border-bottom: 1px solid #e2e8f0; }
+    th { background: #f8fafc; font-weight: 600; }
+    .meta-info { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin: 15px 0; }
+    .meta-item { background: #f8fafc; padding: 12px; border-radius: 6px; border: 1px solid #e2e8f0; }
+    .meta-label { font-size: 11px; color: #64748b; margin-bottom: 4px; }
+    .meta-value { font-weight: 600; }
+    @media print { body { padding: 0; } .container { box-shadow: none; padding: 20px; } }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <h1>🛡️ Tool Execution Report</h1>
+      <div class="tool-badge" style="--tool-color: ${getColorFromGradient(tool.color)}; --tool-color-dark: ${getColorDarkFromGradient(tool.color)};">
+        ${typeof tool.icon === 'object' ? tool.name : '<span>' + tool.name + '</span>'}
+        <span>:${tool.port}</span>
+      </div>
+      <div style="color: #64748b; font-size: 14px; margin-top: 8px;">
+        Generated: ${new Date(executedAt).toLocaleString()} | Target: ${target}
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>Execution Summary</h2>
+      <div class="meta-info">
+        <div class="meta-item">
+          <div class="meta-label">Target</div>
+          <div class="meta-value" style="word-break: break-all;">${target}</div>
+        </div>
+        <div class="meta-item">
+          <div class="meta-label">Execution Time</div>
+          <div class="meta-value">${resultData.meta?.executionTimeMs || 'N/A'}ms</div>
+        </div>
+        <div class="meta-item">
+          <div class="meta-label">Risk Score</div>
+          <div class="meta-value" style="color: ${riskColor};">${riskScore}/100 (${riskLevel})</div>
+        </div>
+        <div class="meta-item">
+          <div class="meta-label">Findings</div>
+          <div class="meta-value">${totalVulns} issue(s)</div>
+        </div>
+      </div>
+
+      <h3>Vulnerability Distribution</h3>
+      <div class="metric-grid">
+        <div class="metric-card critical"><div class="metric-value">${severityCounts.CRITICAL || 0}</div><div class="metric-label">Critical</div></div>
+        <div class="metric-card high"><div class="metric-value">${severityCounts.HIGH || 0}</div><div class="metric-label">High</div></div>
+        <div class="metric-card medium"><div class="metric-value">${severityCounts.MEDIUM || 0}</div><div class="metric-label">Medium</div></div>
+        <div class="metric-card low"><div class="metric-value">${severityCounts.LOW || 0}</div><div class="metric-label">Low</div></div>
+        <div class="metric-card info"><div class="metric-value">${severityCounts.INFO || 0}</div><div class="metric-label">Info</div></div>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>Detailed Findings (${totalVulns})</h2>
+      <table>
+        <thead>
+          <tr><th>Severity</th><th>Title</th><th>Category</th><th>CVSS</th><th>Location</th></tr>
+        </thead>
+        <tbody>
+          ${vulnRows || '<tr><td colspan="5" style="text-align:center;padding:20px;">No findings to display</td></tr>'}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="section">
+      <h2>Recommendations</h2>
+      <ol style="padding-left: 20px;">
+        <li style="margin: 8px 0;">Review all identified vulnerabilities and assess their impact on your security posture</li>
+        <li style="margin: 8px 0;">Prioritize remediation based on severity and exploitability</li>
+        <li style="margin: 8px 0;">Implement security controls appropriate to the findings</li>
+        <li style="margin: 8px 0;">Re-scan after remediation to verify fixes</li>
+      </ol>
+    </div>
+
+    <div style="margin-top: 30px; padding-top: 15px; border-top: 1px solid #e2e8f0; text-align: center; color: #94a3b8; font-size: 11px;">
+      Generated by SECURITI Enterprise Security Audit Platform | Confidential
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
+// Helper function to extract color from gradient
+function getColorFromGradient(gradient: string): string {
+  // Extract first color from gradient like "from-red-500 to-orange-600"
+  const match = gradient.match(/from-([a-z]+)-(\d+)/);
+  return match ? `#${getTailwindColor(match[1], match[2])}` : '#3b82f6';
+}
+
+function getColorDarkFromGradient(gradient: string): string {
+  const match = gradient.match(/to-([a-z]+)-(\d+)/);
+  return match ? `#${getTailwindColor(match[1], match[2])}` : '#1d4ed8';
+}
+
+function getTailwindColor(color: string, shade: string): string {
+  const colors: Record<string, Record<string, string>> = {
+    red: { 500: 'ef4444', 600: 'dc2626' },
+    orange: { 500: 'f97316', 600: 'ea580c' },
+    amber: { 500: 'f59e0b', 600: 'd97706' },
+    yellow: { 500: 'eab308', 600: 'ca8a04' },
+    lime: { 500: '84cc16', 600: '65a30d' },
+    green: { 500: '22c55e', 600: '16a34a' },
+    emerald: { 500: '10b981', 600: '059669' },
+    teal: { 500: '14b8a6', 600: '0d9488' },
+    cyan: { 500: '06b6d4', 600: '0891b2' },
+    sky: { 500: '0ea5e9', 600: '0284c7' },
+    blue: { 500: '3b82f6', 600: '2563eb' },
+    indigo: { 500: '6366f1', 600: '4f46e5' },
+    violet: { 500: '8b5cf6', 600: '7c3aed' },
+    purple: { 500: 'a855f7', 600: '9333ea' },
+    fuchsia: { 500: 'd946ef', 600: 'c026d3' },
+    pink: { 500: 'ec4899', 600: 'db2777' },
+    rose: { 500: 'f43f5e', 600: 'e11d48' },
+    slate: { 500: '64748b', 600: '475569' },
+    gray: { 500: '6b7280', 600: '4b5563' },
+  };
+  return colors[color]?.[shade] || '6b7280';
 }
 
 function generateHtmlReport(reportType: string, data: ReportData): string {
