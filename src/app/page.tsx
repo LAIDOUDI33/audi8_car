@@ -79,6 +79,7 @@ import {
   Pause, SkipForward, RotateCcw, MoreVertical,
   Maximize2, Minimize2, ZoomIn, ListFilter,
   ArrowUpDown, Star, Flag, Tag, Calendar,
+  Loader2,
 } from 'lucide-react';
 
 // ============================================================================
@@ -2101,6 +2102,45 @@ export default function SecurityAuditDashboard() {
     downloadFile(reportContent, `security-scan-${scanName}-${new Date().toISOString().split('T')[0]}.html`, 'text/html');
   };
 
+  // Generate DETAILED TECHNICAL REPORT with all findings, evidence, and remediation
+  const handleGenerateDetailedTechnicalReport = async () => {
+    if (!selectedScanForReport) {
+      alert('Please select a scan first.');
+      return;
+    }
+    
+    setIsExporting(true);
+    
+    try {
+      // Fetch the comprehensive technical report from the API
+      const response = await fetch(`/api/reports/scan/${selectedScanForReport}/technical`);
+      
+      if (!response.ok) {
+        throw new Error(`Failed to generate report: ${response.statusText}`);
+      }
+      
+      // Get the HTML content
+      const htmlContent = await response.text();
+      
+      // Create and download the file
+      const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `detailed-technical-report-${selectedScanForReport}-${new Date().toISOString().split('T')[0]}.html`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      
+    } catch (error) {
+      console.error('Failed to generate detailed technical report:', error);
+      alert('Failed to generate detailed technical report. Please try again.');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
   // Generate report for individual tool execution
   const handleGenerateToolReport = async (toolId: string, toolName: string, resultData: any) => {
     setIsExporting(true);
@@ -2719,6 +2759,16 @@ export default function SecurityAuditDashboard() {
                                   <DropdownMenuItem onClick={() => handleExportScanReport(scan.id, scan.name)}>
                                     <Download className="h-4 w-4 mr-2" />
                                     Export Report
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem 
+                                    onClick={() => {
+                                      setSelectedScanForReport(scan.id);
+                                      handleGenerateDetailedTechnicalReport();
+                                    }}
+                                    className="text-orange-600"
+                                  >
+                                    <FileSearch className="h-4 w-4 mr-2" />
+                                    Detailed Technical Report
                                   </DropdownMenuItem>
                                   <DropdownMenuSeparator />
                                   <DropdownMenuItem className="text-destructive">
@@ -3402,14 +3452,33 @@ export default function SecurityAuditDashboard() {
                       <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> Raw Data</li>
                     </ul>
                     
-                    <Button 
-                      className="w-full" variant="outline"
-                      onClick={() => handleExportReport('technical', 'html')}
-                      disabled={!selectedScanForReport}
-                    >
-                      <Download className="h-4 w-4 mr-2" />
-                      Generate {selectedScanForReport ? 'from Scan' : '(Select Scan)'}
-                    </Button>
+                    <div className="space-y-2">
+                      <Button 
+                        className="w-full gap-2 bg-gradient-to-r from-orange-500 to-red-600 hover:opacity-90 text-white"
+                        onClick={handleGenerateDetailedTechnicalReport}
+                        disabled={!selectedScanForReport || isExporting}
+                      >
+                        {isExporting ? (
+                          <>
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                            Generating...
+                          </>
+                        ) : (
+                          <>
+                            <FileSearch className="h-4 w-4" />
+                            Detailed Technical Report
+                          </>
+                        )}
+                      </Button>
+                      <Button 
+                        className="w-full" variant="outline"
+                        onClick={() => handleExportReport('technical', 'html')}
+                        disabled={!selectedScanForReport}
+                      >
+                        <Download className="h-4 w-4 mr-2" />
+                        Standard Technical
+                      </Button>
+                    </div>
                   </CardContent>
                 </Card>
 
@@ -3672,6 +3741,18 @@ export default function SecurityAuditDashboard() {
                 >
                   <Download className="h-4 w-4 mr-2" />
                   Export Report
+                </Button>
+                <Button 
+                  variant="outline"
+                  onClick={() => {
+                    setSelectedScanForReport(selectedScanForDetails.scan.id);
+                    handleGenerateDetailedTechnicalReport();
+                    setScanDetailsModalOpen(false);
+                  }}
+                  className="gap-2 border-orange-500/50 text-orange-600 hover:bg-orange-500/10"
+                >
+                  <FileSearch className="h-4 w-4" />
+                  Detailed Technical
                 </Button>
                 <Button 
                   onClick={() => {

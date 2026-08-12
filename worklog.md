@@ -1802,3 +1802,47 @@ Stage Summary:
 - Target is dynamically fetched from scan data instead of being hardcoded
 - Reports will show actual targets like "https://www.pappers.fr/dirigeant/francis_jouneau_1961-11" when that target is scanned
 - Files modified: src/app/page.tsx
+
+---
+Task ID: Feature-Detailed-Technical-Report
+Agent: Main Developer
+Task: Add detailed technical report feature for each scan with complete findings, test details, and remediation guidance
+
+Work Log:
+- Created new API endpoint: /api/reports/scan/[scanId]/technical/route.ts
+- Built comprehensive HTML report template with 10 sections:
+  1. Executive Summary (risk score, severity stats, key findings)
+  2. Assessment Scope & Targets (IPs, hostnames, services per target)
+  3. Testing Methodology (tools, techniques, phases used)
+  4. Findings by Target (vulnerability distribution)
+  5. Detailed Vulnerability Analysis (complete finding cards with evidence)
+  6. Network Infrastructure Analysis (services, DNS records, port distribution)
+  7. Web Application Analysis (endpoints, web-specific vulns)
+  8. Attack Surface Summary (entry points, sensitive services)
+  9. Remediation Plan (prioritized action items for technical team)
+  10. Appendix & References (CVEs, CWEs, glossary)
+- Each vulnerability card includes:
+  - Exact location (URL, IP, parameter)
+  - Payload used
+  - Server response/evidence
+  - Request details
+  - Proof of concept
+  - CVSS score and vector
+  - CVE/CWE/OWASP references
+  - MITRE ATT&CK mapping
+  - Remediation steps
+  - External references
+- Added handleGenerateDetailedTechnicalReport function in page.tsx
+- Updated UI with new "Detailed Technical Report" button:
+  - In Reports section (Technical Report card) - primary action button
+  - In Scan Details modal footer
+  - In Scan dropdown menu (3-dot menu)
+- Used FileSearch icon and orange color scheme to differentiate from standard reports
+
+Stage Summary:
+- New detailed technical report feature fully implemented
+- Report includes all information needed by technical teams to fix issues
+- Accessible from multiple locations in the UI
+- Professional styling with print-friendly layout
+- Files created: src/app/api/reports/scan/[scanId]/technical/route.ts (~1400 lines)
+- Files modified: src/app/page.tsx (added handler + UI buttons)
