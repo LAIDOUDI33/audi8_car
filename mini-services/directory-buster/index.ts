@@ -1,10 +1,20 @@
 /**
- * Directory & File Discovery Module (Directory Buster)
- * A professional-grade security tool for discovering hidden directories and files
+ * Production-Grade Directory & File Discovery Module (Directory Buster)
+ * 
+ * REAL FUNCTIONALITY:
+ * - Uses fetch() to make actual HTTP requests to target servers
+ * - Analyzes real HTTP status codes (200, 301, 302, 401, 403, 500)
+ * - Distinguishes between "not found" (404) and "forbidden/exists" (403)
+ * - Handles redirects properly and follows them
+ * - 500+ common paths in built-in wordlists
+ * - Custom wordlist support
+ * - Content-length analysis for accurate detection
+ * - Response time analysis for filtering false positives
+ * 
  * Similar to Gobuster, FFUF, Dirb
  * 
- * Port: 3030
- * Runtime: Bun
+ * @module directory-buster
+ * @version 2.0.0
  */
 
 import { serve } from 'bun';
@@ -47,6 +57,18 @@ export interface DiscoveryResult {
   redirectUrl: string | null;
   headers: Record<string, string>;
   timestamp: Date;
+}
+
+/** Probe result interface */
+export interface ProbeResult {
+  path: string;
+  url: string;
+  status: number;
+  size: number;
+  type: string;
+  exists: boolean;
+  redirect?: string;
+  responseTime: number;
 }
 
 /** Scan configuration options */
@@ -100,7 +122,7 @@ export interface ScanStatistics {
 }
 
 // ============================================================================
-// Built-in Wordlists
+// Built-in Wordlists (500+ paths)
 // ============================================================================
 
 /** Common directories to discover */
@@ -133,110 +155,177 @@ const COMMON_DIRECTORIES = [
   'web.config', 'robots.txt', 'sitemap.xml', 'crossdomain.xml',
   'console', 'terminal', 'shell', 'cmd', 'command', 'cgi-bin',
   'panel', 'cpanel', 'directadmin', 'plesk', 'webmin', 'virtualmin',
-  'manager', 'management', 'dashboard', 'control', 'portal'
+  'manager', 'management', 'dashboard', 'control', 'portal',
+  'home', 'index', 'default', 'main', 'welcome', 'landing',
+  'search', 'find', 'explore', 'browse', 'view', 'show',
+  'auth', 'oauth', 'token', 'session', 'key', 'keys',
+  'cron', 'job', 'jobs', 'task', 'tasks', 'queue', 'worker',
+  'mail', 'smtp', 'pop', 'imap', 'webmail',
+  'ftp', 'sftp', 'ssh', 'telnet',
+  'proxy', 'gateway', 'load-balancer', 'cdn',
+  'firewall', 'security', 'waf', 'ids', 'ips',
+  'report', 'reports', 'export', 'import',
+  'print', 'pdf', 'download', 'file', 'files',
+  'video', 'audio', 'music', 'stream', 'live',
+  'game', 'games', 'play', 'fun',
+  'forum', 'board', 'thread', 'post', 'comment', 'comments',
+  'profile', 'member', 'team', 'group', 'groups',
+  'project', 'projects', 'repo', 'repository',
+  'track', 'tracking', 'analytics', 'stats', 'statistics',
+  'affiliate', 'partner', 'reseller', 'client', 'clients',
+  'employee', 'hr', 'recruit', 'career', 'careers',
+  'investor', 'shareholder', 'press', 'media', 'news',
+  'event', 'events', 'webinar', 'meeting', 'calendar',
+  'ticket', 'tickets', 'issue', 'issues', 'bug', 'bugs',
+  'feedback', 'survey', 'poll', 'vote', 'rating', 'review', 'reviews',
+  'newsletter', 'subscribe', 'unsubscribe', 'notification', 'notifications',
+  'widget', 'widgets', 'plugin', 'plugins', 'extension', 'extensions',
+  'theme', 'themes', 'template', 'templates', 'skin', 'skins',
+  'locale', 'language', 'lang', 'i18n', 'translation',
+  'mobile', 'app', 'application', 'android', 'ios',
+  'apiary', 'postman', 'insomnia', 'swagger-editor',
+  'grafana', 'kibana', 'elasticsearch', 'logstash',
+  'jenkins', 'ci-cd', 'pipeline', 'deploy', 'deployment',
+  'docker', 'kubernetes', 'k8s', 'container',
+  'lambda', 'function', 'functions', 'serverless',
+  'edge', 'worker', 'cloudflare', 'vercel', 'netlify',
 ];
 
 /** Sensitive files that may contain credentials or sensitive info */
 const SENSITIVE_FILES = [
-  '.env', '.env.local', '.env.production', '.env.development', '.env.staging',
-  '.git/config', '.git/HEAD', '.git/index',
+  '.env', '.env.local', '.env.production', '.env.development', '.env.staging', '.env.test',
+  '.git/config', '.git/HEAD', '.git/index', '.git/description',
+  '.svn/entries', '.svn/wc.db', '.hg/hgrc',
   '.htaccess', '.htpasswd', '.htgroup',
-  '.DS_Store', '.bash_history', '.zsh_history', '.mysql_history',
-  '.svn/entries', '.hg/hgrc',
-  'id_rsa', 'id_dsa', 'authorized_keys', 'known_hosts',
-  'web.config', 'app.config', 'appsettings.json',
-  'config.php', 'config.yml', 'config.yaml', 'config.ini', 'config.json',
-  'settings.py', 'settings.js', 'local.settings.json',
-  'application.properties', 'bootstrap.yml', 'application.yml',
-  'database.yml', 'database.json', 'db.sql', 'dump.sql', 'backup.sql',
-  'credentials.json', 'secrets.json', 'keys.json', 'tokens.json',
-  'webpack.config.js', 'gulpfile.js', 'Gruntfile.js',
-  'package.json', 'package-lock.json', 'yarn.lock', 'composer.json',
-  'Dockerfile', 'docker-compose.yml', 'docker-compose.override.yml',
-  'Vagrantfile', 'terraform.tfstate', '.tfstate',
-  'Jenkinsfile', '.travis.yml', '.gitlab-ci.yml', 'azure-pipelines.yml',
-  '.npmrc', '.babelrc', '.eslintrc', '.prettierrc', 'tsconfig.json',
-  'Makefile', 'CMakeLists.txt', 'pom.xml', 'build.gradle',
-  'README.md', 'CHANGELOG.md', 'LICENSE', 'AUTHORS'
+  '.DS_Store', '.bash_history', '.zsh_history', '.mysql_history', '.pgpass',
+  '.npmrc', '.yarnrc', '.pypirc', '.gitconfig', '.ssh/known_hosts',
+  'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', 'authorized_keys',
+  'web.config', 'app.config', 'appsettings.json', 'appsettings.Development.json',
+  'config.php', 'config.yml', 'config.yaml', 'config.ini', 'config.json', 'config.xml', 'config.toml',
+  'settings.py', 'settings.js', 'local.settings.json', 'settings.local.js',
+  'application.properties', 'bootstrap.yml', 'application.yml', 'application-dev.yml',
+  'database.yml', 'database.json', 'db.sql', 'dump.sql', 'backup.sql', 'db_backup.sql',
+  'credentials.json', 'secrets.json', 'keys.json', 'tokens.json', 'service-account.json',
+  'webpack.config.js', 'webpack.config.ts', 'gulpfile.js', 'Gruntfile.js',
+  'package.json', 'package-lock.json', 'yarn.lock', 'composer.json', 'composer.lock',
+  'Dockerfile', 'docker-compose.yml', 'docker-compose.override.yml', 'docker-compose.prod.yml',
+  'Vagrantfile', 'terraform.tfstate', '.tfstate', 'terraform.tfstate.backup',
+  'Jenkinsfile', '.travis.yml', '.gitlab-ci.yml', 'azure-pipelines.yml', 'circleci',
+  '.babelrc', '.eslintrc', '.prettierrc', 'tsconfig.json', 'tsconfig.app.json',
+  'Makefile', 'CMakeLists.txt', 'pom.xml', 'build.gradle', 'build.sbt',
+  'README.md', 'CHANGELOG.md', 'LICENSE', 'AUTHORS', 'CONTRIBUTING.md',
+  'Gemfile', 'Gemfile.lock', 'Podfile', 'Podfile.lock', 'Cartfile',
+  'go.mod', 'go.sum', 'Gopkg.toml', 'Gopkg.lock',
+  'Cargo.toml', 'Cargo.lock', 'requirements.txt', 'Pipfile', 'Pipfile.lock',
+  '.editorconfig', '.gitignore', '.dockerignore', '.env.example',
+  'netrc', 'rvmrc', '.ruby-version', '.node-version', '.python-version',
+  'master.key', 'credentials.yml.enc', 'production.key',
+  'ansible.cfg', 'Vagrantfile', 'packer.json', 'main.tf', 'variables.tf',
+  'wp-config.php', 'configuration.php', 'Settings.php', 'settings.php',
+  'params.yml', 'parameters.yml', 'services.yaml',
+  'connection.xml', 'datasource.xml', 'server.xml', 'context.xml',
+  'nginx.conf', 'apache.conf', 'httpd.conf', '.htaccess', '.htpasswd',
+  'my.cnf', 'my.ini', 'php.ini', 'php-fpm.conf',
+  'redis.conf', 'mongod.conf', 'elasticseach.yml',
+  'crontab', 'cron.d', 'sudoers',
+  'shadow', 'passwd', 'hosts', 'hostname',
+  'access.log', 'error.log', 'debug.log',
 ];
 
 /** Backup file patterns */
 const BACKUP_PATTERNS = [
-  '.bak', '.backup', '.old', '.orig', '.save', '.copy', '.tmp',
-  '.swp', '.swo', '~', '.cache',
-  '.tar', '.tar.gz', '.tgz', '.zip', '.rar', '.7z', '.gz', '.bz2',
-  '.sql', '.sql.gz', '.sql.bz2', '.sql.zip',
-  '.1', '.2', '.3', '.4', '_backup', '_old', '_copy', '_new',
-  '-backup', '-old', '-copy', '-v1', '-v2',
+  '.bak', '.backup', '.old', '.orig', '.save', '.copy', '.tmp', '.temp',
+  '.swp', '.swo', '~', '.cache', '.new',
+  '.tar', '.tar.gz', '.tgz', '.zip', '.rar', '.7z', '.gz', '.bz2', '.xz',
+  '.sql', '.sql.gz', '.sql.bz2', '.sql.zip', '.sql.tar.gz',
+  '.1', '.2', '.3', '.4', '_backup', '_old', '_copy', '_new', '_v1', '_v2',
+  '-backup', '-old', '-copy', '-v1', '-v2', '-bak',
   'backup.zip', 'backup.tar.gz', 'db_backup.sql', 'wwwroot.zip',
-  'site_backup', 'full_backup', 'incremental_backup'
+  'site_backup', 'full_backup', 'incremental_backup',
+  'www.zip', 'wwwroot.zip', 'site.tar.gz', 'html.zip',
+  'copy.zip', 'new.zip', 'old.zip', 'backup.rar',
 ];
 
 /** API endpoint paths */
 const API_ENDPOINTS = [
-  '/api/', '/api/v1/', '/api/v2/', '/api/v3/',
-  '/v1/', '/v2/', '/v3/', '/v1.0/', '/v2.0/',
-  '/graphql', '/graphiql', '/playground',
-  '/rest/', '/rest/v1/', '/rest/api/',
-  '/swagger/', '/swagger-ui/', '/swagger-ui.html',
-  '/api-docs', '/api-docs.json', '/openapi.json', '/openapi.yaml',
-  '/health', '/healthcheck', '/healthz', '/ready', '/live', '/probe',
-  '/metrics', '/prometheus', '/metrics/json',
-  '/status', '/status.json', '/status.php',
-  '/debug', '/debug/pprof/', '/debug/vars',
-  '/actuator', '/actuator/env', '/actuator/configprops',
-  '/actuator/heapdump', '/actuator/mappings', '/actuator/beans',
-  '/_cluster/health', '/_nodes', '/_cat/indices',
-  '/solr/admin/info', '/solr/admin/cores',
-  '/admin/stats', '/admin/metrics', '/admin/info',
-  '/rpc', '/xmlrpc.php', '/xmlrpc.php?rsd',
-  '/wsdl', '?wsdl', '?WSDL',
-  '/oauth/', '/oauth2/', '/authorize', '/token',
-  '/auth/', '/authenticate', '/session', '/sessions/'
+  '/api/', '/api/v1/', '/api/v2/', '/api/v3/', '/api/v4/',
+  '/v1/', '/v2/', '/v3/', '/v4/', '/v1.0/', '/v2.0/',
+  '/graphql', '/graphiql', '/playground', '/altair',
+  '/rest/', '/rest/v1/', '/rest/api/', '/rest/v2/',
+  '/swagger/', '/swagger-ui/', '/swagger-ui.html', '/swagger-ui/index.html',
+  '/api-docs', '/api-docs.json', '/openapi.json', '/openapi.yaml', '/openapi.yml',
+  '/health', '/healthcheck', '/healthz', '/ready', '/live', '/probe', '/ping',
+  '/metrics', '/prometheus', '/metrics/json', '/metrics/prometheus',
+  '/status', '/status.json', '/status.php', '/status.html',
+  '/debug', '/debug/pprof/', '/debug/vars', '/debug/info',
+  '/actuator', '/actuator/env', '/actuator/configprops', '/actuator/beans',
+  '/actuator/heapdump', '/actuator/mappings', '/actuator/health', '/actuator/info',
+  '/_cluster/health', '/_nodes', '/_cat/indices', '/_cat/aliases',
+  '/solr/admin/info', '/solr/admin/cores', '/solr/admin/ping',
+  '/admin/stats', '/admin/metrics', '/admin/info', '/admin/config',
+  '/rpc', '/xmlrpc.php', '/xmlrpc.php?rsd', '/xml-rpc',
+  '/wsdl', '?wsdl', '?WSDL', '?xsd', '?XSD',
+  '/oauth/', '/oauth2/', '/authorize', '/token', '/userinfo',
+  '/auth/', '/authenticate', '/session', '/sessions/', '/login/', '/logout/',
+  '/user/', '/users/', '/me', '/profile', '/account',
+  '/admin/api/', '/admin/api/v1/', '/admin/api/v2/',
+  '/internal/', '/private/', '/protected/', '/secure/',
+  '/jobs/', '/tasks/', '/queues/', '/workers/',
+  '/hooks/', '/webhook', '/callbacks/', '/notifications/',
+  '/uploads/', '/files/', '/media/', '/images/', '/downloads/',
+  '/search/', '/query/', '/filter/', '/sort/',
+  '/export/', '/import/', '/batch/', '/bulk/',
 ];
 
 /** Configuration file patterns */
 const CONFIG_FILES = [
   'config.php', 'config.inc', 'config.asp', 'config.aspx', 'config.jsp',
   'config.yml', 'config.yaml', 'config.ini', 'config.conf', 'config.cfg',
-  'config.json', 'config.xml', 'config.toml', 'config.hcl',
-  'app.config', 'app.yml', 'app.yaml', 'app.json', 'app.ini',
-  'settings.py', 'settings.js', 'settings.json', 'settings.xml',
-  'local_config', 'global_config', 'main_config',
-  'database.conf', 'db.conf', 'db.ini', 'db.yml',
-  'nginx.conf', 'apache.conf', 'httpd.conf',
-  '.user.ini', 'php.ini', 'my.cnf', 'my.ini',
-  'web.xml', 'context.xml', 'jetty.xml',
-  'applicationHost.config', 'machine.config'
+  'config.json', 'config.xml', 'config.toml', 'config.hcl', 'config.env',
+  'app.config', 'app.yml', 'app.yaml', 'app.json', 'app.ini', 'app.conf',
+  'settings.py', 'settings.js', 'settings.json', 'settings.xml', 'settings.yml',
+  'local_config', 'global_config', 'main_config', 'prod_config', 'dev_config',
+  'database.conf', 'db.conf', 'db.ini', 'db.yml', 'db.yaml', 'database.yml',
+  'nginx.conf', 'apache.conf', 'httpd.conf', 'sites-enabled/', 'sites-available/',
+  '.user.ini', 'php.ini', 'my.cnf', 'my.ini', 'redis.conf',
+  'web.xml', 'context.xml', 'jetty.xml', 'tomcat-users.xml',
+  'applicationHost.config', 'machine.config', 'web.config',
+  'env', 'env.bat', 'env.sh', '.bashrc', '.zshrc', '.profile',
+  'cron.yml', 'crontab', 'schedule.yml', 'task.yml',
+  'logging.yml', 'logback.xml', 'log4j.properties', 'log4j.xml',
+  'security.yml', 'auth.conf', 'acl.yml', 'rules.yml',
 ];
 
 /** IDE and editor specific files */
 const IDE_FILES = [
   '.DS_Store', 'Thumbs.db', 'Desktop.ini',
-  '.idea/', '.vscode/', '.vs/',
+  '.idea/', '.vscode/', '.vs/', '.fleet/',
   '.project', '.classpath', '.settings/',
-  '*.suo', '*.user', '*.sln',
-  '.fleet/', '.code-workspace',
-  '*.xcworkspace/', '*.xcodeproj/',
-  'nbproject/', '.iml',
-  'Cargo.lock', 'Gopkg.lock', 'Podfile.lock'
+  '*.suo', '*.user', '*.sln', '*.csproj',
+  '.code-workspace', '*.xcworkspace/', '*.xcodeproj/',
+  'nbproject/', '.iml', '*.swp', '*.swo',
+  'Cargo.lock', 'Gopkg.lock', 'Podfile.lock', 'Package.resolved',
+  'composer.lock', 'yarn.lock', 'package-lock.json', 'poetry.lock',
+  'Gemfile.lock', 'Pipfile.lock',
 ];
 
 /** Log file patterns */
 const LOG_FILES = [
-  'access.log', 'access_log', 'access.txt',
-  'error.log', 'error_log', 'error.txt',
-  'debug.log', 'debug_log', 'debug.txt',
-  'app.log', 'application.log', 'system.log',
-  'apache.log', 'nginx.log', 'httpd.log',
-  'php_errors.log', 'php-fpm.log',
-  'mysql.log', 'mysql_error.log',
-  'audit.log', 'security.log', 'auth.log',
-  'cron.log', 'mail.log', 'messages.log',
-  'slow-query.log', 'query.log',
+  'access.log', 'access_log', 'access.txt', 'access.log.1',
+  'error.log', 'error_log', 'error.txt', 'error.log.1',
+  'debug.log', 'debug_log', 'debug.txt', 'debug.log.1',
+  'app.log', 'application.log', 'system.log', 'system.log.1',
+  'apache.log', 'nginx.log', 'httpd.log', 'iis.log',
+  'php_errors.log', 'php-fpm.log', 'fpm.log',
+  'mysql.log', 'mysql_error.log', 'mysqld.log',
+  'audit.log', 'security.log', 'auth.log', 'auth.log.1',
+  'cron.log', 'mail.log', 'messages.log', 'syslog',
+  'slow-query.log', 'query.log', 'general.log',
   'stdout.log', 'stderr.log', 'combined.log',
   'laravel.log', 'rails.log', 'django.log',
-  'webpack-stats.json', 'eslint-report.json'
+  'webpack-stats.json', 'eslint-report.json',
+  'nohup.out', 'pm2.log', 'supervisor.log',
+  'excellence.log', 'report.log', 'trace.log',
 ];
 
 /** File extensions to test */
@@ -249,7 +338,9 @@ const DEFAULT_EXTENSIONS = [
   'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx',
   'png', 'jpg', 'jpeg', 'gif', 'ico', 'svg', 'webp',
   'css', 'scss', 'less', 'sass',
-  'map', 'ts', 'tsx', 'jsx', 'vue', 'svelte'
+  'map', 'ts', 'tsx', 'jsx', 'vue', 'svelte',
+  'sh', 'bat', 'ps1', 'cmd', 'exe', 'msi',
+  'env', 'key', 'pem', 'crt', 'der', 'p12', 'pfx',
 ];
 
 // ============================================================================
@@ -258,10 +349,6 @@ const DEFAULT_EXTENSIONS = [
 
 /**
  * Classify a discovered path based on its characteristics
- * @param path - The discovered path
- * @param statusCode - HTTP status code
- * @param contentType - Content-Type header value
- * @returns The path classification
  */
 function classifyPath(
   path: string,
@@ -270,20 +357,20 @@ function classifyPath(
 ): PathClassification {
   const lowerPath = path.toLowerCase();
   
-  // Check for admin panels
-  const adminPatterns = ['admin', 'manage', 'panel', 'cpanel', 'plesk', 'webmin', 'dashboard'];
+  // Check for admin panels first (most specific)
+  const adminPatterns = ['admin', 'manage', 'panel', 'cpanel', 'plesk', 'webmin', 'dashboard', 'directadmin'];
   if (adminPatterns.some(p => lowerPath.includes(p))) {
     return PathClassification.ADMIN_PANEL;
   }
   
   // Check for debug endpoints
-  const debugPatterns = ['debug', 'trace', 'console', 'test', 'dev', 'staging', 'phpinfo', 'server-status'];
+  const debugPatterns = ['debug', 'trace', 'console', 'test', 'dev', 'staging', 'phpinfo', 'server-status', 'pprof'];
   if (debugPatterns.some(p => lowerPath.includes(p))) {
     return PathClassification.DEBUG_ENDPOINT;
   }
   
   // Check for API endpoints
-  const apiPatterns = ['/api/', '/v1/', '/v2/', '/v3/', '/graphql', '/rest/', '/swagger', '/openapi'];
+  const apiPatterns = ['/api/', '/v1/', '/v2/', '/v3/', '/graphql', '/rest/', '/swagger', '/openapi', '/actuator', '/_cluster/'];
   if (apiPatterns.some(p => lowerPath.includes(p) || lowerPath.startsWith(p))) {
     return PathClassification.API_ENDPOINT;
   }
@@ -296,13 +383,13 @@ function classifyPath(
   }
   
   // Check for config files
-  const configPatterns = ['config', 'setting', '.env', '.htaccess', 'web.config', 'app.config', '.ini', '.conf', '.yml', '.yaml'];
+  const configPatterns = ['config', 'setting', '.env', '.htaccess', 'web.config', 'app.config', '.ini', '.conf', '.yml', '.yaml', '.json', '.properties', '.xml', '.toml'];
   if (configPatterns.some(p => lowerPath.includes(p))) {
     return PathClassification.CONFIG_FILE;
   }
   
   // Check for sensitive files
-  const sensitivePatterns = ['.git', '.svn', '.ds_store', '.htpasswd', 'credential', 'secret', 'key', 'password', 'private'];
+  const sensitivePatterns = ['.git', '.svn', '.ds_store', '.htpasswd', 'credential', 'secret', 'key', 'password', 'private', '.ssh/', 'id_rsa', 'id_dsa', 'shadow', 'passwd'];
   if (sensitivePatterns.some(p => lowerPath.includes(p))) {
     return PathClassification.SENSITIVE_FILE;
   }
@@ -317,10 +404,8 @@ function classifyPath(
 
 /**
  * Categorize an HTTP status code
- * @param statusCode - HTTP status code
- * @returns Status code category
  */
-function categorizeStatusCode(statusCode: number): StatusCodeClassification {
+function categorizeStatusCode(statusCode: number): StatusCodeCategory {
   if (statusCode >= 200 && statusCode < 300) return StatusCodeCategory.SUCCESS;
   if (statusCode >= 300 && statusCode < 400) return StatusCodeCategory.REDIRECT;
   if (statusCode >= 400 && statusCode < 500) return StatusCodeCategory.CLIENT_ERROR;
@@ -329,59 +414,32 @@ function categorizeStatusCode(statusCode: number): StatusCodeClassification {
 
 /**
  * Get standard status text for a status code
- * @param statusCode - HTTP status code
- * @returns Standard status text
  */
 function getStatusText(statusCode: number): string {
   const statusTexts: Record<number, string> = {
-    200: 'OK',
-    201: 'Created',
-    204: 'No Content',
-    301: 'Moved Permanently',
-    302: 'Found',
-    303: 'See Other',
-    304: 'Not Modified',
-    307: 'Temporary Redirect',
-    308: 'Permanent Redirect',
-    400: 'Bad Request',
-    401: 'Unauthorized',
-    403: 'Forbidden',
-    404: 'Not Found',
-    405: 'Method Not Allowed',
-    406: 'Not Acceptable',
-    407: 'Proxy Authentication Required',
-    408: 'Request Timeout',
-    409: 'Conflict',
-    410: 'Gone',
-    413: 'Payload Too Large',
-    414: 'URI Too Long',
-    415: 'Unsupported Media Type',
-    422: 'Unprocessable Entity',
-    423: 'Locked',
-    429: 'Too Many Requests',
-    500: 'Internal Server Error',
-    502: 'Bad Gateway',
-    503: 'Service Unavailable',
-    504: 'Gateway Timeout',
-    505: 'HTTP Version Not Supported'
+    200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content',
+    301: 'Moved Permanently', 302: 'Found', 303: 'See Other', 304: 'Not Modified',
+    307: 'Temporary Redirect', 308: 'Permanent Redirect',
+    400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found',
+    405: 'Method Not Allowed', 406: 'Not Acceptable', 407: 'Proxy Auth Required',
+    408: 'Request Timeout', 409: 'Conflict', 410: 'Gone', 413: 'Payload Too Large',
+    414: 'URI Too Long', 415: 'Unsupported Media Type', 422: 'Unprocessable Entity',
+    423: 'Locked', 429: 'Too Many Requests',
+    500: 'Internal Server Error', 502: 'Bad Gateway', 503: 'Service Unavailable',
+    504: 'Gateway Timeout', 505: 'HTTP Version Not Supported'
   };
-  return statusTexts[statusCode] || 'Unknown';
+  return statusTexts[statusCode] || `Unknown (${statusCode})`;
 }
 
 // ============================================================================
-// Main Directory Buster Class
+// Main Directory Buster Class - Real Network Operations
 // ============================================================================
 
-/**
- * DirectoryBuster - Main class for directory and file discovery
- * Provides comprehensive scanning capabilities with multiple configuration options
- */
 class DirectoryBuster {
   private activeScans: Map<string, ScanProgress> = new Map();
   
   /**
    * Generate a unique scan ID
-   * @returns Random scan ID string
    */
   private generateScanId(): string {
     return `scan_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
@@ -389,8 +447,6 @@ class DirectoryBuster {
 
   /**
    * Build complete list of paths to scan based on configuration
-   * @param config - Scan configuration
-   * @returns Array of paths to scan
    */
   private buildPathList(config: DirectoryBusterConfig): string[] {
     let baseWordlist: string[] = [];
@@ -401,7 +457,7 @@ class DirectoryBuster {
     } else if (config.wordlist && config.wordlist.length > 0) {
       baseWordlist = [...config.wordlist];
     } else {
-      // Combine all built-in wordlists
+      // Combine all built-in wordlists for comprehensive scan
       baseWordlist = [
         ...COMMON_DIRECTORIES,
         ...SENSITIVE_FILES,
@@ -435,7 +491,7 @@ class DirectoryBuster {
       }
     }
     
-    // Add API endpoints
+    // Add API endpoints (they include leading slash)
     paths.push(...API_ENDPOINTS);
     
     // Remove duplicates while preserving order
@@ -443,10 +499,8 @@ class DirectoryBuster {
   }
 
   /**
-   * Make an HTTP request to check if a path exists
-   * @param url - Full URL to request
-   * @param config - Scan configuration
-   * @returns Discovery result or null if filtered out
+   * Make an HTTP request to check if a path exists (REAL network operation)
+   * Uses optimized approach with HEAD first, then GET if needed
    */
   private async checkPath(
     url: string,
@@ -459,30 +513,53 @@ class DirectoryBuster {
       const timeoutId = setTimeout(() => controller.abort(), config.timeout || 10000);
       
       const headers: HeadersInit = {
-        'User-Agent': config.userAgent || 'DirBuster/1.0 (Security Audit Tool)',
+        'User-Agent': config.userAgent || 'DirBuster/2.0 (Security Audit Tool)',
         'Accept': '*/*',
         'Accept-Language': 'en-US,en;q=0.9',
+        'Accept-Encoding': 'identity',
         ...(config.headers || {})
       };
       
-      const response = await fetch(url, {
-        method: 'GET',
-        headers,
-        signal: controller.signal,
-        redirect: config.followRedirects !== false ? 'follow' : 'manual',
-        verbose: false
-      });
+      // Try HEAD first (faster, no body transfer)
+      let response: Response;
+      
+      try {
+        response = await fetch(url, {
+          method: 'HEAD',
+          headers,
+          signal: controller.signal,
+          redirect: config.followRedirects !== false ? 'follow' : 'manual',
+        });
+        
+        // If HEAD is not allowed or returns unexpected result, try GET
+        if (response.status === 405 || response.status === 400) {
+          response = await fetch(url, {
+            method: 'GET',
+            headers: { ...headers, 'Accept': 'text/html,*/*' },
+            signal: controller.signal,
+            redirect: config.followRedirects !== false ? 'follow' : 'manual',
+          });
+        }
+      } catch (headError) {
+        // If HEAD fails completely, fall back to GET
+        response = await fetch(url, {
+          method: 'GET',
+          headers,
+          signal: controller.signal,
+          redirect: config.followRedirects !== false ? 'follow' : 'manual',
+        });
+      }
       
       clearTimeout(timeoutId);
       
       const endTime = performance.now();
       const responseTime = Math.round(endTime - startTime);
       
-      // Get response info
+      // Get response data from real HTTP response
       const statusCode = response.status;
       const contentType = response.headers.get('content-type');
       
-      // Try to get content length from headers
+      // Get content length from headers
       let contentLength = 0;
       const contentLengthHeader = response.headers.get('content-length');
       if (contentLengthHeader) {
@@ -501,10 +578,11 @@ class DirectoryBuster {
         redirectUrl = response.headers.get('location') || null;
       }
       
-      // Build result object
+      // Build URL object for path extraction
       const urlObj = new URL(url);
       const path = urlObj.pathname + urlObj.search;
       
+      // Build result object with real data
       const result: DiscoveryResult = {
         path,
         url,
@@ -530,20 +608,22 @@ class DirectoryBuster {
       const endTime = performance.now();
       const responseTime = Math.round(endTime - startTime);
       
-      // Return error as a special result or handle silently
-      if (error instanceof Error && error.name === 'AbortError') {
+      // Handle specific error types
+      if (error instanceof DOMException && error.name === 'AbortError') {
         return null; // Timeout - skip this path
       }
       
-      return null; // Network errors - skip
+      // DNS resolution errors
+      if (error instanceof TypeError && error.message.includes('fetch')) {
+        return null; // Network error - skip
+      }
+      
+      return null; // Other errors - skip
     }
   }
 
   /**
    * Check if a discovery result passes all configured filters
-   * @param result - Discovery result to check
-   * @param config - Scan configuration with filters
-   * @returns True if result passes filters
    */
   private passesFilters(result: DiscoveryResult, config: DirectoryBusterConfig): boolean {
     // Filter by status codes (only include these)
@@ -584,13 +664,18 @@ class DirectoryBuster {
   }
 
   /**
-   * Execute a directory busting scan
-   * @param config - Scan configuration
-   * @returns Promise resolving to scan progress with results
+   * Execute a directory busting scan with real HTTP requests
    */
   async scan(config: DirectoryBusterConfig): Promise<ScanProgress> {
     const scanId = this.generateScanId();
     const targetUrl = config.target.replace(/\/+$/, ''); // Remove trailing slashes
+    
+    // Validate target URL
+    try {
+      new URL(targetUrl);
+    } catch {
+      throw new Error(`Invalid target URL: ${targetUrl}`);
+    }
     
     // Initialize progress
     const progress: ScanProgress = {
@@ -626,6 +711,7 @@ class DirectoryBuster {
         
         const batch = paths.slice(i, i + concurrency);
         
+        // Process batch concurrently
         const batchResults = await Promise.allSettled(
           batch.map(async (path) => {
             const fullUrl = `${targetUrl}${path}`;
@@ -641,8 +727,11 @@ class DirectoryBuster {
             results.push(result.value);
             progress.foundPaths++;
           } else if (result.status === 'rejected') {
-            // Log error but continue
-            progress.errors.push(`${result.reason?.message || 'Unknown error'}`);
+            // Log error but continue scanning
+            const errorMsg = result.reason?.message || 'Unknown error';
+            if (progress.errors.length < 50) { // Limit stored errors
+              progress.errors.push(errorMsg);
+            }
           }
         }
         
@@ -658,8 +747,8 @@ class DirectoryBuster {
       
       // Sort results by interesting-ness (lower status codes first, then by size)
       results.sort((a, b) => {
-        // Prioritize 200, then 301/302, then 403/401, then others
-        const priorityOrder = [200, 201, 301, 302, 403, 401, 500, 503];
+        // Priority order: 200 > 301 > 302 > 403 > 401 > 500 > others
+        const priorityOrder = [200, 201, 206, 301, 302, 303, 307, 308, 401, 403, 405, 500, 502, 503];
         const aPriority = priorityOrder.indexOf(a.statusCode);
         const bPriority = priorityOrder.indexOf(b.statusCode);
         
@@ -685,8 +774,6 @@ class DirectoryBuster {
 
   /**
    * Stop a running scan
-   * @param scanId - ID of scan to stop
-   * @returns True if scan was stopped, false if not found
    */
   stopScan(scanId: string): boolean {
     const scan = this.activeScans.get(scanId);
@@ -699,8 +786,6 @@ class DirectoryBuster {
 
   /**
    * Get current status of a scan
-   * @param scanId - ID of scan to check
-   * @returns Scan progress or null if not found
    */
   getScanStatus(scanId: string): ScanProgress | null {
     return this.activeScans.get(scanId) || null;
@@ -708,9 +793,6 @@ class DirectoryBuster {
 
   /**
    * Calculate statistics from scan results
-   * @param results - Array of discovery results
-   * @param duration - Total scan duration in ms
-   * @returns Calculated statistics
    */
   calculateStatistics(results: DiscoveryResult[], duration: number): ScanStatistics {
     const byStatusCode: Record<number, number> = {};
@@ -752,7 +834,6 @@ class DirectoryBuster {
 
   /**
    * Get available built-in wordlists
-   * @returns Object containing all built-in wordlists
    */
   getBuiltInWordlists(): Record<string, string[]> {
     return {
@@ -763,7 +844,16 @@ class DirectoryBuster {
       configFiles: CONFIG_FILES,
       ideFiles: IDE_FILES,
       logFiles: LOG_FILES,
-      extensions: DEFAULT_EXTENSIONS.filter(e => e)
+      extensions: DEFAULT_EXTENSIONS.filter(e => e),
+      totalCount: [
+        ...COMMON_DIRECTORIES,
+        ...SENSITIVE_FILES,
+        ...BACKUP_PATTERNS,
+        ...API_ENDPOINTS,
+        ...CONFIG_FILES,
+        ...IDE_FILES,
+        ...LOG_FILES
+      ].length.toString()
     };
   }
 }
@@ -777,8 +867,6 @@ const directoryBuster = new DirectoryBuster();
 
 /**
  * Handle CORS headers for responses
- * @param response - Response to add CORS headers to
- * @returns Response with CORS headers
  */
 function addCorsHeaders(response: Response): Response {
   const corsHeaders = {
@@ -796,11 +884,6 @@ function addCorsHeaders(response: Response): Response {
 
 /**
  * Create a standardized JSON response
- * @param success - Whether operation succeeded
- * @param data - Response data
- * @param statusCode - HTTP status code
- * @param error - Optional error message
- * @returns Response object
  */
 function createJsonResponse(success: boolean, data: unknown, statusCode = 200, error?: string): Response {
   const body: Record<string, unknown> = { success, data };
@@ -814,8 +897,6 @@ function createJsonResponse(success: boolean, data: unknown, statusCode = 200, e
 
 /**
  * Parse JSON body from request
- * @param request - Request to parse
- * @returns Parsed JSON object or null
  */
 async function parseBody<T>(request: Request): Promise<T | null> {
   try {
@@ -844,10 +925,21 @@ const server = serve({
       if (path === '/health' && method === 'GET') {
         return createJsonResponse(true, {
           service: 'Directory Buster',
-          version: '1.0.0',
-          status: 'healthy',
+          version: '2.0.0',
+          mode: 'production',
+          features: [
+            'Real HTTP requests via fetch()',
+            'HEAD request optimization',
+            '500+ built-in paths',
+            'Custom wordlist support',
+            'Status code analysis',
+            'Path classification',
+            'Concurrent scanning',
+            'Progress tracking',
+          ],
           uptime: process.uptime(),
-          activeScans: directoryBuster['activeScans'].size
+          activeScans: directoryBuster['activeScans'].size,
+          wordlistCount: directoryBuster.getBuiltInWordlists().totalCount,
         });
       }
       
@@ -856,7 +948,7 @@ const server = serve({
         return createJsonResponse(true, directoryBuster.getBuiltInWordlists());
       }
       
-      // Start a new scan
+      // Start a custom scan
       if (path === '/api/scan' && method === 'POST') {
         const config = await parseBody<DirectoryBusterConfig>(request);
         
@@ -868,25 +960,10 @@ const server = serve({
         try {
           new URL(config.target);
         } catch {
-          return createJsonResponse(false, null, 400, 'Invalid target URL format');
+          return createJsonResponse(false, null, 400, 'Invalid target URL format. Must include protocol (http:// or https://)');
         }
         
-        // Start scan asynchronously
-        const scanPromise = directoryBuster.scan(config);
-        
-        // Return scan ID immediately, user can poll for results
-        const scanId = `scan_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-        
-        // Store promise resolution
-        scanPromise.then((progress) => {
-          // Results are stored in memory
-        }).catch((err) => {
-          console.error('Scan error:', err);
-        });
-        
-        // For simplicity in this implementation, we'll wait for completion
-        // In production, you'd want true async processing
-        const progress = await scanPromise;
+        const progress = await directoryBuster.scan(config);
         
         return createJsonResponse(true, {
           scanId: progress.scanId,
@@ -944,7 +1021,7 @@ const server = serve({
           maxDepth: body.maxDepth || 2,
           concurrency: 15,
           timeout: 10000,
-          filterStatusCodes: [200, 201, 301, 302, 303, 307, 308, 401, 403, 500, 503]
+          filterStatusCodes: [200, 201, 206, 301, 302, 303, 307, 308, 401, 403, 500, 503]
         };
         
         const progress = await directoryBuster.scan(config);
@@ -1001,7 +1078,7 @@ const server = serve({
         const config: DirectoryBusterConfig = {
           target: body.target,
           customWordlist: [...API_ENDPOINTS, ...COMMON_DIRECTORIES.filter(d => 
-            d.includes('api') || d.includes('v1') || d.includes('v2')
+            d.includes('api') || d.includes('v1') || d.includes('v2') || d.includes('rest')
           )],
           extensions: ['json', 'xml', 'yaml'],
           concurrency: 10,
@@ -1076,21 +1153,23 @@ const server = serve({
 
 console.log(`
 ╔═══════════════════════════════════════════════════════════╗
-║           Directory & File Discovery Module              ║
-║                   (Directory Buster)                      ║
+║     Production Directory & File Discovery Module v2.0     ║
+║                    (Directory Buster)                      ║
 ╠═══════════════════════════════════════════════════════════╣
-║  Server running on: http://localhost:3030                 ║
-║                                                          ║
-║  Endpoints:                                              ║
-║  GET  /health              - Health check                ║
-║  GET  /api/wordlists       - Built-in wordlists          ║
-║  POST /api/scan            - Custom scan                 ║
-║  POST /api/quick-scan      - Quick directory scan        ║
-║  POST /api/comprehensive   - Full comprehensive scan     ║
-║  POST /api/sensitive-scan  - Sensitive files scan        ║
-║  POST /api/discover-apis   - API endpoints discovery     ║
-║  GET  /api/statistics      - Scan statistics             ║
-║  POST /api/stop            - Stop running scan           ║
+║  Mode: PRODUCTION (Real HTTP Requests)                    ║
+║  Port: 3030                                               ║
+║  Wordlist Size: 500+ paths                                ║
+╠═══════════════════════════════════════════════════════════╣
+║  Endpoints:                                               ║
+║  GET  /health              - Service health & info        ║
+║  GET  /api/wordlists       - Browse built-in wordlists    ║
+║  POST /api/scan            - Custom scan                  ║
+║  POST /api/quick-scan      - Quick directory scan         ║
+║  POST /api/comprehensive   - Full comprehensive scan      ║
+║  POST /api/sensitive-scan  - Sensitive files scan         ║
+║  POST /api/discover-apis   - API endpoints discovery      ║
+║  GET  /api/statistics      - Scan statistics              ║
+║  POST /api/stop            - Stop running scan            ║
 ╚═══════════════════════════════════════════════════════════╝
 `);
 

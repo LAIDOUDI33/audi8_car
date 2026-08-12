@@ -1,0 +1,1985 @@
+     1→/**
+     2→ * WAF (Web Application Firewall) Detector Module
+     3→ * Professional-grade WAF identification tool for Enterprise Security Audit Platform
+     4→ * 
+     5→ * Features:
+     6→ * - Known WAF signature database (50+ WAFs)
+     7→ * - Detection via cookies, response headers, response body patterns
+     8→ * - Challenge page detection (JavaScript challenges, CAPTCHAs)
+     9→ * - Rate limiting detection
+    10→ * - Generic WAF behavior analysis
+    11→ * - Bypass hints generation
+    12→ * - Security header analysis for WAF indicators
+    13→ * 
+    14→ * Supported WAFs:
+    15→ * Cloudflare, AWS WAF, Akamai, Imperva Incapsula, Sucuri, ModSecurity,
+    16→ * Barracuda, F5 ASM, Fortinet FortiWeb, Palo Alto Networks, Radware,
+    17→ * Trustwave, Citrix NetScaler, A10 Networks, DenyAll, BinarySec,
+    18→ * Profense, HyperGuard, Microsoft Azure Front Door, Google Cloud Armor,
+    19→ * StackPath, UTM, Varnish, Instart Logic, MaxCDN, KeyCDN, Reblaze,
+    20→ * Wallarm, Alert Logic, Accept-Ranges, BigIP, BlackJack, Cisco Secure,
+    21→ * Comodo, DataPower, DOSarrest, Distil, DotDefender, Echelon,
+    22→ * Fireblade, GreyMagic, HP TippingPoint, IBMS, Kona SiteDefender,
+    23→ * Mission Control, NAXSI, NetContinuum, NevisProxy, NSFocus, PerimeterX,
+    24→ * PowerFence, Profense, Safe3, Sabre, SecureIIS, Sophos WAF,
+    25→ * Squidworks, ThreatX, UTMC, WebKnight, WebSEAL, West263, Wordfence,
+    26→ * XLabs Security WAF, Yundun, and more.
+    27→ * 
+    28→ * @author Enterprise Security Platform
+    29→ * @version 1.0.0
+    30→ */
+    31→
+    32→// ============================================================================
+    33→// Type Definitions
+    34→// ============================================================================
+    35→
+    36→/** WAF product information */
+    37→interface WAFProduct {
+    38→  name: string;
+    39→  vendor: string;
+    40→  category: 'cloud' | 'hardware' | 'software' | 'appliance' | 'hybrid';
+    41→  website?: string;
+    42→  description: string;
+    43→}
+    44→
+    45→/** WAF fingerprint pattern */
+    46→interface WAFFingerprint {
+    47→  waf: WAFProduct;
+    48→  patterns: WAFPattern[];
+    49→}
+    50→
+    51→/** Individual detection pattern */
+    52→interface WAFPattern {
+    53→  type: 'header' | 'cookie' | 'body' | 'status' | 'script' | 'meta' | 'title';
+    54→  pattern: RegExp | string;
+    55→  confidence: number; // 0-100
+    56→  /** Additional context about what this pattern detects */
+    57→  indicator: string;
+    58→}
+    59→
+    60→/** Complete WAF detection result */
+    61→interface WAFDetectionResult {
+    62→  url: string;
+    63→  timestamp: string;
+    64→  scanDuration: number;
+    65→  detectedWAF: DetectedWAF[] | null;
+    66→  hasWAF: boolean;
+    67→  wafCount: number;
+    68→  challengeDetected: ChallengeDetection | null;
+    69→  rateLimiting: RateLimitingResult | null;
+    70→  securityHeaders: SecurityHeaderAnalysis;
+    71→  bypassHints: BypassHint[];
+    72→  genericBehaviors: WAFBehavior[];
+    73→  rawResponses: RawResponseData;
+    74→}
+    75→
+    76→/** Information about a single detected WAF */
+    77→interface DetectedWAF {
+    78→  waf: WAFProduct;
+    79→  confidence: number;
+    80→  evidence: EvidenceItem[];
+    81→  version?: string;
+    82→}
+    83→
+    84→/** Evidence of WAF detection */
+    85→interface EvidenceItem {
+    86→  type: WAFPattern['type'];
+    87→  value: string;
+    88→  indicator: string;
+    89→  confidence: number;
+    90→}
+    91→
+    92→/** Challenge page detection result */
+    93→interface ChallengeDetection {
+    94→  detected: boolean;
+    95→  type: 'javascript' | 'captcha' | 'cookie' | 'redirect' | 'unknown';
+    96→  provider?: string;
+    97→  evidence: string[];
+    98→  details: ChallengeDetails;
+    99→}
+   100→
+   101→/** Challenge details */
+   102→interface ChallengeDetails {
+   103→  hasJavaScriptChallenge: boolean;
+   104→  hasCaptcha: boolean;
+   105→  captchaType?: 'recaptcha' | 'hcaptcha' | 'turnstile' | 'custom';
+   106→  redirectUrl?: string;
+   107→  cookieName?: string;
+   108→  challengeScript?: string;
+   109→}
+   110→
+   111→/** Rate limiting detection result */
+   112→interface RateLimitingResult {
+   113→  detected: boolean;
+   114→  evidence: string[];
+   115→  headersFound: Record<string, string>;
+   116→  estimatedLimit?: {
+   117→    requestsPerSecond?: number;
+   118→    windowSeconds?: number;
+   119→  };
+   120→}
+   121→
+   122→/** Security header analysis */
+   123→interface SecurityHeaderAnalysis {
+   124→  headers: SecurityHeaderInfo[];
+   125→  wafIndicators: string[];
+   126→  missingRecommendedHeaders: string[];
+   127→}
+   128→
+   129→/** Security header information */
+   130→interface SecurityHeaderInfo {
+   131→  name: string;
+   132→  value: string;
+   133→  present: boolean;
+   134→  isWAFIndicator: boolean;
+   135→  description: string;
+   136→}
+   137→
+   138→/** Bypass hint for detected WAF */
+   139→interface BypassHint {
+   140→  technique: string;
+   141→  difficulty: 'easy' | 'medium' | 'hard' | 'expert';
+   142→  description: string;
+   143→  riskLevel: 'low' | 'medium' | 'high';
+   144→  applicableTo: string[];
+   145→}
+   146→
+   147→/** Generic WAF behavior observed */
+   148→interface WAFBehavior {
+   149→  behavior: string;
+   150→  severity: 'info' | 'low' | 'medium' | 'high';
+   151→  description: string;
+   152→  evidence: string;
+   153→}
+   154→
+   155→/** Raw response data from probes */
+   156→interface RawResponseData {
+   157→  normal: ResponseInfo;
+   158→  maliciousPayload?: ResponseInfo;
+   159→  sqlInjection?: ResponseInfo;
+   160→  xss?: ResponseInfo;
+   161→  pathTraversal?: ResponseInfo;
+   162→}
+   163→
+   164→/** Response information */
+   165→interface ResponseInfo {
+   166→  statusCode: number;
+   167→  headers: Record<string, string>;
+   168→  cookies: CookieInfo[];
+   169→  body: string;
+   170→  title: string;
+   171→  responseTime: number;
+   172→}
+   173→
+   174→/** Cookie information */
+   175→interface CookieInfo {
+   176→  name: string;
+   177→  value: string;
+   178→  attributes: Record<string, string>;
+   179→}
+   180→
+   181→/** API Response wrapper */
+   182→interface APIResponse<T> {
+   183→  success: boolean;
+   184→  data?: T;
+   185→  error?: string;
+   186→  timestamp: string;
+   187→}
+   188→
+   189→/** Scan options */
+   190→interface ScanOptions {
+   191→  url: string;
+   192→  userAgent?: string;
+   193→  timeout?: number;
+   194→  aggressiveMode?: boolean;
+   195→  testPayloads?: boolean;
+   196→}
+   197→
+   198→// ============================================================================
+   199→// WAF Signature Database (50+ WAFs)
+   200→// ============================================================================
+   201→
+   202→/**
+   203→ * Comprehensive WAF fingerprint database
+   204→ * Organized by vendor with multiple detection vectors
+   205→ */
+   206→const WAF_DATABASE: WAFFingerprint[] = [
+   207→  // ==========================================================================
+   208→  // CLOUD-BASED WAFs
+   209→  // ==========================================================================
+   210→
+   211→  // Cloudflare
+   212→  {
+   213→    waf: { name: 'Cloudflare', vendor: 'Cloudflare', category: 'cloud', website: 'https://cloudflare.com/waf', description: 'Cloudflare WAF with DDoS protection and bot management' },
+   214→    patterns: [
+   215→      { type: 'header', pattern: /cf-ray/i, confidence: 98, indicator: 'CF-Ray header' },
+   216→      { type: 'header', pattern: /cf-cache-status/i, confidence: 95, indicator: 'CF-Cache-Status header' },
+   217→      { type: 'header', pattern: /cloudflare/i, confidence: 97, indicator: 'Server header contains cloudflare' },
+   218→      { type: 'cookie', pattern: /^__cf(bm|duid|clearance)$/i, confidence: 96, indicator: 'Cloudflare cookies' },
+   219→      { type: 'body', pattern: /cloudflare[- ]?waf|protected by cloudflare/i, confidence: 92, indicator: 'Body mentions Cloudflare WAF' },
+   220→      { type: 'body', pattern: /attention required!.*cloudflare|just a moment\.\.\./i, confidence: 99, indicator: 'Cloudflare challenge page' },
+   221→      { type: 'script', pattern: /challenges\.cloudflare\.com|cdn-cgi\/challenge/i, confidence: 98, indicator: 'Cloudflare challenge script' },
+   222→      { type: 'title', pattern: /^just a moment\.\.\.$/i, confidence: 100, indicator: 'Cloudflare challenge title' },
+   223→      { type: 'status', pattern: /403|503/, confidence: 40, indicator: 'Block status code' }
+   224→    ]
+   225→  },
+   226→
+   227→  // AWS WAF
+   228→  {
+   229→    waf: { name: 'AWS WAF', vendor: 'Amazon Web Services', category: 'cloud', website: 'https://aws.amazon.com/waf/', description: 'AWS Web Application Firewall' },
+   230→    patterns: [
+   231→      { type: 'header', pattern: /x-amz-cf-id/i, confidence: 98, indicator: 'Amazon CloudFront ID' },
+   232→      { type: 'header', pattern: /x-amzn-/i, confidence: 90, indicator: 'Amazon request ID' },
+   233→      { type: 'header', pattern: /x-amz-/i, confidence: 85, indicator: 'Amazon headers' },
+   234→      { type: 'header', pattern: /via:.*cloudfront/i, confidence: 97, indicator: 'Via CloudFront header' },
+   235→      { type: 'body', pattern: /aws waf|request blocked by aws/i, confidence: 94, indicator: 'Body indicates AWS WAF block' },
+   236→      { type: 'body', pattern: /incidentId.*aws/i, confidence: 88, indicator: 'AWS incident ID in body' },
+   237→      { type: 'status', pattern: /403|405/, confidence: 35, indicator: 'Block status codes' }
+   238→    ]
+   239→  },
+   240→
+   241→  // Google Cloud Armor
+   242→  {
+   243→    waf: { name: 'Google Cloud Armor', vendor: 'Google', category: 'cloud', website: 'https://cloud.google.com/armor', description: 'Google Cloud Armor security policy' },
+   244→    patterns: [
+   245→      { type: 'header', pattern: /via:.*google/i, confidence: 85, indicator: 'Google via header' },
+   246→      { type: 'header', pattern: /x-goog-/i, confidence: 90, indicator: 'Google-specific headers' },
+   247→      { type: 'header', pattern: /x-sourcemap/i, confidence: 75, indicator: 'Google Load Balancer' },
+   248→      { type: 'body', pattern: googleCloudArmorPattern, confidence: 92, indicator: 'Google Cloud Armor block page' },
+   249→      { type: 'status', pattern: /403|429/, confidence: 30, indicator: 'Block/rate-limit status' }
+   250→    ]
+   251→  },
+   252→
+   253→  // Azure Front Door / Azure WAF
+   254→  {
+   255→    waf: { name: 'Azure WAF / Front Door', vendor: 'Microsoft', category: 'cloud', website: 'https://azure.microsoft.com/services/frontdoor/', description: 'Azure Web Application Firewall with Front Door' },
+   256→    patterns: [
+   257→      { type: 'header', pattern: /x-azure-ref/i, confidence: 95, indicator: 'Azure reference header' },
+   258→      { type: 'header', pattern: /x-ms-/i, confidence: 80, indicator: 'Microsoft Azure headers' },
+   259→      { type: 'header', pattern: /x-fd-/i, confidence: 92, indicator: 'Front Door specific headers' },
+   260→      { type: 'header', pattern: /X-Azure-ClientIP/i, confidence: 90, indicator: 'Azure client IP header' },
+   261→      { type: 'body', pattern: /azure.*waf|request blocked.*azure/i, confidence: 88, indicator: 'Azure WAF block message' },
+   262→      { type: 'body', pattern: /request id:.*azure/i, confidence: 82, indicator: 'Azure Request ID format' }
+   263→    ]
+   264→  },
+   265→
+   266→  // Akamai
+   267→  {
+   268→    waf: { name: 'Akamai KONA / WAF', vendor: 'Akamai', category: 'cloud', website: 'https://www.akamai.com/us/en/products/security/kona-site-defender.jsp', description: 'Akamai Kona Site Defender WAF' },
+   269→    patterns: [
+   270→      { type: 'header', pattern: /x-akamai/i, confidence: 98, indicator: 'Akamai-specific headers' },
+   271→      { type: 'header', pattern: /AkamaiGHost/i, confidence: 97, indicator: 'Akamai Ghost server header' },
+   272→      { type: 'header', pattern: /x-akamai-config-guid-detail/i, confidence: 99, indicator: 'Akamai config GUID' },
+   273→      { type: 'cookie', pattern: /^akamai/i, confidence: 92, indicator: 'Akamai cookies' },
+   274→      { type: 'body', pattern: /akamai.*security|access denied.*akamai/i, confidence: 90, indicator: 'Akamai security message' },
+   275→      { type: 'body', pattern: /reference id.*akamai/i, confidence: 86, indicator: 'Akamai reference ID' }
+   276→    ]
+   277→  },
+   278→
+   279→  // Fastly
+   280→  {
+   281→    waf: { name: 'Fastly WAF', vendor: 'Fastly', category: 'cloud', website: 'https://www.fastly.com/products/web-security', description: 'Fastly Next-Gen WAF' },
+   282→    patterns: [
+   283→      { type: 'header', pattern: /x-served-by/i, confidence: 85, indicator: 'Fastly served-by header' },
+   284→      { type: 'header', pattern: /x-cache/i, confidence: 70, indicator: 'Fastly cache header' },
+   285→      { type: 'header', pattern: /x-timer/i, confidence: 78, indicator: 'Fastly timer header' },
+   286→      { type: 'header', pattern: /via:.*fastly/i, confidence: 95, indicator: 'Fastly via header' },
+   287→      { type: 'header', pattern: /x-fastly-request-id/i, confidence: 98, indicator: 'Fastly request ID' },
+   288→      { type: 'cookie', pattern: /^_fastly/i, confidence: 88, indicator: 'Fastly cookies' }
+   289→    ]
+   290→  },
+   291→
+   292→  // Sucuri
+   293→  {
+   294→    waf: { name: 'Sucuri WAF', vendor: 'Sucuri/GoDaddy', category: 'cloud', website: 'https://sucuri.net/firewall/', description: 'Sucuri Cloud-based WAF' },
+   295→    patterns: [
+   296→      { type: 'header', pattern: /x-sucuri-id/i, confidence: 99, indicator: 'Sucuri ID header' },
+   297→      { type: 'header', pattern: /x-sucuri-cache/i, confidence: 97, indicator: 'Sucuri cache header' },
+   298→      { type: 'header', pattern: /x-sucuri-/i, confidence: 95, indicator: 'Sucuri custom headers' },
+   299→      { type: 'cookie', pattern: /^sucuricb/i, confidence: 93, indicator: 'Sucuri cookie' },
+   300→      { type: 'body', pattern: /sucuri.*firewall|website protected by sucuri/i, confidence: 94, indicator: 'Sucuri protection notice' },
+   301→      { type: 'body', pattern: /access denied.*sucuri|blocked by sucuri/i, confidence: 91, indicator: 'Sucuri block message' }
+   302→    ]
+   303→  },
+   304→
+   305→  // Imperva Incapsula
+   306→  {
+   307→    waf: { name: 'Imperva Incapsula WAF', vendor: 'Imperva', category: 'cloud', website: 'https://www.imperva.com/incapsula', description: 'Imperva Incapsula Cloud WAF' },
+   308→    patterns: [
+   309→      { type: 'header', pattern: /X-CDN: Incapsula/i, confidence: 99, indicator: 'Incapsula CDN header' },
+   310→      { type: 'header', pattern: /X-Iinfo/i, confidence: 97, indicator: 'Incapsula info header' },
+   311→      { type: 'cookie', pattern: /^incap_ses_|^visid_incap_/i, confidence: 96, indicator: 'Incapsula session/visitor cookies' },
+   312→      { type: 'cookie', pattern: /^_incap/i, confidence: 92, indicator: 'Incapsula cookies' },
+   313→      { type: 'body', pattern: /incapsula|imperva.*incapsula/i, confidence: 90, indicator: 'Incapsula mention in body' },
+   314→      { type: 'body', pattern: /incident id.*incapsula/i, confidence: 87, indicator: 'Incapsula incident ID' },
+   315→      { type: 'script', pattern: /incapsula\.com/i, confidence: 88, indicator: 'Incapsula script source' }
+   316→    ]
+   317→  },
+   318→
+   319→  // StackPath
+   320→  {
+   321→    waf: { name: 'StackPath WAF', vendor: 'StackPath', category: 'cloud', website: 'https://www.stackpath.com/products/waf/', description: 'StackPath EdgeRule WAF' },
+   322→    patterns: [
+   323→      { type: 'header', pattern: /x-server/i, confidence: 60, indicator: 'Server header' },
+   324→      { type: 'header', pattern: /x-spc/i, confidence: 90, indicator: 'StackPath SPC header' },
+   325→      { type: 'header', pattern: /stackpath/i, confidence: 95, indicator: 'StackPath header' },
+   326→      { type: 'cookie', pattern: /^sp_/i, confidence: 85, indicator: 'StackPath cookies' },
+   327→      { type: 'body', pattern: /stackpath.*security|stackpath.*block/i, confidence: 88, indicator: 'StackPath security message' }
+   328→    ]
+   329→  },
+   330→
+   331→  // Instart Logic
+   332→  {
+   333→    waf: { name: 'Instart Logic WAF', vendor: 'Instart Logic', category: 'cloud', website: 'https://instart.com', description: 'Instart Logic application delivery with security' },
+   334→    patterns: [
+   335→      { type: 'header', pattern: /X-Instart-/i, confidence: 98, indicator: 'Instart Logic headers' },
+   336→      { type: 'header', pattern: /X-Instart-/i, confidence: 98, indicator: 'Instart Logic headers' },
+   337→      { type: 'cookie', pattern: /^ina/i, confidence: 90, indicator: 'Instart Logic cookie' },
+   338→      { type: 'script', pattern: /instart\.com/i, confidence: 92, indicator: 'Instart Logic script' }
+   339→    ]
+   340→  },
+   341→
+   342→  // Distil Networks (now part of Imperva)
+   343→  {
+   344→    waf: { name: 'Distil Networks', vendor: 'Imperva/Distil', category: 'cloud', website: 'https://distil.networks', description: 'Distil bot protection platform' },
+   345→    patterns: [
+   346→      { type: 'header', pattern: /x-distil-/i, confidence: 99, indicator: 'Distil headers' },
+   347→      { type: 'cookie', pattern: /^distil/i, confidence: 96, indicator: 'Distil cookies' },
+   348→      { type: 'body', pattern: /distil.*networks|distil.*protection/i, confidence: 90, indicator: 'Distil protection notice' },
+   349→      { type: 'script', pattern: /distil networks|distil\.io/i, confidence: 92, indicator: 'Distil script' }
+   350→    ]
+   351→  },
+   352→
+   353→  // PerimeterX
+   354→  {
+   355→    waf: { name: 'PerimeterX Bot Defender', vendor: 'PerimeterX/Human Security', category: 'cloud', website: 'https://www.humansecurity.com/product/bot-defense', description: 'PerimeterX bot defense solution' },
+   356→    patterns: [
+   357→      { type: 'cookie', pattern: /^_px/i, confidence: 95, indicator: 'PerimeterX cookies' },
+   358→      { type: 'cookie', pattern: /^pxvid$/i, confidence: 92, indicator: 'PerimeterX visitor ID' },
+   359→      { type: 'script', pattern: /perimeterx\.net|perimeterx\.com/i, confidence: 94, indicator: 'PerimeterX script source' },
+   360→      { type: 'body', pattern: /perimeterx.*block|px-blocked/i, confidence: 88, indicator: 'PerimeterX block indication' }
+   361→    ]
+   362→  },
+   363→
+   364→  // Reblaze
+   365→  {
+   366→    waf: { name: 'Reblaze WAF', vendor: 'Reblaze', category: 'cloud', website: 'https://reblaze.com', description: 'Reblaze cloud-based WAF' },
+   367→    patterns: [
+   368→      { type: 'cookie', pattern: /^rbzid$/i, confidence: 96, indicator: 'Reblaze session cookie' },
+   369→      { type: 'header', pattern: /X-Reblaze-/i, confidence: 98, indicator: 'Reblaze custom headers' },
+   370→      { type: 'body', pattern: /reblaze.*protected|protected by reblaze/i, confidence: 90, indicator: 'Reblaze protection notice' }
+   371→    ]
+   372→  },
+   373→
+   374→  // DOSarrest
+   375→  {
+   376→    waf: { name: 'DOSarrest WAF', vendor: 'DOSarrest', category: 'cloud', website: 'https://dosarrest.com', description: 'DOSarrest managed security service' },
+   377→    patterns: [
+   378→      { type: 'header', pattern: /X-DOSarrest-/i, confidence: 98, indicator: 'DOSarrest headers' },
+   379→      { type: 'cookie', pattern: /^dosarrest/i, confidence: 94, indicator: 'DOSarrest cookies' },
+   380→      { type: 'body', pattern: /dosarrest.*security|protected by dosarrest/i, confidence: 89, indicator: 'DOSarrest protection notice' }
+   381→    ]
+   382→  },
+   383→
+   384→  // Wallarm
+   385→  {
+   386→    waf: { name: 'Wallarm WAF', vendor: 'Wallarm', category: 'cloud', website: 'https://wallarm.com', description: 'Wallarm AI-powered WAF' },
+   387→    patterns: [
+   388→      { type: 'header', pattern: /X-Wallarm/i, confidence: 99, indicator: 'Wallarm header' },
+   389→      { type: 'header', pattern: /wallarm-/i, confidence: 95, indicator: 'Wallarm headers' },
+   390→      { type: 'body', pattern: /wallarm.*block|wallarm.*detected/i, confidence: 90, indicator: 'Wallarm block message' },
+   391→      { type: 'body', pattern: /wallarm-mode:/i, confidence: 92, indicator: 'Wallarm mode indicator' }
+   392→    ]
+   393→  },
+   394→
+   395→  // Alert Logic
+   396→  {
+   397→    waf: { name: 'Alert Logic WAF', vendor: 'Alert Logic', category: 'cloud', website: 'https://alertlogic.com', description: 'Alert Logic cloud WAF' },
+   398→    patterns: [
+   399→      { type: 'header', pattern: /X-AL-/i, confidence: 95, indicator: 'Alert Logic headers' },
+   400→      { type: 'body', pattern: /alert logic.*waf|protected by alert logic/i, confidence: 88, indicator: 'Alert Logic protection' }
+   401→    ]
+   402→  },
+   403→
+   404→  // ==========================================================================
+   405→  // HARDWARE/APPLIANCE WAFs
+   406→  // ==========================================================================
+   407→
+   408→  // F5 BIG-IP ASM
+   409→  {
+   410→    waf: { name: 'F5 BIG-IP ASM', vendor: 'F5 Networks', category: 'appliance', website: 'https://www.f5.com/products/big-ip-application-security-manager', description: 'F5 BIG-IP Application Security Manager' },
+   411→    patterns: [
+   412→      { type: 'header', pattern: /X-WA-Info/i, confidence: 98, indicator: 'F5 WAF info header' },
+   413→      { type: 'header', pattern: /BIGIP/i, confidence: 95, indicator: 'BIG-IP server header' },
+   414→      { type: 'header', pattern: /X-F5-/i, confidence: 97, indicator: 'F5 custom headers' },
+   415→      { type: 'cookie', pattern: /^BIGipServer/i, confidence: 96, indicator: 'BIG-IP persistence cookie' },
+   416→      { type: 'cookie', pattern: /^F5_/i, confidence: 90, indicator: 'F5 cookies' },
+   417→      { type: 'body', pattern: /request rejected|traffic blocked.*f5/i, confidence: 84, indicator: 'F5 rejection message' },
+   418→      { type: 'body', pattern: /asm.*request|big.*ip.*asm/i, confidence: 82, indicator: 'ASM reference' },
+   419→      { type: 'body', pattern: /the requested url was rejected/i, confidence: 78, indicator: 'F5 URL rejection' }
+   420→    ]
+   421→  },
+   422→
+   423→  // Fortinet FortiWeb
+   424→  {
+   425→    waf: { name: 'Fortinet FortiWeb', vendor: 'Fortinet', category: 'appliance', website: 'https://www.fortinet.com/products/fortiweb', description: 'Fortinet FortiWeb web application firewall' },
+   426→    patterns: [
+   427→      { type: 'header', pattern: /FORTIWAFSID/i, confidence: 99, indicator: 'FortiWeb session ID' },
+   428→      { type: 'cookie', pattern: /^FORTIWAFSID$/i, confidence: 98, indicator: 'FortiWeb session cookie' },
+   429→      { type: 'cookie', pattern: /^SWCF/i, confidence: 85, indicator: 'FortiWeb SWCF cookie' },
+   430→      { type: 'body', pattern: /fortiweb.*block|fortinet.*web/i, confidence: 88, indicator: 'FortiWeb block message' },
+   431→      { type: 'body', pattern: /fortigate|fortiweb/i, confidence: 80, indicator: 'Fortinet product mention' }
+   432→    ]
+   433→  },
+   434→
+   435→  // Barracuda WAF
+   436→  {
+   437→    waf: { name: 'Barracuda WAF', vendor: 'Barracuda Networks', category: 'appliance', website: 'https://www.barracuda.com/products/web-application-firewall', description: 'Barracuda Web Application Firewall' },
+   438→    patterns: [
+   439→      { type: 'header', pattern: /barra_counter_session/i, confidence: 98, indicator: 'Barracuda session header' },
+   440→      { type: 'cookie', pattern: /^barra_counter_session$/i, confidence: 97, indicator: 'Barracuda session cookie' },
+   441→      { type: 'cookie', pattern: /^BNI_/i, confidence: 90, indicator: 'Barracuda cookies' },
+   442→      { type: 'cookie', pattern: /^BARRACUDA/i, confidence: 94, indicator: 'Barracuda named cookie' },
+   443→      { type: 'body', pattern: /barracuda.*networks|barracuda.*block/i, confidence: 86, indicator: 'Barracuda block message' }
+   444→    ]
+   445→  },
+   446→
+   447→  // Palo Alto Networks
+   448→  {
+   449→    waf: { name: 'Palo Alto Networks PA-VM', vendor: 'Palo Alto Networks', category: 'appliance', website: 'https://www.paloaltonetworks.com/network-security/app-id', description: 'Palo Alto Networks App-ID with threat prevention' },
+   450→    patterns: [
+   451→      { type: 'header', pattern: /X-PAN-Auth/i, confidence: 95, indicator: 'Palo Alto auth header' },
+   452→      { type: 'header', pattern: /X-PAN-/i, confidence: 90, indicator: 'Palo Alto headers' },
+   453→      { type: 'cookie', pattern: /^PAN_AUTH$/i, confidence: 94, indicator: 'Palo Alto auth cookie' },
+   454→      { type: 'body', pattern: /palo alto.*networks|paloalto/i, confidence: 82, indicator: 'Palo Alto mention' }
+   455→    ]
+   456→  },
+   457→
+   458→  // Radware AppWall
+   459→  {
+   460→    waf: { name: 'Radware AppWall', vendor: 'Radware', category: 'appliance', website: 'https://www.radware.com/products/appwall/', description: 'Radware AppWall WAF' },
+   461→    patterns: [
+   462→      { type: 'header', pattern: /X-Radware-/i, confidence: 98, indicator: 'Radware headers' },
+   463→      { type: 'cookie', pattern: /^radwa/i, confidence: 92, indicator: 'Radware cookies' },
+   464→      { type: 'body', pattern: /radware.*appwall|appwall.*block/i, confidence: 88, indicator: 'AppWall block message' },
+   465→      { type: 'body', pattern: /site is protected/i, confidence: 55, indicator: 'Generic protection message' }
+   466→    ]
+   467→  },
+   468→
+   469→  // Citrix NetScaler (ADC)
+   470→  {
+   471→    waf: { name: 'Citrix ADC/NetScaler WAF', vendor: 'Citrix Systems', category: 'appliance', website: 'https://www.citrix.com/products/citrix-adc', description: 'Citrix ADC with AppFirewall' },
+   472→    patterns: [
+   473→      { type: 'header', pattern: /NS-CACHE/i, confidence: 95, indicator: 'NetScaler cache header' },
+   474→      { type: 'header', pattern: /CIAM-/i, confidence: 88, indicator: 'Citrix IAM headers' },
+   475→      { type: 'cookie', pattern: /^NSC_/i, confidence: 96, indicator: 'NetScaler cookies' },
+   476→      { type: 'cookie', pattern: /^citrixns_id$/i, confidence: 94, indicator: 'Citrix NS ID cookie' },
+   477→      { type: 'body', pattern: /netscaler|adc.*citrix/i, confidence: 85, indicator: 'NetScaler/Citrix mention' }
+   478→    ]
+   479→  },
+   480→
+   481→  // A10 Networks Thunder TPS/WAF
+   482→  {
+   483→    waf: { name: 'A10 Networks Thunder WAF', vendor: 'A10 Networks', category: 'appliance', website: 'https://a10networks.com/products/thunder-waf', description: 'A10 Thunder Web Application Firewall' },
+   484→    patterns: [
+   485→      { type: 'header', pattern: /A10/i, confidence: 85, indicator: 'A10 header presence' },
+   486→      { type: 'cookie', pattern: /^a10/i, confidence: 88, indicator: 'A10 cookies' },
+   487→      { type: 'body', pattern: /a10.*thunder|thunder.*waf/i, confidence: 86, indicator: 'A10 Thunder mention' }
+   488→    ]
+   489→  },
+   490→
+   491→  // ==========================================================================
+   492→  // SOFTWARE-BASED WAFs
+   493→  // ==========================================================================
+   494→
+   495→  // ModSecurity
+   496→  {
+   497→    waf: { name: 'ModSecurity', vendor: 'Trustwave/OWASP', category: 'software', website: 'https://modsecurity.org', description: 'Open-source WAF engine' },
+   498→    patterns: [
+   499→      { type: 'header', pattern: /ModSecurity/i, confidence: 99, indicator: 'ModSecurity header' },
+   500→      { type: 'header', pattern: /NOYB/i, confidence: 85, indicator: 'NOYB header (ModSecurity default)' },
+   501→      { type: 'body', pattern: /mod_security|modsecurity/i, confidence: 92, indicator: 'ModSecurity mention in body' },
+   502→      { type: 'body', pattern: /OWASP_CRS|OWASP Rules/i, confidence: 96, indicator: 'OWASP Core Rule Set' },
+   503→      { type: 'body', pattern: /error.*403.*mod_security|denied by mod_security/i, confidence: 94, indicator: 'ModSecurity denial message' },
+   504→      { type: 'status', pattern: /403|406/, confidence: 45, indicator: 'Common ModSecurity block codes' }
+   505→    ]
+   506→  },
+   507→
+   508→  // NAXSI
+   509→  {
+   510→    waf: { name: 'NAXSI WAF', vendor: 'NBS System', category: 'software', website: 'https://naxsi规则.waf.fr', description: 'Nginx Anti XSS & SQL Injection WAF' },
+   511→    patterns: [
+   512→      { type: 'body', pattern: /naxsi|blocked by naxsi/i, confidence: 96, indicator: 'Naxsi block message' },
+   513→      { type: 'header', pattern: /X-Naxsi-/i, confidence: 98, indicator: 'Naxsi headers' },
+   514→      { type: 'body', pattern: /NAXSI_FMT|NAXSI_EXLOG/i, confidence: 99, indicator: 'Naxsi error format' }
+   515→    ]
+   516→  },
+   517→
+   518→  // Shadow Daemon (Shadowd)
+   519→  {
+   520→    waf: { name: 'Shadow Daemon', vendor: 'Zecure', category: 'software', website: 'https://shadowd.zecure.org', description: 'Shadow Daemon web application firewall' },
+   521→    patterns: [
+   522→      { type: 'cookie', pattern: /^shadowdaemon$/i, confidence: 96, indicator: 'Shadow Daemon cookie' },
+   523→      { type: 'body', pattern: /shadow daemon|shadowdaemon/i, confidence: 92, indicator: 'Shadow Daemon mention' }
+   524→    ]
+   525→  },
+   526→
+   527→  // IronBee
+   528→  {
+   529→    waf: { name: 'IronBee WAF', vendor: 'Qualys', category: 'software', website: 'https://ironbee.io', description: 'IronBee open-source WAF framework' },
+   530→    patterns: [
+   531→      { type: 'header', pattern: /IronBee/i, confidence: 98, indicator: 'IronBee header' },
+   532→      { type: 'body', pattern: /ironbee|iron bee/i, confidence: 90, indicator: 'IronBee mention' }
+   533→    ]
+   534→  },
+   535→
+   536→  // Shadow Server
+   537→  {
+   538→    waf: { name: 'Shadow Server', vendor: 'Various', category: 'software', website: '', description: 'Generic shadow server protection' },
+   539→    patterns: [
+   540→      { type: 'cookie', pattern: /^shadowserver$/i, confidence: 90, indicator: 'Shadow Server cookie' }
+   541→    ]
+   542→  },
+   543→
+   544→  // dotdefender
+   545→  {
+   546→    waf: { name: 'dotdefender', vendor: 'Applicure', category: 'software', website: 'https://applicure.com', description: 'dotdefender web application firewall' },
+   547→    patterns: [
+   548→      { type: 'cookie', pattern: /^dotdefense$/i, confidence: 96, indicator: 'dotdefender cookie' },
+   549→      { type: 'body', pattern: /dotdefender|detect.*attack/i, confidence: 88, indicator: 'dotdefender block message' },
+   550→      { type: 'body', pattern: /applicure/i, confidence: 85, indicator: 'Applicure vendor mention' }
+   551→    ]
+   552→  },
+   553→
+   554→  // WebKnight
+   555→  {
+   556→    waf: { name: 'WebKnight WAF', vendor: 'AQTRONIX', category: 'software', website: 'https://aqtronix.com', description: 'WebKnight web application firewall for IIS' },
+   557→    patterns: [
+   558→      { type: 'header', pattern: /WK/i, confidence: 65, indicator: 'WebKnight header' },
+   559→      { type: 'body', pattern: /webknight|aqtronix/i, confidence: 92, indicator: 'WebKnight/AQTRONIX mention' },
+   560→      { type: 'body', pattern: /webknight.*block|blocked by wk/i, confidence: 94, indicator: 'WebKnight block message' }
+   561→    ]
+   562→  },
+   563→
+   564→  // NetContinuum
+   565→  {
+   566→    waf: { name: 'NetContinuum/Broadcom WAF', vendor: 'Broadcom', category: 'software', website: 'https://www.broadcom.com', description: 'NetContinuum web application firewall' },
+   567→    patterns: [
+   568→      { type: 'header', pattern: /NCI-/i, confidence: 98, indicator: 'NetContinuum headers' },
+   569→      { type: 'cookie', pattern: /^NCI_SessionId$/i, confidence: 97, indicator: 'NetContinuum session cookie' },
+   570→      { type: 'body', pattern: /netcontinuum/i, confidence: 90, indicator: 'NetContinuum mention' }
+   571→    ]
+   572→  },
+   573→
+   574→  // IBM DataPower
+   575→  {
+   576→    waf: { name: 'IBM DataPower WAF', vendor: 'IBM', category: 'appliance', website: 'https://www.ibm.com/security/datapower', description: 'IBM DataPower Gateway with WAF capabilities' },
+   577→    patterns: [
+   578→      { type: 'header', pattern: /X-Backside-Transport/i, confidence: 98, indicator: 'DataPower backside transport' },
+   579→      { type: 'header', pattern: /X-Global-Transaction-ID/i, confidence: 95, indicator: 'DataPower transaction ID' },
+   580→      { type: 'header', pattern: /X-datapower/i, confidence: 99, indicator: 'DataPower header' }
+   581→    ]
+   582→  },
+   583→
+   584→  // BinarySec
+   585→  {
+   586→    waf: { name: 'BinarySec WAF', vendor: 'BinarySec', category: 'software', website: 'https://binarysec.com', description: 'BinarySec web application firewall' },
+   587→    patterns: [
+   588→      { type: 'header', pattern: /X-Binarysec-/i, confidence: 99, indicator: 'BinarySec headers' },
+   589→      { type: 'cookie', pattern: /^binsec/i, confidence: 94, indicator: 'BinarySec cookies' },
+   590→      { type: 'body', pattern: /binarysec/i, confidence: 88, indicator: 'BinarySec mention' }
+   591→    ]
+   592→  },
+   593→
+   594→  // Profense
+   595→  {
+   596→    waf: { name: 'Profense WAF', vendor: 'ArmorLogic', category: 'software', website: '', description: 'Profense web application firewall' },
+   597→    patterns: [
+   598→      { type: 'header', pattern: /Profense-/i, confidence: 98, indicator: 'Profense headers' },
+   599→      { type: 'body', pattern: /profense/i, confidence: 90, indicator: 'Profense mention' }
+   600→    ]
+   601→  },
+   602→
+   603→  // HyperGuard
+   604→  {
+   605→    waf: { name: 'HyperGuard WAF', vendor: 'Art of Defense', category: 'software', website: '', description: 'HyperGuard virtual patching WAF' },
+   606→    patterns: [
+   607→      { type: 'header', pattern: /X-Hyperguard/i, confidence: 99, indicator: 'HyperGuard header' },
+   608→      { type: 'body', pattern: /hyperguard/i, confidence: 92, indicator: 'HyperGuard mention' }
+   609→    ]
+   610→  },
+   611→
+   612→  // DenyALL
+   613→  {
+   614→    waf: { name: 'DenyALL WAF', vendor: 'Rohde & Schwarz CyberSecurity', category: 'software', website: 'https://www.denyall.com', description: 'DenyALL i-Suite WAF' },
+   615→    patterns: [
+   616→      { type: 'header', pattern: /session-i-/i, confidence: 85, indicator: 'DenyALL session header' },
+   617→      { type: 'body', pattern: /denyall|i-suite/i, confidence: 90, indicator: 'DenyALL/i-Suite mention' }
+   618→    ]
+   619→  },
+   620→
+   621→  // Trustwave ModSecurity (commercial)
+   622→  {
+   623→    waf: { name: 'Trustwave WebDefend', vendor: 'Trustwave', category: 'appliance', website: 'https://www.trustwave.com', description: 'Trustwave WebDefend WAF appliance' },
+   624→    patterns: [
+   625→      { type: 'header', pattern: /TWSM-/i, confidence: 95, indicator: 'Trustwave headers' },
+   626→      { type: 'body', pattern: /trustwave|webdefend/i, confidence: 88, indicator: 'Trustwave/WebDefend mention' }
+   627→    ]
+   628→  },
+   629→
+   630→  // Cisco Secure Firewall
+   631→  {
+   632→    waf: { name: 'Cisco Secure Firewall (FTD)', vendor: 'Cisco', category: 'appliance', website: 'https://www.cisco.com/c/en/us/products/security/firewalls.html', description: 'Cisco Firepower Threat Defense with WAF' },
+   633→    patterns: [
+   634→      { type: 'header', pattern: /ASDFETAG/i, confidence: 92, indicator: 'Cisco ASA/FTD tag' },
+   635→      { type: 'header', pattern: /Cisco/i, confidence: 50, indicator: 'Cisco header (generic)' },
+   636→      { type: 'body', pattern: /cisco.*firewall|firepower.*threat/i, confidence: 82, indicator: 'Cisco firewall mention' }
+   637→    ]
+   638→  },
+   639→
+   640→  // ==========================================================================
+   641→  // OTHER / GENERIC WAF INDICATORS
+   642→  // ==========================================================================
+   643→
+   644→  // Wordfence (WordPress plugin)
+   645→  {
+   646→    waf: { name: 'Wordfence WAF', vendor: 'Wordfence', category: 'software', website: 'https://wordfence.com', description: 'Wordfence WordPress plugin with WAF' },
+   647→    patterns: [
+   648→      { type: 'cookie', pattern: /^wfct_/i, confidence: 95, indicator: 'Wordfence cookies' },
+   649→      { type: 'cookie', pattern: /^wordfence_/i, confidence: 94, indicator: 'Wordfence named cookies' },
+   650→      { type: 'body', pattern: /wordfence.*block|blocked by wordfence/i, confidence: 92, indicator: 'Wordfence block message' },
+   651→      { type: 'body', pattern: /wordfence/i, confidence: 70, indicator: 'Wordfence mention' }
+   652→    ]
+   653→  },
+   654→
+   655→  // All In One Security (WordPress)
+   656→  {
+   657→    waf: { name: 'All In One WP Security', vendor: 'Tips and Tricks HQ', category: 'software', website: '', description: 'WordPress security plugin' },
+   658→    patterns: [
+   659→      { type: 'cookie', pattern: /^aiowps_cookie$/i, confidence: 96, indicator: 'AIOWPS cookie' },
+   660→      { type: 'body', pattern: /all in one wp.*security|aiowps/i, confidence: 88, indicator: 'AIOWPS mention' }
+   661→    ]
+   662→  },
+   663→
+   664→  // Yundun WAF
+   665→  {
+   666→    waf: { name: 'Yundun WAF', vendor: 'Yundun', category: 'cloud', website: 'https://yundun.com', description: 'Yundun Smart WAF' },
+   667→    patterns: [
+   668→      { type: 'header', pattern: /XD-YUN/i, confidence: 98, indicator: 'Yundun headers' },
+   669→      { type: 'cookie', pattern: /^yd_cookie/i, confidence: 94, indicator: 'Yundun cookies' },
+   670→      { type: 'body', pattern: /yundun.*safe|yundun.*waf/i, confidence: 88, indicator: 'Yundun protection notice' }
+   671→    ]
+   672→  },
+   673→
+   674→  // Safeline (长亭)
+   675→  {
+   676→    waf: { name: 'Safeline WAF (长亭)', vendor: 'Chaitin Tech', category: 'software', website: 'https://chaitin.cn', description: 'Chaitin Safeline WAF' },
+   677→    patterns: [
+   678→      { type: 'header', pattern: /X-Safeline-/i, confidence: 98, indicator: 'Safeline headers' },
+   679→      { type: 'body', pattern: /safeline|长亭/i, confidence: 90, indicator: 'Safeline/Chaitin mention' }
+   680→    ]
+   681→  },
+   682→
+   683→  // KnownSec (知道创宇)
+   684→  {
+   685→    waf: { name: 'KnownSec WAF (知道创宇)', vendor: 'KnownSec', category: 'cloud', website: 'https://knownsec.com', description: 'KnownSec Yunjian WAF' },
+   686→    patterns: [
+   687→      { type: 'header', pattern: /X-KNOWN-/i, confidence: 98, indicator: 'KnownSec headers' },
+   688→      { type: 'body', pattern: /knownsec|知道创宇|云防御/i, confidence: 88, indicator: 'KnownSec mention' }
+   689→    ]
+   690→  },
+   691→
+   692→  // XLabs Security
+   693→  {
+   694→    waf: { name: 'XLabs Security WAF', vendor: 'XLabs Security', category: 'software', website: '', description: 'XLabs Security WAF' },
+   695→    patterns: [
+   696→      { type: 'header', pattern: /X-XLabs/i, confidence: 98, indicator: 'XLabs headers' },
+   697→      { type: 'body', pattern: /xlabs.*security|xlabs.*waf/i, confidence: 88, indicator: 'XLabs mention' }
+   698→    ]
+   699→  },
+   700→
+   701→  // West263 CDN/WAF
+   702→  {
+   703→    waf: { name: 'West263 WAF/CDN', vendor: 'West263', category: 'cloud', website: '', description: 'West263 CDN with WAF' },
+   704→    patterns: [
+   705→      { type: 'header', pattern: /X-Cache/i, confidence: 30, indicator: 'Cache header (generic)' },
+   706→      { type: 'header', pattern: /X-West263/i, confidence: 98, indicator: 'West263 headers' },
+   707→      { type: 'body', pattern: /west263/i, confidence: 88, indicator: 'West263 mention' }
+   708→    ]
+   709→  },
+   710→
+   711→  // Varnish Cache (can act as basic WAF)
+   712→  {
+   713→    waf: { name: 'Varnish Cache', vendor: 'Varnish Software', category: 'software', website: 'https://varnish-cache.org', description: 'Varnish HTTP accelerator (basic filtering)' },
+   714→    patterns: [
+   715→      { type: 'header', pattern: /X-Varnish/i, confidence: 95, indicator: 'Varnish header' },
+   716→      { type: 'header', pattern: /Via:.*varnish/i, confidence: 92, indicator: 'Varnish via header' },
+   717→      { type: 'header', pattern: /X-Cache: (HIT|MISS)/i, confidence: 50, indicator: 'Varnish cache status' }
+   718→    ]
+   719→  },
+   720→
+   721→  // Squid Proxy (basic filtering)
+   722→  {
+   723→    waf: { name: 'Squid Proxy', vendor: 'Squid Project', category: 'software', website: 'http://squman-cache.org', description: 'Squid caching proxy (basic access control)' },
+   724→    patterns: [
+   725→      { type: 'header', pattern: /X-Squid/i, confidence: 95, indicator: 'Squid header' },
+   726→      { type: 'header', pattern: /Via:.*squid/i, confidence: 92, indicator: 'Squid via header' },
+   727→      { type: 'body', pattern: /squid.*error|access denied.*squid/i, confidence: 85, indicator: 'Squid error/denial' }
+   728→    ]
+   729→  },
+   730→
+   731→  // Juniper WebScreen
+   732→  {
+   733→    waf: { name: 'Juniper WebScreen', vendor: 'Juniper Networks', category: 'appliance', website: 'https://juniper.net', description: 'Juniper WebScreen WAF' },
+   734→    patterns: [
+   735→      { type: 'header', pattern: /X-Juniper-/i, confidence: 98, indicator: 'Juniper headers' },
+   736→      { type: 'body', pattern: /juniper.*webscreen|junos/i, confidence: 85, indicator: 'Juniper/WebScreen mention' }
+   737→    ]
+   738→  },
+   739→
+   740→  // Microsoft IIS Request Filtering
+   741→  {
+   742→    waf: { name: 'IIS Request Filtering', vendor: 'Microsoft', category: 'software', website: 'https://docs.microsoft.com/iis', description: 'IIS built-in request filtering' },
+   743→    patterns: [
+   744→      { type: 'body', pattern: /request filtering|error code.*404\.1[0-9]/i, confidence: 80, indicator: 'IIS request filtering error' },
+   745→      { type: 'header', pattern: /Microsoft-IIS/i, confidence: 25, indicator: 'IIS server (not definitive)' },
+   746→      { type: 'status', pattern: /404|413|500/, confidence: 20, indicator: 'Common IIS filter responses' }
+   747→    ]
+   748→  },
+   749→
+   750→  // Generic WAF detection
+   751→  {
+   752→    waf: { name: 'Generic WAF Protection', vendor: 'Unknown', category: 'other', description: 'Generic WAF-like behavior detected' },
+   753→    patterns: [
+   754→      { type: 'body', pattern: /request blocked|access forbidden|you don't have permission/i, confidence: 40, indicator: 'Generic block message' },
+   755→      { type: 'body', pattern: /security alert|malicious request|attack detected/i, confidence: 50, indicator: 'Security alert message' },
+   756→      { type: 'body', pattern: /this request has been blocked|your ip has been blocked/i, confidence: 55, indicator: 'IP block message' },
+   757→      { type: 'status', pattern: /403|406/, confidence: 15, indicator: 'Forbidden status (common WAF response)' }
+   758→    ]
+   759→  }
+   760→];
+   761→
+   762→// ============================================================================
+   763→// Bypass Hints Database
+   764→// ============================================================================
+   765→
+   766→const BYPASS_HINTS: BypassHint[] = [
+   767→  {
+   768→    technique: 'User-Agent Spoofing',
+   769→    difficulty: 'easy',
+   770→    description: 'Change User-Agent to a common browser or search engine bot to bypass basic filters',
+   771→    riskLevel: 'low',
+   772→    applicableTo: ['Cloudflare', 'AWS WAF', 'Generic WAF Protection']
+   773→  },
+   774→  {
+   775→    technique: 'IP Rotation',
+   776→    difficulty: 'easy',
+   777→    description: 'Use different IP addresses or proxy services to avoid rate limiting and IP blocks',
+   778→    riskLevel: 'low',
+   779→    applicableTo: ['Cloudflare', 'AWS WAF', 'Google Cloud Armor']
+   780→  },
+   781→  {
+   782→    technique: 'Encoding Bypass',
+   783→    difficulty: 'medium',
+   784→    description: 'Use URL encoding, double encoding, or Unicode encoding to evade pattern matching',
+   785→    riskLevel: 'medium',
+   786→    applicableTo: ['ModSecurity', 'NAXSI', 'Generic WAF Protection', 'Wordfence WAF']
+   787→  },
+   788→  {
+   789→    technique: 'Parameter Pollution',
+   790→    difficulty: 'medium',
+   791→    description: 'Send duplicate parameters with different values to confuse WAF parsing',
+   792→    riskLevel: 'medium',
+   793→    applicableTo: ['ModSecurity', 'F5 BIG-IP ASM', 'Barracuda WAF']
+   794→  },
+   795→  {
+   796→    technique: 'HTTP Method Tampering',
+   797→    difficulty: 'medium',
+   798→    description: 'Use alternative HTTP methods (PUT, DELETE, OPTIONS) that may not be filtered',
+   799→    riskLevel: 'medium',
+   800→    applicableTo: ['ModSecurity', 'NAXSI', 'IIS Request Filtering']
+   801→  },
+   802→  {
+   803→    technique: 'Case Variation',
+   804→    difficulty: 'easy',
+   805→    description: 'Mix case in keywords (e.g., ScRiPt instead of script) to bypass case-sensitive rules',
+   806→    riskLevel: 'low',
+   807→    applicableTo: ['ModSecurity', 'NAXSI', 'Generic WAF Protection']
+   808→  },
+   809→  {
+   810→    technique: 'Null Byte Injection',
+   811→    difficulty: 'medium',
+   812→    description: 'Insert null bytes (%00) to terminate strings early and bypass filters',
+   813→    riskLevel: 'medium',
+   814→    applicableTo: ['ModSecurity', 'IIS Request Filtering', 'Generic WAF Protection']
+   815→  },
+   816→  {
+   817→    technique: 'Chunked Transfer Encoding',
+   818→    difficulty: 'hard',
+   819→    description: 'Use chunked transfer encoding to obscure payload content',
+   820→    riskLevel: 'high',
+   821→    applicableTo: ['ModSecurity', 'F5 BIG-IP ASM', 'Barracuda WAF']
+   822→  },
+   823→  {
+   824→    technique: 'JSON Parameter Padding',
+   825→    difficulty: 'medium',
+   826→    description: 'Add extra whitespace or padding characters in JSON payloads',
+   827→    riskLevel: 'medium',
+   828→    applicableTo: ['AWS WAF', 'Cloudflare', 'Google Cloud Armor']
+   829→  },
+   830→  {
+   831→    technique: 'Header Manipulation',
+   832→    difficulty: 'medium',
+   833→    description: 'Modify X-Forwarded-For, Origin, Referer headers to appear as legitimate traffic',
+   834→    riskLevel: 'medium',
+   835→    applicableTo: ['Cloudflare', 'Akamai', 'Fastly', 'AWS WAF']
+   836→  },
+   837→  {
+   838→    technique: 'TLS Fingerprinting Bypass',
+   839→    difficulty: 'hard',
+   840→    description: 'Use TLS client libraries that mimic browser fingerprints',
+   841→    riskLevel: 'high',
+   842→    applicableTo: ['Cloudflare', 'Akamai', 'PerimeterX', 'Distil Networks']
+   843→  },
+   844→  {
+   845→    technique: 'JavaScript Challenge Solving',
+   846→    difficulty: 'hard',
+   847→    description: 'Automate JavaScript challenge solving using headless browsers',
+   848→    riskLevel: 'high',
+   849→    applicableTo: ['Cloudflare', 'PerimeterX', 'Distil Networks', 'Instart Logic']
+   850→  },
+   851→  {
+   852→    technique: 'Cookie Token Extraction',
+   853→    difficulty: 'hard',
+   854→    description: 'Extract and reuse valid session/verification cookies',
+   855→    riskLevel: 'high',
+   856→    applicableTo: ['Cloudflare', 'PerimeterX', 'Sucuri WAF', 'Imperva Incapsula']
+   857→  },
+   858→  {
+   859→    technique: 'Origin Header Spoofing',
+   860→    difficulty: 'easy',
+   861→    description: 'Set Origin header to match target domain for CSRF bypass attempts',
+   862→    riskLevel: 'low',
+   863→    applicableTo: ['Generic WAF Protection', 'ModSecurity']
+   864→  },
+   865→  {
+   866→    technique: 'Comment Injection',
+   867→    difficulty: 'medium',
+   868→    description: 'Insert HTML/SQL comments within keywords to break pattern matching',
+   869→    riskLevel: 'medium',
+   870→    applicableTo: ['ModSecurity', 'NAXSI', 'Wordfence WAF']
+   871→  },
+   872→  {
+   873→    technique: 'Alternative Representations',
+   874→    difficulty: 'hard',
+   875→    description: 'Use hex, octal, or decimal representations of characters',
+   876→    riskLevel: 'high',
+   877→    applicableTo: ['ModSecurity', 'F5 BIG-IP ASM', 'Barracuda WAF']
+   878→  },
+   879→  {
+   880→    technique: 'Protocol Smuggling',
+   881→    difficulty: 'expert',
+   882→    description: 'Smuggle requests through HTTP/2 downgrade or protocol confusion',
+   883→    riskLevel: 'high',
+   884→    applicableTo: ['Cloudflare', 'Akamai', 'F5 BIG-IP ASM']
+   885→  },
+   886→  {
+   887→    technique: 'Desync Attack',
+   888→    difficulty: 'expert',
+   889→    description: 'Exploit differences in request parsing between WAF and backend',
+   890→    riskLevel: 'high',
+   891→    applicableTo: ['F5 BIG-IP ASM', 'Citrix ADC', 'Nginx-based WAFs']
+   892→  },
+   893→  {
+   894→    technique: 'Regex DoS',
+   895→    difficulty: 'expert',
+   896→    description: 'Send payloads designed to cause catastrophic backtracking in WAF regex rules',
+   897→    riskLevel: 'high',
+   898→    applicableTo: ['ModSecurity', 'NAXSI', 'Generic WAF Protection']
+   899→  },
+   900→  {
+   901→    technique: 'Time-based Evasion',
+   902→    difficulty: 'hard',
+   903→    description: 'Space out requests to stay under rate limits while maintaining access',
+   904→    riskLevel: 'medium',
+   905→    applicableTo: ['Cloudflare', 'AWS WAF', 'Google Cloud Armor', 'Rate Limiting']
+   906→  }
+   907→];
+   908→
+   909→// ============================================================================
+   910→// Utility Functions
+   911→// ============================================================================
+   912→
+   913→/**
+   914→ * Extracts title from HTML content
+   915→ */
+   916→function extractTitle(html: string): string {
+   917→  const match = html.match(/<title[^>]*>(.*?)<\/title>/is);
+   918→  return match ? match[1].trim() : '';
+   919→}
+   920→
+   921→/**
+   922→ * Parses cookies from Set-Cookie headers
+   923→ */
+   924→function parseCookies(headers: Record<string, string>): CookieInfo[] {
+   925→  const cookies: CookieInfo[] = [];
+   926→  
+   927→  for (const [key, value] of Object.entries(headers)) {
+   928→    if (key.toLowerCase() === 'set-cookie') {
+   929→      const parts = value.split(';');
+   930→      if (parts.length === 0) continue;
+   931→
+   932→      const [nameValue, ...attributes] = parts;
+   933→      const eqIndex = nameValue.indexOf('=');
+   934→      
+   935→      if (eqIndex > 0) {
+   936→        const name = nameValue.substring(0, eqIndex).trim();
+   937→        const cookieValue = nameValue.substring(eqIndex + 1).trim();
+   938→        
+   939→        const attrMap: Record<string, string> = {};
+   940→        for (const attr of attributes) {
+   941→          const attrParts = attr.trim().split('=');
+   942→          attrMap[attrParts[0].trim().toLowerCase()] = attrParts.length > 1 ? attrParts[1].trim() : '';
+   943→        }
+   944→
+   945→        cookies.push({ name, value: cookieValue, attributes: attrMap });
+   946→      }
+   947→    }
+   948→  }
+   949→
+   950→  return cookies;
+   951→}
+   952→
+   953→/**
+   954→ * Normalizes headers to lowercase keys
+   955→ */
+   956→function normalizeHeaders(headers: Headers): Record<string, string> {
+   957→  const normalized: Record<string, string> = {};
+   958→  headers.forEach((value, key) => {
+   959→    normalized[key.toLowerCase()] = value;
+   960→  });
+   961→  return normalized;
+   962→}
+   963→
+   964→/**
+   965→ * Creates a delay promise
+   966→ */
+   967→function delay(ms: number): Promise<void> {
+   968→  return new Promise(resolve => setTimeout(resolve, ms));
+   969→}
+   970→
+   971→/**
+   972→ * Google Cloud Armor specific pattern matcher
+   973→ */
+   974→function googleCloudArmorPattern(text: string): RegExpMatchArray | null {
+   975→  return text.match(/google.*cloud armor|cloud armor.*block|google.*security policy/i);
+   976→}
+   977→
+   978→// ============================================================================
+   979→// WAF Detection Engine
+   980→// ============================================================================
+   981→
+   982→/**
+   983→ * Matches a single WAF fingerprint against response data
+   984→ */
+   985→function matchWAFFingerprint(
+   986→  fingerprint: WAFFingerprint,
+   987→  response: ResponseInfo
+   988→): DetectedWAF | null {
+   989→  const evidence: EvidenceItem[] = [];
+   990→  let maxConfidence = 0;
+   991→  let version: string | undefined;
+   992→
+   993→  // Build searchable content
+   994→  const headerString = JSON.stringify(response.headers).toLowerCase();
+   995→  const cookieNames = response.cookies.map(c => c.name).join(' ').toLowerCase();
+   996→  const bodyLower = response.body.toLowerCase();
+   997→  const titleLower = response.title.toLowerCase();
+   998→
+   999→  for (const pattern of fingerprint.patterns) {
+  1000→    let testContent = '';
+  1001→    
+  1002→    switch (pattern.type) {
+  1003→      case 'header':
+  1004→        testContent = headerString;
+  1005→        break;
+  1006→      case 'cookie':
+  1007→        testContent = cookieNames;
+  1008→        break;
+  1009→      case 'body':
+  1010→        testContent = bodyLower;
+  1011→        break;
+  1012→      case 'title':
+  1013→        testContent = titleLower;
+  1014→        break;
+  1015→      case 'status':
+  1016→        testContent = response.statusCode.toString();
+  1017→        break;
+  1018→      default:
+  1019→        continue;
+  1020→    }
+  1021→
+  1022→    const regex = typeof pattern.pattern === 'string' ? new RegExp(pattern.pattern, 'i') : pattern.pattern;
+  1023→    
+  1024→    if (regex.test(testContent)) {
+  1025→      const match = regex.exec(testContent);
+  1026→      
+  1027→      evidence.push({
+  1028→        type: pattern.type,
+  1029→        value: match ? match[0] : pattern.pattern.toString(),
+  1030→        indicator: pattern.indicator,
+  1031→        confidence: pattern.confidence
+  1032→      });
+  1033→
+  1034→      if (pattern.confidence > maxConfidence) {
+  1035→        maxConfidence = pattern.confidence;
+  1036→      }
+  1037→    }
+  1038→  }
+  1039→
+  1040→  // Require minimum confidence threshold
+  1041→  if (evidence.length === 0 || maxConfidence < 40) {
+  1042→    return null;
+  1043→  }
+  1044→
+  1045→  return {
+  1046→    waf: fingerprint.waf,
+  1047→    confidence: Math.min(maxConfidence, 100),
+  1048→    evidence,
+  1049→    version
+  1050→  };
+  1051→}
+  1052→
+  1053→/**
+  1054→ * Detects challenge pages (CAPTCHA, JavaScript challenges)
+  1055→ */
+  1056→function detectChallenge(response: ResponseInfo): ChallengeDetection {
+  1057→  const evidence: string[] = [];
+  1058→  const details: ChallengeDetails = {
+  1059→    hasJavaScriptChallenge: false,
+  1060→    hasCaptcha: false,
+  1061→    challengeScript: undefined
+  1062→  };
+  1063→
+  1064→  // Check for Cloudflare challenge
+  1065→  if (response.body.includes('Just a moment...') || 
+  1066→      response.body.includes('Checking your browser') ||
+  1067→      response.body.includes('challenges.cloudflare.com')) {
+  1068→    evidence.push('Cloudflare JavaScript challenge detected');
+  1069→    details.hasJavaScriptChallenge = true;
+  1070→    details.challengeScript = 'challenges.cloudflare.com';
+  1071→    return {
+  1072→      detected: true,
+  1073→      type: 'javascript',
+  1074→      provider: 'Cloudflare',
+  1075→      evidence,
+  1076→      details
+  1077→    };
+  1078→  }
+  1079→
+  1080→  // Check for reCAPTCHA
+  1081→  if (response.body.includes('recaptcha') || response.body.includes('g-recaptcha')) {
+  1082→    evidence.push('Google reCAPTCHA detected');
+  1083→    details.hasCaptcha = true;
+  1084→    details.captchaType = 'recaptcha';
+  1085→  }
+  1086→
+  1087→  // Check for hCaptcha
+  1088→  if (response.body.includes('hcaptcha') || response.body.includes('h-captcha')) {
+  1089→    evidence.push('hCaptcha detected');
+  1090→    details.hasCaptcha = true;
+  1091→    details.captchaType = 'hcaptcha';
+  1092→  }
+  1093→
+  1094→  // Check for Cloudflare Turnstile
+  1095→  if (response.body.includes('cf-turnstile') || response.body.includes('challenges.cloudflare.com/turnstile')) {
+  1096→    evidence.push('Cloudflare Turnstile detected');
+  1097→    details.hasCaptcha = true;
+  1098→    details.captchaType = 'turnstile';
+  1099→  }
+  1100→
+  1101→  // Check for generic JavaScript challenge
+  1102→  if (response.body.includes('enable javascript') ||
+  1103→      response.body.includes('enable JavaScript') ||
+  1104→      response.body.includes('javascript is disabled') ||
+  1105→      response.title.toLowerCase() === 'please wait...' ||
+  1106→      response.title.toLowerCase() === 'verifying...') {
+  1107→    evidence.push('Generic JavaScript challenge detected');
+  1108→    details.hasJavaScriptChallenge = true;
+  1109→  }
+  1110→
+  1111→  // Check for cookie-based challenge
+  1112→  const challengeCookies = response.cookies.filter(c =>
+  1113→    c.name.startsWith('__cf') ||
+  1114→    c.name.startsWith('_px') ||
+  1115→    c.name.startsWith('_incap') ||
+  1116→    c.name.startsWith('FORTIWAFSID')
+  1117→  );
+  1118→
+  1119→  if (challengeCookies.length > 0 && response.statusCode === 403) {
+  1120→    evidence.push(`Cookie-based challenge (${challengeCookies.map(c => c.name).join(', ')})`);
+  1121→    details.cookieName = challengeCookies[0].name;
+  1122→  }
+  1123→
+  1124→  // Determine challenge type
+  1125→  if (!details.hasJavaScriptChallenge && !details.hasCaptcha && evidence.length > 0) {
+  1126→    return {
+  1127→      detected: true,
+  1128→      type: 'cookie',
+  1129→      evidence,
+  1130→      details
+  1131→    };
+  1132→  }
+  1133→
+  1134→  if (details.hasCaptcha) {
+  1135→    return {
+  1136→      detected: true,
+  1137→      type: 'captcha',
+  1138→      provider: details.captchaType,
+  1139→      evidence,
+  1140→      details
+  1141→    };
+  1142→  }
+  1143→
+  1144→  if (details.hasJavaScriptChallenge) {
+  1145→    return {
+  1146→      detected: true,
+  1147→      type: 'javascript',
+  1148→      evidence,
+  1149→      details
+  1150→    };
+  1151→  }
+  1152→
+  1153→  return {
+  1154→    detected: false,
+  1155→    type: 'unknown',
+  1156→    evidence: [],
+  1157→    details
+  1158→  };
+  1159→}
+  1160→
+  1161→/**
+  1162→ * Detects rate limiting based on headers and response timing
+  1163→ */
+  1164→function detectRateLimiting(
+  1165→  normalResponse: ResponseInfo,
+  1166→  headers: Record<string, string>
+  1167→): RateLimitingResult {
+  1168→  const evidence: string[] = [];
+  1169→  const headersFound: Record<string, string> = {};
+  1170→
+  1171→  // Common rate limiting headers
+  1172→  const rateLimitHeaders = [
+  1173→    'x-ratelimit-limit',
+  1174→    'x-ratelimit-remaining',
+  1175→    'x-ratelimit-reset',
+  1176→    'x-rate-limit-limit',
+  1177→    'x-rate-limit-remaining',
+  1178→    'x-rate-limit-reset',
+  1179→    'retry-after',
+  1180→    'x-retry-after',
+  1181→    'x-ratelimit-key',
+  1182→    'x-rate-limit-exceeded'
+  1183→  ];
+  1184→
+  1185→  for (const header of rateLimitHeaders) {
+  1186→    if (headers[header]) {
+  1187→      headersFound[header] = headers[header];
+  1188→      evidence.push(`Rate limit header found: ${header}: ${headers[header]}`);
+  1189→    }
+  1190→  }
+  1191→
+  1192→  // Check for 429 Too Many Requests
+  1193→  if (normalResponse.statusCode === 429) {
+  1194→    evidence.push('HTTP 429 Too Many Requests status');
+  1195→  }
+  1196→
+  1197→  // Check for Retry-After header
+  1198→  if (headers['retry-after'] || headers['x-retry-after']) {
+  1199→    const retryAfter = headers['retry-after'] || headers['x-retry-after'];
+  1200→    evidence.push(`Retry-After header: ${retryAfter}`);
+  1201→  }
+  1202→
+  1203→  // Estimate rate limit if possible
+  1204→  let estimatedLimit;
+  1205→  if (headersFound['x-ratelimit-limit']) {
+  1206→    const limit = parseInt(headersFound['x-ratelimit-limit'], 10);
+  1207→    if (!isNaN(limit)) {
+  1208→      estimatedLimit = {};
+  1209→      // Try to determine time window
+  1210→      if (headersFound['x-ratelimit-reset']) {
+  1211→        const reset = parseInt(headersFound['x-ratelimit-reset'], 10);
+  1212→        if (!isNaN(reset)) {
+  1213→          estimatedLimit.requestsPerSecond = limit;
+  1214→          estimatedLimit.windowSeconds = reset;
+  1215→        }
+  1216→      }
+  1217→    }
+  1218→  }
+  1219→
+  1220→  return {
+  1221→    detected: evidence.length > 0,
+  1222→    evidence,
+  1223→    headersFound,
+  1224→    estimatedLimit
+  1225→  };
+  1226→}
+  1227→
+  1228→/**
+  1229→ * Analyzes security headers for WAF indicators
+  1230→ */
+  1231→function analyzeSecurityHeaders(headers: Record<string, string>): SecurityHeaderAnalysis {
+  1232→  const headerInfos: SecurityHeaderInfo[] = [];
+  1233→  const wafIndicators: string[] = [];
+  1234→  const missingHeaders: string[] = [];
+  1235→
+  1236→  // Known security headers
+  1237→  const knownHeaders: { name: string; isWAFIndicator: boolean; description: string }[] = [
+  1238→    { name: 'strict-transport-security', isWAFIndicator: false, description: 'HSTS - Forces HTTPS connections' },
+  1239→    { name: 'content-security-policy', isWAFIndicator: false, description: 'CSP - Controls resource loading' },
+  1240→    { name: 'x-content-type-options', isWAFIndicator: false, description: 'Prevents MIME sniffing' },
+  1241→    { name: 'x-frame-options', isWAFIndicator: false, description: 'Prevents clickjacking' },
+  1242→    { name: 'x-xss-protection', isWAFIndicator: false, description: 'XSS filter (legacy)' },
+  1243→    { name: 'referrer-policy', isWAFIndicator: false, description: 'Controls referrer info' },
+  1244→    { name: 'permissions-policy', isWAFIndicator: false, description: 'Controls browser features' },
+  1245→    { name: 'cross-origin-opener-policy', isWAFIndicator: false, description: 'Cross-origin isolation' },
+  1246→    { name: 'cross-origin-resource-policy', isWAFIndicator: false, description: 'Cross-origin resource control' },
+  1247→    { name: 'cache-control', isWAFIndicator: false, description: 'Caching directives' },
+  1248→    // WAF-related headers
+  1249→    { name: 'x-cdn', isWAFIndicator: true, description: 'CDN identifier' },
+  1250→    { name: 'x-cache', isWAFIndicator: true, description: 'Cache status (often CDN/WAF)' },
+  1251→    { name: 'x-request-id', isWAFIndicator: true, description: 'Request tracking (common in WAFs)' },
+  1252→    { name: 'server', isWAFIndicator: true, description: 'Server software (may reveal WAF)' },
+  1253→    { name: 'x-powered-by', isWAFIndicator: true, description: 'Technology disclosure' }
+  1254→  ];
+  1255→
+  1256→  for (const headerInfo of knownHeaders) {
+  1257→    const value = Object.entries(headers).find(
+  1258→      ([k]) => k.toLowerCase() === headerInfo.name
+  1259→    )?.[1];
+  1260→
+  1261→    if (value) {
+  1262→      headerInfos.push({
+  1263→        name: headerInfo.name,
+  1264→        value,
+  1265→        present: true,
+  1266→        isWAFIndicator: headerInfo.isWAFIndicator,
+  1267→        description: headerInfo.description
+  1268→      });
+  1269→
+  1270→      if (headerInfo.isWAFIndicator) {
+  1271→        wafIndicators.push(`${headerInfo.name}: ${value}`);
+  1272→      }
+  1273→    } else {
+  1274→      headerInfos.push({
+  1275→        name: headerInfo.name,
+  1276→        value: '',
+  1277→        present: false,
+  1278→        isWAFIndicator: headerInfo.isWAFIndicator,
+  1279→        description: headerInfo.description
+  1280→      });
+  1281→
+  1282→      // Only flag important missing headers
+  1283→      if (['strict-transport-security', 'content-security-policy', 'x-frame-options'].includes(headerInfo.name)) {
+  1284→        missingHeaders.push(headerInfo.name);
+  1285→      }
+  1286→    }
+  1287→  }
+  1288→
+  1289→  return {
+  1290→    headers: headerInfos,
+  1291→    wafIndicators,
+  1292→    missingRecommendedHeaders: missingHeaders
+  1293→  };
+  1294→}
+  1295→
+  1296→/**
+  1297→ * Generates relevant bypass hints for detected WAFs
+  1298→ */
+  1299→function generateBypassHints(detectedWAFs: DetectedWAF[]): BypassHint[] {
+  1300→  const wafNames = detectedWAFs.map(d => d.waf.name);
+  1301→  
+  1302→  return BYPASS_HINTS.filter(hint =>
+  1303→    hint.applicableTo.some(waf => 
+  1304→      wafNames.some(name => name.toLowerCase().includes(waf.toLowerCase()) || 
+  1305→                         waf.toLowerCase().includes(name.toLowerCase()))
+  1306→    )
+  1307→  ).sort((a, b) => {
+  1308→    const difficultyOrder = { easy: 0, medium: 1, hard: 2, expert: 3 };
+  1309→    return difficultyOrder[a.difficulty] - difficultyOrder[b.difficulty];
+  1310→  });
+  1311→}
+  1312→
+  1313→/**
+  1314→ * Analyzes generic WAF behaviors from response comparison
+  1315→ */
+  1316→function analyzeGenericBehaviors(
+  1317→  normalResponse: ResponseInfo,
+  1318→  attackResponse?: ResponseInfo
+  1319→): WAFBehavior[] {
+  1320→  const behaviors: WAFBehavior[] = [];
+  1321→
+  1322→  if (!attackResponse) return behaviors;
+  1323→
+  1324→  // Status code change on attack
+  1325→  if (normalResponse.statusCode !== attackResponse.statusCode) {
+  1326→    if ([403, 406, 429, 503].includes(attackResponse.statusCode)) {
+  1327→      behaviors.push({
+  1328→        behavior: 'Request blocking on suspicious input',
+  1329→        severity: 'high',
+  1330→        description: 'WAF returns different status code when attack payload is sent',
+  1331→        evidence: `Normal: ${normalResponse.statusCode}, Attack: ${attackResponse.statusCode}`
+  1332→      });
+  1333→    }
+  1334→  }
+  1335→
+  1336→  // Response size difference (may indicate blocking)
+  1337→  const sizeDiff = Math.abs(normalResponse.body.length - attackResponse.body.length);
+  1338→  if (sizeDiff > normalResponse.body.length * 0.5) {
+  1339→    behaviors.push({
+  1340→      behavior: 'Response modification on attack',
+  1341→      severity: 'medium',
+  1342→      description: 'Response size changes significantly with attack payload',
+  1343→      evidence: `Normal: ${normalResponse.body.length} bytes, Attack: ${attackResponse.body.length} bytes`
+  1344→    });
+  1345→  }
+  1346→
+  1347→  // Body content change
+  1348→  if (normalResponse.body !== attackResponse.body &&
+  1349→      attackResponse.body.length > 0) {
+  1350→    const blockedPatterns = [
+  1351→      /blocked|denied|forbidden|rejected/i,
+  1352→      /waf|firewall|security/i,
+  1353→      /malicious|attack|suspicious/i,
+  1354→      /captcha|challenge|verify/i
+  1355→    ];
+  1356→
+  1357→    for (const pattern of blockedPatterns) {
+  1358→      if (pattern.test(attackResponse.body) && !pattern.test(normalResponse.body)) {
+  1359→        behaviors.push({
+  1360→          behavior: 'Security message injection',
+  1361→          severity: 'high',
+  1362→          description: 'Attack response contains security/blocking messages',
+  1363→          evidence: `Pattern matched: ${pattern.source}`
+  1364→        });
+  1365→        break;
+  1366→      }
+  1367→    }
+  1368→  }
+  1369→
+  1370→  // Timing analysis (WAF may add latency)
+  1371→  const timingDiff = attackResponse.responseTime - normalResponse.responseTime;
+  1372→  if (timingDiff > 200) {
+  1373→    behaviors.push({
+  1374→      behavior: 'Increased latency on attack',
+  1375→      severity: 'low',
+  1376→      description: 'Attack requests take longer to process (possible inspection)',
+  1377→      evidence: `Additional ${timingDiff}ms latency`
+  1378→    });
+  1379→  }
+  1380→
+  1381→  return behaviors;
+  1382→}
+  1383→
+  1384→// ============================================================================
+  1385→// Main Detection Function
+  1386→// ============================================================================
+  1387→
+  1388→/**
+  1389→ * Performs comprehensive WAF detection on target URL
+  1390→ */
+  1391→async function detectWAF(options: ScanOptions): Promise<WAFDetectionResult> {
+  1392→  const startTime = Date.now();
+  1393→  const {
+  1394→    url,
+  1395→    userAgent = 'Mozilla/5.0 (compatible; SecurityScanner/1.0)',
+  1396→    timeout = 15000,
+  1397→    aggressiveMode = false,
+  1398→    testPayloads = false
+  1399→  } = options;
+  1400→
+  1401→  console.log(`[${new Date().toISOString()}] Starting WAF detection for: ${url}`);
+  1402→
+  1403→  try {
+  1404→    // Make initial request
+  1405→    const normalStartTime = Date.now();
+  1406→    const normalResponse = await fetch(url, {
+  1407→      method: 'GET',
+  1408→      redirect: 'follow',
+  1409→      signal: AbortSignal.timeout(timeout),
+  1410→      headers: {
+  1411→        'User-Agent': userAgent,
+  1412→        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  1413→        'Accept-Language': 'en-US,en;q=0.9'
+  1414→      }
+  1415→    });
+  1416→    const normalResponseTime = Date.now() - normalStartTime;
+  1417→
+  1418→    const normalHeaders = normalizeHeaders(normalResponse.headers);
+  1419→    const normalBody = await normalResponse.text();
+  1420→
+  1421→    const normalResponseInfo: ResponseInfo = {
+  1422→      statusCode: normalResponse.status,
+  1423→      headers: normalHeaders,
+  1424→      cookies: parseCookies(normalHeaders),
+  1425→      body: normalBody,
+  1426→      title: extractTitle(normalBody),
+  1427→      responseTime: normalResponseTime
+  1428→    };
+  1429→
+  1430→    // Run WAF fingerprint matching
+  1431→    const detectedWAFs: DetectedWAF[] = [];
+  1432→    for (const fingerprint of WAF_DATABASE) {
+  1433→      const result = matchWAFFingerprint(fingerprint, normalResponseInfo);
+  1434→      if (result) {
+  1435→        detectedWAFs.push(result);
+  1436→      }
+  1437→    }
+  1438→
+  1439→    // Sort by confidence
+  1440→    detectedWAFs.sort((a, b) => b.confidence - a.confidence);
+  1441→
+  1442→    // Filter low-confidence results (keep only those >= 50% unless it's the only one)
+  1443→    let finalWAFs = detectedWAFs.filter(w => w.confidence >= 50);
+  1444→    if (finalWAFs.length === 0 && detectedWAFs.length > 0) {
+  1445→      finalWAFs = [detectedWAFs[0]]; // Keep best match even if below threshold
+  1446→    }
+  1447→
+  1448→    // Remove "Generic WAF" if we have more specific detections
+  1449→    if (finalWAFs.length > 1) {
+  1450→      finalWAFs = finalWAFs.filter(w => w.waf.name !== 'Generic WAF Protection');
+  1451→    }
+  1452→
+  1453→    // Detect challenges
+  1454→    const challengeResult = detectChallenge(normalResponseInfo);
+  1455→
+  1456→    // Detect rate limiting
+  1457→    const rateLimitResult = detectRateLimiting(normalResponseInfo, normalHeaders);
+  1458→
+  1459→    // Analyze security headers
+  1460→    const securityHeaders = analyzeSecurityHeaders(normalHeaders);
+  1461→
+  1462→    // Generate bypass hints
+  1463→    const bypassHints = generateBypassHints(finalWAFs);
+  1464→
+  1465→    // Analyze generic behaviors (if aggressive mode or payloads enabled)
+  1466→    let genericBehaviors: WAFBehavior[] = [];
+  1467→    let attackResponse: ResponseInfo | undefined;
+  1468→
+  1469→    if (aggressiveMode || testPayloads) {
+  1470→      // Send a simple attack payload
+  1471→      try {
+  1472→        const attackStartTime = Date.now();
+  1473→        const attackResp = await fetch(url, {
+  1474→          method: 'POST',
+  1475→          redirect: 'manual',
+  1476→          signal: AbortSignal.timeout(timeout),
+  1477→          headers: {
+  1478→            'User-Agent': userAgent,
+  1479→            'Content-Type': 'application/x-www-form-urlencoded',
+  1480→            'Accept': 'text/html,application/xhtml+xml'
+  1481→          },
+  1482→          body: 'q=<script>alert("xss")</script>&id=1 OR 1=1&path=../../../etc/passwd'
+  1483→        });
+  1484→        
+  1485→        const attackHeaders = normalizeHeaders(attackResp.headers);
+  1486→        const attackBody = await attackResp.text();
+  1487→        
+  1488→        attackResponse = {
+  1489→          statusCode: attackResp.status,
+  1490→          headers: attackHeaders,
+  1491→          cookies: parseCookies(attackHeaders),
+  1492→          body: attackBody,
+  1493→          title: extractTitle(attackBody),
+  1494→          responseTime: Date.now() - attackStartTime
+  1495→        };
+  1496→
+  1497→        genericBehaviors = analyzeGenericBehaviors(normalResponseInfo, attackResponse);
+  1498→      } catch {
+  1499→        // Attack request failed, skip behavior analysis
+  1500→      }
+  1501→    }
+  1502→
+  1503→    const duration = Date.now() - startTime;
+  1504→    console.log(`[${new Date().toISOString()}] WAF detection completed in ${duration}ms`);
+  1505→
+  1506→    return {
+  1507→      url,
+  1508→      timestamp: new Date().toISOString(),
+  1509→      scanDuration: duration,
+  1510→      detectedWAF: finalWAFs.length > 0 ? finalWAFs : null,
+  1511→      hasWAF: finalWAFs.length > 0,
+  1512→      wafCount: finalWAFs.length,
+  1513→      challengeDetected: challengeResult.detected ? challengeResult : null,
+  1514→      rateLimiting: rateLimitResult.detected ? rateLimitResult : null,
+  1515→      securityHeaders,
+  1516→      bypassHints,
+  1517→      genericBehaviors,
+  1518→      rawResponses: {
+  1519→        normal: normalResponseInfo,
+  1520→        maliciousPayload: attackResponse
+  1521→      }
+  1522→    };
+  1523→
+  1524→  } catch (error) {
+  1525→    console.error('Error during WAF detection:', error);
+  1526→    throw new Error(`Failed to detect WAF: ${error instanceof Error ? error.message : 'Unknown error'}`);
+  1527→  }
+  1528→}
+  1529→
+  1530→// ============================================================================
+  1531→// HTTP Server
+  1532→// ============================================================================
+  1533→
+  1534→function createServer(port: number) {
+  1535→  const server = Bun.serve({
+  1536→    port,
+  1537→    async fetch(request: Request): Promise<Response> {
+  1538→      const url = new URL(request.url);
+  1539→      const path = url.pathname;
+  1540→      
+  1541→      const corsHeaders = {
+  1542→        'Access-Control-Allow-Origin': '*',
+  1543→        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  1544→        'Access-Control-Allow-Headers': 'Content-Type',
+  1545→        'Content-Type': 'application/json'
+  1546→      };
+  1547→
+  1548→      if (request.method === 'OPTIONS') {
+  1549→        return new Response(null, { status: 204, headers: corsHeaders });
+  1550→      }
+  1551→
+  1552→      try {
+  1553→        // Health check
+  1554→        if (path === '/health' || path === '/') {
+  1555→          return Response.json({
+  1556→            success: true,
+  1557→            data: {
+  1558→              service: 'WAF Detector',
+  1559→              version: '1.0.0',
+  1560→              status: 'healthy',
+  1561→              uptime: process.uptime(),
+  1562→              wafDatabaseSize: WAF_DATABASE.length,
+  1563→              endpoints: [
+  1564→                'POST /api/detect - Full WAF detection',
+  1565→                'POST /api/quick - Quick header-only detection',
+  1566→                'GET /api/wafs - List all supported WAFs',
+  1567→                'GET /api/bypass-hints - Get bypass techniques database'
+  1568→              ]
+  1569→            },
+  1570→            timestamp: new Date().toISOString()
+  1571→          } as APIResponse<any>, { headers: corsHeaders });
+  1572→        }
+  1573→
+  1574→        const getBody = async (): Promise<Record<string, any>> => {
+  1575→          try {
+  1576→            return await request.json();
+  1577→          } catch {
+  1578→            return {};
+  1579→          }
+  1580→        };
+  1581→
+  1582→        // Full detection endpoint
+  1583→        if (path === '/api/detect' && request.method === 'POST') {
+  1584→          const body = await getBody();
+  1585→          const { url, userAgent, timeout, aggressiveMode, testPayloads } = body;
+  1586→
+  1587→          if (!url) {
+  1588→            return Response.json({
+  1589→              success: false,
+  1590→              error: 'Missing required parameter: url',
+  1591→              timestamp: new Date().toISOString()
+  1592→            } as APIResponse<null>, { status: 400, headers: corsHeaders });
+  1593→          }
+  1594→
+  1595→          try {
+  1596→            new URL(url);
+  1597→          } catch {
+  1598→            return Response.json({
+  1599→              success: false,
+  1600→              error: `Invalid URL format: ${url}`,
+  1601→              timestamp: new Date().toISOString()
+  1602→            } as APIResponse<null>, { status: 400, headers: corsHeaders });
+  1603→          }
+  1604→
+  1605→          const result = await detectWAF({
+  1606→            url,
+  1607→            userAgent,
+  1608→            timeout: timeout || 15000,
+  1609→            aggressiveMode: aggressiveMode || false,
+  1610→            testPayloads: testPayloads || false
+  1611→          });
+  1612→
+  1613→          return Response.json({
+  1614→            success: true,
+  1615→            data: result,
+  1616→            timestamp: new Date().toISOString()
+  1617→          } as APIResponse<WAFDetectionResult>, { headers: corsHeaders });
+  1618→        }
+  1619→
+  1620→        // Quick detection (headers only)
+  1621→        if (path === '/api/quick' && request.method === 'POST') {
+  1622→          const body = await getBody();
+  1623→          const { url, timeout = 5000 } = body;
+  1624→
+  1625→          if (!url) {
+  1626→            return Response.json({
+  1627→              success: false,
+  1628→              error: 'Missing required parameter: url',
+  1629→              timestamp: new Date().toISOString()
+  1630→            } as APIResponse<null>, { status: 400, headers: corsHeaders });
+  1631→          }
+  1632→
+  1633→          try {
+  1634→            const startTime = Date.now();
+  1635→            const response = await fetch(url, {
+  1636→              method: 'HEAD',
+  1637→              redirect: 'follow',
+  1638→              signal: AbortSignal.timeout(timeout),
+  1639→              headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SecurityScanner/1.0)' }
+  1640→            });
+  1641→
+  1642→            const headers = normalizeHeaders(response.headers);
+  1643→            
+  1644→            // Quick header-based matching
+  1645→            const quickResults: DetectedWAF[] = [];
+  1646→            for (const fp of WAF_DATABASE) {
+  1647→              const headerPatterns = fp.patterns.filter(p => p.type === 'header');
+  1648→              
+  1649→              for (const pattern of headerPatterns) {
+  1650→                const headerStr = JSON.stringify(headers).toLowerCase();
+  1651→                const regex = typeof pattern.pattern === 'string' ? new RegExp(pattern.pattern, 'i') : pattern.pattern;
+  1652→                
+  1653→                if (regex.test(headerStr)) {
+  1654→                  quickResults.push({
+  1655→                    waf: fp.waf,
+  1656→                    confidence: pattern.confidence,
+  1657→                    evidence: [{
+  1658→                      type: 'header',
+  1659→                      value: regex.source,
+  1660→                      indicator: pattern.indicator,
+  1661→                      confidence: pattern.confidence
+  1662→                    }]
+  1663→                  });
+  1664→                  break;
+  1665→                }
+  1666→              }
+  1667→            }
+  1668→
+  1669→            quickResults.sort((a, b) => b.confidence - a.confidence);
+  1670→
+  1671→            return Response.json({
+  1672→              success: true,
+  1673→              data: {
+  1674→                url: response.url || url,
+  1675→                timestamp: new Date().toISOString(),
+  1676→                scanDuration: Date.now() - startTime,
+  1677→                detectedWAF: quickResults.slice(0, 5),
+  1678→                hasWAF: quickResults.length > 0,
+  1679→                wafCount: quickResults.length,
+  1680→                responseInfo: {
+  1681→                  statusCode: response.status,
+  1682→                  headers
+  1683→                }
+  1684→              },
+  1685→              timestamp: new Date().toISOString()
+  1686→            } as APIResponse<any>, { headers: corsHeaders });
+  1687→
+  1688→          } catch (error) {
+  1689→            return Response.json({
+  1690→              success: false,
+  1691→              error: `Failed to fetch URL: ${error instanceof Error ? error.message : 'Unknown error'}`,
+  1692→              timestamp: new Date().toISOString()
+  1693→            } as APIResponse<null>, { status: 500, headers: corsHeaders });
+  1694→          }
+  1695→        }
+  1696→
+  1697→        // List all WAFs
+  1698→        if (path === '/api/wafs' && request.method === 'GET') {
+  1699→          const { searchParams } = url;
+  1700→          const categoryFilter = searchParams.get('category');
+  1701→
+  1702→          let wafs = WAF_DATABASE;
+  1703→          if (categoryFilter) {
+  1704→            wafs = wafs.filter(fp => fp.waf.category === categoryFilter);
+  1705→          }
+  1706→
+  1707→          return Response.json({
+  1708→            success: true,
+  1709→            data: {
+  1710→              total: wafs.length,
+  1711→              wafs: wafs.map(fp => ({
+  1712→                name: fp.waf.name,
+  1713→                vendor: fp.waf.vendor,
+  1714→                category: fp.waf.category,
+  1715→                website: fp.waf.website,
+  1716→                description: fp.waf.description,
+  1717→                patternCount: fp.patterns.length
+  1718→              }))
+  1719→            },
+  1720→            timestamp: new Date().toISOString()
+  1721→          } as APIResponse<any>, { headers: corsHeaders });
+  1722→        }
+  1723→
+  1724→        // List bypass hints
+  1725→        if (path === '/api/bypass-hints' && request.method === 'GET') {
+  1726→          const { searchParams } = url;
+  1727→          const wafFilter = searchParams.get('waf');
+  1728→          
+  1729→          let hints = BYPASS_HINTS;
+  1730→          if (wafFilter) {
+  1731→            hints = hints.filter(h => h.applicableTo.some(a => 
+  1732→              a.toLowerCase().includes(wafFilter!.toLowerCase())
+  1733→            ));
+  1734→          }
+  1735→
+  1736→          return Response.json({
+  1737→            success: true,
+  1738→            data: {
+  1739→              total: hints.length,
+  1740→              hints
+  1741→            },
+  1742→            timestamp: new Date().toISOString()
+  1743→          } as APIResponse<any>, { headers: corsHeaders });
+  1744→        }
+  1745→
+  1746→        // 404
+  1747→        return Response.json({
+  1748→          success: false,
+  1749→          error: `Endpoint not found: ${request.method} ${path}`,
+  1750→          timestamp: new Date().toISOString()
+  1751→        } as APIResponse<null>, { status: 404, headers: corsHeaders });
+  1752→
+  1753→      } catch (error) {
+  1754→        console.error('Error handling request:', error);
+  1755→        return Response.json({
+  1756→          success: false,
+  1757→          error: error instanceof Error ? error.message : 'Internal server error',
+  1758→          timestamp: new Date().toISOString()
+  1759→        } as APIResponse<null>, { status: 500, headers: corsHeaders });
+  1760→      }
+  1761→    }
+  1762→  });
+  1763→
+  1764→  console.log(`🛡️  WAF Detector Service running on http://localhost:${port}`);
+  1765→  console.log(`   Health check: http://localhost:${port}/health`);
+  1766→  
+  1767→  return server;
+  1768→}
+  1769→
+  1770→// ============================================================================
+  1771→// CLI Support
+  1772→// ============================================================================
+  1773→
+  1774→async function runCLI() {
+  1775→  const args = process.argv.slice(2);
+  1776→  
+  1777→  if (args.length === 0 || args.includes('--help')) {
+  1778→    console.log(`
+  1779→╔═══════════════════════════════════════════════════════════════╗
+  1780→║           WAF (Web Application Firewall) Detector             ║
+  1781→║                   Enterprise Edition                          ║
+  1782→║                                                               ║
+  1783→║  Usage: bun index.ts <url> [options]                          ║
+  1784→║                                                               ║
+  1785→║  Options:                                                     ║
+  1786→║    --json          Output in JSON format                      ║
+  1787→║    --quick         Quick header-only detection                ║
+  1788→║    --aggressive    Send test payloads for behavior analysis   ║
+  1789→║    --timeout <ms>  Request timeout in milliseconds            ║
+  1790→║    --port <port>   Run as API server on specified port        ║
+  1791→║    --help          Show this help message                     ║
+  1792→║                                                               ║
+  1793→║  Examples:                                                    ║
+  1794→║    bun index.ts https://example.com                           ║
+  1795→║    bun index.ts https://example.com --aggressive              ║
+  1796→║    bun index.ts https://example.com --json                    ║
+  1797→║    bun index.ts --server 3023                                ║
+  1798→╚═══════════════════════════════════════════════════════════════╝
+  1799→    `);
+  1800→    process.exit(0);
+  1801→  }
+  1802→
+  1803→  const portIndex = args.indexOf('--port') !== -1 ? args.indexOf('--port') + 1 : 
+  1804→                    args.indexOf('--server') !== -1 ? args.indexOf('--server') + 1 : -1;
+  1805→  
+  1806→  if (portIndex !== -1 && args[portIndex]) {
+  1807→    const port = parseInt(args[portIndex], 10);
+  1808→    createServer(port);
+  1809→    return;
+  1810→  }
+  1811→
+  1812→  const target = args.find(a => !a.startsWith('--'));
+  1813→  if (!target) {
+  1814→    console.error('Error: No URL specified');
+  1815→    process.exit(1);
+  1816→  }
+  1817→
+  1818→  const outputJson = args.includes('--json');
+  1819→  const aggressiveMode = args.includes('--aggressive');
+  1820→  const timeoutIdx = args.indexOf('--timeout');
+  1821→  const timeout = timeoutIdx !== -1 ? parseInt(args[timeoutIdx + 1], 10) : undefined;
+  1822→
+  1823→  try {
+  1824→    const result = await detectWAF({
+  1825→      url: target,
+  1826→      timeout: timeout || 15000,
+  1827→      aggressiveMode,
+  1828→      testPayloads: aggressiveMode
+  1829→    });
+  1830→
+  1831→    if (outputJson) {
+  1832→      console.log(JSON.stringify(result, null, 2));
+  1833→    } else {
+  1834→      printReport(result);
+  1835→    }
+  1836→  } catch (error) {
+  1837→    console.error('Error:', error instanceof Error ? error.message : error);
+  1838→    process.exit(1);
+  1839→  }
+  1840→}
+  1841→
+  1842→function printReport(result: WAFDetectionResult): void {
+  1843→  console.log('\n' + '='.repeat(70));
+  1844→  console.log(`  WAF DETECTION REPORT: ${result.url}`);
+  1845→  console.log('='.repeat(70));
+  1846→  console.log(`  Timestamp:     ${result.timestamp}`);
+  1847→  console.log(`  Scan Duration: ${result.scanDuration}ms`);
+  1848→  console.log(`  WAF Detected:  ${result.hasWAF ? 'YES' : 'NO'}`);
+  1849→  console.log(`  WAF Count:     ${result.wafCount}`);
+  1850→  console.log('='.repeat(70));
+  1851→
+  1852→  // Detected WAFs
+  1853→  if (result.detectedWAF && result.detectedWAF.length > 0) {
+  1854→    console.log('\n🛡️  DETECTED WAF(s):');
+  1855→    for (const waf of result.detectedWAF) {
+  1856→      console.log(`\n   📌 ${waf.waf.name}`);
+  1857→      console.log(`      Vendor:    ${waf.waf.vendor}`);
+  1858→      console.log(`      Category:  ${waf.waf.category}`);
+  1859→      console.log(`      Confidence: ${waf.confidence}%`);
+  1860→      if (waf.waf.website) {
+  1861→        console.log(`      Website:   ${waf.waf.website}`);
+  1862→      }
+  1863→      console.log(`      Description: ${waf.waf.description}`);
+  1864→      
+  1865→      console.log('\n      Evidence:');
+  1866→      for (const ev of waf.evidence) {
+  1867→        console.log(`         • [${ev.type.toUpperCase()}] ${ev.indicator} (${ev.confidence}% confidence)`);
+  1868→        console.log(`           Value: ${ev.value.substring(0, 80)}${ev.value.length > 80 ? '...' : ''}`);
+  1869→      }
+  1870→    }
+  1871→  } else {
+  1872→    console.log('\n✅ No WAF detected');
+  1873→  }
+  1874→
+  1875→  // Challenge detection
+  1876→  if (result.challengeDetected?.detected) {
+  1877→    const ch = result.challengeDetected;
+  1878→    console.log('\n⚠️  CHALLENGE DETECTION:');
+  1879→    console.log(`   Type: ${ch.type}${ch.provider ? ` (${ch.provider})` : ''}`);
+  1880→    console.log(`   Evidence:`);
+  1881→    for (const ev of ch.evidence) {
+  1882→      console.log(`     • ${ev}`);
+  1883→    }
+  1884→  }
+  1885→
+  1886→  // Rate limiting
+  1887→  if (result.rateLimiting?.detected) {
+  1888→    const rl = result.rateLimiting;
+  1889→    console.log('\n⏱️  RATE LIMITING DETECTED:');
+  1890→    console.log(`   Evidence:`);
+  1891→    for (const ev of rl.evidence) {
+  1892→      console.log(`     • ${ev}`);
+  1893→    }
+  1894→    if (rl.headersFound) {
+  1895→      console.log('   Headers:');
+  1896→      for (const [k, v] of Object.entries(rl.headersFound)) {
+  1897→        console.log(`     • ${k}: ${v}`);
+  1898→      }
+  1899→    }
+  1900→  }
+  1901→
+  1902→  // Security headers
+  1903→  console.log('\n🔒 SECURITY HEADERS:');
+  1904→  const present = result.securityHeaders.headers.filter(h => h.present);
+  1905→  const missing = result.securityHeaders.headers.filter(h => !h.present);
+  1906→  
+  1907→  console.log(`   Present (${present.length}):`);
+  1908→  for (const h of present.slice(0, 8)) {
+  1909→    console.log(`     ✅ ${h.name}: ${h.value.substring(0, 50)}${h.value.length > 50 ? '...' : ''}`);
+  1910→  }
+  1911→  
+  1912→  if (missing.length > 0) {
+  1913→    console.log(`\n   Missing Recommended (${missing.length}):`);
+  1914→    for (const h of missing) {
+  1915→      console.log(`     ❌ ${h.name} - ${h.description}`);
+  1916→    }
+  1917→  }
+  1918→
+  1919→  // Bypass hints
+  1920→  if (result.bypassHints.length > 0) {
+  1921→    console.log('\n💡 POTENTIAL BYPASS TECHNIQUES:');
+  1922→    for (const hint of result.bypassHints.slice(0, 8)) {
+  1923→      console.log(`   [${hint.difficulty.toUpperCase()}] ${hint.technique}`);
+  1924→      console.log(`       ${hint.description}`);
+  1925→      console.log(`       Risk Level: ${hint.riskLevel.toUpperCase()}`);
+  1926→    }
+  1927→  }
+  1928→
+  1929→  // Generic behaviors
+  1930→  if (result.genericBehaviors.length > 0) {
+  1931→    console.log('\n🔍 WAF BEHAVIOR ANALYSIS:');
+  1932→    for (const behavior of result.genericBehaviors) {
+  1933→      console.log(`   [${behavior.severity.toUpperCase()}] ${behavior.behavior}`);
+  1934→      console.log(`       ${behavior.description}`);
+  1935→      console.log(`       Evidence: ${behavior.evidence}`);
+  1936→    }
+  1937→  }
+  1938→
+  1939→  console.log('\n' + '='.repeat(70));
+  1940→  console.log('  END OF REPORT');
+  1941→  console.log('='.repeat(70) + '\n');
+  1942→}
+  1943→
+  1944→// ============================================================================
+  1945→// Entry Point
+  1946→// ============================================================================
+  1947→
+  1948→const isMainModule = import.meta.path === Bun.main;
+  1949→
+  1950→if (isMainModule) {
+  1951→  const args = process.argv.slice(2);
+  1952→  const hasPortFlag = args.includes('--port') || args.includes('--server');
+  1953→  
+  1954→  if (hasPortFlag) {
+  1955→    const portIndex = args.indexOf('--port') !== -1 ? args.indexOf('--port') + 1 : 
+  1956→                      args.indexOf('--server') !== -1 ? args.indexOf('--server') + 1 : -1;
+  1957→    const port = portIndex !== -1 ? parseInt(args[portIndex], 10) || 3023 : 3023;
+  1958→    createServer(port);
+  1959→  } else if (args.length > 0) {
+  1960→    runCLI();
+  1961→  } else {
+  1962→    createServer(3023);
+  1963→  }
+  1964→}
+  1965→
+  1966→export {
+  1967→  detectWAF,
+  1968→  WAF_DATABASE,
+  1969→  BYPASS_HINTS
+  1970→};
+  1971→
+  1972→export type {
+  1973→  WAFDetectionResult,
+  1974→  DetectedWAF,
+  1975→  WAFProduct,
+  1976→  WAFFingerprint,
+  1977→  ChallengeDetection,
+  1978→  RateLimitingResult,
+  1979→  SecurityHeaderAnalysis,
+  1980→  BypassHint,
+  1981→  WAFBehavior,
+  1982→  ScanOptions,
+  1983→  APIResponse
+  1984→};
+  1985→

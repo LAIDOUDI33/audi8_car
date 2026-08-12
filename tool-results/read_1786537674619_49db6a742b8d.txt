@@ -1,0 +1,502 @@
+     1→/**
+     2→ * Information Disclosure Scanner
+     3→ * Enterprise Security Audit Platform - Professional Security Tool
+     4→ * 
+     5→ * This module provides comprehensive information disclosure detection including:
+     6→ * - Version control exposure (.git, .svn, .hg, .bzr)
+     7→ * - Environment & configuration file exposure
+     8→ * - Backup file detection
+     9→ * - IDE/Editor file detection
+    10→ * - Log file detection
+    11→ * - API documentation discovery
+    12→ * - Debug/development endpoint detection
+    13→ * - Well-known directory analysis
+    14→ * - Common misconfiguration detection
+    15→ * - Source code exposure detection
+    16→ * 
+    17→ * @author Enterprise Security Audit Platform
+    18→ * @version 1.0.0
+    19→ * @port 3049
+    20→ */
+    21→
+    22→import { serve } from "bun";
+    23→
+    24→// ============================================================================
+    25→// Types & Interfaces
+    26→// ============================================================================
+    27→
+    28→/** Risk levels for vulnerability classification */
+    29→type RiskLevel = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
+    30→
+    31→/** Category of sensitive path */
+    32→type PathCategory =
+    33→  | "version_control"
+    34→  | "environment"
+    35→  | "backup"
+    36→  | "ide_editor"
+    37→  | "log_file"
+    38→  | "api_documentation"
+    39→  | "debug_endpoint"
+    40→  | "well_known"
+    41→  | "misconfiguration"
+    42→  | "source_code"
+    43→  | "sensitive_data";
+    44→
+    45→/** Sensitive path definition */
+    46→interface SensitivePath {
+    47→  path: string;
+    48→  category: PathCategory;
+    49→  description: string;
+    50→  riskLevel: RiskLevel;
+    51→  methods?: string[]; // HTTP methods to test (default: GET)
+    52→}
+    53→
+    54→/** Scan result for a single path */
+    55→interface PathScanResult {
+    56→  path: string;
+    57→  category: PathCategory;
+    58→  description: string;
+    59→  found: boolean;
+    60→  statusCode: number;
+    61→  contentLength: number;
+    62→  responseTime: number;
+    63→  contentType: string;
+    64→  riskLevel: RiskLevel;
+    65→  evidence?: string; // Snippet of response body
+    66→  headers?: Record<string, string>;
+    67→}
+    68→
+    69→/** robots.txt parsed entry */
+    70→interface RobotsEntry {
+    71→  userAgent: string;
+    72→  disallowed: string[];
+    73→  allowed: string[];
+    74→}
+    75→
+    76→/** sitemap.xml parsed URL */
+    77→interface SitemapUrl {
+    78→  loc: string;
+    79→  lastmod?: string;
+    80→  changefreq?: string;
+    81→  priority?: number;
+    82→}
+    83→
+    84→/** Comment finding in HTML */
+    85→interface CommentFinding {
+    86→  type: "potential_secret" | "sensitive_info" | "debug_info" | "api_key" | "credential" | "other";
+    87→  content: string;
+    88→  lineNumber?: number;
+    89→  riskLevel: RiskLevel;
+    90→}
+    91→
+    92→/** Complete scan results */
+    93→interface DisclosureScanResult {
+    94→  targetUrl: string;
+    95→  scanTimestamp: string;
+    96→  scanDuration: number;
+    97→  overallRiskLevel: RiskLevel;
+    98→  summary: ScanSummary;
+    99→  findings: PathScanResult[];
+   100→  categorizedResults: CategorizedResults;
+   101→  specialAnalysis: SpecialAnalysis;
+   102→}
+   103→
+   104→/** Scan summary statistics */
+   105→interface ScanSummary {
+   106→  totalPathsScanned: number;
+   107→  findingsCount: number;
+   108→  criticalFindings: number;
+   109→  highFindings: number;
+   110→  mediumFindings: number;
+   111→  lowFindings: number;
+   112→  infoFindings: number;
+   113→  categoriesScanned: string[];
+   114→  scanRate: number; // requests per second
+   115→}
+   116→
+   117→/** Results grouped by category */
+   118→interface CategorizedResults {
+   119→  versionControl: PathScanResult[];
+   120→  environment: PathScanResult[];
+   121→  backup: PathScanResult[];
+   122→  ideEditor: PathScanResult[];
+   123→  logFile: PathScanResult[];
+   124→  apiDocumentation: PathScanResult[];
+   125→  debugEndpoint: PathScanResult[];
+   126→  wellKnown: PathScanResult[];
+   127→  misconfiguration: PathScanResult[];
+   128→  sourceCode: PathScanResult[];
+   129→  sensitiveData: PathScanResult[];
+   130→}
+   131→
+   132→/** Special analysis results */
+   133→interface SpecialAnalysis {
+   134→  robotsTxt?: {
+   135→    found: boolean;
+   136→    entries: RobotsEntry[];
+   137→    interestingPaths: string[];
+   138→    findings: CommentFinding[];
+   139→  };
+   140→  sitemapXml?: {
+   141→    found: boolean;
+   142→    urls: SitemapUrl[];
+   143→    count: number;
+   144→  };
+   145→  htmlComments?: {
+   146→    analyzed: boolean;
+   147→    findings: CommentFinding[];
+   148→    totalCount: number;
+   149→  };
+   150→  corsHeaders?: Record<string, string>;
+   151→  securityHeaders?: SecurityHeaderAnalysis;
+   152→  serverInfo?: ServerInfoAnalysis;
+   153→}
+   154→
+   155→/** Security header analysis */
+   156→interface SecurityHeaderAnalysis {
+   157→  headers: Record<string, { present: boolean; value?: string; recommendation: string }>;
+   158→  score: number; // 0-100
+   159→  missingCritical: string[];
+   160→  missingRecommended: string[];
+   161→}
+   162→
+   163→/** Server info analysis */
+   164→interface ServerInfoAnalysis {
+   165→  serverHeader?: string;
+   166→  poweredBy?: string;
+   167→  technologies: string[];
+   168→  potentialVersions: string[];
+   169→  risks: string[];
+   170→}
+   171→
+   172→// ============================================================================
+   173→// Constants
+   174→// ============================================================================
+   175→
+   176→const PORT = 3049;
+   177→
+   178→/** Default request timeout in milliseconds */
+   179→const DEFAULT_TIMEOUT = 10000;
+   180→
+   181→/** Maximum concurrent requests */
+   182→const MAX_CONCURRENT = 20;
+   183→
+   184→/** Response size threshold for considering as "found" */
+   185→const MIN_CONTENT_LENGTH = 0;
+   186→
+   187→/** Content length threshold that might indicate sensitive data disclosure */
+   188→const LARGE_RESPONSE_THRESHOLD = 10000;
+   189→
+   190→/**
+   191→ * Comprehensive list of sensitive paths to check (200+ entries)
+   192→ * Organized by category for efficient scanning
+   193→ */
+   194→const SENSITIVE_PATHS: SensitivePath[] = [
+   195→  // ==========================================================================
+   196→  // Version Control Exposure
+   197→  // ==========================================================================
+   198→  // Git
+   199→  { path: "/.git/HEAD", category: "version_control", description: "Git HEAD reference", riskLevel: "CRITICAL" },
+   200→  { path: "/.git/config", category: "version_control", description: "Git configuration file", riskLevel: "CRITICAL" },
+   201→  { path: "/.git/index", category: "version_control", description: "Git index file", riskLevel: "CRITICAL" },
+   202→  { path: "/.git/description", category: "version_control", description: "Git description file", riskLevel: "HIGH" },
+   203→  { path: "/.git/info/exclude", category: "version_control", description: "Git exclude patterns", riskLevel: "MEDIUM" },
+   204→  { path: "/.git/logs/HEAD", category: "version_control", description: "Git reflog", riskLevel: "CRITICAL" },
+   205→  { path: "/.git/refs/heads/master", category: "version_control", description: "Git master branch ref", riskLevel: "CRITICAL" },
+   206→  { path: "/.git/refs/heads/main", category: "version_control", description: "Git main branch ref", riskLevel: "CRITICAL" },
+   207→  { path: "/.git/packed-refs", category: "version_control", description: "Git packed refs", riskLevel: "CRITICAL" },
+   208→  { path: "/.git/COMMIT_EDITMSG", category: "version_control", description: "Git commit message", riskLevel: "HIGH" },
+   209→  { path: "/.git/FETCH_HEAD", category: "version_control", description: "Git fetch head", riskLevel: "MEDIUM" },
+   210→  { path: "/.git/MERGE_HEAD", category: "version_control", description: "Git merge head", riskLevel: "MEDIUM" },
+   211→  { path: "/.git/hooks/pre-commit", category: "version_control", description: "Git hook script", riskLevel: "MEDIUM" },
+   212→  { path: "/.git/hooks/post-commit", category: "version_control", description: "Git hook script", riskLevel: "MEDIUM" },
+   213→  { path: "/.gitignore", category: "version_control", description: "Git ignore rules", riskLevel: "LOW" },
+   214→
+   215→  // SVN
+   216→  { path: "/.svn/entries", category: "version_control", description: "SVN entries file", riskLevel: "CRITICAL" },
+   217→  { path: "/.svn/wc.db", category: "version_control", description: "SVN working copy database", riskLevel: "CRITICAL" },
+   218→  { path: "/.svn/format", category: "version_control", description: "SVN format version", riskLevel: "MEDIUM" },
+   219→  { path: "/.svn/all-wcprops", category: "version_control", description: "SVN properties", riskLevel: "HIGH" },
+   220→  { path: "/.svn/dir-prop-base", category: "version_control", description: "SVN dir props", riskLevel: "MEDIUM" },
+   221→  { path: "/.svn/dir-entries", category: "version_control", description: "SVN dir entries", riskLevel: "HIGH" },
+   222→  { path: "/.svn/pristine/", category: "version_control", description: "SVN pristine files", riskLevel: "CRITICAL" },
+   223→  { path: "/.svn/text-base/", category: "version_control", description: "SVN text base files", riskLevel: "CRITICAL" },
+   224→  { path: "/.svn/tmp/", category: "version_control", description: "SVN temp directory", riskLevel: "MEDIUM" },
+   225→
+   226→  // Mercurial (Hg)
+   227→  { path: "/.hg/.hgignore", category: "version_control", description: "Mercurial ignore patterns", riskLevel: "MEDIUM" },
+   228→  { path: "/.hg/hgrc", category: "version_control", description: "Mercurial config", riskLevel: "CRITICAL" },
+   229→  { path: "/.hg/branch", category: "version_control", description: "Mercurial branch name", riskLevel: "LOW" },
+   230→  { path: "/.hg/store/", category: "version_control", description: "Mercurial store", riskLevel: "CRITICAL" },
+   231→  { path: "/.hg/00manifest.i", category: "version_control", description: "Mercurial manifest", riskLevel: "CRITICAL" },
+   232→  { path: "/.hg/requires", category: "version_control", description: "Mercurial requirements", riskLevel: "MEDIUM" },
+   233→  { path: "/.hg/cache/", category: "version_control", description: "Mercurial cache", riskLevel: "MEDIUM" },
+   234→  { path: "/.hg/dirstate", category: "version_control", description: "Mercurial dirstate", riskLevel: "HIGH" },
+   235→
+   236→  // Bazaar (Bzr)
+   237→  { path: "/.bzr/checkout/format", category: "version_control", description: "Bazaar format", riskLevel: "MEDIUM" },
+   238→  { path: "/.bzr/branch/branch.conf", category: "version_control", description: "Bazaar config", riskLevel: "HIGH" },
+   239→  { path: "/.bzr/branch-format", category: "version_control", description: "Bazaar branch format", riskLevel: "LOW" },
+   240→  { path: "/.bzr/repository", category: "version_control", description: "Bazaar repository", riskLevel: "CRITICAL" },
+   241→
+   242→  // ==========================================================================
+   243→  // Environment & Configuration Files
+   244→  // ==========================================================================
+   245→  // Environment files
+   246→  { path: "/.env", category: "environment", description: "Environment variables file", riskLevel: "CRITICAL" },
+   247→  { path: "/.env.local", category: "environment", description: "Local environment file", riskLevel: "CRITICAL" },
+   248→  { path: "/.env.development", category: "environment", description: "Development environment", riskLevel: "CRITICAL" },
+   249→  { path: "/.env.development.local", category: "environment", description: "Local dev environment", riskLevel: "CRITICAL" },
+   250→  { path: "/.env.production", category: "environment", description: "Production environment", riskLevel: "CRITICAL" },
+   251→  { path: "/.env.production.local", category: "environment", description: "Local prod environment", riskLevel: "CRITICAL" },
+   252→  { path: "/.env.test", category: "environment", description: "Test environment", riskLevel: "HIGH" },
+   253→  { path: "/.env.staging", category: "environment", description: "Staging environment", riskLevel: "CRITICAL" },
+   254→  { path: "/.env.backup", category: "environment", description: "Environment backup", riskLevel: "CRITICAL" },
+   255→  { path: "/.env.old", category: "environment", description: "Old environment file", riskLevel: "HIGH" },
+   256→  { path: "/.env.sample", category: "environment", description: "Environment sample/template", riskLevel: "MEDIUM" },
+   257→  { path: "/.env.example", category: "environment", description: "Environment example", riskLevel: "MEDIUM" },
+   258→  { path: "/.env.dist", category: "environment", description: "Distribution environment", riskLevel: "MEDIUM" },
+   259→  { path: "/.bash_history", category: "environment", description: "Bash history file", riskLevel: "CRITICAL" },
+   260→  { path: "/.sh_history", category: "environment", description: "Shell history file", riskLevel: "CRITICAL" },
+   261→  { path: "/.history", category: "environment", description: "History file", riskLevel: "HIGH" },
+   262→
+   263→  // Web server config
+   264→  { path: "/.htaccess", category: "environment", description: "Apache config file", riskLevel: "HIGH" },
+   265→  { path: "/.htpasswd", category: "environment", description: "Apache password file", riskLevel: "CRITICAL" },
+   266→  { path: "/.htgroup", category: "environment", description: "Apache group file", riskLevel: "HIGH" },
+   267→  { path: "/web.config", category: "environment", description: "IIS web config", riskLevel: "CRITICAL" },
+   268→  { path: "/Web.config", category: "environment", description: "IIS web config (capitalized)", riskLevel: "CRITICAL" },
+   269→  { path: "/web.config.bak", category: "environment", description: "IIS web config backup", riskLevel: "CRITICAL" },
+   270→  { path: "/php.ini", category: "environment", description: "PHP configuration", riskLevel: "HIGH" },
+   271→  { path: "/php.ini.php", category: "environment", description: "PHP config (exploit)", riskLevel: "CRITICAL" },
+   272→  { path: "/php.ini.txt", category: "environment", description: "PHP config (text)", riskLevel: "HIGH" },
+   273→
+   274→  // Application configs
+   275→  { path: "/config.php", category: "environment", description: "PHP config file", riskLevel: "CRITICAL" },
+   276→  { path: "/config.yml", category: "environment", description: "YAML config file", riskLevel: "CRITICAL" },
+   277→  { path: "/config.yaml", category: "environment", description: "YAML config file", riskLevel: "CRITICAL" },
+   278→  { path: "/config.json", category: "environment", description: "JSON config file", riskLevel: "CRITICAL" },
+   279→  { path: "/config.xml", category: "environment", description: "XML config file", riskLevel: "CRITICAL" },
+   280→  { path: "/config.ini", category: "environment", description: "INI config file", riskLevel: "CRITICAL" },
+   281→  { path: "/config.inc", category: "environment", description: "Include config file", riskLevel: "CRITICAL" },
+   282→  { path: "/config.inc.php", category: "environment", description: "PHP include config", riskLevel: "CRITICAL" },
+   283→  { path: "/conf/config.php", category: "environment", description: "Config in conf dir", riskLevel: "CRITICAL" },
+   284→  { path: "/etc/config.php", category: "environment", description: "Config in etc dir", riskLevel: "CRITICAL" },
+   285→  { path: "/settings.py", category: "environment", description: "Python settings", riskLevel: "CRITICAL" },
+   286→  { path: "/settings.json", category: "environment", description: "JSON settings", riskLevel: "CRITICAL" },
+   287→  { path: "/settings.yml", category: "environment", description: "YAML settings", riskLevel: "CRITICAL" },
+   288→  { path: "/localsettings.py", category: "environment", description: "Django local settings", riskLevel: "CRITICAL" },
+   289→  { path: "/application.yml", category: "environment", description: "Spring Boot config", riskLevel: "CRITICAL" },
+   290→  { path: "/application.yaml", category: "environment", description: "Spring Boot config", riskLevel: "CRITICAL" },
+   291→  { path: "/application.properties", category: "environment", description: "Spring properties", riskLevel: "CRITICAL" },
+   292→  { path: "/bootstrap.yml", category: "environment", description: "Spring Bootstrap config", riskLevel: "CRITICAL" },
+   293→  { path: "/bootstrap.properties", category: "environment", description: "Spring Bootstrap props", riskLevel: "CRITICAL" },
+   294→  { path: "/app.config", category: "environment", description: ".NET app config", riskLevel: "CRITICAL" },
+   295→  { path: "/App.config", category: "environment", description: ".NET app config", riskLevel: "CRITICAL" },
+   296→  { path: "/connectionStrings.config", category: "environment", description: "Connection strings", riskLevel: "CRITICAL" },
+   297→  { path: "/database.yml", category: "environment", description: "Database config", riskLevel: "CRITICAL" },
+   298→  { path: "/database.yaml", category: "environment", description: "Database config", riskLevel: "CRITICAL" },
+   299→  { path: "/db.php", category: "environment", description: "Database connection PHP", riskLevel: "CRITICAL" },
+   300→  { path: "/db.sql", category: "environment", description: "SQL database dump", riskLevel: "CRITICAL" },
+   301→
+   302→  // CMS-specific configs
+   303→  { path: "/wp-config.php", category: "environment", description: "WordPress config", riskLevel: "CRITICAL" },
+   304→  { path: "/wp-config.php.bak", category: "environment", description: "WordPress config backup", riskLevel: "CRITICAL" },
+   305→  { path: "/wp-config.php.backup", category: "environment", description: "WordPress config backup", riskLevel: "CRITICAL" },
+   306→  { path: "/wp-config.php.old", category: "environment", description: "WordPress config old", riskLevel: "CRITICAL" },
+   307→  { path: "/wp-config.php~", category: "environment", description: "WordPress config temp", riskLevel: "CRITICAL" },
+   308→  { path: "/wp-config.save", category: "environment", description: "WordPress config save", riskLevel: "CRITICAL" },
+   309→  { path: "/wp-config.php.orig", category: "environment", description: "WordPress config orig", riskLevel: "CRITICAL" },
+   310→  { path: "/wp-config.php.copy", category: "environment", description: "WordPress config copy", riskLevel: "CRITICAL" },
+   311→  { path: "/wp-config-sample.php", category: "environment", description: "WordPress sample config", riskLevel: "MEDIUM" },
+   312→  { path: "/configuration.php", category: "environment", description: "Joomla config", riskLevel: "CRITICAL" },
+   313→  { path: "/configuration.php.bak", category: "environment", description: "Joomla config backup", riskLevel: "CRITICAL" },
+   314→  { path: "/configuration.php.old", category: "environment", description: "Joomla config old", riskLevel: "CRITICAL" },
+   315→  { path: "/configuration.php~", category: "environment", description: "Joomla config temp", riskLevel: "CRITICAL" },
+   316→  { path: "/local.xml", category: "environment", description: "Magento local config", riskLevel: "CRITICAL" },
+   317→  { path: "/local.xml.bak", category: "environment", description: "Magento config backup", riskLevel: "CRITICAL" },
+   318→  { path: "/app/etc/local.xml", category: "environment", description: "Magento local xml", riskLevel: "CRITICAL" },
+   319→  { path: "/app/etc/env.php", category: "environment", description: "Magento env config", riskLevel: "CRITICAL" },
+   320→  { path: "/includes/config.php", category: "environment", description: "vBulletin config", riskLevel: "CRITICAL" },
+   321→  { path: "/core/config.php", category: "environment", description: "CMS core config", riskLevel: "CRITICAL" },
+   322→  { path: "/sites/default/settings.php", category: "environment", description: "Drupal settings", riskLevel: "CRITICAL" },
+   323→  { path: "/typo3conf/LocalConfiguration.php", category: "environment", description: "TYPO3 config", riskLevel: "CRITICAL" },
+   324→  { path: "/conf/_config.php", category: "environment", description: "SilverStripe config", riskLevel: "CRITICAL" },
+   325→  { path: "/admin/config.php", category: "environment", description: "Generic admin config", riskLevel: "CRITICAL" },
+   326→
+   327→  // ==========================================================================
+   328→  // Backup Files
+   329→  // ==========================================================================
+   330→  // Generic backup extensions on common files
+   331→  { path: "/index.html.bak", category: "backup", description: "Index backup", riskLevel: "MEDIUM" },
+   332→  { path: "/index.php.bak", category: "backup", description: "PHP index backup", riskLevel: "HIGH" },
+   333→  { path: "/index.asp.bak", category: "backup", description: "ASP index backup", riskLevel: "HIGH" },
+   334→  { path: "/index.aspx.bak", category: "backup", description: "ASPX index backup", riskLevel: "HIGH" },
+   335→  { path: "/index.jsp.bak", category: "backup", description: "JSP index backup", riskLevel: "HIGH" },
+   336→  { path: "/default.bak", category: "backup", description: "Default page backup", riskLevel: "MEDIUM" },
+   337→  { path: "/default.html.bak", category: "backup", description: "Default HTML backup", riskLevel: "MEDIUM" },
+   338→  { path: "/home.bak", category: "backup", description: "Home backup", riskLevel: "MEDIUM" },
+   339→  { path: "/main.bak", category: "backup", description: "Main backup", riskLevel: "MEDIUM" },
+   340→  { path: "/app.bak", category: "backup", description: "App backup", riskLevel: "HIGH" },
+   341→  { path: "/backup", category: "backup", description: "Backup directory", riskLevel: "HIGH" },
+   342→  { path: "/backup/", category: "backup", description: "Backup directory", riskLevel: "HIGH" },
+   343→  { path: "/backups", category: "backup", description: "Backups directory", riskLevel: "HIGH" },
+   344→  { path: "/backups/", category: "backup", description: "Backups directory", riskLevel: "HIGH" },
+   345→  
+   346→  // Database backups
+   347→  { path: "/db_backup.sql", category: "backup", description: "Database backup SQL", riskLevel: "CRITICAL" },
+   348→  { path: "/database.sql", category: "backup", description: "Database dump", riskLevel: "CRITICAL" },
+   349→  { path: "/dump.sql", category: "backup", description: "SQL dump", riskLevel: "CRITICAL" },
+   350→  { path: "/backup.sql", category: "backup", description: "SQL backup", riskLevel: "CRITICAL" },
+   351→  { path: "/data.sql", category: "backup", description: "Data SQL", riskLevel: "CRITICAL" },
+   352→  { path: "/mysql.sql", category: "backup", description: "MySQL dump", riskLevel: "CRITICAL" },
+   353→  { path: "/backup.sql.gz", category: "backup", description: "Compressed SQL backup", riskLevel: "CRITICAL" },
+   354→  { path: "/backup.sql.zip", category: "backup", description: "Zipped SQL backup", riskLevel: "CRITICAL" },
+   355→  { path: "/backup.sql.bz2", category: "backup", description: "BZ2 SQL backup", riskLevel: "CRITICAL" },
+   356→  { path: "/backup.tar.gz", category: "backup", description: "Tarball backup", riskLevel: "CRITICAL" },
+   357→  { path: "/backup.zip", category: "backup", description: "Zip backup", riskLevel: "CRITICAL" },
+   358→  { path: "/backup.rar", category: "backup", description: "RAR backup", riskLevel: "CRITICAL" },
+   359→  { path: "/backup.7z", category: "backup", description: "7-Zip backup", riskLevel: "CRITICAL" },
+   360→  { path: "/www.zip", category: "backup", description: "WWW zip backup", riskLevel: "CRITICAL" },
+   361→  { path: "/wwwroot.zip", category: "backup", description: "WWW root zip", riskLevel: "CRITICAL" },
+   362→  { path: "/site.tar.gz", category: "backup", description: "Site tarball", riskLevel: "CRITICAL" },
+   363→  { path: "/archive.tar.gz", category: "backup", description: "Archive tarball", riskLevel: "CRITICAL" },
+   364→  { path: "/1.zip", category: "backup", description: "Named archive", riskLevel: "HIGH" },
+   365→  { path: "/web.zip", category: "backup", description: "Web archive", riskLevel: "CRITICAL" },
+   366→  { path: "/source.zip", category: "backup", description: "Source archive", riskLevel: "CRITICAL" },
+   367→  { path: "/code.zip", category: "backup", description: "Code archive", riskLevel: "CRITICAL" },
+   368→  { path: "/files.zip", category: "backup", description: "Files archive", riskLevel: "HIGH" },
+   369→
+   370→  // Old/save/copy extensions
+   371→  { path: "/index.html.old", category: "backup", description: "Old index", riskLevel: "MEDIUM" },
+   372→  { path: "/index.php.old", category: "backup", description: "Old PHP index", riskLevel: "HIGH" },
+   373→  { path: "/index.html.save", category: "backup", description: "Saved index", riskLevel: "MEDIUM" },
+   374→  { path: "/index.php.save", category: "backup", description: "Saved PHP index", riskLevel: "HIGH" },
+   375→  { path: "/index.html.orig", category: "backup", description: "Original index", riskLevel: "MEDIUM" },
+   376→  { path: "/index.php.orig", category: "backup", description: "Original PHP index", riskLevel: "HIGH" },
+   377→  { path: "/index.html.copy", category: "backup", description: "Copied index", riskLevel: "MEDIUM" },
+   378→  { path: "/index.php.copy", category: "backup", description: "Copied PHP index", riskLevel: "HIGH" },
+   379→  { path: "/index.html~", category: "backup", description: "Temp index", riskLevel: "MEDIUM" },
+   380→  { path: "/index.php~", category: "backup", description: "Temp PHP index", riskLevel: "HIGH" },
+   381→  { path: "/config.php.old", category: "backup", description: "Old config", riskLevel: "CRITICAL" },
+   382→  { path: "/config.php.save", category: "backup", description: "Saved config", riskLevel: "CRITICAL" },
+   383→  { path: "/config.php.orig", category: "backup", description: "Original config", riskLevel: "CRITICAL" },
+   384→  { path: "/config.php.copy", category: "backup", description: "Copied config", riskLevel: "CRITICAL" },
+   385→  { path: "/config.php~", category: "backup", description: "Temp config", riskLevel: "CRITICAL" },
+   386→  { path: "/config.php.new", category: "backup", description: "New config", riskLevel: "CRITICAL" },
+   387→  { path: "/global.asax.bak", category: "backup", description: "ASP.NET global backup", riskLevel: "HIGH" },
+   388→  { path: "/global.asax.old", category: "backup", description: "Old ASP.NET global", riskLevel: "HIGH" },
+   389→  { path: "/global.asax~", category: "backup", description: "Temp ASP.NET global", riskLevel: "HIGH" },
+   390→  { path: "/Global.asax.bak", category: "backup", description: "ASP.NET Global backup", riskLevel: "HIGH" },
+   391→  { path: "/Global.asax.orig", category: "backup", description: "Original Global.asax", riskLevel: "HIGH" },
+   392→  { path: "/Web.config.old", category: "backup", description: "Old Web.config", riskLevel: "CRITICAL" },
+   393→  { path: "/Web.config~", category: "backup", description: "Temp Web.config", riskLevel: "CRITICAL" },
+   394→  { path: "/Web.config.save", category: "backup", description: "Saved Web.config", riskLevel: "CRITICAL" },
+   395→
+   396→  // ==========================================================================
+   397→  // IDE / Editor Files
+   398→  // ==========================================================================
+   399→  { path: "/.DS_Store", category: "ide_editor", description: "macOS DS_Store", riskLevel: "LOW" },
+   400→  { path: "/.DS_Store?", category: "ide_editor", description: "macOS DS_Store variant", riskLevel: "LOW" },
+   401→  { path: "/._.DS_Store", category: "ide_editor", description: "macOS resource fork", riskLevel: "LOW" },
+   402→  { path: "/.project", category: "ide_editor", description: "Eclipse project file", riskLevel: "MEDIUM" },
+   403→  { path: "/.classpath", category: "ide_editor", description: "Eclipse classpath", riskLevel: "MEDIUM" },
+   404→  { path: "/.settings/", category: "ide_editor", description: "Eclipse settings", riskLevel: "MEDIUM" },
+   405→  { path: "/.idea/", category: "ide_editor", description: "IntelliJ IDEA config", riskLevel: "MEDIUM" },
+   406→  { path: "/.idea/workspace.xml", category: "ide_editor", description: "IntelliJ workspace", riskLevel: "MEDIUM" },
+   407→  { path: "/.vscode/", category: "ide_editor", description: "VS Code config", riskLevel: "LOW" },
+   408→  { path: "/.vscode/settings.json", category: "ide_editor", description: "VS Code settings", riskLevel: "MEDIUM" },
+   409→  { path: "/.vs/", category: "ide_editor", description: "Visual Studio config", riskLevel: "MEDIUM" },
+   410→  { path: "/.vs/config/", category: "ide_editor", description: "Visual Studio config", riskLevel: "MEDIUM" },
+   411→  { path: "/.editorconfig", category: "ide_editor", description: "Editor config", riskLevel: "INFO" },
+   412→  { path: "/.vimrc", category: "ide_editor", description: "Vim config", riskLevel: "LOW" },
+   413→  { path: "/.viminfo", category: "ide_editor", description: "Vim history", riskLevel: "MEDIUM" },
+   414→  { path: "/.swp", category: "ide_editor", description: "Vim swap file", riskLevel: "MEDIUM" },
+   415→  { path: "/.swo", category: "ide_editor", description: "Vim swap old", riskLevel: "MEDIUM" },
+   416→  { path: "/.swn", category: "ide_editor", description: "Vim swap new", riskLevel: "MEDIUM" },
+   417→  { path: "/index.swp", category: "ide_editor", description: "Vim swap for index", riskLevel: "MEDIUM" },
+   418→  { path: "/index.swo", category: "ide_editor", description: "Vim swap old for index", riskLevel: "MEDIUM" },
+   419→  { path: "/config.swp", category: "ide_editor", description: "Vim swap for config", riskLevel: "HIGH" },
+   420→  { path: "/config.swo", category: "ide_editor", description: "Vim swap old for config", riskLevel: "HIGH" },
+   421→  { path: "/#", category: "ide_editor", description: "Vim temp pattern", riskLevel: "MEDIUM" },
+   422→  { path: "/#index.php#", category: "ide_editor", description: "Vim edit temp", riskLevel: "MEDIUM" },
+   423→  { path: "/#config.php#", category: "ide_editor", description: "Vim config temp", riskLevel: "HIGH" },
+   424→  { path: "/index.php~", category: "ide_editor", description: "Emacs/nano temp", riskLevel: "MEDIUM" },
+   425→  { path: "/config.php~", category: "ide_editor", description: "Emacs config temp", riskLevel: "HIGH" },
+   426→  { path: "/Thumbs.db", category: "ide_editor", description: "Windows thumbnail cache", riskLevel: "LOW" },
+   427→  { path: "/thumbs.db", category: "ide_editor", description: "Windows thumbnail cache", riskLevel: "LOW" },
+   428→  { path: "/Desktop.ini", category: "ide_editor", description: "Windows desktop ini", riskLevel: "LOW" },
+   429→  { path: "/desktop.ini", category: "ide_editor", description: "Windows desktop ini", riskLevel: "LOW" },
+   430→  { path: "/~", category: "ide_editor", description: "Backup file pattern", riskLevel: "MEDIUM" },
+   431→  { path: "/.cache/", category: "ide_editor", description: "Cache directory", riskLevel: "MEDIUM" },
+   432→  { path: "/.tmp/", category: "ide_editor", description: "Temp directory", riskLevel: "MEDIUM" },
+   433→  { path: "/.temp/", category: "ide_editor", description: "Temp directory", riskLevel: "MEDIUM" },
+   434→  { path: "/.bak/", category: "ide_editor", description: "Backup directory", riskLevel: "HIGH" },
+   435→  { path: "/.log/", category: "ide_editor", description: "Log directory", riskLevel: "MEDIUM" },
+   436→
+   437→  // ==========================================================================
+   438→  // Log Files
+   439→  // ==========================================================================
+   440→  { path: "/access.log", category: "log_file", description: "Access log", riskLevel: "MEDIUM" },
+   441→  { path: "/error.log", category: "log_file", description: "Error log", riskLevel: "HIGH" },
+   442→  { path: "/debug.log", category: "log_file", description: "Debug log", riskLevel: "HIGH" },
+   443→  { path: "/app.log", category: "log_file", description: "Application log", riskLevel: "MEDIUM" },
+   444→  { path: "/application.log", category: "log_file", description: "Application log", riskLevel: "MEDIUM" },
+   445→  { path: "/server.log", category: "log_file", description: "Server log", riskLevel: "MEDIUM" },
+   446→  { path: "/system.log", category: "log_file", description: "System log", riskLevel: "MEDIUM" },
+   447→  { path: "/apache/logs/access.log", category: "log_file", description: "Apache access log", riskLevel: "MEDIUM" },
+   448→  { path: "/apache/logs/error.log", category: "log_file", description: "Apache error log", riskLevel: "HIGH" },
+   449→  { path: "/logs/access.log", category: "log_file", description: "Access log in logs", riskLevel: "MEDIUM" },
+   450→  { path: "/logs/error.log", category: "log_file", description: "Error log in logs", riskLevel: "HIGH" },
+   451→  { path: "/logs/debug.log", category: "log_file", description: "Debug log in logs", riskLevel: "HIGH" },
+   452→  { path: "/logs/app.log", category: "log_file", description: "App log in logs", riskLevel: "MEDIUM" },
+   453→  { path: "/logs/application.log", category: "log_file", description: "App log in logs", riskLevel: "MEDIUM" },
+   454→  { path: "/var/log/apache2/access.log", category: "log_file", description: "Apache access log var", riskLevel: "MEDIUM" },
+   455→  { path: "/var/log/apache2/error.log", category: "log_file", description: "Apache error log var", riskLevel: "HIGH" },
+   456→  { path: "/var/log/nginx/access.log", category: "log_file", description: "Nginx access log", riskLevel: "MEDIUM" },
+   457→  { path: "/var/log/nginx/error.log", category: "log_file", description: "Nginx error log", riskLevel: "HIGH" },
+   458→  { path: "/nginx/logs/access.log", category: "log_file", description: "Nginx access log alt", riskLevel: "MEDIUM" },
+   459→  { path: "/nginx/logs/error.log", category: "log_file", description: "Nginx error log alt", riskLevel: "HIGH" },
+   460→  { path: "/php_errors.log", category: "log_file", description: "PHP errors log", riskLevel: "HIGH" },
+   461→  { path: "/php_error.log", category: "log_file", description: "PHP error log", riskLevel: "HIGH" },
+   462→  { path: "/errors.log", category: "log_file", description: "Errors log", riskLevel: "HIGH" },
+   463→  { path: "/mail.log", category: "log_file", description: "Mail log", riskLevel: "MEDIUM" },
+   464→  { path: "/mail.err", category: "log_file", description: "Mail errors", riskLevel: "MEDIUM" },
+   465→  { path: "/cron.log", category: "log_file", description: "Cron log", riskLevel: "MEDIUM" },
+   466→  { path: "/auth.log", category: "log_file", description: "Auth log", riskLevel: "HIGH" },
+   467→  { path: "/audit.log", category: "log_file", description: "Audit log", riskLevel: "HIGH" },
+   468→  { path: "/security.log", category: "log_file", description: "Security log", riskLevel: "HIGH" },
+   469→  { path: "/syslog", category: "log_file", description: "System log", riskLevel: "MEDIUM" },
+   470→  { path: "/messages", category: "log_file", description: "System messages", riskLevel: "MEDIUM" },
+   471→  { path: "/messages.log", category: "log_file", description: "Messages log", riskLevel: "MEDIUM" },
+   472→  { path: "/laravel.log", category: "log_file", description: "Laravel log", riskLevel: "HIGH" },
+   473→  { path: "/storage/logs/laravel.log", category: "log_file", description: "Laravel storage log", riskLevel: "HIGH" },
+   474→  { path: "/rails_log/production.log", category: "log_file", description: "Rails production log", riskLevel: "HIGH" },
+   475→  { path: "/log/production.log", category: "log_file", description: "Production log", riskLevel: "HIGH" },
+   476→  { path: "/log/development.log", category: "log_file", description: "Dev log", riskLevel: "MEDIUM" },
+   477→  { path: "/logs/sql.log", category: "log_file", description: "SQL query log", riskLevel: "CRITICAL" },
+   478→  { path: "/logs/query.log", category: "log_file", description: "Query log", riskLevel: "CRITICAL" },
+   479→
+   480→  // ==========================================================================
+   481→  // API Documentation
+   482→  // ==========================================================================
+   483→  { path: "/swagger.json", category: "api_documentation", description: "Swagger/OpenAPI spec", riskLevel: "LOW" },
+   484→  { path: "/swagger.yaml", category: "api_documentation", description: "Swagger YAML spec", riskLevel: "LOW" },
+   485→  { path: "/swagger-ui.html", category: "api_documentation", description: "Swagger UI", riskLevel: "LOW" },
+   486→  { path: "/swagger-ui/", category: "api_documentation", description: "Swagger UI dir", riskLevel: "LOW" },
+   487→  { path: "/swagger/index.html", category: "api_documentation", description: "Swagger index", riskLevel: "LOW" },
+   488→  { path: "/api-docs", category: "api_documentation", description: "API docs endpoint", riskLevel: "LOW" },
+   489→  { path: "/api-docs/", category: "api_documentation", description: "API docs dir", riskLevel: "LOW" },
+   490→  { path: "/api/docs", category: "api_documentation", description: "API docs alt", riskLevel: "LOW" },
+   491→  { path: "/api/docs/", category: "api_documentation", description: "API docs alt dir", riskLevel: "LOW" },
+   492→  { path: "/rest/api-docs", category: "api_documentation", description: "REST API docs", riskLevel: "LOW" },
+   493→  { path: "/graphql", category: "api_documentation", description: "GraphQL endpoint", riskLevel: "MEDIUM" },
+   494→  { path: "/graphql/", category: "api_documentation", description: "GraphQL dir", riskLevel: "MEDIUM" },
+   495→  { path: "/graphiql", category: "api_documentation", description: "GraphiQL IDE", riskLevel: "MEDIUM" },
+   496→  { path: "/graphiql/", category: "api_documentation", description: "GraphiQL dir", riskLevel: "MEDIUM" },
+   497→  { path: "/openapi.json", category: "api_documentation", description: "OpenAPI spec", riskLevel: "LOW" },
+   498→  { path: "/openapi.yaml", category: "api_documentation", description: "OpenAPI YAML", riskLevel: "LOW" },
+   499→  { path: "/openapi/", category: "api_documentation", description: "OpenAPI dir", riskLevel: "LOW" },
+   500→  { path: "/redoc", category: "api_documentation", description: "ReDoc viewer", riskLevel: "LOW" },
+
+[showing lines 1-500 of 1675; use offset=501 with limit to continue reading]

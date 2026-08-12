@@ -1,21 +1,16 @@
 /**
- * Information Disclosure Scanner
+ * Information Disclosure Scanner - Production Ready
  * Enterprise Security Audit Platform - Professional Security Tool
  * 
- * This module provides comprehensive information disclosure detection including:
- * - Version control exposure (.git, .svn, .hg, .bzr)
- * - Environment & configuration file exposure
- * - Backup file detection
- * - IDE/Editor file detection
- * - Log file detection
- * - API documentation discovery
- * - Debug/development endpoint detection
- * - Well-known directory analysis
- * - Common misconfiguration detection
- * - Source code exposure detection
+ * REAL Functionality:
+ * - Makes actual HTTP requests to target URLs
+ * - Analyzes response bodies for sensitive data patterns
+ * - Checks HTTP headers for information disclosure
+ * - Probes common sensitive file paths
+ * - Detects source code exposure, debug info, credentials, etc.
  * 
  * @author Enterprise Security Audit Platform
- * @version 1.0.0
+ * @version 2.0.0 - Production Release
  * @port 3049
  */
 
@@ -28,33 +23,62 @@ import { serve } from "bun";
 /** Risk levels for vulnerability classification */
 type RiskLevel = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
 
-/** Category of sensitive path */
-type PathCategory =
-  | "version_control"
-  | "environment"
-  | "backup"
-  | "ide_editor"
-  | "log_file"
-  | "api_documentation"
-  | "debug_endpoint"
-  | "well_known"
-  | "misconfiguration"
+/** Category of disclosure finding */
+type DisclosureCategory =
   | "source_code"
-  | "sensitive_data";
+  | "debug_info"
+  | "version_disclosure"
+  | "credentials"
+  | "sensitive_files"
+  | "developer_comments"
+  | "email_addresses"
+  | "internal_ips"
+  | "header_disclosure"
+  | "api_endpoints"
+  | "technology_fingerprint";
+
+/** Pattern definition for content analysis */
+interface DiscoveryPattern {
+  pattern: RegExp;
+  type: DisclosureCategory;
+  severity: RiskLevel;
+  description: string;
+  evidenceLimit?: number;
+}
 
 /** Sensitive path definition */
 interface SensitivePath {
   path: string;
-  category: PathCategory;
+  category: DisclosureCategory;
   description: string;
   riskLevel: RiskLevel;
-  methods?: string[]; // HTTP methods to test (default: GET)
+  methods?: string[];
 }
 
-/** Scan result for a single path */
+/** Disclosure finding from content analysis */
+interface DisclosureFinding {
+  type: DisclosureCategory;
+  severity: RiskLevel;
+  description: string;
+  evidence: string[];
+  location: 'body' | 'headers';
+  url: string;
+  timestamp: Date;
+}
+
+/** Header disclosure finding */
+interface HeaderFinding {
+  headerName: string;
+  headerValue: string;
+  severity: RiskLevel;
+  description: string;
+  url: string;
+}
+
+/** Path scan result */
 interface PathScanResult {
   path: string;
-  category: PathCategory;
+  category: DisclosureCategory;
   description: string;
   found: boolean;
   statusCode: number;
@@ -62,625 +86,559 @@ interface PathScanResult {
   responseTime: number;
   contentType: string;
   riskLevel: RiskLevel;
-  evidence?: string; // Snippet of response body
+  evidence?: string;
   headers?: Record<string, string>;
 }
 
-/** robots.txt parsed entry */
-interface RobotsEntry {
-  userAgent: string;
-  disallowed: string[];
-  allowed: string[];
-}
-
-/** sitemap.xml parsed URL */
-interface SitemapUrl {
-  loc: string;
-  lastmod?: string;
-  changefreq?: string;
-  priority?: number;
-}
-
-/** Comment finding in HTML */
-interface CommentFinding {
-  type: "potential_secret" | "sensitive_info" | "debug_info" | "api_key" | "credential" | "other";
-  content: string;
-  lineNumber?: number;
-  riskLevel: RiskLevel;
-}
-
 /** Complete scan results */
-interface DisclosureScanResult {
+interface ScanResults {
   targetUrl: string;
-  scanTimestamp: string;
-  scanDuration: number;
-  overallRiskLevel: RiskLevel;
-  summary: ScanSummary;
-  findings: PathScanResult[];
-  categorizedResults: CategorizedResults;
-  specialAnalysis: SpecialAnalysis;
-}
-
-/** Scan summary statistics */
-interface ScanSummary {
-  totalPathsScanned: number;
-  findingsCount: number;
-  criticalFindings: number;
-  highFindings: number;
-  mediumFindings: number;
-  lowFindings: number;
-  infoFindings: number;
-  categoriesScanned: string[];
-  scanRate: number; // requests per second
-}
-
-/** Results grouped by category */
-interface CategorizedResults {
-  versionControl: PathScanResult[];
-  environment: PathScanResult[];
-  backup: PathScanResult[];
-  ideEditor: PathScanResult[];
-  logFile: PathScanResult[];
-  apiDocumentation: PathScanResult[];
-  debugEndpoint: PathScanResult[];
-  wellKnown: PathScanResult[];
-  misconfiguration: PathScanResult[];
-  sourceCode: PathScanResult[];
-  sensitiveData: PathScanResult[];
-}
-
-/** Special analysis results */
-interface SpecialAnalysis {
-  robotsTxt?: {
-    found: boolean;
-    entries: RobotsEntry[];
-    interestingPaths: string[];
-    findings: CommentFinding[];
+  scanId: string;
+  startTime: Date;
+  endTime: Date;
+  totalDuration: number;
+  
+  // Content-based findings
+  contentFindings: DisclosureFinding[];
+  
+  // Header findings
+  headerFindings: HeaderFinding[];
+  
+  // Sensitive path findings
+  pathFindings: PathScanResult[];
+  
+  // Summary statistics
+  summary: {
+    totalFindings: number;
+    criticalCount: number;
+    highCount: number;
+    mediumCount: number;
+    lowCount: number;
+    infoCount: number;
+    pathsChecked: number;
+    pathsFound: number;
   };
-  sitemapXml?: {
-    found: boolean;
-    urls: SitemapUrl[];
-    count: number;
-  };
-  htmlComments?: {
-    analyzed: boolean;
-    findings: CommentFinding[];
-    totalCount: number;
-  };
-  corsHeaders?: Record<string, string>;
-  securityHeaders?: SecurityHeaderAnalysis;
-  serverInfo?: ServerInfoAnalysis;
+  
+  // Technology fingerprinting
+  technologies: TechnologyDetection[];
 }
 
-/** Security header analysis */
-interface SecurityHeaderAnalysis {
-  headers: Record<string, { present: boolean; value?: string; recommendation: string }>;
-  score: number; // 0-100
-  missingCritical: string[];
-  missingRecommended: string[];
+/** Detected technology */
+interface TechnologyDetection {
+  name: string;
+  category: string;
+  confidence: 'high' | 'medium' | 'low';
+  version?: string;
+  evidence: string;
 }
 
-/** Server info analysis */
-interface ServerInfoAnalysis {
-  serverHeader?: string;
-  poweredBy?: string;
-  technologies: string[];
-  potentialVersions: string[];
-  risks: string[];
+/** Scan configuration */
+interface ScanConfig {
+  targetUrl: string;
+  checkContentPatterns?: boolean;
+  checkHeaders?: boolean;
+  probePaths?: boolean;
+  maxConcurrency?: number;
+  timeout?: number;
+  followRedirects?: boolean;
+  customPatterns?: DiscoveryPattern[];
+  excludeCategories?: DisclosureCategory[];
 }
 
 // ============================================================================
-// Constants
+// Constants & Configuration
 // ============================================================================
 
 const PORT = 3049;
-
-/** Default request timeout in milliseconds */
-const DEFAULT_TIMEOUT = 10000;
-
-/** Maximum concurrent requests */
-const MAX_CONCURRENT = 20;
-
-/** Response size threshold for considering as "found" */
-const MIN_CONTENT_LENGTH = 0;
-
-/** Content length threshold that might indicate sensitive data disclosure */
-const LARGE_RESPONSE_THRESHOLD = 10000;
+const DEFAULT_TIMEOUT = 15000;
+const MAX_CONCURRENT = 10;
 
 /**
- * Comprehensive list of sensitive paths to check (200+ entries)
- * Organized by category for efficient scanning
+ * REAL Discovery Patterns - These detect actual sensitive data in HTTP responses
+ * Each pattern is tested against response body content
+ */
+const DISCOVERY_PATTERNS: DiscoveryPattern[] = [
+  // ==========================================================================
+  // Source Code Exposure Patterns
+  // ==========================================================================
+  {
+    pattern: /<\?php[\s\S]*?\?>/gi,
+    type: "source_code",
+    severity: "HIGH",
+    description: "PHP source code exposed in response",
+    evidenceLimit: 3
+  },
+  {
+    pattern: /import\s+.*from\s+['"]\./gi,
+    type: "source_code",
+    severity: "MEDIUM",
+    description: "JavaScript module paths visible in response"
+  },
+  {
+    pattern: /require\s*\(\s*['"].*\.js['"]\s*\)/gi,
+    type: "source_code",
+    severity: "MEDIUM",
+    description: "JavaScript require statements exposed"
+  },
+  {
+    pattern: /namespace\s+[\w\\]+;/gi,
+    type: "source_code",
+    severity: "HIGH",
+    description: "PHP namespace declaration visible"
+  },
+  {
+    pattern: /(package|class|interface|enum)\s+\w+/gi,
+    type: "source_code",
+    severity: "MEDIUM",
+    description: "Code structure keywords exposed"
+  },
+  {
+    pattern: /<!--#include\s+(file|virtual)=/gi,
+    type: "source_code",
+    severity: "MEDIUM",
+    description: "SSI (Server Side Include) directive visible"
+  },
+
+  // ==========================================================================
+  // Debug Information Patterns
+  // ==========================================================================
+  {
+    pattern: /(stack\s*trace|exception|fatal\s*error|warning:.*\.php)/gi,
+    type: "debug_info",
+    severity: "HIGH",
+    description: "Debug error messages or stack traces in response"
+  },
+  {
+    pattern: /at\s+.*\.\w+\(\w+\.js:\d+:\d+\)/gi,
+    type: "debug_info",
+    severity: "MEDIUM",
+    description: "JavaScript stack trace visible"
+  },
+  {
+    pattern: /(Notice|Warning|Error):\s*.*?(in|on)\s*line\s*\d+/gi,
+    type: "debug_info",
+    severity: "HIGH",
+    description: "PHP error with line number exposed"
+  },
+  {
+    pattern: /System\.NullReferenceException|System\.Exception/gi,
+    type: "debug_info",
+    severity: "HIGH",
+    description: ".NET exception details exposed"
+  },
+  {
+    pattern: /java\.lang\.(Exception|Error|NullPointerException)/gi,
+    type: "debug_info",
+    severity: "HIGH",
+    description: "Java exception details exposed"
+  },
+  {
+    pattern: /Traceback \(most recent call last\):/gi,
+    type: "debug_info",
+    severity: "HIGH",
+    description: "Python traceback exposed"
+  },
+  {
+    pattern: /<div[^>]*id="error"[^>]*>[\s\S]*?<\/div>/gi,
+    type: "debug_info",
+    severity: "MEDIUM",
+    description: "Error div with potential debug info"
+  },
+  {
+    pattern: /\[ERROR\]|\[WARN\]|\[DEBUG\]/gi,
+    type: "debug_info",
+    severity: "MEDIUM",
+    description: "Log level markers in response"
+  },
+
+  // ==========================================================================
+  // Version Disclosure Patterns
+  // ==========================================================================
+  {
+    pattern: /(WordPress)\s*([\d.]+)/gi,
+    type: "version_disclosure",
+    severity: "MEDIUM",
+    description: "WordPress version disclosed"
+  },
+  {
+    pattern: /(Joomla!?)\s*([\d.]+)/gi,
+    type: "version_disclosure",
+    severity: "MEDIUM",
+    description: "Joomla version disclosed"
+  },
+  {
+    pattern: /(Drupal)\s*([\d.]+)/gi,
+    type: "version_disclosure",
+    severity: "MEDIUM",
+    description: "Drupal version disclosed"
+  },
+  {
+    pattern: /(Magento)\s*([\d.]+)/gi,
+    type: "version_disclosure",
+    severity: "MEDIUM",
+    description: "Magento version disclosed"
+  },
+  {
+    pattern: /(Laravel)\s*v?([\d.]+)/gi,
+    type: "version_disclosure",
+    severity: "MEDIUM",
+    description: "Laravel framework version disclosed"
+  },
+  {
+    pattern: /(Django)\s*([\d.]+)/gi,
+    type: "version_disclosure",
+    severity: "MEDIUM",
+    description: "Django version disclosed"
+  },
+  {
+    pattern: /(Express|ExpressJS)\s*([\d.]+)/gi,
+    type: "version_disclosure",
+    severity: "LOW",
+    description: "Express.js version disclosed"
+  },
+  {
+    pattern: /(Spring Boot|SpringFramework)\s*([\d.]+)/gi,
+    type: "version_disclosure",
+    severity: "MEDIUM",
+    description: "Spring Boot version disclosed"
+  },
+  {
+    pattern: /(Apache\/[\d.]+|nginx\/[\d.]+|IIS\/[\d.]+|lighttpd\/[\d.]+)/gi,
+    type: "version_disclosure",
+    severity: "LOW",
+    description: "Web server version disclosed"
+  },
+  {
+    pattern: /(PHP\/[\d.]+)/gi,
+    type: "version_disclosure",
+    severity: "LOW",
+    description: "PHP version disclosed"
+  },
+  {
+    pattern: /(OpenSSL\/[\d.]+)/gi,
+    type: "version_disclosure",
+    severity: "LOW",
+    description: "OpenSSL version disclosed"
+  },
+  {
+    pattern: /generator["\s:]+([^"<>\n]{0,100})/gi,
+    type: "version_disclosure",
+    severity: "LOW",
+    description: "Meta generator tag with version info"
+  },
+  {
+    pattern: /X-AspNet-Version[:\s]+([\d.]+)/gi,
+    type: "version_disclosure",
+    severity: "MEDIUM",
+    description: "ASP.NET version in header"
+  },
+  {
+    pattern: /X-Powered-By[:\s]+([^\r\n]+)/gi,
+    type: "version_disclosure",
+    severity: "LOW",
+    description: "Technology info in X-Powered-By header"
+  },
+
+  // ==========================================================================
+  // Credentials and Sensitive Data Patterns (CRITICAL)
+  // ==========================================================================
+  {
+    pattern: /DB_HOST|DB_USER|DB_PASSWORD|database_password|db_pass/gi,
+    type: "credentials",
+    severity: "CRITICAL",
+    description: "Database credentials configuration variable found"
+  },
+  {
+    pattern: /(api[_\-]?key|secret[_\-]?key|access[_\-]?token|auth[_\-]?token)["'\s:=]+["']?[\w\-]{10,}/gi,
+    type: "credentials",
+    severity: "CRITICAL",
+    description: "API key or secret token found in response"
+  },
+  {
+    pattern: /-----BEGIN (RSA |DSA |EC |OPENSSH )?PRIVATE KEY-----/gi,
+    type: "credentials",
+    severity: "CRITICAL",
+    description: "Private key exposed in response!"
+  },
+  {
+    pattern: /password\s*[:=]\s*["'][^"']+["']/gi,
+    type: "credentials",
+    severity: "CRITICAL",
+    description: "Password assignment found in code/response"
+  },
+  {
+    pattern: /(aws_access_key_id|aws_secret_access_key)[\s=]+["']?[A-Z0-9]{10,}/gi,
+    type: "credentials",
+    severity: "CRITICAL",
+    description: "AWS credentials found!"
+  },
+  {
+    pattern: /(AIza[A-Za-z0-9_-]{35})/g,
+    type: "credentials",
+    severity: "CRITICAL",
+    description: "Google API key detected!"
+  },
+  {
+    pattern: /(ghp_|gho_|ghu_|ghs_|ghr_)[A-Za-z0-9_]{36,}/gi,
+    type: "credentials",
+    severity: "CRITICAL",
+    description: "GitHub personal access token detected!"
+  },
+  {
+    pattern: /(sk-[a-zA-Z0-9]{20,}T3BlbkFJ[a-zA-Z0-9]{20,}|sk-[a-zA-Z0-9]{48})/gi,
+    type: "credentials",
+    severity: "CRITICAL",
+    description: "OpenAI API key detected!"
+  },
+  {
+    pattern: /mongodb\+?:\/\/[^\s"'<>]+:[^\s"'<>]+@/gi,
+    type: "credentials",
+    severity: "CRITICAL",
+    description: "MongoDB connection string with credentials!"
+  },
+  {
+    pattern: /(mysql|postgres|postgresql):\/\/[^\s"'<>]+:[^\s"'<>]+@/gi,
+    type: "credentials",
+    severity: "CRITICAL",
+    description: "Database connection string with credentials!"
+  },
+  {
+    pattern: /jdbc:[^\s'"]+:[^\s'"]+@[^\s'"]+/gi,
+    type: "credentials",
+    severity: "CRITICAL",
+    description: "JDBC connection string with potential credentials!"
+  },
+  {
+    pattern: /(client_secret|client_id)[\s=]+["']?[\w\-\.]{10,}/gi,
+    type: "credentials",
+    severity: "CRITICAL",
+    description: "OAuth client credentials found!"
+  },
+
+  // ==========================================================================
+  // Developer Comments Patterns
+  // ==========================================================================
+  {
+    pattern: /<!--[^>]*(TODO|FIXME|HACK|BUG|XXX|TEMP|TEMPORARY)[^>]*-->/gi,
+    type: "developer_comments",
+    severity: "LOW",
+    description: "Developer TODO/FIXME comment in HTML"
+  },
+  {
+    pattern: /\/\*[^*]*(TODO|FIXME|HACK|XXX)[^*]*\*\//gi,
+    type: "developer_comments",
+    severity: "LOW",
+    description: "Developer comment in CSS/JS"
+  },
+  {
+    pattern: /\/\/.*(TODO|FIXME|HACK|BUG|XXX)/gi,
+    type: "developer_comments",
+    severity: "LOW",
+    description: "Single-line developer comment"
+  },
+  {
+    pattern: /#.*(TODO|FIXME|HACK|XXX)/gi,
+    type: "developer_comments",
+    severity: "LOW",
+    description: "Shell/Python style developer comment"
+  },
+
+  // ==========================================================================
+  // Email Address Patterns
+  // ==========================================================================
+  {
+    pattern: /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g,
+    type: "email_addresses",
+    severity: "INFO",
+    description: "Email address found in response"
+  },
+
+  // ==========================================================================
+  // Internal IP Address Patterns
+  // ==========================================================================
+  {
+    pattern: /\b(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})\b/g,
+    type: "internal_ips",
+    severity: "MEDIUM",
+    description: "Internal/private IP address leaked"
+  },
+
+  // ==========================================================================
+  // Sensitive File Content Patterns
+  // ==========================================================================
+  {
+    pattern: /\[core\][\s\S]*?site_url/gi,
+    type: "sensitive_files",
+    severity: "HIGH",
+    description: "WordPress wp-config.php content exposed!"
+  },
+  {
+    pattern: /\$wp_version\s*=\s*['"][^'"]+['"]/gi,
+    type: "sensitive_files",
+    severity: "MEDIUM",
+    description: "WordPress version variable exposed"
+  },
+  {
+    pattern: /(APP_KEY|APP_SECRET|ENCRYPTION_KEY)=/gi,
+    type: "sensitive_files",
+    severity: "CRITICAL",
+    description: "Application encryption key configuration!"
+  },
+  {
+    pattern: /SECRET_KEY_BASE|RAILS_MASTER_KEY/gi,
+    type: "sensitive_files",
+    severity: "CRITICAL",
+    description: "Rails secret key base exposed!"
+  }
+];
+
+/**
+ * Header patterns that indicate information disclosure
+ */
+const HEADER_DISCLOSURE_PATTERNS: { pattern: RegExp; name: string; severity: RiskLevel; description: string }[] = [
+  { pattern: /^x-powered-by$/i, name: 'X-Powered-By', severity: 'LOW', description: 'Reveals server technology' },
+  { pattern: /^x-aspnet-version$/i, name: 'X-AspNet-Version', severity: 'MEDIUM', description: 'Reveals ASP.NET version' },
+  { pattern: /^x-runtime$/i, name: 'X-Runtime', severity: 'LOW', description: 'Reveals processing time' },
+  { pattern: /^x-debug$/i, name: 'X-Debug', severity: 'HIGH', description: 'Debug mode enabled!' },
+  { pattern: /^server$/i, name: 'Server', severity: 'LOW', description: 'May reveal server software/version' },
+  { pattern: /^x-generator$/i, name: 'X-Generator', severity: 'LOW', description: 'Reveals CMS/framework' },
+  { pattern: /^via$/i, name: 'Via', severity: 'INFO', description: 'Proxy/intermediary info' },
+  { pattern: /^x-forwarded/i, name: 'X-Forwarded-*', severity: 'INFO', description: 'Original request info leaked' },
+  { pattern: /^set-cookie$/i, name: 'Set-Cookie', severity: 'LOW', description: 'Cookie settings may reveal info' },
+  { pattern: /^www-authenticate$/i, name: 'WWW-Authenticate', severity: 'MEDIUM', description: 'Auth mechanism revealed' },
+];
+
+/**
+ * Sensitive paths to probe - These are common paths that expose sensitive data
  */
 const SENSITIVE_PATHS: SensitivePath[] = [
-  // ==========================================================================
   // Version Control Exposure
-  // ==========================================================================
-  // Git
-  { path: "/.git/HEAD", category: "version_control", description: "Git HEAD reference", riskLevel: "CRITICAL" },
-  { path: "/.git/config", category: "version_control", description: "Git configuration file", riskLevel: "CRITICAL" },
-  { path: "/.git/index", category: "version_control", description: "Git index file", riskLevel: "CRITICAL" },
-  { path: "/.git/description", category: "version_control", description: "Git description file", riskLevel: "HIGH" },
-  { path: "/.git/info/exclude", category: "version_control", description: "Git exclude patterns", riskLevel: "MEDIUM" },
-  { path: "/.git/logs/HEAD", category: "version_control", description: "Git reflog", riskLevel: "CRITICAL" },
-  { path: "/.git/refs/heads/master", category: "version_control", description: "Git master branch ref", riskLevel: "CRITICAL" },
-  { path: "/.git/refs/heads/main", category: "version_control", description: "Git main branch ref", riskLevel: "CRITICAL" },
-  { path: "/.git/packed-refs", category: "version_control", description: "Git packed refs", riskLevel: "CRITICAL" },
-  { path: "/.git/COMMIT_EDITMSG", category: "version_control", description: "Git commit message", riskLevel: "HIGH" },
-  { path: "/.git/FETCH_HEAD", category: "version_control", description: "Git fetch head", riskLevel: "MEDIUM" },
-  { path: "/.git/MERGE_HEAD", category: "version_control", description: "Git merge head", riskLevel: "MEDIUM" },
-  { path: "/.git/hooks/pre-commit", category: "version_control", description: "Git hook script", riskLevel: "MEDIUM" },
-  { path: "/.git/hooks/post-commit", category: "version_control", description: "Git hook script", riskLevel: "MEDIUM" },
-  { path: "/.gitignore", category: "version_control", description: "Git ignore rules", riskLevel: "LOW" },
-
-  // SVN
-  { path: "/.svn/entries", category: "version_control", description: "SVN entries file", riskLevel: "CRITICAL" },
-  { path: "/.svn/wc.db", category: "version_control", description: "SVN working copy database", riskLevel: "CRITICAL" },
-  { path: "/.svn/format", category: "version_control", description: "SVN format version", riskLevel: "MEDIUM" },
-  { path: "/.svn/all-wcprops", category: "version_control", description: "SVN properties", riskLevel: "HIGH" },
-  { path: "/.svn/dir-prop-base", category: "version_control", description: "SVN dir props", riskLevel: "MEDIUM" },
-  { path: "/.svn/dir-entries", category: "version_control", description: "SVN dir entries", riskLevel: "HIGH" },
-  { path: "/.svn/pristine/", category: "version_control", description: "SVN pristine files", riskLevel: "CRITICAL" },
-  { path: "/.svn/text-base/", category: "version_control", description: "SVN text base files", riskLevel: "CRITICAL" },
-  { path: "/.svn/tmp/", category: "version_control", description: "SVN temp directory", riskLevel: "MEDIUM" },
-
-  // Mercurial (Hg)
-  { path: "/.hg/.hgignore", category: "version_control", description: "Mercurial ignore patterns", riskLevel: "MEDIUM" },
-  { path: "/.hg/hgrc", category: "version_control", description: "Mercurial config", riskLevel: "CRITICAL" },
-  { path: "/.hg/branch", category: "version_control", description: "Mercurial branch name", riskLevel: "LOW" },
-  { path: "/.hg/store/", category: "version_control", description: "Mercurial store", riskLevel: "CRITICAL" },
-  { path: "/.hg/00manifest.i", category: "version_control", description: "Mercurial manifest", riskLevel: "CRITICAL" },
-  { path: "/.hg/requires", category: "version_control", description: "Mercurial requirements", riskLevel: "MEDIUM" },
-  { path: "/.hg/cache/", category: "version_control", description: "Mercurial cache", riskLevel: "MEDIUM" },
-  { path: "/.hg/dirstate", category: "version_control", description: "Mercurial dirstate", riskLevel: "HIGH" },
-
-  // Bazaar (Bzr)
-  { path: "/.bzr/checkout/format", category: "version_control", description: "Bazaar format", riskLevel: "MEDIUM" },
-  { path: "/.bzr/branch/branch.conf", category: "version_control", description: "Bazaar config", riskLevel: "HIGH" },
-  { path: "/.bzr/branch-format", category: "version_control", description: "Bazaar branch format", riskLevel: "LOW" },
-  { path: "/.bzr/repository", category: "version_control", description: "Bazaar repository", riskLevel: "CRITICAL" },
-
-  // ==========================================================================
-  // Environment & Configuration Files
-  // ==========================================================================
-  // Environment files
-  { path: "/.env", category: "environment", description: "Environment variables file", riskLevel: "CRITICAL" },
-  { path: "/.env.local", category: "environment", description: "Local environment file", riskLevel: "CRITICAL" },
-  { path: "/.env.development", category: "environment", description: "Development environment", riskLevel: "CRITICAL" },
-  { path: "/.env.development.local", category: "environment", description: "Local dev environment", riskLevel: "CRITICAL" },
-  { path: "/.env.production", category: "environment", description: "Production environment", riskLevel: "CRITICAL" },
-  { path: "/.env.production.local", category: "environment", description: "Local prod environment", riskLevel: "CRITICAL" },
-  { path: "/.env.test", category: "environment", description: "Test environment", riskLevel: "HIGH" },
-  { path: "/.env.staging", category: "environment", description: "Staging environment", riskLevel: "CRITICAL" },
-  { path: "/.env.backup", category: "environment", description: "Environment backup", riskLevel: "CRITICAL" },
-  { path: "/.env.old", category: "environment", description: "Old environment file", riskLevel: "HIGH" },
-  { path: "/.env.sample", category: "environment", description: "Environment sample/template", riskLevel: "MEDIUM" },
-  { path: "/.env.example", category: "environment", description: "Environment example", riskLevel: "MEDIUM" },
-  { path: "/.env.dist", category: "environment", description: "Distribution environment", riskLevel: "MEDIUM" },
-  { path: "/.bash_history", category: "environment", description: "Bash history file", riskLevel: "CRITICAL" },
-  { path: "/.sh_history", category: "environment", description: "Shell history file", riskLevel: "CRITICAL" },
-  { path: "/.history", category: "environment", description: "History file", riskLevel: "HIGH" },
-
-  // Web server config
-  { path: "/.htaccess", category: "environment", description: "Apache config file", riskLevel: "HIGH" },
-  { path: "/.htpasswd", category: "environment", description: "Apache password file", riskLevel: "CRITICAL" },
-  { path: "/.htgroup", category: "environment", description: "Apache group file", riskLevel: "HIGH" },
-  { path: "/web.config", category: "environment", description: "IIS web config", riskLevel: "CRITICAL" },
-  { path: "/Web.config", category: "environment", description: "IIS web config (capitalized)", riskLevel: "CRITICAL" },
-  { path: "/web.config.bak", category: "environment", description: "IIS web config backup", riskLevel: "CRITICAL" },
-  { path: "/php.ini", category: "environment", description: "PHP configuration", riskLevel: "HIGH" },
-  { path: "/php.ini.php", category: "environment", description: "PHP config (exploit)", riskLevel: "CRITICAL" },
-  { path: "/php.ini.txt", category: "environment", description: "PHP config (text)", riskLevel: "HIGH" },
-
-  // Application configs
-  { path: "/config.php", category: "environment", description: "PHP config file", riskLevel: "CRITICAL" },
-  { path: "/config.yml", category: "environment", description: "YAML config file", riskLevel: "CRITICAL" },
-  { path: "/config.yaml", category: "environment", description: "YAML config file", riskLevel: "CRITICAL" },
-  { path: "/config.json", category: "environment", description: "JSON config file", riskLevel: "CRITICAL" },
-  { path: "/config.xml", category: "environment", description: "XML config file", riskLevel: "CRITICAL" },
-  { path: "/config.ini", category: "environment", description: "INI config file", riskLevel: "CRITICAL" },
-  { path: "/config.inc", category: "environment", description: "Include config file", riskLevel: "CRITICAL" },
-  { path: "/config.inc.php", category: "environment", description: "PHP include config", riskLevel: "CRITICAL" },
-  { path: "/conf/config.php", category: "environment", description: "Config in conf dir", riskLevel: "CRITICAL" },
-  { path: "/etc/config.php", category: "environment", description: "Config in etc dir", riskLevel: "CRITICAL" },
-  { path: "/settings.py", category: "environment", description: "Python settings", riskLevel: "CRITICAL" },
-  { path: "/settings.json", category: "environment", description: "JSON settings", riskLevel: "CRITICAL" },
-  { path: "/settings.yml", category: "environment", description: "YAML settings", riskLevel: "CRITICAL" },
-  { path: "/localsettings.py", category: "environment", description: "Django local settings", riskLevel: "CRITICAL" },
-  { path: "/application.yml", category: "environment", description: "Spring Boot config", riskLevel: "CRITICAL" },
-  { path: "/application.yaml", category: "environment", description: "Spring Boot config", riskLevel: "CRITICAL" },
-  { path: "/application.properties", category: "environment", description: "Spring properties", riskLevel: "CRITICAL" },
-  { path: "/bootstrap.yml", category: "environment", description: "Spring Bootstrap config", riskLevel: "CRITICAL" },
-  { path: "/bootstrap.properties", category: "environment", description: "Spring Bootstrap props", riskLevel: "CRITICAL" },
-  { path: "/app.config", category: "environment", description: ".NET app config", riskLevel: "CRITICAL" },
-  { path: "/App.config", category: "environment", description: ".NET app config", riskLevel: "CRITICAL" },
-  { path: "/connectionStrings.config", category: "environment", description: "Connection strings", riskLevel: "CRITICAL" },
-  { path: "/database.yml", category: "environment", description: "Database config", riskLevel: "CRITICAL" },
-  { path: "/database.yaml", category: "environment", description: "Database config", riskLevel: "CRITICAL" },
-  { path: "/db.php", category: "environment", description: "Database connection PHP", riskLevel: "CRITICAL" },
-  { path: "/db.sql", category: "environment", description: "SQL database dump", riskLevel: "CRITICAL" },
-
-  // CMS-specific configs
-  { path: "/wp-config.php", category: "environment", description: "WordPress config", riskLevel: "CRITICAL" },
-  { path: "/wp-config.php.bak", category: "environment", description: "WordPress config backup", riskLevel: "CRITICAL" },
-  { path: "/wp-config.php.backup", category: "environment", description: "WordPress config backup", riskLevel: "CRITICAL" },
-  { path: "/wp-config.php.old", category: "environment", description: "WordPress config old", riskLevel: "CRITICAL" },
-  { path: "/wp-config.php~", category: "environment", description: "WordPress config temp", riskLevel: "CRITICAL" },
-  { path: "/wp-config.save", category: "environment", description: "WordPress config save", riskLevel: "CRITICAL" },
-  { path: "/wp-config.php.orig", category: "environment", description: "WordPress config orig", riskLevel: "CRITICAL" },
-  { path: "/wp-config.php.copy", category: "environment", description: "WordPress config copy", riskLevel: "CRITICAL" },
-  { path: "/wp-config-sample.php", category: "environment", description: "WordPress sample config", riskLevel: "MEDIUM" },
-  { path: "/configuration.php", category: "environment", description: "Joomla config", riskLevel: "CRITICAL" },
-  { path: "/configuration.php.bak", category: "environment", description: "Joomla config backup", riskLevel: "CRITICAL" },
-  { path: "/configuration.php.old", category: "environment", description: "Joomla config old", riskLevel: "CRITICAL" },
-  { path: "/configuration.php~", category: "environment", description: "Joomla config temp", riskLevel: "CRITICAL" },
-  { path: "/local.xml", category: "environment", description: "Magento local config", riskLevel: "CRITICAL" },
-  { path: "/local.xml.bak", category: "environment", description: "Magento config backup", riskLevel: "CRITICAL" },
-  { path: "/app/etc/local.xml", category: "environment", description: "Magento local xml", riskLevel: "CRITICAL" },
-  { path: "/app/etc/env.php", category: "environment", description: "Magento env config", riskLevel: "CRITICAL" },
-  { path: "/includes/config.php", category: "environment", description: "vBulletin config", riskLevel: "CRITICAL" },
-  { path: "/core/config.php", category: "environment", description: "CMS core config", riskLevel: "CRITICAL" },
-  { path: "/sites/default/settings.php", category: "environment", description: "Drupal settings", riskLevel: "CRITICAL" },
-  { path: "/typo3conf/LocalConfiguration.php", category: "environment", description: "TYPO3 config", riskLevel: "CRITICAL" },
-  { path: "/conf/_config.php", category: "environment", description: "SilverStripe config", riskLevel: "CRITICAL" },
-  { path: "/admin/config.php", category: "environment", description: "Generic admin config", riskLevel: "CRITICAL" },
-
-  // ==========================================================================
-  // Backup Files
-  // ==========================================================================
-  // Generic backup extensions on common files
-  { path: "/index.html.bak", category: "backup", description: "Index backup", riskLevel: "MEDIUM" },
-  { path: "/index.php.bak", category: "backup", description: "PHP index backup", riskLevel: "HIGH" },
-  { path: "/index.asp.bak", category: "backup", description: "ASP index backup", riskLevel: "HIGH" },
-  { path: "/index.aspx.bak", category: "backup", description: "ASPX index backup", riskLevel: "HIGH" },
-  { path: "/index.jsp.bak", category: "backup", description: "JSP index backup", riskLevel: "HIGH" },
-  { path: "/default.bak", category: "backup", description: "Default page backup", riskLevel: "MEDIUM" },
-  { path: "/default.html.bak", category: "backup", description: "Default HTML backup", riskLevel: "MEDIUM" },
-  { path: "/home.bak", category: "backup", description: "Home backup", riskLevel: "MEDIUM" },
-  { path: "/main.bak", category: "backup", description: "Main backup", riskLevel: "MEDIUM" },
-  { path: "/app.bak", category: "backup", description: "App backup", riskLevel: "HIGH" },
-  { path: "/backup", category: "backup", description: "Backup directory", riskLevel: "HIGH" },
-  { path: "/backup/", category: "backup", description: "Backup directory", riskLevel: "HIGH" },
-  { path: "/backups", category: "backup", description: "Backups directory", riskLevel: "HIGH" },
-  { path: "/backups/", category: "backup", description: "Backups directory", riskLevel: "HIGH" },
+  { path: "/.git/config", category: "sensitive_files", description: "Git config exposure", riskLevel: "CRITICAL" },
+  { path: "/.git/HEAD", category: "sensitive_files", description: "Git HEAD reference", riskLevel: "HIGH" },
+  { path: "/.svn/entries", category: "sensitive_files", description: "SVN entries", riskLevel: "HIGH" },
+  { path: "/.hg/store", category: "sensitive_files", description: "Mercurial store", riskLevel: "HIGH" },
+  { path: "/.bzr", category: "sensitive_files", description: "Bazaar directory", riskLevel: "MEDIUM" },
   
-  // Database backups
-  { path: "/db_backup.sql", category: "backup", description: "Database backup SQL", riskLevel: "CRITICAL" },
-  { path: "/database.sql", category: "backup", description: "Database dump", riskLevel: "CRITICAL" },
-  { path: "/dump.sql", category: "backup", description: "SQL dump", riskLevel: "CRITICAL" },
-  { path: "/backup.sql", category: "backup", description: "SQL backup", riskLevel: "CRITICAL" },
-  { path: "/data.sql", category: "backup", description: "Data SQL", riskLevel: "CRITICAL" },
-  { path: "/mysql.sql", category: "backup", description: "MySQL dump", riskLevel: "CRITICAL" },
-  { path: "/backup.sql.gz", category: "backup", description: "Compressed SQL backup", riskLevel: "CRITICAL" },
-  { path: "/backup.sql.zip", category: "backup", description: "Zipped SQL backup", riskLevel: "CRITICAL" },
-  { path: "/backup.sql.bz2", category: "backup", description: "BZ2 SQL backup", riskLevel: "CRITICAL" },
-  { path: "/backup.tar.gz", category: "backup", description: "Tarball backup", riskLevel: "CRITICAL" },
-  { path: "/backup.zip", category: "backup", description: "Zip backup", riskLevel: "CRITICAL" },
-  { path: "/backup.rar", category: "backup", description: "RAR backup", riskLevel: "CRITICAL" },
-  { path: "/backup.7z", category: "backup", description: "7-Zip backup", riskLevel: "CRITICAL" },
-  { path: "/www.zip", category: "backup", description: "WWW zip backup", riskLevel: "CRITICAL" },
-  { path: "/wwwroot.zip", category: "backup", description: "WWW root zip", riskLevel: "CRITICAL" },
-  { path: "/site.tar.gz", category: "backup", description: "Site tarball", riskLevel: "CRITICAL" },
-  { path: "/archive.tar.gz", category: "backup", description: "Archive tarball", riskLevel: "CRITICAL" },
-  { path: "/1.zip", category: "backup", description: "Named archive", riskLevel: "HIGH" },
-  { path: "/web.zip", category: "backup", description: "Web archive", riskLevel: "CRITICAL" },
-  { path: "/source.zip", category: "backup", description: "Source archive", riskLevel: "CRITICAL" },
-  { path: "/code.zip", category: "backup", description: "Code archive", riskLevel: "CRITICAL" },
-  { path: "/files.zip", category: "backup", description: "Files archive", riskLevel: "HIGH" },
-
-  // Old/save/copy extensions
-  { path: "/index.html.old", category: "backup", description: "Old index", riskLevel: "MEDIUM" },
-  { path: "/index.php.old", category: "backup", description: "Old PHP index", riskLevel: "HIGH" },
-  { path: "/index.html.save", category: "backup", description: "Saved index", riskLevel: "MEDIUM" },
-  { path: "/index.php.save", category: "backup", description: "Saved PHP index", riskLevel: "HIGH" },
-  { path: "/index.html.orig", category: "backup", description: "Original index", riskLevel: "MEDIUM" },
-  { path: "/index.php.orig", category: "backup", description: "Original PHP index", riskLevel: "HIGH" },
-  { path: "/index.html.copy", category: "backup", description: "Copied index", riskLevel: "MEDIUM" },
-  { path: "/index.php.copy", category: "backup", description: "Copied PHP index", riskLevel: "HIGH" },
-  { path: "/index.html~", category: "backup", description: "Temp index", riskLevel: "MEDIUM" },
-  { path: "/index.php~", category: "backup", description: "Temp PHP index", riskLevel: "HIGH" },
-  { path: "/config.php.old", category: "backup", description: "Old config", riskLevel: "CRITICAL" },
-  { path: "/config.php.save", category: "backup", description: "Saved config", riskLevel: "CRITICAL" },
-  { path: "/config.php.orig", category: "backup", description: "Original config", riskLevel: "CRITICAL" },
-  { path: "/config.php.copy", category: "backup", description: "Copied config", riskLevel: "CRITICAL" },
-  { path: "/config.php~", category: "backup", description: "Temp config", riskLevel: "CRITICAL" },
-  { path: "/config.php.new", category: "backup", description: "New config", riskLevel: "CRITICAL" },
-  { path: "/global.asax.bak", category: "backup", description: "ASP.NET global backup", riskLevel: "HIGH" },
-  { path: "/global.asax.old", category: "backup", description: "Old ASP.NET global", riskLevel: "HIGH" },
-  { path: "/global.asax~", category: "backup", description: "Temp ASP.NET global", riskLevel: "HIGH" },
-  { path: "/Global.asax.bak", category: "backup", description: "ASP.NET Global backup", riskLevel: "HIGH" },
-  { path: "/Global.asax.orig", category: "backup", description: "Original Global.asax", riskLevel: "HIGH" },
-  { path: "/Web.config.old", category: "backup", description: "Old Web.config", riskLevel: "CRITICAL" },
-  { path: "/Web.config~", category: "backup", description: "Temp Web.config", riskLevel: "CRITICAL" },
-  { path: "/Web.config.save", category: "backup", description: "Saved Web.config", riskLevel: "CRITICAL" },
-
-  // ==========================================================================
-  // IDE / Editor Files
-  // ==========================================================================
-  { path: "/.DS_Store", category: "ide_editor", description: "macOS DS_Store", riskLevel: "LOW" },
-  { path: "/.DS_Store?", category: "ide_editor", description: "macOS DS_Store variant", riskLevel: "LOW" },
-  { path: "/._.DS_Store", category: "ide_editor", description: "macOS resource fork", riskLevel: "LOW" },
-  { path: "/.project", category: "ide_editor", description: "Eclipse project file", riskLevel: "MEDIUM" },
-  { path: "/.classpath", category: "ide_editor", description: "Eclipse classpath", riskLevel: "MEDIUM" },
-  { path: "/.settings/", category: "ide_editor", description: "Eclipse settings", riskLevel: "MEDIUM" },
-  { path: "/.idea/", category: "ide_editor", description: "IntelliJ IDEA config", riskLevel: "MEDIUM" },
-  { path: "/.idea/workspace.xml", category: "ide_editor", description: "IntelliJ workspace", riskLevel: "MEDIUM" },
-  { path: "/.vscode/", category: "ide_editor", description: "VS Code config", riskLevel: "LOW" },
-  { path: "/.vscode/settings.json", category: "ide_editor", description: "VS Code settings", riskLevel: "MEDIUM" },
-  { path: "/.vs/", category: "ide_editor", description: "Visual Studio config", riskLevel: "MEDIUM" },
-  { path: "/.vs/config/", category: "ide_editor", description: "Visual Studio config", riskLevel: "MEDIUM" },
-  { path: "/.editorconfig", category: "ide_editor", description: "Editor config", riskLevel: "INFO" },
-  { path: "/.vimrc", category: "ide_editor", description: "Vim config", riskLevel: "LOW" },
-  { path: "/.viminfo", category: "ide_editor", description: "Vim history", riskLevel: "MEDIUM" },
-  { path: "/.swp", category: "ide_editor", description: "Vim swap file", riskLevel: "MEDIUM" },
-  { path: "/.swo", category: "ide_editor", description: "Vim swap old", riskLevel: "MEDIUM" },
-  { path: "/.swn", category: "ide_editor", description: "Vim swap new", riskLevel: "MEDIUM" },
-  { path: "/index.swp", category: "ide_editor", description: "Vim swap for index", riskLevel: "MEDIUM" },
-  { path: "/index.swo", category: "ide_editor", description: "Vim swap old for index", riskLevel: "MEDIUM" },
-  { path: "/config.swp", category: "ide_editor", description: "Vim swap for config", riskLevel: "HIGH" },
-  { path: "/config.swo", category: "ide_editor", description: "Vim swap old for config", riskLevel: "HIGH" },
-  { path: "/#", category: "ide_editor", description: "Vim temp pattern", riskLevel: "MEDIUM" },
-  { path: "/#index.php#", category: "ide_editor", description: "Vim edit temp", riskLevel: "MEDIUM" },
-  { path: "/#config.php#", category: "ide_editor", description: "Vim config temp", riskLevel: "HIGH" },
-  { path: "/index.php~", category: "ide_editor", description: "Emacs/nano temp", riskLevel: "MEDIUM" },
-  { path: "/config.php~", category: "ide_editor", description: "Emacs config temp", riskLevel: "HIGH" },
-  { path: "/Thumbs.db", category: "ide_editor", description: "Windows thumbnail cache", riskLevel: "LOW" },
-  { path: "/thumbs.db", category: "ide_editor", description: "Windows thumbnail cache", riskLevel: "LOW" },
-  { path: "/Desktop.ini", category: "ide_editor", description: "Windows desktop ini", riskLevel: "LOW" },
-  { path: "/desktop.ini", category: "ide_editor", description: "Windows desktop ini", riskLevel: "LOW" },
-  { path: "/~", category: "ide_editor", description: "Backup file pattern", riskLevel: "MEDIUM" },
-  { path: "/.cache/", category: "ide_editor", description: "Cache directory", riskLevel: "MEDIUM" },
-  { path: "/.tmp/", category: "ide_editor", description: "Temp directory", riskLevel: "MEDIUM" },
-  { path: "/.temp/", category: "ide_editor", description: "Temp directory", riskLevel: "MEDIUM" },
-  { path: "/.bak/", category: "ide_editor", description: "Backup directory", riskLevel: "HIGH" },
-  { path: "/.log/", category: "ide_editor", description: "Log directory", riskLevel: "MEDIUM" },
-
-  // ==========================================================================
+  // Environment & Configuration Files
+  { path: "/.env", category: "sensitive_files", description: "Environment variables file!", riskLevel: "CRITICAL" },
+  { path: "/.env.local", category: "sensitive_files", description: "Local environment file", riskLevel: "CRITICAL" },
+  { path: "/.env.production", category: "sensitive_files", description: "Production env file!", riskLevel: "CRITICAL" },
+  { path: "/.env.development", category: "sensitive_files", description: "Development env file", riskLevel: "HIGH" },
+  { path: "/.env.backup", category: "sensitive_files", description: "Backup env file!", riskLevel: "CRITICAL" },
+  { path: "/.env.bak", category: "sensitive_files", description: "Bak env file!", riskLevel: "CRITICAL" },
+  { path: "/.env.old", category: "sensitive_files", description: "Old env file", riskLevel: "HIGH" },
+  { path: "/.htaccess", category: "sensitive_files", description: "Apache config", riskLevel: "MEDIUM" },
+  { path: "/.htpasswd", category: "sensitive_files", description: "Apache password file!", riskLevel: "CRITICAL" },
+  { path: "/config.php", category: "sensitive_files", description: "PHP config file", riskLevel: "HIGH" },
+  { path: "/configuration.php", category: "sensitive_files", description: "Joomla config", riskLevel: "CRITICAL" },
+  { path: "/wp-config.php", category: "sensitive_files", description: "WordPress config!", riskLevel: "CRITICAL" },
+  { path: "/wp-config.php.bak", category: "sensitive_files", description: "WordPress config backup!", riskLevel: "CRITICAL" },
+  { path: "/wp-config.php~", category: "sensitive_files", description: "WordPress config temp!", riskLevel: "CRITICAL" },
+  { path: "/web.config", category: "sensitive_files", description: "IIS/ASP.NET config", riskLevel: "HIGH" },
+  { path: "/settings.py", category: "sensitive_files", description: "Python Django settings", riskLevel: "HIGH" },
+  { path: "/application.yml", category: "sensitive_files", description: "Spring config", riskLevel: "HIGH" },
+  { path: "/application.properties", category: "sensitive_files", description: "Java properties", riskLevel: "HIGH" },
+  { path: "/database.yml", category: "sensitive_files", description: "Rails database config!", riskLevel: "CRITICAL" },
+  { path: "/local.xml", category: "sensitive_files", description: "Magento local config", riskLevel: "CRITICAL" },
+  
+  // Backup Files
+  { path: "/backup.sql", category: "sensitive_files", description: "SQL backup file!", riskLevel: "CRITICAL" },
+  { path: "/db.sql", category: "sensitive_files", description: "Database dump!", riskLevel: "CRITICAL" },
+  { path: "/dump.sql", category: "sensitive_files", description: "Database dump!", riskLevel: "CRITICAL" },
+  { path: "/backup.zip", category: "sensitive_files", description: "Backup archive", riskLevel: "HIGH" },
+  { path: "/backup.tar.gz", category: "sensitive_files", description: "Compressed backup", riskLevel: "HIGH" },
+  { path: "/wwwroot.zip", category: "sensitive_files", description: "Website archive!", riskLevel: "CRITICAL" },
+  { path: "/www.zip", category: "sensitive_files", description: "Website zip!", riskLevel: "CRITICAL" },
+  { path: "/archive.tar.bz2", category: "sensitive_files", description: "Archive file", riskLevel: "HIGH" },
+  { path: "/1.zip", category: "sensitive_files", description: "Numeric backup", riskLevel: "MEDIUM" },
+  
+  // IDE/Editor Files
+  { path: "/.DS_Store", category: "sensitive_files", description: "macOS DS_Store", riskLevel: "LOW" },
+  { path: "/.idea/", category: "sensitive_files", description: "JetBrains IDE config", riskLevel: "MEDIUM" },
+  { path: "/.vscode/", category: "sensitive_files", description: "VS Code config", riskLevel: "LOW" },
+  { path: "/.project", category: "sensitive_files", description: "Eclipse project", riskLevel: "LOW" },
+  { path: "/.vs/", category: "sensitive_files", description: "Visual Studio config", riskLevel: "MEDIUM" },
+  { path: "/Thumbs.db", category: "sensitive_files", description: "Windows thumbnail cache", riskLevel: "LOW" },
+  { path: "/desktop.ini", category: "sensitive_files", description: "Windows desktop ini", riskLevel: "LOW" },
+  
   // Log Files
-  // ==========================================================================
-  { path: "/access.log", category: "log_file", description: "Access log", riskLevel: "MEDIUM" },
-  { path: "/error.log", category: "log_file", description: "Error log", riskLevel: "HIGH" },
-  { path: "/debug.log", category: "log_file", description: "Debug log", riskLevel: "HIGH" },
-  { path: "/app.log", category: "log_file", description: "Application log", riskLevel: "MEDIUM" },
-  { path: "/application.log", category: "log_file", description: "Application log", riskLevel: "MEDIUM" },
-  { path: "/server.log", category: "log_file", description: "Server log", riskLevel: "MEDIUM" },
-  { path: "/system.log", category: "log_file", description: "System log", riskLevel: "MEDIUM" },
-  { path: "/apache/logs/access.log", category: "log_file", description: "Apache access log", riskLevel: "MEDIUM" },
-  { path: "/apache/logs/error.log", category: "log_file", description: "Apache error log", riskLevel: "HIGH" },
-  { path: "/logs/access.log", category: "log_file", description: "Access log in logs", riskLevel: "MEDIUM" },
-  { path: "/logs/error.log", category: "log_file", description: "Error log in logs", riskLevel: "HIGH" },
-  { path: "/logs/debug.log", category: "log_file", description: "Debug log in logs", riskLevel: "HIGH" },
-  { path: "/logs/app.log", category: "log_file", description: "App log in logs", riskLevel: "MEDIUM" },
-  { path: "/logs/application.log", category: "log_file", description: "App log in logs", riskLevel: "MEDIUM" },
-  { path: "/var/log/apache2/access.log", category: "log_file", description: "Apache access log var", riskLevel: "MEDIUM" },
-  { path: "/var/log/apache2/error.log", category: "log_file", description: "Apache error log var", riskLevel: "HIGH" },
-  { path: "/var/log/nginx/access.log", category: "log_file", description: "Nginx access log", riskLevel: "MEDIUM" },
-  { path: "/var/log/nginx/error.log", category: "log_file", description: "Nginx error log", riskLevel: "HIGH" },
-  { path: "/nginx/logs/access.log", category: "log_file", description: "Nginx access log alt", riskLevel: "MEDIUM" },
-  { path: "/nginx/logs/error.log", category: "log_file", description: "Nginx error log alt", riskLevel: "HIGH" },
-  { path: "/php_errors.log", category: "log_file", description: "PHP errors log", riskLevel: "HIGH" },
-  { path: "/php_error.log", category: "log_file", description: "PHP error log", riskLevel: "HIGH" },
-  { path: "/errors.log", category: "log_file", description: "Errors log", riskLevel: "HIGH" },
-  { path: "/mail.log", category: "log_file", description: "Mail log", riskLevel: "MEDIUM" },
-  { path: "/mail.err", category: "log_file", description: "Mail errors", riskLevel: "MEDIUM" },
-  { path: "/cron.log", category: "log_file", description: "Cron log", riskLevel: "MEDIUM" },
-  { path: "/auth.log", category: "log_file", description: "Auth log", riskLevel: "HIGH" },
-  { path: "/audit.log", category: "log_file", description: "Audit log", riskLevel: "HIGH" },
-  { path: "/security.log", category: "log_file", description: "Security log", riskLevel: "HIGH" },
-  { path: "/syslog", category: "log_file", description: "System log", riskLevel: "MEDIUM" },
-  { path: "/messages", category: "log_file", description: "System messages", riskLevel: "MEDIUM" },
-  { path: "/messages.log", category: "log_file", description: "Messages log", riskLevel: "MEDIUM" },
-  { path: "/laravel.log", category: "log_file", description: "Laravel log", riskLevel: "HIGH" },
-  { path: "/storage/logs/laravel.log", category: "log_file", description: "Laravel storage log", riskLevel: "HIGH" },
-  { path: "/rails_log/production.log", category: "log_file", description: "Rails production log", riskLevel: "HIGH" },
-  { path: "/log/production.log", category: "log_file", description: "Production log", riskLevel: "HIGH" },
-  { path: "/log/development.log", category: "log_file", description: "Dev log", riskLevel: "MEDIUM" },
-  { path: "/logs/sql.log", category: "log_file", description: "SQL query log", riskLevel: "CRITICAL" },
-  { path: "/logs/query.log", category: "log_file", description: "Query log", riskLevel: "CRITICAL" },
-
-  // ==========================================================================
-  // API Documentation
-  // ==========================================================================
-  { path: "/swagger.json", category: "api_documentation", description: "Swagger/OpenAPI spec", riskLevel: "LOW" },
-  { path: "/swagger.yaml", category: "api_documentation", description: "Swagger YAML spec", riskLevel: "LOW" },
-  { path: "/swagger-ui.html", category: "api_documentation", description: "Swagger UI", riskLevel: "LOW" },
-  { path: "/swagger-ui/", category: "api_documentation", description: "Swagger UI dir", riskLevel: "LOW" },
-  { path: "/swagger/index.html", category: "api_documentation", description: "Swagger index", riskLevel: "LOW" },
-  { path: "/api-docs", category: "api_documentation", description: "API docs endpoint", riskLevel: "LOW" },
-  { path: "/api-docs/", category: "api_documentation", description: "API docs dir", riskLevel: "LOW" },
-  { path: "/api/docs", category: "api_documentation", description: "API docs alt", riskLevel: "LOW" },
-  { path: "/api/docs/", category: "api_documentation", description: "API docs alt dir", riskLevel: "LOW" },
-  { path: "/rest/api-docs", category: "api_documentation", description: "REST API docs", riskLevel: "LOW" },
-  { path: "/graphql", category: "api_documentation", description: "GraphQL endpoint", riskLevel: "MEDIUM" },
-  { path: "/graphql/", category: "api_documentation", description: "GraphQL dir", riskLevel: "MEDIUM" },
-  { path: "/graphiql", category: "api_documentation", description: "GraphiQL IDE", riskLevel: "MEDIUM" },
-  { path: "/graphiql/", category: "api_documentation", description: "GraphiQL dir", riskLevel: "MEDIUM" },
-  { path: "/openapi.json", category: "api_documentation", description: "OpenAPI spec", riskLevel: "LOW" },
-  { path: "/openapi.yaml", category: "api_documentation", description: "OpenAPI YAML", riskLevel: "LOW" },
-  { path: "/openapi/", category: "api_documentation", description: "OpenAPI dir", riskLevel: "LOW" },
-  { path: "/redoc", category: "api_documentation", description: "ReDoc viewer", riskLevel: "LOW" },
-  { path: "/redoc/", category: "api_documentation", description: "ReDoc dir", riskLevel: "LOW" },
-  { path: "/swagger/v1/swagger.json", category: "api_documentation", description: "Swagger v1 spec", riskLevel: "LOW" },
-  { path: "/swagger/v2/swagger.json", category: "api_documentation", description: "Swagger v2 spec", riskLevel: "LOW" },
-  { path: "/api/swagger.yaml", category: "api_documentation", description: "API Swagger YAML", riskLevel: "LOW" },
-  { path: "/api/swagger.json", category: "api_documentation", description: "API Swagger JSON", riskLevel: "LOW" },
-  { path: "/v1/api-docs", category: "api_documentation", description: "v1 API docs", riskLevel: "LOW" },
-  { path: "/v2/api-docs", category: "api_documentation", description: "v2 API docs", riskLevel: "LOW" },
-  { path: "/v3/api-docs", category: "api_documentation", description: "v3 API docs", riskLevel: "LOW" },
-  { path: "/docs/api", category: "api_documentation", description: "Docs API", riskLevel: "LOW" },
-  { path: "/docs/api/", category: "api_documentation", description: "Docs API dir", riskLevel: "LOW" },
-  { path: "/raml.raml", category: "api_documentation", description: "RAML spec", riskLevel: "LOW" },
-  { path: "/api.raml", category: "api_documentation", description: "API RAML spec", riskLevel: "LOW" },
-  { path: "/api-blueprint.apib", category: "api_documentation", description: "API Blueprint", riskLevel: "LOW" },
-  { path: "/asyncapi.json", category: "api_documentation", description: "AsyncAPI spec", riskLevel: "LOW" },
-
-  // ==========================================================================
-  // Debug / Development Endpoints
-  // ==========================================================================
-  { path: "/debug", category: "debug_endpoint", description: "Debug endpoint", riskLevel: "HIGH" },
-  { path: "/debug/", category: "debug_endpoint", description: "Debug directory", riskLevel: "HIGH" },
-  { path: "/debug/pprof/", category: "debug_endpoint", description: "Go pprof profiler", riskLevel: "HIGH" },
-  { path: "/debug/pprof/cmdline", category: "debug_endpoint", description: "pprof cmdline", riskLevel: "HIGH" },
-  { path: "/debug/pprof/profile", category: "debug_endpoint", description: "pprof profile", riskLevel: "HIGH" },
-  { path: "/debug/pprof/trace", category: "debug_endpoint", description: "pprof trace", riskLevel: "HIGH" },
-  { path: "/debug/pprof/symbol", category: "debug_endpoint", description: "pprof symbol", riskLevel: "MEDIUM" },
-  { path: "/debug/vars", category: "debug_endpoint", description: "Debug vars", riskLevel: "HIGH" },
-  { path: "/test", category: "debug_endpoint", description: "Test endpoint", riskLevel: "MEDIUM" },
-  { path: "/test/", category: "debug_endpoint", description: "Test directory", riskLevel: "MEDIUM" },
-  { path: "/testing", category: "debug_endpoint", description: "Testing endpoint", riskLevel: "MEDIUM" },
-  { path: "/testing/", category: "debug_endpoint", description: "Testing directory", riskLevel: "MEDIUM" },
-  { path: "/staging", category: "debug_endpoint", description: "Staging endpoint", riskLevel: "MEDIUM" },
-  { path: "/staging/", category: "debug_endpoint", description: "Staging directory", riskLevel: "MEDIUM" },
-  { path: "/dev", category: "debug_endpoint", description: "Dev endpoint", riskLevel: "HIGH" },
-  { path: "/dev/", category: "debug_endpoint", description: "Dev directory", riskLevel: "HIGH" },
-  { path: "/console", category: "debug_endpoint", description: "Console endpoint", riskLevel: "CRITICAL" },
-  { path: "/console/", category: "debug_endpoint", description: "Console directory", riskLevel: "CRITICAL" },
-  { path: "/phpinfo.php", category: "debug_endpoint", description: "PHP info page", riskLevel: "HIGH" },
-  { path: "/phpinfo.php4", category: "debug_endpoint", description: "PHP info variant", riskLevel: "HIGH" },
-  { path: "/phpinfo.php5", category: "debug_endpoint", description: "PHP info variant", riskLevel: "HIGH" },
-  { path: "/server-status", category: "debug_endpoint", description: "Apache status", riskLevel: "MEDIUM" },
-  { path: "/server-info", category: "debug_endpoint", description: "Apache info", riskLevel: "HIGH" },
-  { path: "/server-status/", category: "debug_endpoint", description: "Apache status dir", riskLevel: "MEDIUM" },
-  { path: "/actuator", category: "debug_endpoint", description: "Spring Boot actuator", riskLevel: "HIGH" },
-  { path: "/actuator/", category: "debug_endpoint", description: "Spring actuator dir", riskLevel: "HIGH" },
-  { path: "/actuator/health", category: "debug_endpoint", description: "Actuator health", riskLevel: "LOW" },
-  { path: "/actuator/info", category: "debug_endpoint", description: "Actuator info", riskLevel: "MEDIUM" },
-  { path: "/actuator/env", category: "debug_endpoint", description: "Actuator env (CRITICAL)", riskLevel: "CRITICAL" },
-  { path: "/actuator/configprops", category: "debug_endpoint", description: "Actuator config props", riskLevel: "CRITICAL" },
-  { path: "/actuator/mappings", category: "debug_endpoint", description: "Actuator mappings", riskLevel: "HIGH" },
-  { path: "/actuator/beans", category: "debug_endpoint", description: "Actuator beans", riskLevel: "HIGH" },
-  { path: "/actuator/conditions", category: "debug_endpoint", description: "Actuator conditions", riskLevel: "MEDIUM" },
-  { path: "/actuator/httptrace", category: "debug_endpoint", description: "Actuator httptrace", riskLevel: "HIGH" },
-  { path: "/actuator/threaddump", category: "debug_endpoint", description: "Actuator threaddump", riskLevel: "MEDIUM" },
-  { path: "/actuator/heapdump", category: "debug_endpoint", description: "Actuator heapdump", riskLevel: "CRITICAL" },
-  { path: "/actuator/prometheus", category: "debug_endpoint", description: "Actuator prometheus", riskLevel: "MEDIUM" },
-  { path: "/env", category: "debug_endpoint", description: "Rails dev env", riskLevel: "CRITICAL" },
-  { path: "/rails/info", category: "debug_endpoint", description: "Rails info", riskLevel: "HIGH" },
-  { path: "/rails/info/properties", category: "debug_endpoint", description: "Rails properties", riskLevel: "CRITICAL" },
-  { path: "/rails/info/routes", category: "debug_endpoint", description: "Rails routes", riskLevel: "HIGH" },
-  { path: "/rails/info/show", category: "debug_endpoint", description: "Rails show", riskLevel: "HIGH" },
-  { path: "/__gravity/", category: "debug_endpoint", description: "Gravity debug", riskLevel: "HIGH" },
-  { path: "/_profiler/phpinfo", category: "debug_endpoint", description: "Symfony profiler", riskLevel: "HIGH" },
-  { path: "/_wdt/", category: "debug_endpoint", description: "Symfony web toolbar", riskLevel: "MEDIUM" },
-  { path: "/WEB-INF/web.xml", category: "debug_endpoint", description: "Java WEB-INF", riskLevel: "HIGH" },
-  { path: "/WEB-INF/", category: "debug_endpoint", description: "Java WEB-INF dir", riskLevel: "HIGH" },
-  { path: "/cgi-bin/test-cgi", category: "debug_endpoint", description: "CGI test", riskLevel: "MEDIUM" },
-  { path: "/cgi-bin/printenv", category: "debug_endpoint", description: "CGI printenv", riskLevel: "HIGH" },
-  { path: "/elmah.axd", category: "debug_endpoint", description: "ELMAH error handler", riskLevel: "HIGH" },
-  { path: "/trace.axd", category: "debug_endpoint", description: "ASP.NET trace", riskLevel: "HIGH" },
-  { path: "/glimpse.axd", category: "debug_endpoint", description: "Glimpse debugger", riskLevel: "HIGH" },
-
-  // ==========================================================================
-  // Well-Known Directory
-  // ==========================================================================
-  { path: "/.well-known/security.txt", category: "well_known", description: "Security contact info", riskLevel: "INFO" },
-  { path: "/.well-known/security.txt.sig", category: "well_known", description: "Security txt signature", riskLevel: "INFO" },
-  { path: "/.well-known/change-password", category: "well_known", description: "Change password link", riskLevel: "LOW" },
-  { path: "/.well-known/apple-app-site-association", category: "well_known", description: "Apple app association", riskLevel: "INFO" },
-  { path: "/.well-known/assetlinks.json", category: "well_known", description: "Android asset links", riskLevel: "INFO" },
-  { path: "/.well-known/microsoft-appconfig", category: "well_known", description: "Microsoft app config", riskLevel: "INFO" },
-  { path: "/.well-known/robots.txt", category: "well_known", description: "Robots in well-known", riskLevel: "LOW" },
-  { path: "/.well-known/pki-validation/", category: "well_known", description: "SSL validation", riskLevel: "INFO" },
-  { path: "/.well-known/acme-challenge/", category: "well_known", description: "ACME challenge", riskLevel: "INFO" },
-  { path: "/.well-known/", category: "well_known", description: "Well-known directory", riskLevel: "LOW" },
-
-  // ==========================================================================
-  // Common Misconfigurations
-  // ==========================================================================
-  { path: "/robots.txt", category: "misconfiguration", description: "Robots exclusion", riskLevel: "LOW" },
-  { path: "/sitemap.xml", category: "misconfiguration", description: "Sitemap XML", riskLevel: "LOW" },
-  { path: "/sitemap.xml.gz", category: "misconfiguration", description: "Compressed sitemap", riskLevel: "LOW" },
-  { path: "/sitemap_index.xml", category: "misconfiguration", description: "Sitemap index", riskLevel: "LOW" },
-  { path: "/crossdomain.xml", category: "misconfiguration", description: "Flash cross-domain policy", riskLevel: "MEDIUM" },
-  { path: "/clientaccesspolicy.xml", category: "misconfiguration", description: "Silverlight policy", riskLevel: "MEDIUM" },
-  { path: "/favicon.ico", category: "misconfiguration", description: "Favicon (fingerprint)", riskLevel: "INFO" },
-  { path: "/favicon.png", category: "misconfiguration", description: "Favicon PNG", riskLevel: "INFO" },
-  { path: "/license.txt", category: "misconfiguration", description: "License file", riskLevel: "INFO" },
-  { path: "/LICENSE", category: "misconfiguration", description: "License file uppercase", riskLevel: "INFO" },
-  { path: "/README.md", category: "misconfiguration", description: "README markdown", riskLevel: "INFO" },
-  { path: "/readme.txt", category: "misconfiguration", description: "README text", riskLevel: "INFO" },
-  { path: "/CHANGELOG.md", category: "misconfiguration", description: "Changelog", riskLevel: "INFO" },
-  { path: "/composer.json", category: "misconfiguration", description: "Composer dependencies", riskLevel: "MEDIUM" },
-  { path: "/composer.lock", category: "misconfiguration", description: "Composer lock", riskLevel: "MEDIUM" },
-  { path: "/package.json", category: "misconfiguration", description: "NPM package", riskLevel: "MEDIUM" },
-  { path: "/package-lock.json", category: "misconfiguration", description: "NPM lock", riskLevel: "MEDIUM" },
-  { path: "/yarn.lock", category: "misconfiguration", description: "Yarn lock", riskLevel: "MEDIUM" },
-  { path: "/Gemfile", category: "misconfiguration", description: "Ruby Gemfile", riskLevel: "MEDIUM" },
-  { path: "/Gemfile.lock", category: "misconfiguration", description: "Ruby Gemfile lock", riskLevel: "MEDIUM" },
-  { path: "/requirements.txt", category: "misconfiguration", description: "Python requirements", riskLevel: "MEDIUM" },
-  { path: "/Pipfile", category: "misconfiguration", description: "Python Pipfile", riskLevel: "MEDIUM" },
-  { path: "/Pipfile.lock", category: "misconfiguration", description: "Python Pipfile lock", riskLevel: "MEDIUM" },
-  { path: "/pom.xml", category: "misconfiguration", description: "Maven POM", riskLevel: "MEDIUM" },
-  { path: "/build.gradle", category: "misconfiguration", description: "Gradle build", riskLevel: "MEDIUM" },
-  { path: "/Makefile", category: "misconfiguration", description: "Makefile", riskLevel: "LOW" },
-  { path: "/Dockerfile", category: "misconfiguration", description: "Docker file", riskLevel: "MEDIUM" },
-  { path: "/docker-compose.yml", category: "misconfiguration", description: "Docker compose", riskLevel: "MEDIUM" },
-  { path: "/docker-compose.yaml", category: "misconfiguration", description: "Docker compose yaml", riskLevel: "MEDIUM" },
-  { path: "/.dockerignore", category: "misconfiguration", description: "Docker ignore", riskLevel: "INFO" },
-  { path: "/.gitignore", category: "misconfiguration", description: "Git ignore", riskLevel: "LOW" },
-  { path: "/.npmignore", category: "misconfiguration", description: "NPM ignore", riskLevel: "INFO" },
-  { path: "/.babelrc", category: "misconfiguration", description: "Babel config", riskLevel: "LOW" },
-  { path: "/.eslintrc", category: "misconfiguration", description: "ESLint config", riskLevel: "LOW" },
-  { path: "/.prettierrc", category: "misconfiguration", description: "Prettier config", riskLevel: "LOW" },
-  { path: "/tsconfig.json", category: "misconfiguration", description: "TypeScript config", riskLevel: "LOW" },
-  { path: "/.terraform", category: "misconfiguration", description: "Terraform config", riskLevel: "MEDIUM" },
-  { path: "/.ansible", category: "misconfiguration", description: "Ansible config", riskLevel: "MEDIUM" },
-  { path: "/jenkins", category: "misconfiguration", description: "Jenkins endpoint", riskLevel: "HIGH" },
-  { path: "/jenkins/", category: "misconfiguration", description: "Jenkins directory", riskLevel: "HIGH" },
-
-  // ==========================================================================
-  // Source Code Exposure
-  // ==========================================================================
-  { path: "/Web.config.[0-9]", category: "source_code", description: "Web.config numbered backup", riskLevel: "CRITICAL" },
-  { path: "/src/", category: "source_code", description: "Source code directory", riskLevel: "HIGH" },
-  { path: "/source/", category: "source_code", description: "Source directory", riskLevel: "HIGH" },
-  { path: "/code/", category: "source_code", description: "Code directory", riskLevel: "HIGH" },
-  { path: "/download/source.zip", category: "source_code", description: "Source download", riskLevel: "CRITICAL" },
-  { path: "/download/code.zip", category: "source_code", description: "Code download", riskLevel: "CRITICAL" },
-  { path: "/public_html/", category: "source_code", description: "Public HTML dir", riskLevel: "MEDIUM" },
-  { path: "/httpdocs/", category: "source_code", description: "HTTP docs dir", riskLevel: "MEDIUM" },
-  { path: "/httpsdocs/", category: "source_code", description: "HTTPS docs dir", riskLevel: "MEDIUM" },
-  { path: "/www/", category: "source_code", description: "WWW directory", riskLevel: "MEDIUM" },
-  { path: "/wwwroot/", category: "source_code", description: "WWW root dir", riskLevel: "MEDIUM" },
-  { path: "/htdocs/", category: "source_code", description: "HTDocs dir", riskLevel: "MEDIUM" },
+  { path: "/error.log", category: "sensitive_files", description: "Error log file", riskLevel: "MEDIUM" },
+  { path: "/access.log", category: "sensitive_files", description: "Access log file", riskLevel: "MEDIUM" },
+  { path: "/apache/logs/error.log", category: "sensitive_files", description: "Apache error log", riskLevel: "MEDIUM" },
+  { path: "/logs/error.log", category: "sensitive_files", description: "Application error log", riskLevel: "MEDIUM" },
+  { path: "/var/log/apache2/error.log", category: "sensitive_files", description: "Linux Apache log", riskLevel: "MEDIUM" },
+  { path: "/php_errors.log", category: "sensitive_files", description: "PHP errors log!", riskLevel: "HIGH" },
+  { path: "/debug.log", category: "sensitive_files", description: "Debug log file", riskLevel: "HIGH" },
+  
+  // API Documentation Endpoints
+  { path: "/swagger.json", category: "api_endpoints", description: "Swagger API spec", riskLevel: "LOW" },
+  { path: "/swagger-ui.html", category: "api_endpoints", description: "Swagger UI", riskLevel: "LOW" },
+  { path: "/api-docs", category: "api_endpoints", description: "API docs endpoint", riskLevel: "LOW" },
+  { path: "/openapi.json", category: "api_endpoints", description: "OpenAPI spec", riskLevel: "LOW" },
+  { path: "/graphql", category: "api_endpoints", description: "GraphQL endpoint", riskLevel: "LOW" },
+  { path: "/graphiql", category: "api_endpoints", description: "GraphiQL IDE", riskLevel: "MEDIUM" },
+  { path: "/redoc", category: "api_endpoints", description: "ReDoc viewer", riskLevel: "LOW" },
+  { path: "/api/swagger.yaml", category: "api_endpoints", description: "Swagger YAML", riskLevel: "LOW" },
+  { path: "/v1/api-docs", category: "api_endpoints", description: "v1 API docs", riskLevel: "LOW" },
+  { path: "/v2/api-docs", category: "api_endpoints", description: "v2 API docs", riskLevel: "LOW" },
+  { path: "/v3/api-docs", category: "api_endpoints", description: "v3 API docs", riskLevel: "LOW" },
+  
+  // Debug/Development Endpoints
+  { path: "/debug", category: "sensitive_files", description: "Debug endpoint", riskLevel: "HIGH" },
+  { path: "/debug/pprof/", category: "sensitive_files", description: "Go pprof profiler", riskLevel: "HIGH" },
+  { path: "/actuator", category: "sensitive_files", description: "Spring Actuator", riskLevel: "HIGH" },
+  { path: "/actuator/env", category: "sensitive_files", description: "Actuator ENV!", riskLevel: "CRITICAL" },
+  { path: "/actuator/heapdump", category: "sensitive_files", description: "Heap dump!", riskLevel: "CRITICAL" },
+  { path: "/actuator/configprops", category: "sensitive_files", description: "Config props!", riskLevel: "CRITICAL" },
+  { path: "/console", category: "sensitive_files", description: "Console endpoint!", riskLevel: "CRITICAL" },
+  { path: "/phpinfo.php", category: "sensitive_files", description: "PHP info page", riskLevel: "HIGH" },
+  { path: "/server-status", category: "sensitive_files", description: "Apache status", riskLevel: "MEDIUM" },
+  { path: "/elmah.axd", category: "sensitive_files", description: "ELMAH error handler", riskLevel: "HIGH" },
+  { path: "/trace.axd", category: "sensitive_files", description: "ASP.NET trace", riskLevel: "HIGH" },
+  { path: "/_profiler/phpinfo", category: "sensitive_files", description: "Symfony profiler", riskLevel: "HIGH" },
+  { path: "/WEB-INF/web.xml", category: "sensitive_files", description: "Java WEB-INF", riskLevel: "HIGH" },
+  
+  // Well-Known & Common Files
+  { path: "/robots.txt", category: "sensitive_files", description: "Robots.txt (may reveal paths)", riskLevel: "LOW" },
+  { path: "/sitemap.xml", category: "sensitive_files", description: "Sitemap XML", riskLevel: "LOW" },
+  { path: "/crossdomain.xml", category: "sensitive_files", description: "Flash cross-domain policy", riskLevel: "MEDIUM" },
+  { path: "/.well-known/security.txt", category: "sensitive_files", description: "Security contact", riskLevel: "INFO" },
+  { path: "/composer.json", category: "sensitive_files", description: "Composer dependencies", riskLevel: "MEDIUM" },
+  { path: "/package.json", category: "sensitive_files", description: "NPM package info", riskLevel: "MEDIUM" },
+  { path: "/Gemfile", category: "sensitive_files", description: "Ruby dependencies", riskLevel: "MEDIUM" },
+  { path: "/requirements.txt", category: "sensitive_files", description: "Python dependencies", riskLevel: "MEDIUM" },
+  { path: "/README.md", category: "sensitive_files", description: "README file", riskLevel: "INFO" },
+  { path: "/LICENSE", category: "sensitive_files", description: "License file", riskLevel: "INFO" },
+  
+  // Source Code Directories
+  { path: "/src/", category: "sensitive_files", description: "Source code dir", riskLevel: "HIGH" },
+  { path: "/.gitignore", category: "sensitive_files", description: "Git ignore rules", riskLevel: "LOW" },
+  { path: "/.dockerignore", category: "sensitive_files", description: "Docker ignore", riskLevel: "INFO" },
+  { path: "/Dockerfile", category: "sensitive_files", description: "Docker build file", riskLevel: "MEDIUM" },
+  { path: "/docker-compose.yml", category: "sensitive_files", description: "Docker compose", riskLevel: "MEDIUM" },
 ];
 
 // ============================================================================
 // Utility Functions
 // ============================================================================
 
-/**
- * Generate a timestamp string for logging
- * @returns ISO formatted timestamp
- */
 function getTimestamp(): string {
   return new Date().toISOString();
 }
 
-/**
- * Truncate a string for display purposes
- * @param str String to truncate
- * @param maxLength Maximum length
- * @returns Truncated string
- */
+function generateScanId(): string {
+  return `scan-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`;
+}
+
 function truncate(str: string, maxLength: number = 200): string {
   if (!str) return "";
   return str.length > maxLength ? str.substring(0, maxLength) + "..." : str;
 }
 
-/**
- * Determine if a status code indicates a found resource
- * @param statusCode HTTP status code
- * @returns True if resource likely exists
- */
 function isFoundStatus(statusCode: number): boolean {
   return statusCode >= 200 && statusCode < 400 && statusCode !== 204 && statusCode !== 304;
 }
 
-/**
- * Get risk level order for comparison
- * @param level Risk level
- * @returns Numeric priority (higher = more severe)
- */
 function getRiskOrder(level: RiskLevel): number {
   const order: Record<RiskLevel, number> = {
     CRITICAL: 5,
@@ -692,34 +650,23 @@ function getRiskOrder(level: RiskLevel): number {
   return order[level] || 0;
 }
 
-/**
- * Compare two risk levels and return the higher one
- * @param level1 First risk level
- * @param level2 Second risk level
- * @returns Higher risk level
- */
-function maxRisk(level1: RiskLevel, level2: RiskLevel): RiskLevel {
-  return getRiskOrder(level1) >= getRiskOrder(level2) ? level1 : level2;
-}
-
 // ============================================================================
-// HTTP Request Functions
+// Real HTTP Request Functions
 // ============================================================================
 
 /**
- * Make an HTTP request and return detailed response
- * @param url Target URL
- * @param method HTTP method
- * @param timeout Request timeout
- * @returns Detailed response object
+ * Makes a REAL HTTP request to the target URL
+ * Returns detailed response including status, headers, body, timing
  */
 async function makeRequest(
   url: string,
   method: string = "GET",
-  timeout: number = DEFAULT_TIMEOUT
+  timeout: number = DEFAULT_TIMEOUT,
+  followRedirects: boolean = false
 ): Promise<{
   status: number;
-  headers: Headers;
+  statusText: string;
+  headers: Record<string, string>;
   body: string;
   time: number;
   contentLength: number;
@@ -732,64 +679,215 @@ async function makeRequest(
     const response = await fetch(url, {
       method,
       signal: controller.signal,
-      redirect: "manual",
+      redirect: followRedirects ? "follow" : "manual",
       headers: {
-        "User-Agent": "Mozilla/5.0 (compatible; SecurityScanner/1.0)",
-        "Accept": "*/*",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.5",
+        "Cache-Control": "no-cache",
       },
     });
 
     const elapsed = Date.now() - startTime;
     const body = await response.text();
 
-    // Extract content-length from header or actual body
-    const headerLength = parseInt(response.headers.get("content-length") || "0", 10);
+    const headers: Record<string, string> = {};
+    response.headers.forEach((value, key) => {
+      headers[key] = value;
+    });
+
+    const headerLength = parseInt(headers["content-length"] || "0", 10);
     const contentLength = headerLength > 0 ? headerLength : body.length;
 
     return {
       status: response.status,
-      headers: response.headers,
+      statusText: response.statusText,
+      headers,
       body,
       time: elapsed,
       contentLength,
     };
-  } catch (error) {
+  } catch (error: unknown) {
     const elapsed = Date.now() - startTime;
-    throw error;
+    const err = error as Error;
+    if (err.name === 'AbortError') {
+      throw new Error(`Request timeout after ${timeout}ms`);
+    }
+    throw err;
   } finally {
     clearTimeout(timeoutId);
   }
 }
 
+// ============================================================================
+// Content Analysis Functions (REAL Pattern Matching)
+// ============================================================================
+
 /**
- * Check a single path for disclosure
- * @param baseUrl Base target URL
- * @param sensitivePath Path definition to check
- * @returns Scan result for this path
+ * Analyzes response body for sensitive data using REAL regex patterns
+ * This is the core of the disclosure scanner - it finds actual leaks
  */
-async function checkPath(
+function analyzeResponseBody(body: string, url: string, customPatterns?: DiscoveryPattern[]): DisclosureFinding[] {
+  const findings: DisclosureFinding[] = [];
+  const allPatterns = customPatterns ? [...DISCOVERY_PATTERNS, ...customPatterns] : DISCOVERY_PATTERNS;
+
+  for (const pattern of allPatterns) {
+    try {
+      // Reset regex state for global patterns
+      const regex = new RegExp(pattern.pattern.source, pattern.pattern.flags);
+      const matches = body.match(regex);
+
+      if (matches && matches.length > 0) {
+        const limit = pattern.evidenceLimit || 5;
+        findings.push({
+          type: pattern.type,
+          severity: pattern.severity,
+          description: pattern.description,
+          evidence: matches.slice(0, limit).map(m => truncate(m.trim(), 200)),
+          location: 'body',
+          url: url,
+          timestamp: new Date(),
+        });
+      }
+    } catch (e) {
+      // Skip invalid patterns
+      console.error(`Pattern error: ${e}`);
+    }
+  }
+
+  return findings;
+}
+
+/**
+ * Analyzes HTTP headers for information disclosure
+ */
+function analyzeHeaders(headers: Record<string, string>, url: string): HeaderFinding[] {
+  const findings: HeaderFinding[] = [];
+
+  for (const [headerName, headerValue] of Object.entries(headers)) {
+    for (const pattern of HEADER_DISCLOSURE_PATTERNS) {
+      if (pattern.pattern.test(headerName)) {
+        findings.push({
+          headerName: pattern.name,
+          headerValue: truncate(headerValue, 100),
+          severity: pattern.severity,
+          description: pattern.description,
+          url: url,
+        });
+        break;
+      }
+    }
+  }
+
+  return findings;
+}
+
+/**
+ * Detect technologies from response content and headers
+ */
+function detectTechnologies(
+  body: string,
+  headers: Record<string, string>,
+  statusCode: number
+): TechnologyDetection[] {
+  const techs: TechnologyDetection[] = [];
+
+  // Server header detection
+  const serverHeader = headers['server'] || '';
+  if (serverHeader) {
+    if (/apache/i.test(serverHeader)) {
+      techs.push({ name: 'Apache', category: 'Web Server', confidence: 'high', version: serverHeader.replace(/apache\//i, ''), evidence: `Server: ${serverHeader}` });
+    } else if (/nginx/i.test(serverHeader)) {
+      techs.push({ name: 'Nginx', category: 'Web Server', confidence: 'high', version: serverHeader.replace(/nginx\//i, ''), evidence: `Server: ${serverHeader}` });
+    } else if (/iis/i.test(serverHeader)) {
+      techs.push({ name: 'IIS', category: 'Web Server', confidence: 'high', version: serverHeader.replace(/Microsoft-IIS\//i, ''), evidence: `Server: ${serverHeader}` });
+    }
+  }
+
+  // X-Powered-By detection
+  const poweredBy = headers['x-powered-by'] || '';
+  if (poweredBy) {
+    if (/php/i.test(poweredBy)) {
+      techs.push({ name: 'PHP', category: 'Programming Language', confidence: 'high', evidence: `X-Powered-By: ${poweredBy}` });
+    } else if (/asp\.net/i.test(poweredBy)) {
+      techs.push({ name: 'ASP.NET', category: 'Framework', confidence: 'high', evidence: `X-Powered-By: ${poweredBy}` });
+    } else if (/express/i.test(poweredBy)) {
+      techs.push({ name: 'Express.js', category: 'Framework', confidence: 'high', evidence: `X-Powered-By: ${poweredBy}` });
+    }
+  }
+
+  // Content-based CMS detection
+  if (/wp-content|wordpress|wp-includes/i.test(body)) {
+    techs.push({ name: 'WordPress', category: 'CMS', confidence: 'high', evidence: 'WordPress-specific paths/content found' });
+  }
+  if (/joomla/i.test(body)) {
+    techs.push({ name: 'Joomla', category: 'CMS', confidence: 'medium', evidence: 'Joomla indicators found' });
+  }
+  if (/drupal/i.test(body)) {
+    techs.push({ name: 'Drupal', category: 'CMS', confidence: 'medium', evidence: 'Drupal indicators found' });
+  }
+  if (/laravel/i.test(body)) {
+    techs.push({ name: 'Laravel', category: 'Framework', confidence: 'medium', evidence: 'Laravel indicators found' });
+  }
+  if (/django/i.test(body) || /csrfmiddlewaretoken/i.test(body)) {
+    techs.push({ name: 'Django', category: 'Framework', confidence: 'medium', evidence: 'Django CSRF token found' });
+  }
+  if (/spring|springframework/i.test(body)) {
+    techs.push({ name: 'Spring', category: 'Framework', confidence: 'medium', evidence: 'Spring Framework indicators found' });
+  }
+  if (/next\.js|__next_data__/i.test(body)) {
+    techs.push({ name: 'Next.js', category: 'Framework', confidence: 'high', evidence: '__NEXT_DATA__ found' });
+  }
+  if (/react/i.test(body) && /__INITIAL_STATE__|_NEXT_DATA__/i.test(body)) {
+    techs.push({ name: 'React', category: 'Library', confidence: 'medium', evidence: 'React hydration markers found' });
+  }
+  if (/vue/i.test(body) || /__vue__/i.test(body)) {
+    techs.push({ name: 'Vue.js', category: 'Framework', confidence: 'medium', evidence: 'Vue.js markers found' });
+  }
+  if (/angular/i.test(body) || /ng-version/i.test(body)) {
+    techs.push({ name: 'Angular', category: 'Framework', confidence: 'medium', evidence: 'Angular markers found' });
+  }
+
+  // Set-Cookie analysis
+  const setCookie = headers['set-cookie'] || '';
+  if (setCookie) {
+    if (/PHPSESSID/i.test(setCookie)) {
+      techs.push({ name: 'PHP', category: 'Programming Language', confidence: 'high', evidence: 'PHP session cookie found' });
+    }
+    if (/JSESSIONID/i.test(setCookie)) {
+      techs.push({ name: 'Java/JSP', category: 'Technology', confidence: 'high', evidence: 'JSESSIONID cookie found' });
+    }
+    if (/ASP\.NET_SessionId/i.test(setCookie)) {
+      techs.push({ name: 'ASP.NET', category: 'Framework', confidence: 'high', evidence: 'ASP.NET session cookie found' });
+    }
+  }
+
+  return techs;
+}
+
+// ============================================================================
+// Path Probing Functions
+// ============================================================================
+
+/**
+ * Check a single sensitive path by making a REAL HTTP request
+ */
+async function checkSensitivePath(
   baseUrl: string,
-  sensitivePath: SensitivePath
+  sensitivePath: SensitivePath,
+  timeout: number = DEFAULT_TIMEOUT
 ): Promise<PathScanResult> {
   try {
-    const url = `${baseUrl.replace(/\/+$/, "")}${sensitivePath.path}`;
-    const method = (sensitivePath.methods?.[0] || "GET") as "GET" | "OPTIONS" | "HEAD";
+    const url = `${baseUrl.replace(/\/+$/, '')}${sensitivePath.path}`;
+    const method = (sensitivePath.methods?.[0] || 'GET') as 'GET' | 'HEAD';
 
-    const response = await makeRequest(url, method);
-
+    const response = await makeRequest(url, method, timeout);
     const found = isFoundStatus(response.status);
-    
-    // Extract evidence snippet (first 500 chars of body for found items)
+
     let evidence: string | undefined;
     if (found && response.body.length > 0) {
       evidence = truncate(response.body, 500);
     }
-
-    // Build headers object
-    const headers: Record<string, string> = {};
-    response.headers.forEach((value, key) => {
-      headers[key] = value;
-    });
 
     return {
       path: sensitivePath.path,
@@ -799,10 +897,10 @@ async function checkPath(
       statusCode: response.status,
       contentLength: response.contentLength,
       responseTime: response.time,
-      contentType: headers["content-type"] || "unknown",
-      riskLevel: found ? sensitivePath.riskLevel : "INFO",
-      evidence,
-      headers: found ? headers : undefined,
+      contentType: response.headers['content-type'] || 'unknown',
+      riskLevel: found ? sensitivePath.riskLevel : 'INFO',
+      evidence: found ? evidence : undefined,
+      headers: found ? response.headers : undefined,
     };
   } catch (error) {
     return {
@@ -813,31 +911,27 @@ async function checkPath(
       statusCode: 0,
       contentLength: 0,
       responseTime: 0,
-      contentType: "error",
-      riskLevel: "INFO",
+      contentType: 'error',
+      riskLevel: 'INFO',
     };
   }
 }
 
 /**
- * Run concurrent path checks with rate limiting
- * @param baseUrl Base target URL
- * @param paths Paths to check
- * @param concurrency Max concurrent requests
- * @returns Array of scan results
+ * Probe multiple paths concurrently with rate limiting
  */
-async function checkPathsConcurrent(
+async function probeSensitivePaths(
   baseUrl: string,
   paths: SensitivePath[],
-  concurrency: number = MAX_CONCURRENT
+  concurrency: number = MAX_CONCURRENT,
+  timeout: number = DEFAULT_TIMEOUT
 ): Promise<PathScanResult[]> {
   const results: PathScanResult[] = [];
 
-  // Process in batches
   for (let i = 0; i < paths.length; i += concurrency) {
     const batch = paths.slice(i, i + concurrency);
     const batchResults = await Promise.all(
-      batch.map(path => checkPath(baseUrl, path))
+      batch.map(path => checkSensitivePath(baseUrl, path, timeout))
     );
     results.push(...batchResults);
   }
@@ -846,829 +940,355 @@ async function checkPathsConcurrent(
 }
 
 // ============================================================================
-// Analysis Functions
+// Main Scan Orchestration
 // ============================================================================
 
 /**
- * Parse robots.txt content
- * @param content robots.txt content
- * @returns Parsed robots.txt entries
+ * Execute a comprehensive information disclosure scan
+ * This is the main entry point that coordinates all scanning activities
  */
-function parseRobotsTxt(content: string): RobotsEntry[] {
-  const entries: RobotsEntry[] = [];
-  let currentEntry: RobotsEntry = { userAgent: "*", disallowed: [], allowed: [] };
+async function executeDisclosureScan(config: ScanConfig): Promise<ScanResults> {
+  const scanId = generateScanId();
+  const startTime = new Date();
+  console.log(`[${getTimestamp()}] Starting disclosure scan: ${scanId} -> ${config.targetUrl}`);
 
-  const lines = content.split("\n");
-  for (const line of lines) {
-    const trimmed = line.trim();
-    
-    // Skip comments and empty lines
-    if (!trimmed || trimmed.startsWith("#")) continue;
-
-    // Parse directives
-    const lowerLine = trimmed.toLowerCase();
-    if (lowerLine.startsWith("user-agent:")) {
-      if (currentEntry.disallowed.length > 0 || currentEntry.allowed.length > 0) {
-        entries.push({ ...currentEntry });
-      }
-      currentEntry = {
-        userAgent: trimmed.substring(11).trim(),
-        disallowed: [],
-        allowed: [],
-      };
-    } else if (lowerLine.startsWith("disallow:")) {
-      const path = trimmed.substring(9).trim();
-      if (path) currentEntry.disallowed.push(path);
-    } else if (lowerLine.startsWith("allow:")) {
-      const path = trimmed.substring(6).trim();
-      if (path) currentEntry.allowed.push(path);
-    } else if (lowerLine.startsWith("sitemap:")) {
-      // Could extract sitemap URLs here
-    }
-  }
-
-  if (currentEntry.disallowed.length > 0 || currentEntry.allowed.length > 0) {
-    entries.push(currentEntry);
-  }
-
-  return entries;
-}
-
-/**
- * Analyze robots.txt for interesting/disallowed paths
- * @param entries Parsed robots.txt entries
- * @returns Array of interesting paths
- */
-function findInterestingRobotsPaths(entries: RobotsEntry[]): string[] {
-  const interesting: string[] = [];
-  const sensitivePatterns = [
-    /admin/i,
-    /login/i,
-    /password/i,
-    /secret/i,
-    /private/i,
-    /internal/i,
-    /backup/i,
-    /config/i,
-    /debug/i,
-    /test/i,
-    /staging/i,
-    /dev/i,
-    /api/i,
-    /key/i,
-    /token/i,
-    /credentials/i,
-    /\.env/i,
-    /\.git/i,
-    /\.svn/i,
-  ];
-
-  for (const entry of entries) {
-    for (const disallowed of entry.disallowed) {
-      if (sensitivePatterns.some(pattern => pattern.test(disallowed))) {
-        interesting.push(disallowed);
-      }
-    }
-  }
-
-  return [...new Set(interesting)];
-}
-
-/**
- * Find potentially sensitive data in robots.txt comments
- * @param content robots.txt content
- * @returns Array of comment findings
- */
-function analyzeRobotsComments(content: string): CommentFinding[] {
-  const findings: CommentFinding[] = [];
-  const lines = content.split("\n");
-
-  const secretPatterns = [
-    { regex: /(password|passwd|pwd)\s*[:=]\s*\S+/i, type: "credential" as const },
-    { regex: /(api[_-]?key|apikey)\s*[:=]\s*\S+/i, type: "api_key" as const },
-    { regex: /(secret|token)\s*[:=]\s*\S+/i, type: "potential_secret" as const },
-    { regex: /(username|user)\s*[:=]\s*\S+/i, type: "sensitive_info" as const },
-    { regex: /(host|server|db|database)\s*[:=]\s*\S+/i, type: "sensitive_info" as const },
-  ];
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (line.trim().startsWith("#")) {
-      for (const pattern of secretPatterns) {
-        if (pattern.regex.test(line)) {
-          findings.push({
-            type: pattern.type,
-            content: line.trim(),
-            lineNumber: i + 1,
-            riskLevel: pattern.type === "credential" || pattern.type === "api_key" ? "HIGH" : "MEDIUM",
-          });
-        }
-      }
-    }
-  }
-
-  return findings;
-}
-
-/**
- * Parse sitemap.xml content
- * @param content sitemap XML content
- * @returns Array of sitemap URLs
- */
-function parseSitemapXml(content: string): SitemapUrl[] {
-  const urls: SitemapUrl[] = [];
-
-  // Simple regex-based parsing (for production, use proper XML parser)
-  const urlRegex = /<url>[\s\S]*?<loc>([^<]+)<\/loc>([\s\S]*?)<\/url>/gi;
-  let match;
-
-  while ((match = urlRegex.exec(content)) !== null) {
-    const urlContent = match[2];
-    urls.push({
-      loc: match[1],
-      lastmod: urlContent.match(/<lastmod>([^<]+)<\/lastmod>/)?.[1],
-      changefreq: urlContent.match(/<changefreq>([^<]+)<\/changefreq>/)?.[1],
-      priority: parseFloat(urlContent.match(/<priority>([\d.]+)<\/priority>/)?.[1] || "0"),
-    });
-  }
-
-  // Also handle sitemap index format
-  const sitemapIndexRegex = /<sitemap>[\s\S]*?<loc>([^<]+)<\/loc><\/sitemap>/gi;
-  while ((match = sitemapIndexRegex.exec(content)) !== null) {
-    urls.push({
-      loc: match[1],
-    });
-  }
-
-  return urls;
-}
-
-/**
- * Analyze HTML comments for sensitive data
- * @param html HTML content
- * @returns Array of comment findings
- */
-function analyzeHtmlComments(html: string): CommentFinding[] {
-  const findings: CommentFinding[] = [];
-  const commentRegex = /<!--([\s\S]*?)-->/gi;
-  let match;
-  let lineNumber = 1;
-
-  // Count lines before each comment
-  const linesBeforeMatch = html.split("\n");
-
-  while ((match = commentRegex.exec(html)) !== null) {
-    const commentText = match[1].trim();
-    if (!commentText) continue;
-
-    // Calculate approximate line number
-    const position = match.index;
-    let lineNum = 1;
-    let charCount = 0;
-    for (let i = 0; i < linesBeforeMatch.length && charCount < position; i++) {
-      charCount += linesBeforeMatch[i].length + 1;
-      lineNum = i + 1;
-    }
-
-    // Patterns to detect
-    const patterns = [
-      { regex: /(password|passwd|pwd)\s*[:=]\s*\S+/i, type: "credential" as const, risk: "CRITICAL" as RiskLevel },
-      { regex: /(api[_-]?key|apikey|api[_-]?secret)\s*[:=]\s*\S+/i, type: "api_key" as const, risk: "CRITICAL" as RiskLevel },
-      { regex: /(secret|token|auth)\s*[:=]\s*\S+/i, type: "potential_secret" as const, risk: "HIGH" as RiskLevel },
-      { regex: /(todo|fixme|hack|xxx|bug)/i, type: "debug_info" as const, risk: "LOW" as RiskLevel },
-      { regex: /(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)/i, type: "debug_info" as const, risk: "MEDIUM" as RiskLevel },
-      { regex: /(admin|root|test@(?!example))/i, type: "sensitive_info" as const, risk: "MEDIUM" as RiskLevel },
-      { regex: /\/\/\s*(debug|temp|remove|delete)/i, type: "debug_info" as const, risk: "LOW" as RiskLevel },
-    ];
-
-    for (const pattern of patterns) {
-      if (pattern.regex.test(commentText)) {
-        findings.push({
-          type: pattern.type,
-          content: truncate(commentText, 300),
-          lineNumber: lineNum,
-          riskLevel: pattern.risk,
-        });
-        break; // Only add once per comment
-      }
-    }
-  }
-
-  return findings;
-}
-
-/**
- * Analyze security headers from response
- * @param headers Response headers
- * @returns Security header analysis
- */
-function analyzeSecurityHeaders(headers: Record<string, string>): SecurityHeaderAnalysis {
-  const criticalHeaders = [
-    { name: "Strict-Transport-Security", recommendation: "Add HSTS header to enforce HTTPS" },
-    { name: "X-Content-Type-Options", recommendation: "Add X-Content-Type-Options: nosniff" },
-    { name: "X-Frame-Options", recommendation: "Add X-Frame-Options to prevent clickjacking" },
-  ];
-
-  const recommendedHeaders = [
-    { name: "Content-Security-Policy", recommendation: "Implement CSP to prevent XSS" },
-    { name: "X-XSS-Protection", recommendation: "Enable XSS filter" },
-    { name: "Referrer-Policy", recommendation: "Set Referrer-Policy for privacy" },
-    { name: "Permissions-Policy", recommendation: "Restrict browser features with Permissions-Policy" },
-    { name: "Cache-Control", recommendation: "Set appropriate Cache-Control headers" },
-    { name: "Pragma", recommendation: "Set Pragma: no-cache for sensitive pages" },
-  ];
-
-  const headerAnalysis: Record<string, { present: boolean; value?: string; recommendation: string }> = {};
-
-  let score = 100;
-  const missingCritical: string[] = [];
-  const missingRecommended: string[] = [];
-
-  // Check critical headers
-  for (const header of criticalHeaders) {
-    const value = headers[header.name.toLowerCase()];
-    headerAnalysis[header.name] = {
-      present: !!value,
-      value: value || undefined,
-      recommendation: header.recommendation,
-    };
-    if (!value) {
-      score -= 15;
-      missingCritical.push(header.name);
-    }
-  }
-
-  // Check recommended headers
-  for (const header of recommendedHeaders) {
-    const value = headers[header.name.toLowerCase()];
-    headerAnalysis[header.name] = {
-      present: !!value,
-      value: value || undefined,
-      recommendation: header.recommendation,
-    };
-    if (!value) {
-      score -= 5;
-      missingRecommended.push(header.name);
-    }
-  }
-
-  return {
-    headers: headerAnalysis,
-    score: Math.max(0, score),
-    missingCritical,
-    missingRecommended,
-  };
-}
-
-/**
- * Analyze server information from headers
- * @param headers Response headers
- * @returns Server info analysis
- */
-function analyzeServerInfo(headers: Record<string, string>): ServerInfoAnalysis {
-  const serverHeader = headers["server"];
-  const poweredBy = headers["x-powered-by"];
-  const technologies: string[] = [];
-  const potentialVersions: string[] = [];
-  const risks: string[] = [];
-
-  // Detect technology from Server header
-  if (serverHeader) {
-    technologies.push(`Server: ${serverHeader}`);
-    
-    // Try to extract version
-    const versionMatch = serverHeader.match(/\/([\d.]+)/);
-    if (versionMatch) {
-      potentialVersions.push(versionMatch[1]);
-      risks.push(`Server version disclosed: ${versionMatch[1]}`);
-    }
-
-    // Known servers
-    if (/apache/i.test(serverHeader)) technologies.push("Apache");
-    if (/nginx/i.test(serverHeader)) technologies.push("Nginx");
-    if (/iis/i.test(serverHeader)) technologies.push("IIS");
-    if (/cloudflare/i.test(serverHeader)) technologies.push("Cloudflare");
-    if (/litespeed/i.test(serverHeader)) technologies.push("LiteSpeed");
-  }
-
-  // Detect technology from X-Powered-By
-  if (poweredBy) {
-    technologies.push(`Powered-By: ${poweredBy}`);
-    
-    const versionMatch = poweredBy.match(/([\d.]+)/);
-    if (versionMatch) {
-      potentialVersions.push(versionMatch[1]);
-    }
-
-    if (/php/i.test(poweredBy)) technologies.push("PHP");
-    if (/asp\.net/i.test(poweredBy)) technologies.push("ASP.NET");
-    if (/express/i.test(poweredBy)) technologies.push("Express.js");
-  }
-
-  // Additional header-based detection
-  if (headers["x-aspnet-version"]) {
-    technologies.push(`ASP.NET: ${headers["x-aspnet-version"]}`);
-    potentialVersions.push(headers["x-aspnet-version"]);
-  }
-
-  if (risks.length === 0 && (serverHeader || poweredBy)) {
-    risks.push("Server technology information is disclosed in headers");
-  }
-
-  return {
-    serverHeader: serverHeader || undefined,
-    poweredBy: poweredBy || undefined,
-    technologies,
-    potentialVersions,
-    risks,
-  };
-}
-
-// ============================================================================
-// Main Scan Function
-// ============================================================================
-
-/**
- * Perform comprehensive information disclosure scan
- * @param targetUrl Target URL to scan
- * @param options Scan options
- * @returns Complete scan results
- */
-async function performDisclosureScan(
-  targetUrl: string,
-  options: {
-    categories?: PathCategory[];
-    excludeCategories?: PathCategory[];
-    maxConcurrent?: number;
-    includeSpecialAnalysis?: boolean;
-  } = {}
-): Promise<DisclosureScanResult> {
-  const startTime = Date.now();
-  const {
-    categories,
-    excludeCategories,
-    maxConcurrent = MAX_CONCURRENT,
-    includeSpecialAnalysis = true,
-  } = options;
-
-  // Normalize URL
-  let normalizedUrl = targetUrl;
-  if (!normalizedUrl.match(/^https?:\/\//)) {
-    normalizedUrl = `http://${normalizedUrl}`;
-  }
-  normalizedUrl = normalizedUrl.replace(/\/+$/, "");
-
-  // Filter paths by category if specified
-  let pathsToCheck = SENSITIVE_PATHS;
-  if (categories && categories.length > 0) {
-    pathsToCheck = pathsToCheck.filter(p => categories.includes(p.category));
-  }
-  if (excludeCategories && excludeCategories.length > 0) {
-    pathsToCheck = pathsToCheck.filter(p => !excludeCategories.includes(p.category));
-  }
-
-  // Run path checks
-  const findings = await checkPathsConcurrent(normalizedUrl, pathsToCheck, maxConcurrent);
-
-  // Filter to only found items for main results, but keep all for categorization
-  const foundFindings = findings.filter(f => f.found);
-
-  // Categorize results
-  const categorizedResults: CategorizedResults = {
-    versionControl: foundFindings.filter(f => f.category === "version_control"),
-    environment: foundFindings.filter(f => f.category === "environment"),
-    backup: foundFindings.filter(f => f.category === "backup"),
-    ideEditor: foundFindings.filter(f => f.category === "ide_editor"),
-    logFile: foundFindings.filter(f => f.category === "log_file"),
-    apiDocumentation: foundFindings.filter(f => f.category === "api_documentation"),
-    debugEndpoint: foundFindings.filter(f => f.category === "debug_endpoint"),
-    wellKnown: foundFindings.filter(f => f.category === "well_known"),
-    misconfiguration: foundFindings.filter(f => f.category === "misconfiguration"),
-    sourceCode: foundFindings.filter(f => f.category === "source_code"),
-    sensitiveData: foundFindings.filter(f => f.category === "sensitive_data"),
-  };
-
-  // Determine overall risk level
-  let overallRiskLevel: RiskLevel = "INFO";
-  for (const finding of foundFindings) {
-    overallRiskLevel = maxRisk(overallRiskLevel, finding.riskLevel);
-  }
-
-  // Compile summary
-  const summary: ScanSummary = {
-    totalPathsScanned: pathsToCheck.length,
-    findingsCount: foundFindings.length,
-    criticalFindings: foundFindings.filter(f => f.riskLevel === "CRITICAL").length,
-    highFindings: foundFindings.filter(f => f.riskLevel === "HIGH").length,
-    mediumFindings: foundFindings.filter(f => f.riskLevel === "MEDIUM").length,
-    lowFindings: foundFindings.filter(f => f.riskLevel === "LOW").length,
-    infoFindings: findings.filter(f => !f.found).length,
-    categoriesScanned: [...new Set(pathsToCheck.map(p => p.category))],
-    scanRate: Math.round(pathsToCheck.length / ((Date.now() - startTime) / 1000)),
-  };
-
-  // Special analysis
-  const specialAnalysis: SpecialAnalysis = {};
-
-  if (includeSpecialAnalysis) {
-    // Fetch base page for additional analysis
-    try {
-      const baseResponse = await makeRequest(normalizedUrl);
-      
-      // Extract headers
-      const headers: Record<string, string> = {};
-      baseResponse.headers.forEach((value, key) => {
-        headers[key] = value;
-      });
-      specialAnalysis.corsHeaders = headers;
-      specialAnalysis.securityHeaderAnalysis = analyzeSecurityHeaders(headers);
-      specialAnalysis.serverInfo = analyzeServerInfo(headers);
-
-      // Analyze HTML comments
-      if (baseResponse.body && baseResponse.body.includes("<!--")) {
-        const commentFindings = analyzeHtmlComments(baseResponse.body);
-        specialAnalysis.htmlComments = {
-          analyzed: true,
-          findings: commentFindings,
-          totalCount: (baseResponse.body.match(/<!--/g) || []).length,
-        };
-
-        // Update risk based on comment findings
-        for (const finding of commentFindings) {
-          overallRiskLevel = maxRisk(overallRiskLevel, finding.riskLevel);
-          if (finding.riskLevel === "CRITICAL") summary.criticalFindings++;
-          else if (finding.riskLevel === "HIGH") summary.highFindings++;
-          else if (finding.riskLevel === "MEDIUM") summary.mediumFindings++;
-        }
-      }
-    } catch (error) {
-      console.error(`[${getTimestamp()}] Error during special analysis:`, error);
-    }
-
-    // Check robots.txt
-    try {
-      const robotsResponse = await makeRequest(`${normalizedUrl}/robots.txt`);
-      if (isFoundStatus(robotsResponse.status) && robotsResponse.body) {
-        const entries = parseRobotsTxt(robotsResponse.body);
-        const interestingPaths = findInterestingRobotsPaths(entries);
-        const commentFindings = analyzeRobotsComments(robotsResponse.body);
-
-        specialAnalysis.robotsTxt = {
-          found: true,
-          entries,
-          interestingPaths,
-          findings: commentFindings,
-        };
-
-        // Update findings if interesting paths discovered
-        if (interestingPaths.length > 0) {
-          summary.mediumFindings += interestingPaths.length;
-        }
-      } else {
-        specialAnalysis.robotsTxt = { found: false, entries: [], interestingPaths: [], findings: [] };
-      }
-    } catch {
-      specialAnalysis.robotsTxt = { found: false, entries: [], interestingPaths: [], findings: [] };
-    }
-
-    // Check sitemap.xml
-    try {
-      const sitemapResponse = await makeRequest(`${normalizedUrl}/sitemap.xml`);
-      if (isFoundStatus(sitemapResponse.status) && sitemapResponse.body) {
-        const urls = parseSitemapXml(sitemapResponse.body);
-        specialAnalysis.sitemapXml = {
-          found: true,
-          urls,
-          count: urls.length,
-        };
-      } else {
-        specialAnalysis.sitemapXml = { found: false, urls: [], count: 0 };
-      }
-    } catch {
-      specialAnalysis.sitemapXml = { found: false, urls: [], count: 0 };
-    }
-  }
-
-  const scanDuration = Date.now() - startTime;
-
-  return {
-    targetUrl: normalizedUrl,
-    scanTimestamp: getTimestamp(),
-    scanDuration,
-    overallRiskLevel,
-    summary,
-    findings: foundFindings,
-    categorizedResults,
-    specialAnalysis,
-  };
-}
-
-// ============================================================================
-// API Routes Handler
-// ============================================================================
-
-/**
- * Handle API requests
- * @param request Incoming request
- * @returns Response object
- */
-async function handleRequest(request: Request): Promise<Response> {
-  const url = new URL(request.url);
-  const path = url.pathname;
-
-  // CORS headers
-  const corsHeaders = {
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization",
-    "Content-Type": "application/json",
-  };
-
-  // Handle preflight
-  if (request.method === "OPTIONS") {
-    return new Response(null, { status: 204, headers: corsHeaders });
-  }
+  const contentFindings: DisclosureFinding[] = [];
+  const headerFindings: HeaderFinding[] = [];
+  const pathFindings: PathScanResult[] = [];
+  let technologies: TechnologyDetection[] = [];
 
   try {
-    // Health check endpoint
-    if (path === "/health" || path === "/") {
-      return Response.json({
-        success: true,
-        data: {
-          service: "Information Disclosure Scanner",
-          version: "1.0.0",
-          status: "healthy",
-          timestamp: getTimestamp(),
-          port: PORT,
-          endpoints: [
-            "GET /health - Health check",
-            "GET /api/info - Service information",
-            "POST /api/scan - Full disclosure scan",
-            "POST /api/quick-scan - Quick scan (critical/high only)",
-            "POST /api/scan/category - Category-specific scan",
-            "GET /api/paths - List all scannable paths",
-            "GET /api/categories - List available categories",
-          ],
-          stats: {
-            totalPaths: SENSITIVE_PATHS.length,
-            categories: [...new Set(SENSITIVE_PATHS.map(p => p.category))],
-          },
-        },
-        timestamp: getTimestamp(),
-      }, { headers: corsHeaders });
-    }
-
-    // Service info endpoint
-    if (path === "/api/info") {
-      return Response.json({
-        success: true,
-        data: {
-          service: "Information Disclosure Scanner",
-          version: "1.0.0",
-          description: "Comprehensive information disclosure vulnerability scanner",
-          capabilities: {
-            versionControlDetection: true,
-            environmentFileDetection: true,
-            backupFileDetection: true,
-            ideFileDetection: true,
-            logFileDetection: true,
-            apiDocDiscovery: true,
-            debugEndpointDetection: true,
-            wellKnownAnalysis: true,
-            misconfigurationDetection: true,
-            sourceCodeDetection: true,
-            robotsTxtParsing: true,
-            sitemapParsing: true,
-            htmlCommentAnalysis: true,
-            securityHeaderAnalysis: true,
-            serverInfoAnalysis: true,
-          },
-          pathCategories: [...new Set(SENSITIVE_PATHS.map(p => p.category))],
-          totalPaths: SENSITIVE_PATHS.length,
-        },
-        timestamp: getTimestamp(),
-      }, { headers: corsHeaders });
-    }
-
-    // List all paths endpoint
-    if (path === "/api/paths") {
-      const categoryFilter = url.searchParams.get("category");
-
-      let paths = SENSITIVE_PATHS;
-      if (categoryFilter) {
-        paths = paths.filter(p => p.category === categoryFilter);
-      }
-
-      return Response.json({
-        success: true,
-        data: {
-          paths: paths.map(p => ({
-            path: p.path,
-            category: p.category,
-            description: p.description,
-            riskLevel: p.riskLevel,
-          })),
-          total: paths.length,
-          filteredBy: categoryFilter || "none",
-        },
-        timestamp: getTimestamp(),
-      }, { headers: corsHeaders });
-    }
-
-    // List categories endpoint
-    if (path === "/api/categories") {
-      const categories = [...new Set(SENSITIVE_PATHS.map(p => p.category))];
-      const categoryStats = categories.map(cat => ({
-        name: cat,
-        count: SENSITIVE_PATHS.filter(p => p.category === cat).length,
-        criticalCount: SENSITIVE_PATHS.filter(p => p.category === cat && p.riskLevel === "CRITICAL").length,
-      }));
-
-      return Response.json({
-        success: true,
-        data: {
-          categories: categoryStats,
-          totalCategories: categories.length,
-        },
-        timestamp: getTimestamp(),
-      }, { headers: corsHeaders });
-    }
-
-    // Full scan endpoint
-    if (path === "/api/scan" && request.method === "POST") {
-      const body = await request.json().catch(() => ({}));
-      const targetUrl = body.url || body.target;
-
-      if (!targetUrl) {
-        return Response.json({
-          success: false,
-          error: "Missing required parameter: url",
-          timestamp: getTimestamp(),
-        }, { status: 400, headers: corsHeaders });
-      }
-
-      const results = await performDisclosureScan(targetUrl, {
-        categories: body.categories,
-        excludeCategories: body.excludeCategories,
-        maxConcurrent: body.maxConcurrent || MAX_CONCURRENT,
-        includeSpecialAnalysis: body.specialAnalysis !== false,
-      });
-
-      return Response.json({
-        success: true,
-        data: results,
-        timestamp: getTimestamp(),
-      }, { headers: corsHeaders });
-    }
-
-    // Quick scan endpoint (only critical/high risk paths)
-    if (path === "/api/quick-scan" && request.method === "POST") {
-      const body = await request.json().catch(() => ({}));
-      const targetUrl = body.url || body.target;
-
-      if (!targetUrl) {
-        return Response.json({
-          success: false,
-          error: "Missing required parameter: url",
-          timestamp: getTimestamp(),
-        }, { status: 400, headers: corsHeaders });
-      }
-
-      // Filter to only CRITICAL and HIGH risk paths
-      const criticalHighPaths = SENSITIVE_PATHS.filter(
-        p => p.riskLevel === "CRITICAL" || p.riskLevel === "HIGH"
+    // Step 1: Fetch the main page and analyze content
+    if (config.checkContentPatterns !== false) {
+      console.log(`[${getTimestamp()}] Fetching main page for content analysis...`);
+      const mainResponse = await makeRequest(
+        config.targetUrl,
+        'GET',
+        config.timeout || DEFAULT_TIMEOUT,
+        config.followRedirects || true
       );
 
-      const results = await performDisclosureScan(targetUrl, {
-        maxConcurrent: body.maxConcurrent || MAX_CONCURRENT,
-        includeSpecialAnalysis: true,
-      });
+      // Analyze body for sensitive patterns
+      console.log(`[${getTimestamp()}] Analyzing response body (${mainResponse.body.length} bytes)...`);
+      contentFindings.push(...analyzeResponseBody(
+        mainResponse.body,
+        config.targetUrl,
+        config.customPatterns
+      ));
 
-      // Override to only show critical/high findings
-      results.findings = results.findings.filter(
-        f => f.riskLevel === "CRITICAL" || f.riskLevel === "HIGH"
+      // Analyze headers for disclosure
+      console.log(`[${getTimestamp()}] Analyzing response headers...`);
+      headerFindings.push(...analyzeHeaders(mainResponse.headers, config.targetUrl));
+
+      // Detect technologies
+      technologies = detectTechnologies(
+        mainResponse.body,
+        mainResponse.headers,
+        mainResponse.status
       );
-
-      // Recalculate summary
-      results.summary.findingsCount = results.findings.length;
-      results.summary.criticalFindings = results.findings.filter(f => f.riskLevel === "CRITICAL").length;
-      results.summary.highFindings = results.findings.filter(f => f.riskLevel === "HIGH").length;
-      results.summary.mediumFindings = 0;
-      results.summary.lowFindings = 0;
-
-      return Response.json({
-        success: true,
-        data: {
-          ...results,
-          note: "Quick scan - showing only CRITICAL and HIGH severity findings",
-        },
-        timestamp: getTimestamp(),
-      }, { headers: corsHeaders });
     }
 
-    // Category-specific scan endpoint
-    if (path === "/api/scan/category" && request.method === "POST") {
-      const body = await request.json().catch(() => ({}));
-      const targetUrl = body.url || body.target;
-      const category = body.category;
+    // Step 2: Probe sensitive paths
+    if (config.probePaths !== false) {
+      console.log(`[${getTimestamp()}] Probing ${SENSITIVE_PATHS.length} sensitive paths...`);
+      const pathsToCheck = config.excludeCategories
+        ? SENSITIVE_PATHS.filter(p => !config.excludeCategories!.includes(p.category))
+        : SENSITIVE_PATHS;
 
-      if (!targetUrl) {
-        return Response.json({
-          success: false,
-          error: "Missing required parameter: url",
-          timestamp: getTimestamp(),
-        }, { status: 400, headers: corsHeaders });
-      }
-
-      if (!category) {
-        return Response.json({
-          success: false,
-          error: "Missing required parameter: category",
-          availableCategories: [...new Set(SENSITIVE_PATHS.map(p => p.category))],
-          timestamp: getTimestamp(),
-        }, { status: 400, headers: corsHeaders });
-      }
-
-      const validCategories = [...new Set(SENSITIVE_PATHS.map(p => p.category))];
-      if (!validCategories.includes(category as PathCategory)) {
-        return Response.json({
-          success: false,
-          error: `Invalid category: ${category}`,
-          availableCategories: validCategories,
-          timestamp: getTimestamp(),
-        }, { status: 400, headers: corsHeaders });
-      }
-
-      const results = await performDisclosureScan(targetUrl, {
-        categories: [category as PathCategory],
-        maxConcurrent: body.maxConcurrent || MAX_CONCURRENT,
-        includeSpecialAnalysis: body.specialAnalysis !== false,
-      });
-
-      return Response.json({
-        success: true,
-        data: results,
-        timestamp: getTimestamp(),
-      }, { headers: corsHeaders });
+      pathFindings.push(...await probeSensitivePaths(
+        config.targetUrl,
+        pathsToCheck,
+        config.maxConcurrency || MAX_CONCURRENT,
+        config.timeout || DEFAULT_TIMEOUT
+      ));
     }
-
-    // 404 for unknown routes
-    return Response.json({
-      success: false,
-      error: "Endpoint not found",
-      availableEndpoints: [
-        "GET /health",
-        "GET /api/info",
-        "POST /api/scan",
-        "POST /api/quick-scan",
-        "POST /api/scan/category",
-        "GET /api/paths",
-        "GET /api/categories",
-      ],
-      timestamp: getTimestamp(),
-    }, { status: 404, headers: corsHeaders });
 
   } catch (error) {
-    console.error(`[${getTimestamp()}] Error handling request:`, error);
-    return Response.json({
-      success: false,
-      error: (error as Error).message || "Internal server error",
-      timestamp: getTimestamp(),
-    }, { status: 500, headers: corsHeaders });
+    console.error(`[${getTimestamp()}] Scan error:`, error);
   }
+
+  const endTime = new Date();
+  const totalDuration = endTime.getTime() - startTime.getTime();
+
+  // Calculate summary statistics
+  const allSeverities = [
+    ...contentFindings.map(f => f.severity),
+    ...headerFindings.map(f => f.severity),
+    ...pathFindings.filter(f => f.found).map(f => f.riskLevel)
+  ];
+
+  const summary = {
+    totalFindings: contentFindings.length + headerFindings.length + pathFindings.filter(f => f.found).length,
+    criticalCount: allSeverities.filter(s => s === 'CRITICAL').length,
+    highCount: allSeverities.filter(s => s === 'HIGH').length,
+    mediumCount: allSeverities.filter(s => s === 'MEDIUM').length,
+    lowCount: allSeverities.filter(s => s === 'LOW').length,
+    infoCount: allSeverities.filter(s => s === 'INFO').length,
+    pathsChecked: pathFindings.length,
+    pathsFound: pathFindings.filter(f => f.found).length,
+  };
+
+  console.log(`[${getTimestamp()}] Scan complete: ${summary.totalFindings} findings`);
+
+  return {
+    targetUrl: config.targetUrl,
+    scanId,
+    startTime,
+    endTime,
+    totalDuration,
+    contentFindings,
+    headerFindings,
+    pathFindings,
+    summary,
+    technologies,
+  };
 }
 
 // ============================================================================
-// Start Server
+// HTTP Server API
 // ============================================================================
 
-console.log(`
-╔═══════════════════════════════════════════════════════════════════╗
-║     Information Disclosure Scanner v1.0.0                        ║
-║     Enterprise Security Audit Platform                           ║
-╠═══════════════════════════════════════════════════════════════════╣
-║  Features:                                                       ║
-║  • 200+ sensitive path checks                                    ║
-║  • 11 path categories                                           ║
-║  • Version control exposure detection                            ║
-║  • Environment/config file discovery                             ║
-║  • Backup file detection                                         ║
-║  • IDE/editor file detection                                     ║
-║  • Log file discovery                                            ║
-║  • API documentation discovery                                   ║
-║  • Debug/endpoint detection                                      ║
-║  • robots.txt & sitemap.xml parsing                              ║
-║  • HTML comment analysis for secrets                             ║
-║  • Security header analysis                                      ║
-║  • Server information disclosure                                 ║
-╠═══════════════════════════════════════════════════════════════════╣
-║  Starting server on http://localhost:${PORT}                         ║
-╚═══════════════════════════════════════════════════════════════════╝
-`);
-
-serve({
+const server = serve({
   port: PORT,
-  fetch: handleRequest,
+  async fetch(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    const path = url.pathname;
+
+    // CORS headers
+    const corsHeaders = {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type',
+      'Content-Type': 'application/json',
+    };
+
+    // Handle preflight
+    if (req.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: corsHeaders });
+    }
+
+    try {
+      // Health check
+      if (path === '/health') {
+        return Response.json({
+          status: 'ok',
+          service: 'disclosure-scanner',
+          version: '2.0.0',
+          timestamp: getTimestamp(),
+        }, { headers: corsHeaders });
+      }
+
+      // Get service info
+      if (path === '/' && req.method === 'GET') {
+        return Response.json({
+          service: 'Information Disclosure Scanner',
+          version: '2.0.0',
+          description: 'Production-ready security scanner for detecting information disclosure vulnerabilities',
+          endpoints: {
+            'POST /scan': 'Execute a full disclosure scan',
+            'POST /scan/content': 'Analyze provided content for disclosures',
+            'POST /scan/headers': 'Analyze provided headers for disclosures',
+            'POST /scan/paths': 'Probe specific paths on a target',
+            'GET /health': 'Health check',
+            'GET /patterns': 'List available detection patterns',
+            'GET /paths': 'List sensitive paths to probe',
+          },
+          features: [
+            'Real HTTP requests to target URLs',
+            'Content-based pattern matching for sensitive data',
+            'HTTP header analysis for information disclosure',
+            'Sensitive path probing (.git, .env, backups, etc.)',
+            'Technology fingerprinting',
+            'Credential and API key detection',
+            'Debug information detection',
+            'Version disclosure detection',
+          ],
+        }, { headers: corsHeaders });
+      }
+
+      // List available patterns
+      if (path === '/patterns' && req.method === 'GET') {
+        const patternSummary = DISCOVERY_PATTERNS.map(p => ({
+          type: p.type,
+          severity: p.severity,
+          description: p.description,
+        }));
+        return Response.json({
+          totalPatterns: DISCOVERY_PATTERNS.length,
+          categories: [...new Set(DISCOVERY_PATTERNS.map(p => p.type))],
+          patterns: patternSummary,
+        }, { headers: corsHeaders });
+      }
+
+      // List sensitive paths
+      if (path === '/paths' && req.method === 'GET') {
+        const pathSummary = SENSITIVE_PATHS.map(p => ({
+          path: p.path,
+          category: p.category,
+          riskLevel: p.riskLevel,
+          description: p.description,
+        }));
+        return Response.json({
+          totalPaths: SENSITIVE_PATHS.length,
+          categories: [...new Set(SENSITIVE_PATHS.map(p => p.category))],
+          paths: pathSummary,
+        }, { headers: corsHeaders });
+      }
+
+      // Execute full scan
+      if (path === '/scan' && req.method === 'POST') {
+        const body = await req.json() as Partial<ScanConfig>;
+        
+        if (!body.targetUrl) {
+          return Response.json({
+            error: 'Missing required parameter: targetUrl',
+            usage: { targetUrl: 'https://example.com', checkContentPatterns: true, checkHeaders: true, probePaths: true }
+          }, { status: 400, headers: corsHeaders });
+        }
+
+        // Validate URL format
+        try {
+          new URL(body.targetUrl);
+        } catch {
+          return Response.json({
+            error: 'Invalid URL format'
+          }, { status: 400, headers: corsHeaders });
+        }
+
+        const results = await executeDisclosureScan({
+          targetUrl: body.targetUrl,
+          checkContentPatterns: body.checkContentPatterns ?? true,
+          checkHeaders: body.checkHeaders ?? true,
+          probePaths: body.probePaths ?? true,
+          maxConcurrency: body.maxConcurrency ?? MAX_CONCURRENT,
+          timeout: body.timeout ?? DEFAULT_TIMEOUT,
+          followRedirects: body.followRedirects ?? true,
+          customPatterns: body.customPatterns,
+          excludeCategories: body.excludeCategories,
+        });
+
+        return Response.json(results, { headers: corsHeaders });
+      }
+
+      // Analyze provided content only (no network request needed)
+      if (path === '/scan/content' && req.method === 'POST') {
+        const body = await req.json() as { content: string; url?: string; customPatterns?: DiscoveryPattern[] };
+        
+        if (!body.content) {
+          return Response.json({
+            error: 'Missing required parameter: content'
+          }, { status: 400, headers: corsHeaders });
+        }
+
+        const findings = analyzeResponseBody(body.content, body.url || 'provided-content', body.customPatterns);
+        
+        return Response.json({
+          analyzed: true,
+          contentLength: body.content.length,
+          findings,
+          summary: {
+            totalFindings: findings.length,
+            criticalCount: findings.filter(f => f.severity === 'CRITICAL').length,
+            highCount: findings.filter(f => f.severity === 'HIGH').length,
+            mediumCount: findings.filter(f => f.severity === 'MEDIUM').length,
+            lowCount: findings.filter(f => f.severity === 'LOW').length,
+          }
+        }, { headers: corsHeaders });
+      }
+
+      // Analyze provided headers only
+      if (path === '/scan/headers' && req.method === 'POST') {
+        const body = await req.json() as { headers: Record<string, string>; url?: string };
+        
+        if (!body.headers) {
+          return Response.json({
+            error: 'Missing required parameter: headers'
+          }, { status: 400, headers: corsHeaders });
+        }
+
+        const findings = analyzeHeaders(body.headers, body.url || 'provided-headers');
+        
+        return Response.json({
+          analyzed: true,
+          headerCount: Object.keys(body.headers).length,
+          findings,
+          summary: {
+            totalFindings: findings.length,
+            criticalCount: findings.filter(f => f.severity === 'CRITICAL').length,
+            highCount: findings.filter(f => f.severity === 'HIGH').length,
+          }
+        }, { headers: corsHeaders });
+      }
+
+      // Probe specific paths only
+      if (path === '/scan/paths' && req.method === 'POST') {
+        const body = await req.json() as { 
+          targetUrl: string; 
+          paths?: string[];
+          categories?: DisclosureCategory[];
+          timeout?: number;
+        };
+        
+        if (!body.targetUrl) {
+          return Response.json({
+            error: 'Missing required parameter: targetUrl'
+          }, { status: 400, headers: corsHeaders });
+        }
+
+        let pathsToProbe = SENSITIVE_PATHS;
+        
+        if (body.paths && body.paths.length > 0) {
+          pathsToProbe = SENSITIVE_PATHS.filter(sp => body.paths!.includes(sp.path));
+        } else if (body.categories && body.categories.length > 0) {
+          pathsToProbe = SENSITIVE_PATHS.filter(sp => body.categories!.includes(sp.category));
+        }
+
+        const results = await probeSensitivePaths(
+          body.targetUrl,
+          pathsToProbe,
+          MAX_CONCURRENT,
+          body.timeout || DEFAULT_TIMEOUT
+        );
+
+        return Response.json({
+          targetUrl: body.targetUrl,
+          pathsProbed: results.length,
+          pathsFound: results.filter(r => r.found).length,
+          results: results.filter(r => r.found), // Only return found items by default
+          allResults: results, // Include all results for debugging
+        }, { headers: corsHeaders });
+      }
+
+      // 404 for unknown routes
+      return Response.json({
+        error: 'Not Found',
+        availableEndpoints: ['/', '/health', '/scan', '/scan/content', '/scan/headers', '/scan/paths', '/patterns', '/paths']
+      }, { status: 404, headers: corsHeaders });
+
+    } catch (error) {
+      console.error('Server error:', error);
+      return Response.json({
+        error: 'Internal Server Error',
+        message: error instanceof Error ? error.message : 'Unknown error'
+      }, { status: 500, headers: corsHeaders });
+    }
+  },
 });
 
-console.log(`[${getTimestamp()}] Information Disclosure Scanner started successfully on port ${PORT}`);
+console.log(`
+╔══════════════════════════════════════════════════════════════════╗
+║     INFORMATION DISCLOSURE SCANNER v2.0 - PRODUCTION READY       ║
+╠══════════════════════════════════════════════════════════════════╣
+║  ✓ Real HTTP requests to target URLs                             ║
+║  ✓ Content pattern matching for sensitive data                  ║
+║  ✓ HTTP header analysis                                         ║
+║  ✓ Sensitive path probing (.git, .env, backups, etc.)           ║
+║  ✓ Credential/API key detection                                 ║
+║  ✓ Technology fingerprinting                                    ║
+╠══════════════════════════════════════════════════════════════════╣
+║  Server running on port: ${PORT}                                  ║
+╚══════════════════════════════════════════════════════════════════╝
+`);
+
+export { server };
+export default server;

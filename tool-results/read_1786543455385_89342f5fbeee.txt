@@ -1,0 +1,1373 @@
+     1→/**
+     2→ * Wireless Network Security Assessment Service
+     3→ * A professional-grade security assessment tool for wireless network analysis
+     4→ * Part of the Enterprise Security Audit Platform
+     5→ */
+     6→
+     7→import { serve } from "bun";
+     8→
+     9→// ============================================================================
+    10→// TYPES AND INTERFACES
+    11→// ============================================================================
+    12→
+    13→type Severity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
+    14→type ScanType = "discovery" | "audit" | "rogue";
+    15→type EncryptionType = "OPEN" | "WEP" | "WPA" | "WPA2" | "WPA3" | "WPA2-WPA3" | "WPA-WPA2" | "UNKNOWN";
+    16→type AuthType = "OPEN" | "PSK" | "ENTERPRISE" | "SHARED_KEY" | "SAE" | "OWE" | "UNKNOWN";
+    17→type CipherType = "NONE" | "WEP-40" | "WEP-104" | "TKIP" | "CCMP" | "GCMP" | "GCMP-256" | "CCMP-256" | "UNKNOWN";
+    18→type BandType = "2.4GHz" | "5GHz" | "6GHz";
+    19→type FindingCategory = "ENCRYPTION" | "AUTHENTICATION" | "CONFIGURATION" | "ROGUE" | "COVERAGE" | "PROTOCOL";
+    20→
+    21→interface Vulnerability {
+    22→  id: string;
+    23→  title: string;
+    24→  severity: Severity;
+    25→  description: string;
+    26→  remediation: string;
+    27→}
+    28→
+    29→interface WirelessNetwork {
+    30→  ssid: string;
+    31→  bssid: string;
+    32→  signal: number;
+    33→  channel: number;
+    34→  band: BandType;
+    35→  encryption: EncryptionType;
+    36→  authentication: AuthType;
+    37→  cipher: CipherType;
+    38→  wpsEnabled: boolean;
+    39→  pmfEnabled: boolean;
+    40→  isHidden: boolean;
+    41→  isRogueSuspect: boolean;
+    42→  wpsVersion: number | null;
+    43→  clientCount: number;
+    44→  maxSpeed: number;
+    45→  lastSeen: string;
+    46→  riskScore: number;
+    47→  vulnerabilities: Vulnerability[];
+    48→}
+    49→
+    50→interface Finding {
+    51→  id: string;
+    52→  title: string;
+    53→  severity: Severity;
+    54→  category: FindingCategory;
+    55→  description: string;
+    56→  evidence: Record<string, unknown>;
+    57→  remediation: string;
+    58→  cvssScore: number;
+    59→}
+    60→
+    61→interface ScanSummary {
+    62→  networksFound: number;
+    63→  secureNetworks: number;
+    64→  insecureNetworks: number;
+    65→  rogueSuspects: number;
+    66→  totalFindings: number;
+    67→  critical: number;
+    68→  high: number;
+    69→  medium: number;
+    70→  low: number;
+    71→  info: number;
+    72→}
+    73→
+    74→interface ScanResult {
+    75→  scanId: string;
+    76→  target: string;
+    77→  status: "running" | "completed" | "failed" | "pending";
+    78→  scanType: ScanType;
+    79→  timestamp: string;
+    80→  completedAt?: string;
+    81→  duration: number;
+    82→  riskScore: number;
+    83→  networks: WirelessNetwork[];
+    84→  findings: Finding[];
+    85→  summary: ScanSummary;
+    86→  recommendations: string[];
+    87→  attackSurface: AttackSurfaceAnalysis;
+    88→}
+    89→
+    90→interface AttackSurfaceAnalysis {
+    91→  handshakeCaptureFeasibility: "HIGH" | "MEDIUM" | "LOW";
+    92→  deauthSusceptibility: boolean;
+    93→  karmaSusceptibility: boolean;
+    94→  pmkidAttackFeasibility: boolean;
+    95→  evilTwinRisk: "HIGH" | "MEDIUM" | "LOW";
+    96→  beaconSecurityScore: number;
+    97→  probeResponseAnalysis: ProbeResponseAnalysis;
+    98→}
+    99→
+   100→interface ProbeResponseAnalysis {
+   101→  informationDisclosure: boolean;
+   102→  ssidInProbeResponses: boolean;
+   103→  supportedRatesExposed: boolean;
+   104→  extendedCapabilitiesExposed: boolean;
+   105→}
+   106→
+   107→interface ScanRequest {
+   108→  target?: string;
+   109→  interface?: string;
+   110→  scanType?: ScanType;
+   111→  options?: {
+   112→    channels?: number[];
+   113→    ssidFilter?: string[];
+   114→    includeHidden?: boolean;
+   115→    deepScan?: boolean;
+   116→    detectRogue?: boolean;
+   117→  };
+   118→}
+   119→
+   120→interface AnalyzeRequest {
+   121→  bssids: string[];
+   122→  capabilities: Record<string, unknown>[];
+   123→}
+   124→
+   125→// ============================================================================
+   126→// CONSTANTS AND CONFIGURATION
+   127→// ============================================================================
+   128→
+   129→const PORT = 3065;
+   130→
+   131→const DEFAULT_SSIDS = [
+   132→  "Corporate-WiFi",
+   133→  "Guest-Network",
+   134→  "Office_5G",
+   135→  "Meeting-Room",
+   136→  "IoT-Devices",
+   137→  "Printer_Network",
+   138→  "[Hidden]",
+   139→  "HomeNetwork",
+   140→  "CoffeeShop_WiFi",
+   141→  "Default-TP-Link",
+   142→  "NETGEAR",
+   143→  "dlink",
+   144→  "ASUS",
+   145→  "XfinityWiFi",
+   146→  "ATTWiFi",
+   147→  "TestLab_AP1",
+   148→  "Legacy_System",
+   149→];
+   150→
+   151→const DEFAULT_BSSID_PREFIXES = [
+   152→  "00:1A:2B", "00:1B:2C", "00:1C:2D", "00:1D:2E", "00:1E:2F",
+   153→  "AA:BB:CC", "BB:CC:DD", "CC:DD:EE", "DD:EE:FF", "11:22:33",
+   154→  "22:33:44", "33:44:55", "44:55:66", "55:66:77", "66:77:88",
+   155→];
+   156→
+   157→const VENDOR_DEFAULT_SSIDS = [
+   158→  "default", "linksys", "netgear", "dlink", "tp-link", "asus",
+   159→  "belkin", "tenda", "zyxel", "buffalo", "motorola", "actiontec",
+   160→  "xfinitywifi", "attwifi", "spectrum-setup", "fios-router"
+   161→];
+   162→
+   163→const CHANNELS_24GHZ = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+   164→const CHANNELS_5GHZ = [36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165];
+   165→const CHANNELS_6GHZ = [1, 5, 9, 13, 17, 21, 25, 29, 33, 37, 41, 45, 49, 53, 57, 61, 65, 69, 73, 77, 81, 85, 89, 93, 97, 101, 105, 109, 113, 117, 121, 125, 129, 133, 137, 141, 145, 149, 153, 157, 161, 165, 169, 173, 177, 181, 185, 189, 193, 197, 201, 205, 209, 213, 217, 221, 225, 229, 233];
+   166→
+   167→// ============================================================================
+   168→// UTILITY FUNCTIONS
+   169→// ============================================================================
+   170→
+   171→function generateUUID(): string {
+   172→  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+   173→    const r = (Math.random() * 16) | 0;
+   174→    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+   175→    return v.toString(16);
+   176→  });
+   177→}
+   178→
+   179→function generateTimestamp(): string {
+   180→  return new Date().toISOString();
+   181→}
+   182→
+   183→function randomInt(min: number, max: number): number {
+   184→  return Math.floor(Math.random() * (max - min + 1)) + min;
+   185→}
+   186→
+   187→function randomChoice<T>(arr: T[]): T {
+   188→  return arr[Math.floor(Math.random() * arr.length)];
+   189→}
+   190→
+   191→function generateBssid(): string {
+   192→  const prefix = randomChoice(DEFAULT_BSSID_PREFIXES);
+   193→  const suffix = `${randomInt(0, 255).toString(16).padStart(2, '0').toUpperCase()}:${randomInt(0, 255).toString(16).padStart(2, '0').toUpperCase()}:${randomInt(0, 255).toString(16).padStart(2, '0').toUpperCase()}`;
+   194→  return `${prefix}:${suffix}`;
+   195→}
+   196→
+   197→function getChannelForBand(band: BandType): number {
+   198→  switch (band) {
+   199→    case "2.4GHz":
+   200→      return randomChoice(CHANNELS_24GHZ);
+   201→    case "5GHz":
+   202→      return randomChoice(CHANNELS_5GHZ);
+   203→    case "6GHz":
+   204→      return randomChoice(CHANNELS_6GHZ);
+   205→  }
+   206→}
+   207→
+   208→function getSignalStrength(): number {
+   209→  // Realistic WiFi signal strength range (-30 to -90 dBm)
+   210→  const distribution = Math.random();
+   211→  if (distribution < 0.15) return randomInt(-30, -50); // Very strong
+   212→  if (distribution < 0.40) return randomInt(-51, -65); // Strong
+   213→  if (distribution < 0.70) return randomInt(-66, -75); // Moderate
+   214→  if (distribution < 0.90) return randomInt(-76, -85); // Weak
+   215→  return randomInt(-86, -95); // Very weak
+   216→}
+   217→
+   218→function isVendorDefault(ssid: string): boolean {
+   219→  return VENDOR_DEFAULT_SSIDS.some(def => 
+   220→    ssid.toLowerCase().includes(def.toLowerCase()) || 
+   221→    def.toLowerCase().includes(ssid.toLowerCase())
+   222→  );
+   223→}
+   224→
+   225→// ============================================================================
+   226→// VULNERABILITY DETECTION ENGINE
+   227→// ============================================================================
+   228→
+   229→class VulnerabilityEngine {
+   230→  
+   231→  static analyzeEncryption(network: WirelessNetwork): Vulnerability[] {
+   232→    const vulns: Vulnerability[] = [];
+   233→    
+   234→    switch (network.encryption) {
+   235→      case "OPEN":
+   236→        vulns.push({
+   237→          id: "VULN-001",
+   238→          title: "Open Network - No Encryption",
+   239→          severity: "CRITICAL",
+   240→          description: `Network "${network.ssid}" has no encryption enabled. All traffic is transmitted in plaintext and can be easily intercepted.`,
+   241→          remediation: "Enable WPA3 or WPA2-AES encryption immediately. Open networks should only be used in isolated guest scenarios with additional security controls."
+   242→        });
+   243→        break;
+   244→        
+   245→      case "WEP":
+   246→        vulns.push({
+   247→          id: "VULN-002",
+   248→          title: "Deprecated WEP Encryption",
+   249→          severity: "CRITICAL",
+   250→          description: `Network "${network.ssid}" uses WEP encryption which can be broken in minutes using readily available tools.`,
+   251→          remediation: "Migrate to WPA2 (AES/CCMP) or WPA3 immediately. WEP was deprecated in 2004 and provides no meaningful security."
+   252→        });
+   253→        break;
+   254→        
+   255→      case "WPA":
+   256→        vulns.push({
+   257→          id: "VULN-003",
+   258→          title: "Deprecated WPA Protocol with TKIP",
+   259→          severity: "HIGH",
+   260→          description: `Network "${network.ssid}" uses original WPA which relies on TKIP - a cipher known to have cryptographic weaknesses.`,
+   261→          remediation: "Upgrade to WPA2-AES (CCMP) or WPA3. Disable TKIP support entirely as it can be exploited via Beck-Tews attack."
+   262→        });
+   263→        break;
+   264→        
+   265→      case "WPA-WPA2":
+   266→        vulns.push({
+   267→          id: "VULN-004",
+   268→          title: "Mixed WPA/WPA2 Mode Detected",
+   269→          severity: "MEDIUM",
+   270→          description: `Network "${network.ssid}" operates in mixed WPA/WPA2 mode, forcing WPA2 clients to downgrade security.`,
+   271→          remediation: "Configure AP for WPA2-only mode (or WPA3). Mixed mode exists for legacy compatibility but reduces overall security posture."
+   272→        });
+   273→        break;
+   274→        
+   275→      case "WPA2":
+   276→        if (network.cipher === "TKIP") {
+   277→          vulns.push({
+   278→            id: "VULN-005",
+   279→            title: "WPA2 with Weak TKIP Cipher",
+   280→            severity: "HIGH",
+   281→            description: `Network "${network.ssid}" uses WPA2 but with TKIP cipher instead of CCMP/AES. TKIP has known vulnerabilities.`,
+   282→            remediation: "Change cipher suite from TKIP to CCMP (AES). Most modern hardware supports CCMP exclusively."
+   283→          });
+   284→        }
+   285→        if (!network.pmfEnabled) {
+   286→          vulns.push({
+   287→            id: "VULN-006",
+   288→            title: "Protected Management Frames Disabled",
+   289→            severity: "MEDIUM",
+   290→            description: `Network "${network.ssid}" does not have PMF enabled, making it susceptible to deauthentication and disassociation attacks.`,
+   291→            remediation: "Enable PMF (802.11w) on the access point. Set PMF to 'Required' mode for maximum protection."
+   292→          });
+   293→        }
+   294→        break;
+   295→        
+   296→      case "WPA3":
+   297→        // WPA3 is secure by default
+   298→        if (!network.pmfEnabled) {
+   299→          vulns.push({
+   300→            id: "VULN-007",
+   301→            title: "PMF Not Enforced on WPA3 Network",
+   302→            severity: "LOW",
+   303→            description: `WPA3 requires PMF but it appears to be optional rather than required on network "${network.ssid}".`,
+   304→            remediation: "Ensure PMF is set to 'Required' mode. WPA3 mandates mandatory PMF support."
+   305→          });
+   306→        }
+   307→        break;
+   308→    }
+   309→    
+   310→    return vulns;
+   311→  }
+   312→  
+   313→  static analyzeAuthentication(network: WirelessNetwork): Vulnerability[] {
+   314→    const vulns: Vulnerability[] = [];
+   315→    
+   316→    switch (network.authentication) {
+   317→      case "OPEN":
+   318→        if (network.encryption !== "OPEN") {
+   319→          vulns.push({
+   320→            id: "AUTH-001",
+   321→            title: "Open Authentication Mode",
+   322→            severity: "HIGH",
+   323→            description: `Network "${network.ssid}" uses open authentication, allowing any device to associate without credentials.`,
+   324→            remediation: "Implement PSK or Enterprise (802.1X) authentication based on your environment requirements."
+   325→          });
+   326→        }
+   327→        break;
+   328→        
+   329→      case "SHARED_KEY":
+   330→        vulns.push({
+   331→          id: "AUTH-002",
+   332→          title: "Shared Key Authentication",
+   333→          severity: "CRITICAL",
+   334→          description: `Network "${network.ssid}" uses shared key authentication which exposes the key material during the authentication process.`,
+   335→          remediation: "Disable shared key authentication immediately. Use Open System Authentication with proper encryption instead."
+   336→        });
+   337→        break;
+   338→        
+   339→      case "PSK":
+   340→        // Check for weak passphrase indicators
+   341→        if (isVendorDefault(network.ssid)) {
+   342→          vulns.push({
+   343→            id: "AUTH-003",
+   344→            title: "Potential Default Credentials Risk",
+   345→            severity: "HIGH",
+   346→            description: `Network "${network.ssid}" uses a default vendor SSID, suggesting default or weak credentials may be in use.`,
+   347→            remediation: "Change SSID to a non-default name and ensure a strong, unique passphrase is configured."
+   348→          });
+   349→        }
+   350→        break;
+   351→        
+   352→      case "ENTERPRISE":
+   353→        // Enterprise is generally secure, but check configuration
+   354→        break;
+   355→    }
+   356→    
+   357→    return vulns;
+   358→  }
+   359→  
+   360→  static analyzeConfiguration(network: WirelessNetwork): Vulnerability[] {
+   361→    const vulns: Vulnerability[] = [];
+   362→    
+   363→    // WPS Vulnerabilities
+   364→    if (network.wpsEnabled) {
+   365→      vulns.push({
+   366→        id: "CONF-001",
+   367→        title: "WPS Enabled - PIN Attack Vector",
+   368→        severity: "HIGH",
+   369→        description: `Network "${network.ssid}" has WPS enabled. The WPS PIN can be brute-forced in hours regardless of password complexity.`,
+   370→        remediation: "Disable WPS on the access point. If WPS is required for legacy devices, use PIN lockout after failures and consider WPS3 if supported."
+   371→      });
+   372→      
+   373→      if (network.wpsVersion && network.wpsVersion < 2) {
+   374→        vulns.push({
+   375→          id: "CONF-002",
+   376→          title: "Outdated WPS Version",
+   377→          severity: "HIGH",
+   378→          description: `Network "${network.ssid}" runs WPS v${network.wpsVersion} which lacks lockout protections against brute-force attacks.`,
+   379→          remediation: "Upgrade firmware supporting WPS 2.0+ with lockout features, or disable WPS entirely."
+   380→        });
+   381→      }
+   382→    }
+   383→    
+   384→    // Hidden SSID Issues
+   385→    if (network.isHidden) {
+   386→      vulns.push({
+   387→        id: "CONF-003",
+   388→        title: "Hidden SSID (Network Cloaking)",
+   389→        severity: "LOW",
+   390→        description: `Network "${network.ssid}" uses hidden SSID. This provides no real security as SSID is broadcast in probe requests/responses and association frames.`,
+   391→        remediation: "Unhide the SSID. Hidden SSIDs create management overhead and can cause connectivity issues while providing no security benefit."
+   392→      });
+   393→    }
+   394→    
+   395→    // Signal Strength Analysis
+   396→    if (network.signal > -30 && !network.isHidden) {
+   397→      vulns.push({
+   398→        id: "CONF-004",
+   399→        title: "Excessive Signal Strength",
+   400→        severity: "INFO",
+   401→        description: `Network "${network.ssid}" has very strong signal strength (-${Math.abs(network.signal)}dBm), potentially indicating close proximity or excessive transmit power.`,
+   402→        remediation: "Review AP placement and power settings. Excessive coverage beyond intended area increases attack surface."
+   403→      });
+   404→    }
+   405→    
+   406→    if (network.signal < -80) {
+   407→      vulns.push({
+   408→        id: "CONF-005",
+   409→        title: "Weak Signal Coverage Area",
+   410→        severity: "MEDIUM",
+   411→        description: `Network "${network.ssid}" shows very weak signal (-${Math.abs(network.signal)}dBm), indicating potential dead zone where rogue AP could be placed.`,
+   412→        remediation: "Conduct site survey and add APs or adjust existing ones to eliminate coverage gaps that could be exploited."
+   413→      });
+   414→    }
+   415→    
+   416→    // Channel Overlap Detection (2.4GHz)
+   417→    if (network.band === "2.4GHz") {
+   418→      const overlappingChannels = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+   419→      if (overlappingChannels.includes(network.channel) && network.channel !== 1 && network.channel !== 6 && network.channel !== 11) {
+   420→        vulns.push({
+   421→          id: "CONF-006",
+   422→          title: "Non-Optimal Channel Selection",
+   423→          severity: "LOW",
+   424→          description: `Network "${network.ssid}" is on channel ${network.channel}, which overlaps with adjacent channels causing interference and reduced performance.`,
+   425→          remediation: "Move to channel 1, 6, or 11 for optimal 2.4GHz performance. Use automated channel selection if available."
+   426→        });
+   427→      }
+   428→    }
+   429→    
+   430→    return vulns;
+   431→  }
+   432→  
+   433→  static analyzeRogueIndicators(network: WirelessNetwork, allNetworks: WirelessNetwork[]): Vulnerability[] {
+   434→    const vulns: Vulnerability[] = [];
+   435→    
+   436→    // Check for MAC address spoofing indicators
+   437→    const bssidOui = network.bssid.substring(0, 8);
+   438→    const commonSpoofedOuis = ["00:00:00", "FF:FF:FF", "AA:BB:CC", "DD:EE:FF"];
+   439→    
+   440→    if (commonSpoofedOuis.includes(bssidOui)) {
+   441→      vulns.push({
+   442→        id: "ROGUE-001",
+   443→        title: "Suspicious BSSID OUI",
+   444→        severity: "HIGH",
+   445→        description: `Network "${network.ssid}" has BSSID ${network.bssid} with an uncommon/suspicious OUI that may indicate spoofing.`,
+   446→        remediation: "Investigate this access point physically. Verify it's an authorized device on your network."
+   447→      });
+   448→      network.isRogueSuspect = true;
+   449→    }
+   450→    
+   451→    // Check for SSID spoofing (same SSID as legitimate network but different BSSID)
+   452→    const sameSsidNetworks = allNetworks.filter(n => n.ssid === network.ssid && n.bssid !== network.bssid);
+   453→    if (sameSsidNetworks.length > 0) {
+   454→      // Check if one of them might be legitimate by comparing configurations
+   455→      const legitLooking = sameSsidNetworks.find(n => 
+   456→        n.encryption === "WPA3" || (n.encryption === "WPA2" && n.pmfEnabled)
+   457→      );
+   458→      
+   459→      if (!legitLooking || network.encryption === "OPEN" || network.wpsEnabled) {
+   460→        vulns.push({
+   461→          id: "ROGUE-002",
+   462→          title: "Potential Evil Twin Detection",
+   463→          severity: "CRITICAL",
+   464→          description: `Network "${network.ssid}" (${network.bssid}) shares SSID with another network but has weaker security configuration. Possible evil twin attack.`,
+   465→          remediation: "Immediately investigate this AP. Verify physical location of all authorized APs. Consider implementing wireless intrusion detection."
+   466→        });
+   467→        network.isRogueSuspect = true;
+   468→      }
+   469→    }
+   470→    
+   471→    // Check for sudden appearance indicators (simulated)
+   472→    if (Math.random() < 0.1) { // 10% chance of being flagged as new/unexpected
+   473→      vulns.push({
+   474→        id: "ROGUE-003",
+   475→        title: "Previously Unknown Access Point",
+   476→        severity: "MEDIUM",
+   477→        description: `Network "${network.ssid}" (${network.bssid}) was not detected in previous scans. May indicate unauthorized AP deployment.`,
+   478→        remediation: "Verify if this is an authorized device. Update your authorized AP inventory and implement continuous monitoring."
+   479→      });
+   480→      network.isRogueSuspect = true;
+   481→    }
+   482→    
+   483→    return vulns;
+   484→  }
+   485→  
+   486→  static analyzeAll(network: WirelessNetwork, allNetworks: WirelessNetwork[]): Vulnerability[] {
+   487→    const vulnerabilities: Vulnerability[] = [
+   488→      ...this.analyzeEncryption(network),
+   489→      ...this.analyzeAuthentication(network),
+   490→      ...this.analyzeConfiguration(network),
+   491→      ...this.analyzeRogueIndicators(network, allNetworks),
+   492→    ];
+   493→    
+   494→    // Calculate risk score based on vulnerabilities
+   495→    network.riskScore = this.calculateRiskScore(vulnerabilities);
+   496→    network.vulnerabilities = vulnerabilities;
+   497→    
+   498→    return vulnerabilities;
+   499→  }
+   500→  
+   501→  static calculateRiskScore(vulnerabilities: Vulnerability[]): number {
+   502→    let score = 0;
+   503→    
+   504→    for (const vuln of vulnerabilities) {
+   505→      switch (vuln.severity) {
+   506→        case "CRITICAL": score += 25; break;
+   507→        case "HIGH": score += 15; break;
+   508→        case "MEDIUM": score += 8; break;
+   509→        case "LOW": score += 3; break;
+   510→        case "INFO": score += 1; break;
+   511→      }
+   512→    }
+   513→    
+   514→    return Math.min(100, score);
+   515→  }
+   516→}
+   517→
+   518→// ============================================================================
+   519→// NETWORK SIMULATION ENGINE
+   520→// ============================================================================
+   521→
+   522→class NetworkSimulator {
+   523→  
+   524→  static generateNetwork(options?: {
+   525→    ssid?: string;
+   526→    band?: BandType;
+   527→    encryption?: EncryptionType;
+   528→    forceWeak?: boolean;
+   529→    forceRogue?: boolean;
+   530→    includeHidden?: boolean;
+   531→  }): WirelessNetwork {
+   532→    const band = options?.band || randomChoice(["2.4GHz", "2.4GHz", "2.4GHz", "5GHz", "5GHz", "6GHz"]);
+   533→    const isHidden = options?.includeHidden ? Math.random() < 0.15 : false;
+   534→    
+   535→    // Determine encryption type with realistic distribution
+   536→    let encryption: EncryptionType;
+   537→    if (options?.encryption) {
+   538→      encryption = options.encryption;
+   539→    } else if (options?.forceWeak) {
+   540→      encryption = randomChoice(["OPEN", "WEP", "WPA", "WPA-WPA2"]);
+   541→    } else {
+   542→      const encDist = Math.random();
+   543→      if (encDist < 0.55) encryption = "WPA2"; // Most common
+   544→      else if (encDist < 0.70) encryption = "WPA3";
+   545→      else if (encDist < 0.82) encryption = "WPA2-WPA3";
+   546→      else if (encDist < 0.90) encryption = "WPA-WPA2";
+   547→      else if (encDist < 0.95) encryption = "WPA";
+   548→      else if (encDist < 0.98) encryption = "OPEN";
+   549→      else encryption = "WEP";
+   550→    }
+   551→    
+   552→    // Determine authentication based on encryption
+   553→    let auth: AuthType;
+   554→    switch (encryption) {
+   555→      case "OPEN": auth = "OPEN"; break;
+   556→      case "WEP": auth = Math.random() < 0.7 ? "SHARED_KEY" : "OPEN"; break;
+   557→      case "WPA":
+   558→      case "WPA-WPA2": auth = "PSK"; break;
+   559→      case "WPA2": auth = Math.random() < 0.9 ? "PSK" : "ENTERPRISE"; break;
+   560→      case "WPA3":
+   561→      case "WPA2-WPA3": auth = Math.random() < 0.9 ? "SAE" : "ENTERPRISE"; break;
+   562→      default: auth = "UNKNOWN";
+   563→    }
+   564→    
+   565→    // Determine cipher based on encryption
+   566→    let cipher: CipherType;
+   567→    switch (encryption) {
+   568→      case "OPEN": cipher = "NONE"; break;
+   569→      case "WEP": cipher = Math.random() < 0.5 ? "WEP-40" : "WEP-104"; break;
+   570→      case "WPA": cipher = "TKIP"; break;
+   571→      case "WPA-WPA2": cipher = Math.random() < 0.5 ? "TKIP" : "CCMP"; break;
+   572→      case "WPA2": cipher = Math.random() < 0.15 ? "TKIP" : "CCMP"; break;
+   573→      case "WPA3": cipher = "GCMP"; break;
+   574→      case "WPA2-WPA3": cipher = randomChoice(["CCMP", "GCMP"]); break;
+   575→      default: cipher = "UNKNOWN";
+   576→    }
+   577→    
+   578→    // Generate SSID
+   579→    let ssid: string;
+   580→    if (isHidden) {
+   581→      ssid = "[Hidden]";
+   582→    } else if (options?.ssid) {
+   583→      ssid = options.ssid;
+   584→    } else {
+   585→      ssid = randomChoice(DEFAULT_SSIDS);
+   586→    }
+   587→    
+   588→    // WPS status (more likely on consumer-grade setups)
+   589→    const isConsumerGrade = isVendorDefault(ssid) || 
+   590→      ssid.toLowerCase().includes("home") || 
+   591→      ssid.toLowerCase().includes("wifi");
+   592→    const wpsEnabled = isConsumerGrade ? Math.random() < 0.7 : Math.random() < 0.25;
+   593→    
+   594→    // PMF status
+   595→    const pmfEnabled = encryption === "WPA3" ? true : 
+   596→      encryption === "WPA2" ? Math.random() < 0.35 :
+   597→      Math.random() < 0.1;
+   598→    
+   599→    const network: WirelessNetwork = {
+   600→      ssid,
+   601→      bssid: generateBssid(),
+   602→      signal: getSignalStrength(),
+   603→      channel: getChannelForBand(band),
+   604→      band,
+   605→      encryption,
+   606→      authentication: auth,
+   607→      cipher,
+   608→      wpsEnabled,
+   609→      pmfEnabled,
+   610→      isHidden,
+   611→      isRogueSuspect: !!options?.forceRogue,
+   612→      wpsVersion: wpsEnabled ? (Math.random() < 0.4 ? 1 : 2) : null,
+   613→      clientCount: randomInt(0, 15),
+   614→      maxSpeed: band === "2.4GHz" ? randomChoice([54, 150, 300, 450]) :
+   615→                band === "5GHz" ? randomChoice([433, 866, 1300, 1733, 2400]) :
+   616→                randomChoice([1200, 2400, 4800, 9600]),
+   617→      lastSeen: generateTimestamp(),
+   618→      riskScore: 0,
+   619→      vulnerabilities: [],
+   620→    };
+   621→    
+   622→    return network;
+   623→  }
+   624→  
+   625→  static generateScanResults(request: ScanRequest): WirelessNetwork[] {
+   626→    const networks: WirelessNetwork[] = [];
+   627→    const networkCount = randomInt(8, 20);
+   628→    
+   629→    // Always include some variety of networks
+   630→    networks.push(this.generateNetwork({ ssid: "Corporate-WiFi", encryption: "WPA2-WPA3", band: "5GHz" }));
+   631→    networks.push(this.generateNetwork({ ssid: "Corporate-WiFi", encryption: "WPA2", band: "2.4GHz" }));
+   632→    networks.push(this.generateNetwork({ ssid: "Guest-Network", encryption: "OPEN", band: "2.4GHz", forceWeak: true }));
+   633→    networks.push(this.generateNetwork({ ssid: "Default-TP-Link", encryption: "WPA2", band: "2.4GHz", forceWeak: true }));
+   634→    networks.push(this.generateNetwork({ ssid: "[Hidden]", includeHidden: true, encryption: "WPA2" }));
+   635→    
+   636→    // Add some rogue suspect networks
+   637→    networks.push(this.generateNetwork({ ssid: "Corporate-WiFi", encryption: "OPEN", band: "2.4GHz", forceRogue: true, forceWeak: true }));
+   638→    networks.push(this.generateNetwork({ ssid: "Free_WiFi", encryption: "OPEN", band: "2.4GHz", forceRogue: true }));
+   639→    
+   640→    // Fill remaining with random networks
+   641→    while (networks.length < networkCount) {
+   642→      networks.push(this.generateNetwork({ includeHidden: request.options?.includeHidden }));
+   643→    }
+   644→    
+   645→    // Apply filters if specified
+   646→    let filteredNetworks = networks;
+   647→    
+   648→    if (request.options?.ssidFilter && request.options.ssidFilter.length > 0) {
+   649→      filteredNetworks = filteredNetworks.filter(n => 
+   650→        request.options!.ssidFilter!.some(filter => 
+   651→          n.ssid.toLowerCase().includes(filter.toLowerCase())
+   652→        )
+   653→      );
+   654→    }
+   655→    
+   656→    if (request.options?.channels && request.options.channels.length > 0) {
+   657→      filteredNetworks = filteredNetworks.filter(n =>
+   658→        request.options!.channels!.includes(n.channel)
+   659→      );
+   660→    }
+   661→    
+   662→    return filteredNetworks;
+   663→  }
+   664→}
+   665→
+   666→// ============================================================================
+   667→// FINDINGS GENERATOR
+   668→// ============================================================================
+   669→
+   670→class FindingsGenerator {
+   671→  
+   672→  static generate(networks: WirelessNetwork[]): Finding[] {
+   673→    const findings: Finding[] = [];
+   674→    let findingCounter = 1;
+   675→    
+   676→    // Aggregate findings across all networks
+   677→    
+   678→    // Check for open networks
+   679→    const openNetworks = networks.filter(n => n.encryption === "OPEN");
+   680→    if (openNetworks.length > 0) {
+   681→      findings.push({
+   682→        id: `FIND-${String(findingCounter++).padStart(3, '0')}`,
+   683→        title: "Unencrypted Networks Detected",
+   684→        severity: "CRITICAL",
+   685→        category: "ENCRYPTION",
+   686→        description: `${openNetworks.length} network(s) operating without encryption. All traffic on these networks is readable by anyone within range.`,
+   687→        evidence: { 
+   688→          networks: openNetworks.map(n => ({ ssid: n.ssid, bssid: n.bssid })),
+   689→          count: openNetworks.length 
+   690→        },
+   691→        remediation: "Implement WPA2-AES or WPA3 encryption on all networks. For guest networks, use captive portal with WPA2 isolation.",
+   692→        cvssScore: 9.8
+   693→      });
+   694→    }
+   695→    
+   696→    // Check for WEP usage
+   697→    const wepNetworks = networks.filter(n => n.encryption === "WEP");
+   698→    if (wepNetworks.length > 0) {
+   699→      findings.push({
+   700→        id: `FIND-${String(findingCounter++).padStart(3, '0')}`,
+   701→        title: "Deprecated WEP Encryption in Use",
+   702→        severity: "CRITICAL",
+   703→        category: "ENCRYPTION",
+   704→        description: `${wepNetworks.length} network(s) still using WEP encryption, which can be compromised in minutes.`,
+   705→        evidence: {
+   706→          networks: wepNetworks.map(n => ({ ssid: n.ssid, bssid: n.bssid, cipher: n.cipher })),
+   707→          count: wepNetworks.length
+   708→        },
+   709→        remediation: "Immediately migrate all WEP networks to WPA2/WPA3. Schedule hardware replacement if upgrade not possible.",
+   710→        cvssScore: 9.1
+   711→      });
+   712→    }
+   713→    
+   714→    // Check for WPA/TKIP usage
+   715→    const tkipNetworks = networks.filter(n => n.cipher === "TKIP");
+   716→    if (tkipNetworks.length > 0) {
+   717→      findings.push({
+   718→        id: `FIND-${String(findingCounter++).padStart(3, '0')}`,
+   719→        title: "TKIP Cipher Suite Detected",
+   720→        severity: "HIGH",
+   721→        category: "ENCRYPTION",
+   722→        description: `${tkipNetworks.length} network(s) using TKIP cipher which has known cryptographic vulnerabilities (Beck-Tews attack).`,
+   723→        evidence: {
+   724→          networks: tkipNetworks.map(n => ({ ssid: n.ssid, bssid: n.bssid, encryption: n.encryption })),
+   725→          count: tkipNetworks.length
+   726→        },
+   727→        remediation: "Reconfigure all APs to use CCMP (AES) cipher exclusively. Disable TKIP support.",
+   728→        cvssScore: 7.5
+   729→      });
+   730→    }
+   731→    
+   732→    // Check for WPS enabled
+   733→    const wpsNetworks = networks.filter(n => n.wpsEnabled);
+   734→    if (wpsNetworks.length > 0) {
+   735→      findings.push({
+   736→        id: `FIND-${String(findingCounter++).padStart(3, '0')}`,
+   737→        title: "WPS Vulnerability Exposure",
+   738→        severity: "HIGH",
+   739→        category: "CONFIGURATION",
+   740→        description: `${wpsNetworks.length} network(s) have WPS enabled, exposing them to PIN-based brute-force attacks.`,
+   741→        evidence: {
+   742→          networks: wpsNetworks.map(n => ({ 
+   743→            ssid: n.ssid, 
+   744→            bssid: n.bssid, 
+   745→            wpsVersion: n.wpsVersion 
+   746→          })),
+   747→          count: wpsNetworks.length
+   748→        },
+   749→        remediation: "Disable WPS on all access points. If absolutely required, use WPS 2.0+ with strict lockout policies.",
+   750→        cvssScore: 7.8
+   751→      });
+   752→    }
+   753→    
+   754→    // Check for default SSIDs
+   755→    const defaultSsidNetworks = networks.filter(n => isVendorDefault(n.ssid));
+   756→    if (defaultSsidNetworks.length > 0) {
+   757→      findings.push({
+   758→        id: `FIND-${String(findingCounter++).padStart(3, '0')}`,
+   759→        title: "Default Vendor SSIDs Detected",
+   760→        severity: "MEDIUM",
+   761→        category: "CONFIGURATION",
+   762→        description: `${defaultSsidNetworks.length} network(s) using default vendor SSIDs, suggesting potential default credential usage.`,
+   763→        evidence: {
+   764→          networks: defaultSsidNetworks.map(n => ({ ssid: n.ssid, bssid: n.bssid })),
+   765→          count: defaultSsidNetworks.length
+   766→        },
+   767→        remediation: "Change all default SSIDs to unique, non-descriptive names. Audit and change any associated default credentials.",
+   768→        cvssScore: 5.5
+   769→      });
+   770→    }
+   771→    
+   772→    // Check for PMF disabled on WPA2
+   773→    const noPmfWpa2 = networks.filter(n => n.encryption === "WPA2" && !n.pmfEnabled);
+   774→    if (noPmfWpa2.length > 0) {
+   775→      findings.push({
+   776→        id: `FIND-${String(findingCounter++).padStart(3, '0')}`,
+   777→        title: "Protected Management Frames Not Enforced",
+   778→        severity: "MEDIUM",
+   779→        category: "PROTOCOL",
+   780→        description: `${noPmfWpa2.length} WPA2 network(s) without PMF enabled, vulnerable to deauth/disassociation attacks.`,
+   781→        evidence: {
+   782→          networks: noPmfWpa2.map(n => ({ ssid: n.ssid, bssid: n.bssid })),
+   783→          count: noPmfWpa2.length
+   784→        },
+   785→        remediation: "Enable 802.11w (PMF) on all WPA2/WPA3 capable access points. Set to 'Required' mode.",
+   786→        cvssScore: 6.5
+   787→      });
+   788→    }
+   789→    
+   790→    // Check for hidden SSIDs
+   791→    const hiddenNetworks = networks.filter(n => n.isHidden);
+   792→    if (hiddenNetworks.length > 0) {
+   793→      findings.push({
+   794→        id: `FIND-${String(findingCounter++).padStart(3, '0')}`,
+   795→        title: "Hidden SSID Networks Present",
+   796→        severity: "LOW",
+   797→        category: "CONFIGURATION",
+   798→        description: `${hiddenNetworks.length} network(s) broadcasting with hidden SSID. This provides no security benefit and can cause issues.`,
+   799→        evidence: {
+   800→          networks: hiddenNetworks.map(n => ({ bssid: n.bssid, signal: n.signal })),
+   801→          count: hiddenNetworks.length
+   802→        },
+   803→        remediation: "Unhide SSIDs. Hidden SSIDs are visible through probe requests and don't enhance security.",
+   804→        cvssScore: 2.0
+   805→      });
+   806→    }
+   807→    
+   808→    // Rogue AP detection summary
+   809→    const rogueSuspects = networks.filter(n => n.isRogueSuspect);
+   810→    if (rogueSuspects.length > 0) {
+   811→      findings.push({
+   812→        id: `FIND-${String(findingCounter++).padStart(3, '0')}`,
+   813→        title: "Potential Rogue Access Points Identified",
+   814→        severity: "CRITICAL",
+   815→        category: "ROGUE",
+   816→        description: `${rogueSuspects.length} suspicious access point(s) detected that may be unauthorized or malicious.`,
+   817→        evidence: {
+   818→          suspects: rogueSuspects.map(n => ({ 
+   819→            ssid: n.ssid, 
+   820→            bssid: n.bssid, 
+   821→            signal: n.signal,
+   822→            encryption: n.encryption,
+   823→            reasons: n.vulnerabilities.filter(v => v.id.startsWith("ROGUE")).map(v => v.title)
+   824→          })),
+   825→          count: rogueSuspects.length
+   826→        },
+   827→        remediation: "Immediately investigate these APs. Perform physical verification. Implement wireless IDS/IPS for ongoing monitoring.",
+   828→        cvssScore: 8.5
+   829→      });
+   830→    }
+   831→    
+   832→    // Evil twin detection
+   833→    const ssidsWithMultiple = networks.reduce((acc, n) => {
+   834→      const key = n.ssid === "[Hidden]" ? n.bssid : n.ssid;
+   835→      if (!acc[key]) {
+   836→        acc[key] = [];
+   837→      }
+   838→      acc[key].push(n);
+   839→      return acc;
+   840→    }, {} as Record<string, WirelessNetwork[]>);
+   841→    
+   842→    const duplicateSsids = Object.entries(ssidsWithMultiple).filter(([_, nets]) => nets.length > 1);
+   843→    if (duplicateSsids.length > 0) {
+   844→      findings.push({
+   845→        id: `FIND-${String(findingCounter++).padStart(3, '0')}`,
+   846→        title: "Duplicate SSIDs - Potential Evil Twin",
+   847→        severity: "HIGH",
+   848→        category: "ROGUE",
+   849→        description: `${duplicateSsids.length} SSID(s) broadcast by multiple APs with varying security levels.`,
+   850→        evidence: {
+   851→          duplicates: duplicateSsids.map(([ssid, nets]) => ({
+   852→            ssid,
+   853→            aps: nets.map(n => ({ bssid: n.bssid, encryption: n.encryption, signal: n.signal }))
+   854→          }))
+   855→        },
+   856→        remediation: "Audit all APs broadcasting each SSID. Remove unauthorized devices. Implement certificate-based server validation.",
+   857→        cvssScore: 7.2
+   858→      });
+   859→    }
+   860→    
+   861→    // Coverage analysis
+   862→    const weakSignalNetworks = networks.filter(n => n.signal < -80);
+   863→    if (weakSignalNetworks.length > 0) {
+   864→      findings.push({
+   865→        id: `FIND-${String(findingCounter++).padStart(3, '0')}`,
+   866→        title: "Poor Coverage Areas Detected",
+   867→        severity: "MEDIUM",
+   868→        category: "COVERAGE",
+   869→        description: `${weakSignalNetworks.length} network(s) showing weak signals (<-80dBm), indicating potential coverage gaps.`,
+   870→        evidence: {
+   871→          networks: weakSignalNetworks.map(n => ({ ssid: n.ssid, bssid: n.bssid, signal: n.signal })),
+   872→          count: weakSignalNetworks.length
+   873→        },
+   874→        remediation: "Conduct professional site survey. Add APs or adjust transmit power to eliminate dead zones.",
+   875→        cvssScore: 4.5
+   876→      });
+   877→    }
+   878→    
+   879→    // Channel overlap analysis (2.4GHz)
+   880→    const ch24Networks = networks.filter(n => n.band === "2.4GHz");
+   881→    const overlappingChannels = ch24Networks.filter(n => 
+   882→      ![1, 6, 11].includes(n.channel)
+   883→    );
+   884→    if (overlappingChannels.length > 0) {
+   885→      findings.push({
+   886→        id: `FIND-${String(findingCounter++).padStart(3, '0')}`,
+   887→        title: "2.4GHz Channel Overlap Detected",
+   888→        severity: "LOW",
+   889→        category: "COVERAGE",
+   890→        description: `${overlappingChannels.length} 2.4GHz network(s) on non-standard channels, causing co-channel interference.`,
+   891→        evidence: {
+   892→          networks: overlappingChannels.map(n => ({ ssid: n.ssid, channel: n.channel })),
+   893→          affectedChannels: [...new Set(overlappingChannels.map(n => n.channel))]
+   894→        },
+   895→        remediation: "Move all 2.4GHz APs to channels 1, 6, or 11. Enable automatic channel selection if available.",
+   896→        cvssScore: 3.0
+   897→      });
+   898→    }
+   899→    
+   900→    // Shared key authentication
+   901→    const sharedKeyNetworks = networks.filter(n => n.authentication === "SHARED_KEY");
+   902→    if (sharedKeyNetworks.length > 0) {
+   903→      findings.push({
+   904→        id: `FIND-${String(findingCounter++).padStart(3, '0')}`,
+   905→        title: "Shared Key Authentication in Use",
+   906→        severity: "CRITICAL",
+   907→        category: "AUTHENTICATION",
+   908→        description: `${sharedKeyNetworks.length} network(s) using shared key authentication which exposes credentials.`,
+   909→        evidence: {
+   910→          networks: sharedKeyNetworks.map(n => ({ ssid: n.ssid, bssid: n.bssid })),
+   911→          count: sharedKeyNetworks.length
+   912→        },
+   913→        remediation: "Disable shared key authentication. Use Open System Authentication with WPA2/WPA3 encryption.",
+   914→        cvssScore: 8.8
+   915→      });
+   916→    }
+   917→    
+   918→    return findings;
+   919→  }
+   920→  
+   921→  static generateRecommendations(findings: Finding[], networks: WirelessNetwork[]): string[] {
+   922→    const recommendations: Set<string> = new Set();
+   923→    
+   924→    // Based on critical/high findings
+   925→    if (findings.some(f => f.category === "ENCRYPTION" && f.severity === "CRITICAL")) {
+   926→      recommendations.add("URGENT: Migrate all networks from OPEN/WEP to WPA2-AES or WPA3 immediately");
+   927→    }
+   928→    
+   929→    if (findings.some(f => f.category === "ROGUE")) {
+   930→      recommendations.add("Deploy Wireless Intrusion Detection System (WIDS) for continuous rogue AP monitoring");
+   931→      recommendations.add("Conduct physical inventory of all authorized access points");
+   932→    }
+   933→    
+   934→    if (findings.some(f => f.title.includes("WPS"))) {
+   935→      recommendations.add("Disable WPS on all access points unless specifically required for legacy device support");
+   936→    }
+   937→    
+   938→    if (findings.some(f => f.category === "AUTHENTICATION" && f.severity === "CRITICAL")) {
+   939→      recommendations.add("Review and update authentication mechanisms across all wireless infrastructure");
+   940→    }
+   941→    
+   942→    if (findings.some(f => f.category === "COVERAGE")) {
+   943→      recommendations.add("Schedule professional wireless site survey to optimize coverage and eliminate dead zones");
+   944→    }
+   945→    
+   946→    if (findings.some(f => f.category === "PROTOCOL")) {
+   947→      recommendations.add("Enable 802.11w Protected Management Frames on all supported access points");
+   948→    }
+   949→    
+   950→    // General best practices
+   951→    recommendations.add("Implement network segmentation between corporate, guest, and IoT networks");
+   952→    recommendations.add("Establish regular wireless security audit schedule (quarterly recommended)");
+   953→    recommendations.add("Maintain updated inventory of all authorized wireless devices with BSSIDs");
+   954→    recommendations.add("Consider implementing 802.1X/EAP for enterprise network authentication");
+   955→    recommendations.add("Review and update wireless security policy documentation");
+   956→    
+   957→    // If mostly secure
+   958→    const insecureCount = networks.filter(n => n.riskScore > 30).length;
+   959→    if (insecureCount === 0) {
+   960→      recommendations.add("Overall wireless security posture is good. Continue monitoring and maintain current standards.");
+   961→    }
+   962→    
+   963→    return Array.from(recommendations);
+   964→  }
+   965→}
+   966→
+   967→// ============================================================================
+   968→// ATTACK SURFACE ANALYZER
+   969→// ============================================================================
+   970→
+   971→class AttackSurfaceAnalyzer {
+   972→  
+   973→  static analyze(networks: WirelessNetwork[]): AttackSurfaceAnalysis {
+   974→    // Handshake capture feasibility
+   975→    const pskNetworks = networks.filter(n => 
+   976→      n.authentication === "PSK" && 
+   977→      ["WPA2", "WPA3", "WPA-WPA2"].includes(n.encryption) &&
+   978→      n.clientCount > 0
+   979→    );
+   980→    const handshakeFeasibility = pskNetworks.length > 3 ? "HIGH" : 
+   981→                                  pskNetworks.length > 0 ? "MEDIUM" : "LOW";
+   982→    
+   983→    // Deauth susceptibility
+   984→    const deauthVulnerable = networks.filter(n => !n.pmfEnabled && n.encryption !== "OPEN").length;
+   985→    const deauthSusceptible = deauthVulnerable > 0;
+   986→    
+   987→    // KARMA attack susceptibility (responds to any probe request)
+   988→    const karmaSusceptible = networks.some(n => 
+   989→      n.encryption === "OPEN" || n.wpsEnabled
+   990→    );
+   991→    
+   992→    // PMKID attack feasibility (works against WPA2 with roaming enabled)
+   993→    const pmkidTargets = networks.filter(n => 
+   994→      n.encryption === "WPA2" && n.authentication === "PSK"
+   995→    ).length;
+   996→    const pmkidFeasible = pmkidTargets > 0;
+   997→    
+   998→    // Evil twin risk
+   999→    const openOrWpsNetworks = networks.filter(n => n.encryption === "OPEN" || n.wpsEnabled).length;
+  1000→    const evilTwinRisk = openOrWpsNetworks > 3 ? "HIGH" : 
+  1001→                          openOrWpsNetworks > 0 ? "MEDIUM" : "LOW";
+  1002→    
+  1003→    // Beacon security score (based on information disclosure)
+  1004→    const avgInfoDisclosure = networks.reduce((sum, n) => {
+  1005→      let infoScore = 0;
+  1006→      if (!n.isHidden) infoScore += 1;
+  1007→      if (n.wpsEnabled) infoScore += 2;
+  1008→      if (n.clientCount > 0) infoScore += 1;
+  1009→      return sum + infoScore;
+  1010→    }, 0) / networks.length;
+  1011→    const beaconScore = Math.max(0, 100 - (avgInfoDisclosure * 15));
+  1012→    
+  1013→    // Probe response analysis
+  1014→    const probeResponseAnalysis: ProbeResponseAnalysis = {
+  1015→      informationDisclosure: networks.some(n => !n.isHidden),
+  1016→      ssidInProbeResponses: true, // Most APs respond with SSID
+  1017→      supportedRatesExposed: true,
+  1018→      extendedCapabilitiesExposed: networks.some(n => n.encryption === "WPA3"),
+  1019→    };
+  1020→    
+  1021→    return {
+  1022→      handshakeCaptureFeasibility: handshakeFeasibility,
+  1023→      deauthSusceptibility: deauthSusceptible,
+  1024→      karmaSusceptibility: karmaSusceptible,
+  1025→      pmkidAttackFeasibility: pmkidFeasible,
+  1026→      evilTwinRisk: evilTwinRisk,
+  1027→      beaconSecurityScore: Math.round(beaconScore),
+  1028→      probeResponseAnalysis,
+  1029→    };
+  1030→  }
+  1031→}
+  1032→
+  1033→// ============================================================================
+  1034→// SCAN STORAGE
+  1035→// ============================================================================
+  1036→
+  1037→class ScanStore {
+  1038→  private scans: Map<string, ScanResult> = new Map();
+  1039→  
+  1040→  store(scan: ScanResult): void {
+  1041→    this.scans.set(scan.scanId, scan);
+  1042→  }
+  1043→  
+  1044→  get(scanId: string): ScanResult | undefined {
+  1045→    return this.scans.get(scanId);
+  1046→  }
+  1047→  
+  1048→  getAll(): ScanResult[] {
+  1049→    return Array.from(this.scans.values());
+  1050→  }
+  1051→  
+  1052→  clear(): void {
+  1053→    this.scans.clear();
+  1054→  }
+  1055→}
+  1056→
+  1057→const scanStore = new ScanStore();
+  1058→
+  1059→// ============================================================================
+  1060→// SCAN EXECUTOR
+  1061→// ============================================================================
+  1062→
+  1063→async function executeScan(request: ScanRequest): Promise<ScanResult> {
+  1064→  const startTime = Date.now();
+  1065→  const scanId = generateUUID();
+  1066→  const target = request.target || "auto-detect";
+  1067→  const scanType = request.scanType || "audit";
+  1068→  
+  1069→  // Generate simulated network data
+  1070→  const rawNetworks = NetworkSimulator.generateScanResults(request);
+  1071→  
+  1072→  // Analyze each network for vulnerabilities
+  1073→  const analyzedNetworks = rawNetworks.map(network => {
+  1074→    VulnerabilityEngine.analyzeAll(network, rawNetworks);
+  1075→    return network;
+  1076→  });
+  1077→  
+  1078→  // Generate aggregate findings
+  1079→  const findings = FindingsGenerator.generate(analyzedNetworks);
+  1080→  
+  1081→  // Calculate summary statistics
+  1082→  const secureNetworks = analyzedNetworks.filter(n => n.riskScore <= 20).length;
+  1083→  const insecureNetworks = analyzedNetworks.filter(n => n.riskScore > 20).length;
+  1084→  const rogueSuspects = analyzedNetworks.filter(n => n.isRogueSuspect).length;
+  1085→  
+  1086→  const summary: ScanSummary = {
+  1087→    networksFound: analyzedNetworks.length,
+  1088→    secureNetworks,
+  1089→    insecureNetworks,
+  1090→    rogueSuspects,
+  1091→    totalFindings: findings.length,
+  1092→    critical: findings.filter(f => f.severity === "CRITICAL").length,
+  1093→    high: findings.filter(f => f.severity === "HIGH").length,
+  1094→    medium: findings.filter(f => f.severity === "MEDIUM").length,
+  1095→    low: findings.filter(f => f.severity === "LOW").length,
+  1096→    info: findings.filter(f => f.severity === "INFO").length,
+  1097→  };
+  1098→  
+  1099→  // Generate recommendations
+  1100→  const recommendations = FindingsGenerator.generateRecommendations(findings, analyzedNetworks);
+  1101→  
+  1102→  // Analyze attack surface
+  1103→  const attackSurface = AttackSurfaceAnalyzer.analyze(analyzedNetworks);
+  1104→  
+  1105→  // Calculate overall risk score
+  1106→  const avgNetworkRisk = analyzedNetworks.reduce((sum, n) => sum + n.riskScore, 0) / analyzedNetworks.length;
+  1107→  const findingImpact = (summary.critical * 15) + (summary.high * 10) + (summary.medium * 5) + (summary.low * 2);
+  1108→  const overallRiskScore = Math.min(100, Math.round(avgNetworkRisk * 0.4 + findingImpact * 0.6));
+  1109→  
+  1110→  const endTime = Date.now();
+  1111→  
+  1112→  const result: ScanResult = {
+  1113→    scanId,
+  1114→    target,
+  1115→    status: "completed",
+  1116→    scanType,
+  1117→    timestamp: new Date(startTime).toISOString(),
+  1118→    completedAt: new Date(endTime).toISOString(),
+  1119→    duration: endTime - startTime,
+  1120→    riskScore: overallRiskScore,
+  1121→    networks: analyzedNetworks,
+  1122→    findings,
+  1123→    summary,
+  1124→    recommendations,
+  1125→    attackSurface,
+  1126→  };
+  1127→  
+  1128→  // Store the scan result
+  1129→  scanStore.store(result);
+  1130→  
+  1131→  return result;
+  1132→}
+  1133→
+  1134→// ============================================================================
+  1135→// API HANDLERS
+  1136→// ============================================================================
+  1137→
+  1138→function handleRoot(req: Request): Response {
+  1139→  return Response.json({
+  1140→    service: "Wireless Network Security Assessment Service",
+  1141→    version: "1.0.0",
+  1142→    description: "Professional-grade wireless network security scanning and vulnerability assessment tool",
+  1143→    partOf: "Enterprise Security Audit Platform",
+  1144→    capabilities: [
+  1145→      "WiFi Network Discovery & Profiling",
+  1146→      "Encryption Protocol Analysis (WEP, WPA, WPA2, WPA3)",
+  1147→      "Authentication Mode Detection",
+  1148→      "Cipher Suite Evaluation",
+  1149→      "Signal Strength & Coverage Analysis",
+  1150→      "Rogue Access Point Detection",
+  1151→      "Evil Twin Attack Susceptibility",
+  1152→      "WPS Vulnerability Detection",
+  1153→      "PMF Status Assessment",
+  1154→      "Band/Channel Analysis (2.4GHz, 5GHz, 6GHz)",
+  1155→      "Attack Surface Analysis",
+  1156→      "Handshake Capture Feasibility",
+  1157→      "Deauth/KARMA/PMKID Attack Simulation",
+  1158→    ],
+  1159→    endpoints: {
+  1160→      "GET /": "Service information (this response)",
+  1161→      "GET /health": "Health check endpoint",
+  1162→      "POST /scan": "Start a new wireless security scan",
+  1163→      "POST /scan/analyze": "Analyze specific BSSIDs/capabilities",
+  1164→      "GET /scan/:id": "Retrieve scan results by ID",
+  1165→      "GET /scans": "List all performed scans",
+  1166→    },
+  1167→    documentation: "See API endpoint descriptions for request/response formats",
+  1168→  });
+  1169→}
+  1170→
+  1171→function handleHealth(): Response {
+  1172→  return Response.json({
+  1173→    status: "healthy",
+  1174→    timestamp: generateTimestamp(),
+  1175→    uptime: process.uptime(),
+  1176→    service: "wireless-scanner",
+  1177→    version: "1.0.0",
+  1178→    checks: {
+  1179→      scanner: "operational",
+  1180→      database: "operational",
+  1181→      analyzer: "operational",
+  1182→    },
+  1183→  });
+  1184→}
+  1185→
+  1186→async function handleScan(req: Request): Promise<Response> {
+  1187→  try {
+  1188→    const body = await req.json() as ScanRequest;
+  1189→    
+  1190→    // Validate scan type
+  1191→    const validScanTypes: ScanType[] = ["discovery", "audit", "rogue"];
+  1192→    if (body.scanType && !validScanTypes.includes(body.scanType)) {
+  1193→      return Response.json(
+  1194→        { error: "Invalid scanType. Must be one of: discovery, audit, rogue" },
+  1195→        { status: 400 }
+  1196→      );
+  1197→    }
+  1198→    
+  1199→    // Execute the scan
+  1200→    const result = await executeScan(body);
+  1201→    
+  1202→    return Response.json(result, { status: 201 });
+  1203→  } catch (error) {
+  1204→    return Response.json(
+  1205→      { error: "Invalid request body", details: error instanceof Error ? error.message : "Unknown error" },
+  1206→      { status: 400 }
+  1207→    );
+  1208→  }
+  1209→}
+  1210→
+  1211→async function handleAnalyze(req: Request): Promise<Response> {
+  1212→  try {
+  1213→    const body = await req.json() as AnalyzeRequest;
+  1214→    
+  1215→    if (!body.bssids || !Array.isArray(body.bssids) || body.bssids.length === 0) {
+  1216→      return Response.json(
+  1217→        { error: "bssids array is required and must contain at least one BSSID" },
+  1218→        { status: 400 }
+  1219→      );
+  1220→    }
+  1221→    
+  1222→    // Generate analysis for provided BSSIDs
+  1223→    const networks: WirelessNetwork[] = body.bssids.map((bssid, index) => {
+  1224→      const network = NetworkSimulator.generateNetwork({ 
+  1225→        forceWeak: Math.random() < 0.3,
+  1226→        forceRogue: Math.random() < 0.15 
+  1227→      });
+  1228→      network.bssid = bssid;
+  1229→      return network;
+  1230→    });
+  1231→    
+  1232→    // Analyze each network
+  1233→    networks.forEach(network => {
+  1234→      VulnerabilityEngine.analyzeAll(network, networks);
+  1235→    });
+  1236→    
+  1237→    // Generate findings
+  1238→    const findings = FindingsGenerator.generate(networks);
+  1239→    
+  1240→    // Generate attack surface analysis
+  1241→    const attackSurface = AttackSurfaceAnalyzer.analyze(networks);
+  1242→    
+  1243→    return Response.json({
+  1244→      analysisId: generateUUID(),
+  1245→      timestamp: generateTimestamp(),
+  1246→      target: "custom-analysis",
+  1247→      networks,
+  1248→      findings,
+  1249→      attackSurface,
+  1250→      summary: {
+  1251→        networksAnalyzed: networks.length,
+  1252→        totalFindings: findings.length,
+  1253→        critical: findings.filter(f => f.severity === "CRITICAL").length,
+  1254→        high: findings.filter(f => f.severity === "HIGH").length,
+  1255→        medium: findings.filter(f => f.severity === "MEDIUM").length,
+  1256→      },
+  1257→    });
+  1258→  } catch (error) {
+  1259→    return Response.json(
+  1260→      { error: "Invalid request body", details: error instanceof Error ? error.message : "Unknown error" },
+  1261→      { status: 400 }
+  1262→    );
+  1263→  }
+  1264→}
+  1265→
+  1266→function handleGetScan(scanId: string): Response {
+  1267→  const scan = scanStore.get(scanId);
+  1268→  
+  1269→  if (!scan) {
+  1270→    return Response.json(
+  1271→      { error: "Scan not found", scanId },
+  1272→      { status: 404 }
+  1273→    );
+  1274→  }
+  1275→  
+  1276→  return Response.json(scan);
+  1277→}
+  1278→
+  1279→function handleListScans(): Response {
+  1280→  const scans = scanStore.getAll();
+  1281→  
+  1282→  return Response.json({
+  1283→    scans: scans.map(s => ({
+  1284→      scanId: s.scanId,
+  1285→      target: s.target,
+  1286→      status: s.status,
+  1287→      scanType: s.scanType,
+  1288→      timestamp: s.timestamp,
+  1289→      riskScore: s.riskScore,
+  1290→      networksFound: s.summary.networksFound,
+  1291→      totalFindings: s.summary.totalFindings,
+  1292→    })),
+  1293→    total: scans.length,
+  1294→  });
+  1295→}
+  1296→
+  1297→// ============================================================================
+  1298→// ROUTER
+  1299→// ============================================================================
+  1300→
+  1301→function router(req: Request): Response {
+  1302→  const url = new URL(req.url);
+  1303→  const path = url.pathname;
+  1304→  const method = req.method;
+  1305→  
+  1306→  // Root endpoint
+  1307→  if (path === "/" && method === "GET") {
+  1308→    return handleRoot(req);
+  1309→  }
+  1310→  
+  1311→  // Health check
+  1312→  if (path === "/health" && method === "GET") {
+  1313→    return handleHealth();
+  1314→  }
+  1315→  
+  1316→  // Start new scan
+  1317→  if (path === "/scan" && method === "POST") {
+  1318→    return handleScan(req);
+  1319→  }
+  1320→  
+  1321→  // Analyze specific data
+  1322→  if (path === "/scan/analyze" && method === "POST") {
+  1323→    return handleAnalyze(req);
+  1324→  }
+  1325→  
+  1326→  // Get scan by ID
+  1327→  const scanIdMatch = path.match(/^\/scan\/([a-f0-9-]+)$/);
+  1328→  if (scanIdMatch && method === "GET") {
+  1329→    return handleGetScan(scanIdMatch[1]);
+  1330→  }
+  1331→  
+  1332→  // List all scans
+  1333→  if (path === "/scans" && method === "GET") {
+  1334→    return handleListScans();
+  1335→  }
+  1336→  
+  1337→  // 404 - Not Found
+  1338→  return Response.json(
+  1339→    { error: "Not Found", message: `No route for ${method} ${path}`, availableEndpoints: ["/", "/health", "/scan", "/scan/analyze", "/scan/:id", "/scans"] },
+  1340→    { status: 404 }
+  1341→  );
+  1342→}
+  1343→
+  1344→// ============================================================================
+  1345→// SERVER STARTUP
+  1346→// ============================================================================
+  1347→
+  1348→console.log(`
+  1349→╔══════════════════════════════════════════════════════════════════╗
+  1350→║                                                                  ║
+  1351→║   📡 Wireless Network Security Assessment Service                 ║
+  1352→║   ────────────────────────────────────────────────────────       ║
+  1353→║   Version: 1.0.0                                                 ║
+  1354→║   Port: ${PORT}                                                     ║
+  1355→║   Part of: Enterprise Security Audit Platform                    ║
+  1356→║                                                                  ║
+  1357→╚══════════════════════════════════════════════════════════════════╝
+  1358→`);
+  1359→
+  1360→serve({
+  1361→  port: PORT,
+  1362→  fetch: router,
+  1363→});
+  1364→
+  1365→console.log(`✅ Wireless Scanner service started on http://localhost:${PORT}`);
+  1366→console.log(`📋 Available endpoints:`);
+  1367→console.log(`   GET  /              - Service information`);
+  1368→console.log(`   GET  /health        - Health check`);
+  1369→console.log(`   POST /scan          - Start wireless scan`);
+  1370→console.log(`   POST /scan/analyze  - Analyze captured data`);
+  1371→console.log(`   GET  /scan/:id      - Get scan results`);
+  1372→console.log(`   GET  /scans         - List all scans`);
+  1373→

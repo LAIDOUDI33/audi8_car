@@ -1,0 +1,702 @@
+  1001→  }
+  1002→
+  1003→  /**
+  1004→   * Extract error messages from response bodies
+  1005→   */
+  1006→  private extractErrorMessages(bodies: string[]): string[] {
+  1007→    const messages: string[] = [];
+  1008→    const errorPatterns = [
+  1009→      /(?:username|user|account)\s+(?:does not exist|not found|invalid|incorrect)/gi,
+  1010→      /(?:password|pass)\s+(?:incorrect|invalid|wrong)/gi,
+  1011→      /(?:invalid|incorrect)\s+(?:credentials|login|authentication)/gi,
+  1012→      /(?:no\s+)?(?:user|account)\s+(?:found|exists)/gi,
+  1013→      /(?:user|account)\s+(?:disabled|locked|banned)/gi
+  1014→    ];
+  1015→
+  1016→    for (const body of bodies) {
+  1017→      for (const pattern of errorPatterns) {
+  1018→        const matches = body.match(pattern);
+  1019→        if (matches) {
+  1020→          messages.push(...matches);
+  1021→        }
+  1022→      }
+  1023→    }
+  1024→
+  1025→    return messages;
+  1026→  }
+  1027→
+  1028→  /**
+  1029→   * Detect account lockout policy by attempting multiple failed logins
+  1030→   */
+  1031→  private async detectLockoutPolicy(targetUrl: string): Promise<void> {
+  1032→    const result: LockoutPolicyResult = {
+  1033→      detected: false,
+  1034→      evidence: []
+  1035→    };
+  1036→
+  1037→    try {
+  1038→      const loginUrl = await this.findLoginEndpoint(targetUrl);
+  1039→      if (!loginUrl) {
+  1040→        result.evidence.push('Could not find login endpoint for lockout testing');
+  1041→        this.results.accountLockout = result;
+  1042→        return;
+  1043→      }
+  1044→
+  1045→      const testUsername = `lockout_test_${Date.now()}`;
+  1046→      const attempts = 10;
+  1047→      const responses: number[] = [];
+  1048→
+  1049→      // Make multiple failed login attempts
+  1050→      for (let i = 0; i < attempts; i++) {
+  1051→        try {
+  1052→          const response = await this.httpClient.makeRequest(loginUrl, {
+  1053→            method: 'POST',
+  1054→            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+  1055→            body: `username=${encodeURIComponent(testUsername)}&password=WrongPassword${i}!&login=Login`
+  1056→          });
+  1057→          responses.push(response.status);
+  1058→
+  1059→          // Check for lockout indication
+  1060→          const bodyLower = response.body?.toLowerCase() || '';
+  1061→          if (
+  1062→            bodyLower.includes('lock') ||
+  1063→            bodyLower.includes('temporary') ||
+  1064→            bodyLower.includes('try again later') ||
+  1065→            bodyLower.includes('too many') ||
+  1066→            bodyLower.includes('blocked') ||
+  1067→            bodyLower.includes('disabled')
+  1068→          ) {
+  1069→            result.detected = true;
+  1070→            result.lockoutThreshold = i + 1;
+  1071→            result.evidence.push(`Account locked after ${i + 1} failed attempts`);
+  1072→            
+  1073→            // Try to determine lockout duration
+  1074→            const durationMatch = response.body?.match(/(\d+)\s*(minute|hour|second)/i);
+  1075→            if (durationMatch) {
+  1076→              const value = parseInt(durationMatch[1]);
+  1077→              const unit = durationMatch[2].toLowerCase();
+  1078→              if (unit === 'minute') result.lockoutDuration = value * 60;
+  1079→              else if (unit === 'hour') result.lockoutDuration = value * 3600;
+  1080→              else result.lockoutDuration = value;
+  1081→            }
+  1082→            break;
+  1083→          }
+  1084→
+  1085→          // Small delay between attempts
+  1086→          await new Promise(resolve => setTimeout(resolve, 500));
+  1087→        } catch (err) {
+  1088→          // Continue trying
+  1089→        }
+  1090→      }
+  1091→
+  1092→      // If no lockout detected after many attempts
+  1093→      if (!result.detected) {
+  1094→        result.evidence.push(`No lockout detected after ${attempts} failed attempts`);
+  1095→        result.evidence.push('Account may be vulnerable to brute force attacks');
+  1096→      }
+  1097→
+  1098→    } catch (error: any) {
+  1099→      result.evidence.push(`Lockout detection error: ${error.message}`);
+  1100→    }
+  1101→
+  1102→    this.results.accountLockout = result;
+  1103→
+  1104→    // Update score if no lockout policy
+  1105→    if (!result.detected) {
+  1106→      this.results.summary!.totalIssues++;
+  1107→      this.results.summary!.highIssues++;
+  1108→      this.results.summary!.securityScore = Math.max(0, (this.results.summary!.securityScore || 100) - 15);
+  1109→    }
+  1110→  }
+  1111→
+  1112→  /**
+  1113→   * Check for MFA (Multi-Factor Authentication) support
+  1114→   */
+  1115→  private async checkMFASupport(targetUrl: string): Promise<void> {
+  1116→    const mfaStatus = {
+  1117→      implemented: false,
+  1118→      method: undefined as string | undefined,
+  1119→      enforced: false,
+  1120→      issues: [] as string[]
+  1121→    };
+  1122→
+  1123→    try {
+  1124→      // Check various MFA-related endpoints and indicators
+  1125→      const mfaIndicators = [
+  1126→        { url: `${targetUrl}/mfa`, label: 'MFA setup page' },
+  1127→        { url: `${targetUrl}/2fa`, label: '2FA setup page' },
+  1128→        { url: `${targetUrl}/auth/mfa`, label: 'Auth MFA page' },
+  1129→        { url: `${targetUrl}/auth/2fa`, label: 'Auth 2FA page' },
+  1130→        { url: `${targetUrl}/settings/security`, label: 'Security settings' },
+  1131→        { url: `${targetUrl}/account/security`, label: 'Account security' },
+  1132→        { url: `${targetUrl}/verify`, label: 'Verification page' }
+  1133→      ];
+  1134→
+  1135→      for (const indicator of mfaIndicators) {
+  1136→        try {
+  1137→          const response = await this.httpClient.makeRequest(indicator.url);
+  1138→          
+  1139→          if (response.status !== 404 && response.status !== 405) {
+  1140→            const bodyLower = response.body?.toLowerCase() || '';
+  1141→            
+  1142→            // Look for MFA-related content
+  1143→            const mfaKeywords = [
+  1144→              'two-factor', '2fa', 'mfa', 'multi-factor', 'totp',
+  1145→              'authenticator', 'verification code', 'sms code',
+  1146→              'google authenticator', 'authy', 'duo security',
+  1147→              'yubikey', 'hardware token', 'fido', 'webauthn'
+  1148→            ];
+  1149→
+  1150→            const foundKeywords = mfaKeywords.filter(kw => bodyLower.includes(kw));
+  1151→            
+  1152→            if (foundKeywords.length > 0) {
+  1153→              mfaStatus.implemented = true;
+  1154→              
+  1155→              // Determine MFA method
+  1156→              if (bodyLower.includes('totp') || bodyLower.includes('authenticator')) {
+  1157→                mfaStatus.method = 'TOTP (Time-based OTP)';
+  1158→              } else if (bodyLower.includes('sms') || bodyLower.includes('phone')) {
+  1159→                mfaStatus.method = 'SMS-based';
+  1160→              } else if (bodyLower.includes('email')) {
+  1161→                mfaStatus.method = 'Email-based';
+  1162→              } else if (bodyLower.includes('yubikey') || bodyLower.includes('fido') || bodyLower.includes('webauthn')) {
+  1163→                mfaStatus.method = 'Hardware Token / WebAuthn';
+  1164→              } else {
+  1165→                mfaStatus.method = 'Multiple methods available';
+  1166→              }
+  1167→
+  1168→              // Check if MFA is enforced (required vs optional)
+  1169→              if (bodyLower.includes('required') || bodyLower.includes('mandatory') || bodyLower.includes('enforced')) {
+  1170→                mfaStatus.enforced = true;
+  1171→              }
+  1172→              
+  1173→              break;
+  1174→            }
+  1175→          }
+  1176→        } catch (err) {
+  1177→          // Continue checking other endpoints
+  1178→        }
+  1179→      }
+  1180→
+  1181→      // Check login page for MFA prompts
+  1182→      const loginUrl = await this.findLoginEndpoint(targetUrl);
+  1183→      if (loginUrl) {
+  1184→        try {
+  1185→          const loginResponse = await this.httpClient.makeRequest(loginUrl);
+  1186→          const loginBody = loginResponse.body?.toLowerCase() || '';
+  1187→          
+  1188→          if (loginBody.includes('2fa') || loginBody.includes('mfa') || loginBody.includes('verification')) {
+  1189→            if (!mfaStatus.implemented) {
+  1190→              mfaStatus.implemented = true;
+  1191→              mfaStatus.method = 'Detected at login flow';
+  1192→            }
+  1193→          }
+  1194→        } catch (err) {
+  1195→          // Ignore errors
+  1196→        }
+  1197→      }
+  1198→
+  1199→      // Generate issues if MFA not implemented
+  1200→      if (!mfaStatus.implemented) {
+  1201→        mfaStatus.issues.push('Multi-factor authentication (MFA) is not implemented');
+  1202→        mfaStatus.issues.push('Accounts are protected only by single factor (password)');
+  1203→        mfaStatus.issues.push('Implement MFA to protect against credential theft and phishing');
+  1204→        
+  1205→        this.results.summary!.totalIssues++;
+  1206→        this.results.summary!.highIssues++;
+  1207→        this.results.summary!.securityScore = Math.max(0, (this.results.summary!.securityScore || 100) - 20);
+  1208→      } else if (!mfaStatus.enforced) {
+  1209→        mfaStatus.issues.push('MFA is available but not enforced for all users');
+  1210→        mfaStatus.issues.push('Consider enforcing MFA for enhanced security');
+  1211→        
+  1212→        this.results.summary!.totalIssues++;
+  1213→        this.results.summary!.mediumIssues++;
+  1214→        this.results.summary!.securityScore = Math.max(0, (this.results.summary!.securityScore || 100) - 5);
+  1215→      }
+  1216→
+  1217→    } catch (error: any) {
+  1218→      mfaStatus.issues.push(`MFA detection error: ${error.message}`);
+  1219→    }
+  1220→
+  1221→    this.results.mfaStatus = mfaStatus;
+  1222→  }
+  1223→
+  1224→  /**
+  1225→   * Analyze session cookies for security attributes
+  1226→   */
+  1227→  private async analyzeSessionCookies(targetUrl: string): Promise<void> {
+  1228→    const cookies: CookieAnalysisResult[] = [];
+  1229→
+  1230→    try {
+  1231→      // Request the main page to get initial cookies
+  1232→      const mainResponse = await this.httpClient.makeRequest(targetUrl);
+  1233→      cookies.push(...mainResponse.cookies);
+  1234→
+  1235→      // Try login page
+  1236→      const loginUrl = await this.findLoginEndpoint(targetUrl);
+  1237→      if (loginUrl) {
+  1238→        const loginResponse = await this.httpClient.makeRequest(loginUrl);
+  1239→        cookies.push(...loginResponse.cookies);
+  1240→      }
+  1241→
+  1242→      // Try other common pages that might set cookies
+  1243→      const additionalPages = [
+  1244→        `${targetUrl}/dashboard`,
+  1245→        `${targetUrl}/profile`,
+  1246→        `${targetUrl}/api/session`,
+  1247→        `${targetUrl}/health`
+  1248→      ];
+  1249→
+  1250→      for (const page of additionalPages) {
+  1251→        try {
+  1252→          const response = await this.httpClient.makeRequest(page);
+  1253→          cookies.push(...response.cookies);
+  1254→        } catch (err) {
+  1255→          // Skip unavailable pages
+  1256→        }
+  1257→      }
+  1258→
+  1259→      // Remove duplicate cookies by name
+  1260→      const uniqueCookies = cookies.filter((cookie, index, self) =>
+  1261→        index === self.findIndex(c => c.name === cookie.name)
+  1262→      );
+  1263→
+  1264→      this.results.sessionCookies = uniqueCookies;
+  1265→
+  1266→      // Count issues from cookies
+  1267→      for (const cookie of uniqueCookies) {
+  1268→        switch (cookie.severity) {
+  1269→          case 'critical':
+  1270→            this.results.summary!.criticalIssues++;
+  1271→            this.results.summary!.totalIssues++;
+  1272→            this.results.summary!.securityScore = Math.max(0, (this.results.summary!.securityScore || 100) - 10);
+  1273→            break;
+  1274→          case 'high':
+  1275→            this.results.summary!.highIssues++;
+  1276→            this.results.summary!.totalIssues++;
+  1277→            this.results.summary!.securityScore = Math.max(0, (this.results.summary!.securityScore || 100) - 7);
+  1278→            break;
+  1279→          case 'medium':
+  1280→            this.results.summary!.mediumIssues++;
+  1281→            this.results.summary!.totalIssues++;
+  1282→            this.results.summary!.securityScore = Math.max(0, (this.results.summary!.securityScore || 100) - 4);
+  1283→            break;
+  1284→          case 'low':
+  1285→            this.results.summary!.lowIssues++;
+  1286→            this.results.summary!.totalIssues++;
+  1287→            break;
+  1288→        }
+  1289→      }
+  1290→
+  1291→    } catch (error: any) {
+  1292→      console.error('Cookie analysis error:', error.message);
+  1293→      this.results.sessionCookies = cookies;
+  1294→    }
+  1295→  }
+  1296→
+  1297→  /**
+  1298→   * Analyze JWT (JSON Web Token) configuration if tokens are found
+  1299→   */
+  1300→  private async analyzeJWTConfiguration(targetUrl: string): Promise<void> {
+  1301→    const result: JwtAnalysisResult = {
+  1302→      algorithm: 'none',
+  1303→      hasNoneAlgorithm: false,
+  1304→      expiryTime: null,
+  1305→      secretStrength: 'unknown',
+  1306→      issues: [],
+  1307→      severity: 'info'
+  1308→    };
+  1309→
+  1310→    try {
+  1311→      // Look for JWT tokens in responses
+  1312→      const jwtPattern = /eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g;
+  1313→      
+  1314→      // Check multiple endpoints for JWT tokens
+  1315→      const endpointsToCheck = [
+  1316→        targetUrl,
+  1317→        `${targetUrl}/api/auth/token`,
+  1318→        `${targetUrl}/api/user`,
+  1319→        `${targetUrl}/auth/callback`
+  1320→      ];
+  1321→
+  1322→      let foundToken: string | null = null;
+  1323→
+  1324→      for (const endpoint of endpointsToCheck) {
+  1325→        try {
+  1326→          const response = await this.httpClient.makeRequest(endpoint);
+  1327→          const matches = response.body?.match(jwtPattern);
+  1328→          
+  1329→          if (matches && matches.length > 0) {
+  1330→            foundToken = matches[0];
+  1331→            break;
+  1332→          }
+  1333→
+  1334→          // Also check Authorization header requirements
+  1335→          const wwwAuth = response.headers['www-authenticate'] || '';
+  1336→          if (wwwAuth.toLowerCase().includes('bearer')) {
+  1337→            // Bearer token auth likely uses JWT
+  1338→            result.issues.push('Bearer token authentication detected - verify JWT implementation');
+  1339→            result.severity = 'info';
+  1340→          }
+  1341→        } catch (err) {
+  1342→          // Skip
+  1343→        }
+  1344→      }
+  1345→
+  1346→      if (foundToken) {
+  1347→        try {
+  1348→          // Decode JWT payload (without verification)
+  1349→          const parts = foundToken.split('.');
+  1350→          if (parts.length === 3) {
+  1351→            // Decode header
+  1352→            const header = JSON.parse(atob(parts[0]));
+  1353→            result.algorithm = header.alg || 'unknown';
+  1354→
+  1355→            // Decode payload
+  1356→            const payload = JSON.parse(atob(parts[1]));
+  1357→
+  1358→            // Check for expiry
+  1359→            if (payload.exp) {
+  1360→              const expTime = payload.exp * 1000;
+  1361→              const now = Date.now();
+  1362→              result.expiryTime = expTime - now;
+  1363→              
+  1364→              if (result.expiryTime <= 0) {
+  1365→                result.issues.push('JWT token has expired');
+  1366→                result.severity = 'medium';
+  1367→              } else if (result.expiryTime < 3600000) { // Less than 1 hour
+  1368→                result.issues.push('JWT token expires in less than 1 hour - may be too short');
+  1369→                result.severity = 'low';
+  1370→              } else if (result.expiryTime > 30 * 24 * 3600000) { // More than 30 days
+  1371→                result.issues.push('JWT token expiry time exceeds 30 days - may be too long');
+  1372→                result.severity = 'medium';
+  1373→              }
+  1374→            } else {
+  1375→              result.issues.push('JWT token has no expiration (exp claim)');
+  1376→              result.severity = 'critical';
+  1377→            }
+  1378→
+  1379→            // Check for audience
+  1380→            if (payload.aud) {
+  1381→              result.audience = Array.isArray(payload.aud) ? payload.aud.join(', ') : payload.aud;
+  1382→            } else {
+  1383→              result.issues.push('JWT token missing audience (aud) claim');
+  1384→              result.severity = this.getHigherJwtSeverity(result.severity, 'medium');
+  1385→            }
+  1386→
+  1387→            // Check for issuer
+  1388→            if (payload.iss) {
+  1389→              result.issuer = payload.iss;
+  1390→            } else {
+  1391→              result.issues.push('JWT token missing issuer (iss) claim');
+  1392→              result.severity = this.getHigherJwtSeverity(result.severity, 'low');
+  1393→            }
+  1394→
+  1395→            // Check for dangerous algorithms
+  1396→            if (result.algorithm === 'none' || result.algorithm === 'NONE') {
+  1397→              result.hasNoneAlgorithm = true;
+  1398→              result.issues.push('JWT accepts "none" algorithm - critical vulnerability!');
+  1399→              result.severity = 'critical';
+  1400→            } else if (result.algorithm === 'HS256' || result.algorithm === 'HS384' || result.algorithm === 'HS512') {
+  1401→              result.secretStrength = 'unknown'; // Cannot determine remotely
+  1402→              result.issues.push('HMAC-based algorithm used - ensure strong secret key');
+  1403→              result.severity = this.getHigherJwtSeverity(result.severity, 'info');
+  1404→            } else if (result.algorithm.startsWith('RS') || result.algorithm.startsWith('ES')) {
+  1405→              result.secretStrength = 'strong';
+  1406→              result.issues.push('Asymmetric algorithm used - good practice');
+  1407→              result.severity = 'info';
+  1408→            }
+  1409→
+  1410→            // Check for sensitive data in payload
+  1411→            const sensitiveFields = ['password', 'secret', 'apikey', 'token', 'credit'];
+  1412→            for (const field of sensitiveFields) {
+  1413→              if (field in payload) {
+  1414→                result.issues.push(`Sensitive field "${field}" found in JWT payload`);
+  1415→                result.severity = this.getHigherJwtSeverity(result.severity, 'high');
+  1416→              }
+  1417→            }
+  1418→          }
+  1419→        } catch (decodeError) {
+  1420→          result.issues.push('Failed to decode JWT token');
+  1421→          result.severity = 'medium';
+  1422→        }
+  1423→      } else {
+  1424→        // No JWT found - this is informational
+  1425→        result.issues.push('No JWT tokens detected in responses');
+  1426→        result.severity = 'info';
+  1427→      }
+  1428→
+  1429→    } catch (error: any) {
+  1430→      result.issues.push(`JWT analysis error: ${error.message}`);
+  1431→    }
+  1432→
+  1433→    this.results.jwtConfig = result;
+  1434→
+  1435→    // Update score based on JWT issues
+  1436→    if (result.severity === 'critical') {
+  1437→      this.results.summary!.criticalIssues++;
+  1438→      this.results.summary!.totalIssues++;
+  1439→      this.results.summary!.securityScore = Math.max(0, (this.results.summary!.securityScore || 100) - 25);
+  1440→    } else if (result.severity === 'high') {
+  1441→      this.results.summary!.highIssues++;
+  1442→      this.results.summary!.totalIssues++;
+  1443→      this.results.summary!.securityScore = Math.max(0, (this.results.summary!.securityScore || 100) - 10);
+  1444→    }
+  1445→  }
+  1446→
+  1447→  /**
+  1448→   * Get higher severity for JWT analysis
+  1449→   */
+  1450→  private getHigherJwtSeverity(current: string, newSeverity: string): 'critical' | 'high' | 'medium' | 'low' | 'info' {
+  1451→    const levels = ['info', 'low', 'medium', 'high', 'critical'];
+  1452→    const currentIndex = levels.indexOf(current);
+  1453→    const newIndex = levels.indexOf(newSeverity);
+  1454→    return (newIndex > currentIndex ? levels[newIndex] : levels[currentIndex]) as any;
+  1455→  }
+  1456→
+  1457→  /**
+  1458→   * Analyze password reset functionality for security flaws
+  1459→   */
+  1460→  private async analyzePasswordReset(targetUrl: string): Promise<void> {
+  1461→    const result: PasswordResetResult = {
+  1462→      tokenPredictionRisk: 'unknown',
+  1463→      hostHeaderInjection: false,
+  1464→      emailEnumeration: false,
+  1465→      issues: [],
+  1466→      severity: 'info'
+  1467→    };
+  1468→
+  1469→    try {
+  1470→      // Find password reset endpoint
+  1471→      const resetEndpoints = [
+  1472→        `${targetUrl}/forgot-password`,
+  1473→        `${targetUrl}/reset-password`,
+  1474→        `${targetUrl}/password/reset`,
+  1475→        `${targetUrl}/auth/forgot`,
+  1476→        `${targetUrl}/auth/reset`,
+  1477→        `${targetUrl}/recover`,
+  1478→        `${targetUrl}/account/recover`
+  1479→      ];
+  1480→
+  1481→      let resetUrl: string | null = null;
+  1482→
+  1483→      for (const endpoint of resetEndpoints) {
+  1484→        try {
+  1485→          const response = await this.httpClient.makeRequest(endpoint);
+  1486→          if (response.status !== 404 && response.status !== 405) {
+  1487→            resetUrl = endpoint;
+  1488→            break;
+  1489→          }
+  1490→        } catch (err) {
+  1491→          // Skip
+  1492→        }
+  1493→      }
+  1494→
+  1495→      if (!resetUrl) {
+  1496→        result.issues.push('No password reset endpoint found');
+  1497→        result.severity = 'info';
+  1498→        this.results.passwordReset = result;
+  1499→        return;
+  1500→      }
+  1501→
+  1502→      // Test for email enumeration through reset functionality
+  1503→      const testEmails = [
+  1504→        `nonexistent_${Date.now()}@example.com`,
+  1505→        'admin@example.com',
+  1506→        'test@example.com'
+  1507→      ];
+  1508→
+  1509→      const resetResponses: Array<{ email: string; status: number; body: string }> = [];
+  1510→
+  1511→      for (const email of testEmails) {
+  1512→        try {
+  1513→          const response = await this.httpClient.makeRequest(resetUrl!, {
+  1514→            method: 'POST',
+  1515→            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+  1516→            body: `email=${encodeURIComponent(email)}&submit=Submit`
+  1517→          });
+  1518→          resetResponses.push({ email, status: response.status, body: response.body?.substring(0, 500) || '' });
+  1519→        } catch (err) {
+  1520→          // Skip
+  1521→        }
+  1522→      }
+  1523→
+  1524→      // Analyze responses for email enumeration
+  1525→      if (resetResponses.length >= 2) {
+  1526→        const bodies = resetResponses.map(r => r.body.toLowerCase());
+  1527→        const statuses = [...new Set(resetResponses.map(r => r.status))];
+  1528→        
+  1529→        // Different messages for different emails
+  1530→        const messages = bodies.map(b => {
+  1531→          const match = b.match(/[a-z][^<>]{10,100}/gi);
+  1532→          return match ? match[0] : '';
+  1533→        }).filter(m => m);
+  1534→
+  1535→        const uniqueMessages = [...new Set(messages)];
+  1536→        
+  1537→        if (uniqueMessages.length > 1) {
+  1538→          result.emailEnumeration = true;
+  1539→          result.issues.push('Email enumeration possible through password reset');
+  1540→          result.issues.push('Different responses for different email addresses');
+  1541→          result.severity = 'high';
+  1542→        }
+  1543→
+  1544→        // Different status codes
+  1545→        if (statuses.length > 1) {
+  1546→          result.emailEnumeration = true;
+  1547→          result.issues.push('Different HTTP status codes indicate email existence');
+  1548→          result.severity = this.getHigherResetSeverity(result.severity, 'high');
+  1549→        }
+  1550→      }
+  1551→
+  1552→      // Test for Host header injection
+  1553→      try {
+  1554→        const injectedResponse = await this.httpClient.makeRequest(resetUrl!, {
+  1555→          method: 'POST',
+  1556→          headers: { 
+  1557→            'Content-Type': 'application/x-www-form-urlencoded',
+  1558→            'Host': 'attacker.com'
+  1559→          },
+  1560→          body: `email=victim@example.com&submit=Submit`
+  1561→        });
+  1562→
+  1563→        const bodyLower = injectedResponse.body?.toLowerCase() || '';
+  1564→        if (bodyLower.includes('attacker.com') || bodyLower.includes('link sent') || bodyLower.includes('email sent')) {
+  1565→          result.hostHeaderInjection = true;
+  1566→          result.issues.push('Possible Host header injection in password reset');
+  1567→          result.issues.push('Password reset links may be poisoned');
+  1568→          result.severity = this.getHigherResetSeverity(result.severity, 'critical');
+  1569→        }
+  1570→      } catch (err) {
+  1571→        // Skip
+  1572→      }
+  1573→
+  1574→      // Check for token prediction risks (based on response analysis)
+  1575→      const resetPageResponse = await this.httpClient.makeRequest(resetUrl!);
+  1576→      const resetBody = resetPageResponse.body?.toLowerCase() || '';
+  1577→
+  1578→      if (resetBody.includes('token') || resetBody.includes('code')) {
+  1579→        // Look for hints about token format
+  1580→        if (resetBody.includes('numeric') || resetBody.includes('digits')) {
+  1581→          result.tokenPredictionRisk = 'high';
+  1582→          result.issues.push('Reset token appears to be numeric - may be predictable');
+  1583→          result.severity = this.getHigherResetSeverity(result.severity, 'high');
+  1584→        } else if (resetBody.includes('6 digit') || resetBody.includes('4 digit')) {
+  1585→          result.tokenPredictionRisk = 'high';
+  1586→          result.issues.push('Short numeric code used for reset - brute forceable');
+  1587→          result.severity = this.getHigherResetSeverity(result.severity, 'high');
+  1588→        } else {
+  1589→          result.tokenPredictionRisk = 'low';
+  1590→          result.issues.push('Reset token format appears secure');
+  1591→        }
+  1592→      }
+  1593→
+  1594→      // General recommendations
+  1595→      if (result.issues.length === 0) {
+  1596→        result.issues.push('Password reset implementation appears secure');
+  1597→        result.severity = 'info';
+  1598→      }
+  1599→
+  1600→    } catch (error: any) {
+  1601→      result.issues.push(`Password reset analysis error: ${error.message}`);
+  1602→    }
+  1603→
+  1604→    this.results.passwordReset = result;
+  1605→
+  1606→    // Update score
+  1607→    if (result.severity === 'critical') {
+  1608→      this.results.summary!.criticalIssues++;
+  1609→      this.results.summary!.totalIssues++;
+  1610→      this.results.summary!.securityScore = Math.max(0, (this.results.summary!.securityScore || 100) - 20);
+  1611→    } else if (result.severity === 'high') {
+  1612→      this.results.summary!.highIssues++;
+  1613→      this.results.summary!.totalIssues++;
+  1614→      this.results.summary!.securityScore = Math.max(0, (this.results.summary!.securityScore || 100) - 12);
+  1615→    }
+  1616→  }
+  1617→
+  1618→  /**
+  1619→   * Get higher severity for password reset analysis
+  1620→   */
+  1621→  private getHigherResetSeverity(current: string, newSeverity: string): 'critical' | 'high' | 'medium' | 'low' | 'info' {
+  1622→    const levels = ['info', 'low', 'medium', 'high', 'critical'];
+  1623→    const currentIndex = levels.indexOf(current);
+  1624→    const newIndex = levels.indexOf(newSeverity);
+  1625→    return (newIndex > currentIndex ? levels[newIndex] : levels[currentIndex]) as any;
+  1626→  }
+  1627→
+  1628→  /**
+  1629→   * Analyze remember-me functionality for security
+  1630→   */
+  1631→  private async analyzeRememberMe(targetUrl: string): Promise<void> {
+  1632→    const rememberMe = {
+  1633→      present: false,
+  1634→      secure: false,
+  1635→      issues: [] as string[]
+  1636→    };
+  1637→
+  1638→    try {
+  1639→      const loginUrl = await this.findLoginEndpoint(targetUrl);
+  1640→      if (!loginUrl) {
+  1641→        rememberMe.issues.push('Could not find login endpoint to test remember-me');
+  1642→        this.results.rememberMe = rememberMe;
+  1643→        return;
+  1644→      }
+  1645→
+  1646→      // Get login page and look for remember-me checkbox
+  1647→      const loginPageResponse = await this.httpClient.makeRequest(loginUrl);
+  1648→      const loginBody = loginPageResponse.body?.toLowerCase() || '';
+  1649→
+  1650→      if (
+  1651→        loginBody.includes('remember') ||
+  1652→        loginBody.includes('remember-me') ||
+  1653→        loginBody.includes('remember_me') ||
+  1654→        loginBody.includes('keep me') ||
+  1655→        loginBody.includes('stay signed') ||
+  1656→        loginBody.includes('keep logged')
+  1657→      ) {
+  1658→        rememberMe.present = true;
+  1659→
+  1660→        // Try submitting with remember-me enabled
+  1661→        try {
+  1662→          const rememberMeResponse = await this.httpClient.makeRequest(loginUrl, {
+  1663→            method: 'POST',
+  1664→            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+  1665→            body: 'username=test&password=test&remember-me=on&remember=1&login=Login'
+  1666→          });
+  1667→
+  1668→          // Check if persistent cookie was set
+  1669→          const rememberCookie = rememberMeResponse.cookies.find(c =>
+  1670→            c.name.toLowerCase().includes('remember') ||
+  1671→            c.name.toLowerCase().includes('persistent') ||
+  1672→            c.name.toLowerCase().includes('auto_login')
+  1673→          );
+  1674→
+  1675→          if (rememberCookie) {
+  1676→            if (rememberCookie.secure && rememberCookie.httpOnly) {
+  1677→              rememberMe.secure = true;
+  1678→              rememberMe.issues.push('Remember-me cookie has Secure and HttpOnly flags');
+  1679→            } else {
+  1680→              rememberMe.secure = false;
+  1681→              if (!rememberCookie.secure) {
+  1682→                rememberMe.issues.push('Remember-me cookie missing Secure flag');
+  1683→              }
+  1684→              if (!rememberCookie.httpOnly) {
+  1685→                rememberMe.issues.push('Remember-me cookie missing HttpOnly flag');
+  1686→              }
+  1687→            }
+  1688→
+  1689→            // Check cookie lifetime
+  1690→            if (rememberCookie.maxAge && rememberCookie.maxAge > 30 * 24 * 60 * 60) {
+  1691→              rememberMe.issues.push('Remember-me cookie lifetime exceeds 30 days');
+  1692→            }
+  1693→          } else {
+  1694→            rememberMe.issues.push('Remember-me feature present but no persistent cookie detected');
+  1695→          }
+  1696→        } catch (err) {
+  1697→          rememberMe.issues.push('Could not test remember-me submission');
+  1698→        }
+  1699→      } else {
+  1700→        rememberMe.issues.push('No remember-me functionality detected');
+
+[showing lines 1001-1700 of 2214; use offset=1701 with limit to continue reading]

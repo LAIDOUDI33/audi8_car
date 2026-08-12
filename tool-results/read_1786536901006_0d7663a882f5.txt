@@ -1,0 +1,736 @@
+  1801→   * Test a batch of payloads
+  1802→   */
+  1803→  private async testPayloads(
+  1804→    type: XXEPayloadType,
+  1805→    payloads: { xml: string; contentType: ContentType }[],
+  1806→    baseline: { status: number; body: string; size: number; time: number }
+  1807→  ): Promise<XXEPayloadResult[]> {
+  1808→    const results: XXEPayloadResult[] = [];
+  1809→    const batchSize = this.config.concurrency;
+  1810→
+  1811→    for (let i = 0; i < payloads.length; i += batchSize) {
+  1812→      const batch = payloads.slice(i, i + batchSize);
+  1813→      const batchResults = await Promise.allSettled(
+  1814→        batch.map(payload => this.testSinglePayload(type, payload, baseline))
+  1815→      );
+  1816→
+  1817→      for (const result of batchResults) {
+  1818→        if (result.status === 'fulfilled') {
+  1819→          results.push(result.value);
+  1820→        }
+  1821→      }
+  1822→    }
+  1823→
+  1824→    return results;
+  1825→  }
+  1826→
+  1827→  /**
+  1828→   * Test a single XXE payload
+  1829→   */
+  1830→  private async testSinglePayload(
+  1831→    type: XXEPayloadType,
+  1832→    payload: { xml: string; contentType: ContentType },
+  1833→    baseline: { status: number; body: string; size: number; time: number }
+  1834→  ): Promise<XXEPayloadResult> {
+  1835→    try {
+  1836→      const response = await this.httpClient.sendXml(
+  1837→        this.config.targetUrl,
+  1838→        payload.xml,
+  1839→        payload.contentType,
+  1840→        this.config.method,
+  1841→        this.config.headers
+  1842→      );
+  1843→
+  1844→      // Determine target OS from payload content
+  1845→      const targetOS = this.detectOSTFromPayload(payload.xml);
+  1846→
+  1847→      // Analyze response
+  1848→      const fileContentMatch = this.patternMatcher.checkForFileContent(
+  1849→        response.body,
+  1850→        payload.xml,
+  1851→        targetOS
+  1852→      );
+  1853→
+  1854→      const errorCheck = this.patternMatcher.checkForErrors(response.body);
+  1855→
+  1856→      const dosCheck = this.patternMatcher.checkForDosIndicators(
+  1857→        response.time,
+  1858→        baseline.time,
+  1859→        response.body.length
+  1860→      );
+  1861→
+  1862→      const confidence = this.patternMatcher.calculateConfidence(
+  1863→        response.status,
+  1864→        response.body,
+  1865→        fileContentMatch,
+  1866→        errorCheck,
+  1867→        response.time,
+  1868→        baseline.time
+  1869→      );
+  1870→
+  1871→      // Determine if vulnerable
+  1872→      const isVulnerable = this.determineVulnerability(
+  1873→        response,
+  1874→        fileContentMatch,
+  1875→        errorCheck,
+  1876→        dosCheck,
+  1877→        confidence,
+  1878→        type
+  1879→      );
+  1880→
+  1881→      // Check for OOB triggering
+  1882→      const oobInfo = this.checkOOBTriggering(type, payload.xml);
+  1883→
+  1884→      return {
+  1885→        payloadType: type,
+  1886→        payload: payload.xml.substring(0, 500) + (payload.xml.length > 500 ? '...' : ''),
+  1887→        contentType: payload.contentType,
+  1888→        vulnerable: isVulnerable,
+  1889→        confidence,
+  1890→        evidence: fileContentMatch.evidence || errorCheck.errorMessages.join('; ') || undefined,
+  1891→        responseCode: response.status,
+  1892→        responseSize: response.body.length,
+  1893→        responseTime: response.time,
+  1894→        matchedPattern: fileContentMatch.pattern || undefined,
+  1895→        oobTriggered: oobInfo.triggered,
+  1896→        oobUrl: oobInfo.url,
+  1897→      };
+  1898→    } catch (error) {
+  1899→      return {
+  1900→        payloadType: type,
+  1901→        payload: payload.xml.substring(0, 500),
+  1902→        contentType: payload.contentType,
+  1903→        vulnerable: false,
+  1904→        confidence: 0,
+  1905→        evidence: error instanceof Error ? error.message : 'Unknown error',
+  1906→      };
+  1907→    }
+  1908→  }
+  1909→
+  1910→  /**
+  1911→   * Detect target OS from payload content
+  1912→   */
+  1913→  private detectOSTFromPayload(payload: string): TargetOS {
+  1914→    if (/\/etc\//.test(payload)) return TargetOS.UNIX;
+  1915→    if (payload.includes('C:\\') || /windows/i.test(payload)) return TargetOS.WINDOWS;
+  1916→    return TargetOS.BOTH;
+  1917→  }
+  1918→
+  1919→  /**
+  1920→   * Determine if the response indicates an XXE vulnerability
+  1921→   */
+  1922→  private determineVulnerability(
+  1923→    response: { status: number; body: string; time: number },
+  1924→    fileContentMatch: { matched: boolean },
+  1925→    errorCheck: { hasError: boolean },
+  1926→    dosCheck: { likelyDos: boolean },
+  1927→    confidence: number,
+  1928→    type: XXEPayloadType
+  1929→  ): boolean {
+  1930→    // High confidence direct file content match
+  1931→    if (fileContentMatch.matched && confidence >= 0.5) {
+  1932→      return true;
+  1933→    }
+  1934→
+  1935→    // DoS vulnerability detection
+  1936→    if (dosCheck.likelyDos && this.isDoSPayloadType(type)) {
+  1937→      return true;
+  1938→    }
+  1939→
+  1940→    // Error-based detection with moderate confidence
+  1941→    if (errorCheck.hasError && confidence >= 0.4) {
+  1942→      // Check if errors are specifically related to XML/entity processing
+  1943→      const xmlErrors = errorCheck.errorMessages.filter(e =>
+  1944→        /entity|xml|dtd|parse|external|doctype/i.test(e)
+  1945→      );
+  1946→      if (xmlErrors.length >= 1) {
+  1947→        return true;
+  1948→      }
+  1949→    }
+  1950→
+  1951→    // High overall confidence
+  1952→    if (confidence >= 0.65) {
+  1953→      return true;
+  1954→    }
+  1955→
+  1956→    return false;
+  1957→  }
+  1958→
+  1959→  /**
+  1960→   * Check if payload type is a DoS payload
+  1961→   */
+  1962→  private isDoSPayloadType(type: XXEPayloadType): boolean {
+  1963→    return [
+  1964→      XXEPayloadType.DOS_BILLION_LAUGHS,
+  1965→      XXEPayloadType.DOS_YAML_BOMB,
+  1966→      XXEPayloadType.DOS_ENTITY_EXPANSION,
+  1967→    ].includes(type);
+  1968→  }
+  1969→
+  1970→  /**
+  1971→   * Check for OOB triggering information
+  1972→   */
+  1973→  private checkOOBTriggering(type: XXEPayloadType, payload: string): { triggered: boolean; url?: string } {
+  1974→    const oobTypes = [
+  1975→      XXEPayloadType.BLIND_OOB_HTTP,
+  1976→      XXEPayloadType.BLIND_OOB_DNS,
+  1977→      XXEPayloadType.BLIND_OOB_FTP,
+  1978→    ];
+  1979→
+  1980→    if (!oobTypes.includes(type)) {
+  1981→      return { triggered: false };
+  1982→    }
+  1983→
+  1984→    // Extract URL from payload
+  1985→    const urlMatch = payload.match(/(?:SYSTEM|system)\s+"([^"]+)"/);
+  1986→    if (urlMatch && urlMatch[1]) {
+  1987→      return { triggered: true, url: urlMatch[1] };
+  1988→    }
+  1989→
+  1990→    return { triggered: false };
+  1991→  }
+  1992→
+  1993→  /**
+  1994→   * Count total payloads
+  1995→   */
+  1996→  private countTotalPayloads(payloads: Map<XXEPayloadType, { xml: string; contentType: ContentType }[]>): number {
+  1997→    let total = 0;
+  1998→    for (const [, typePayloads] of payloads) {
+  1999→      total += typePayloads.length;
+  2000→    }
+  2001→    return total;
+  2002→  }
+  2003→
+  2004→  /**
+  2005→   * Generate scan summary
+  2006→   */
+  2007→  private generateSummary(results: XXEPayloadResult[], duration: number): XXEScanSummary {
+  2008→    const byPayloadType: Record<string, { tested: number; found: number }> = {};
+  2009→    const bySeverity: Record<string, number> = {
+  2010→      critical: 0,
+  2011→      high: 0,
+  2012→      medium: 0,
+  2013→      low: 0,
+  2014→      info: 0,
+  2015→    };
+  2016→
+  2017→    const dosVulnerabilities: XXEPayloadResult[] = [];
+  2018→
+  2019→    for (const result of results) {
+  2020→      // Type stats
+  2021→      if (!byPayloadType[result.payloadType]) {
+  2022→        byPayloadType[result.payloadType] = { tested: 0, found: 0 };
+  2023→      }
+  2024→      byPayloadType[result.payloadType].tested++;
+  2025→      if (result.vulnerable) {
+  2026→        byPayloadType[result.payloadType].found++;
+  2027→
+  2028→        // Severity based on confidence
+  2029→        if (result.confidence >= 0.85) {
+  2030→          bySeverity.critical++;
+  2031→        } else if (result.confidence >= 0.7) {
+  2032→          bySeverity.high++;
+  2033→        } else if (result.confidence >= 0.5) {
+  2034→          bySeverity.medium++;
+  2035→        } else if (result.confidence >= 0.3) {
+  2036→          bySeverity.low++;
+  2037→        } else {
+  2038→          bySeverity.info++;
+  2039→        }
+  2040→
+  2041→        // Track DoS vulnerabilities separately
+  2042→        if (this.isDoSPayloadType(result.payloadType)) {
+  2043→          dosVulnerabilities.push(result);
+  2044→        }
+  2045→      }
+  2046→    }
+  2047→
+  2048→    // Top vulnerabilities by confidence
+  2049→    const topVulnerabilities = results
+  2050→      .filter(r => r.vulnerable)
+  2051→      .sort((a, b) => b.confidence - a.confidence)
+  2052→      .slice(0, 10);
+  2053→
+  2054→    return {
+  2055→      byPayloadType: byPayloadType as unknown as Record<XXEPayloadType, { tested: number; found: number }>,
+  2056→      bySeverity: bySeverity as unknown as Record<Severity, number>,
+  2057→      topVulnerabilities,
+  2058→      scanDuration: duration,
+  2059→      dosVulnerabilities,
+  2060→    };
+  2061→  }
+  2062→
+  2063→  /**
+  2064→   * Get available payload types
+  2065→   */
+  2066→  static getPayloadTypes(): XXEPayloadType[] {
+  2067→    return Object.values(XXEPayloadType);
+  2068→  }
+  2069→
+  2070→  /**
+  2071→   * Get payload counts per type
+  2072→   */
+  2073→  static getPayloadCounts(): Record<XXEPayloadType, number> {
+  2074→    const db = new XXEPayloadDatabase();
+  2075→    const counts = {} as Record<XXEPayloadType, number>;
+  2076→
+  2077→    for (const [type, payloads] of db.getAll()) {
+  2078→      counts[type] = payloads.length;
+  2079→    }
+  2080→
+  2081→    return counts;
+  2082→  }
+  2083→
+  2084→  /**
+  2085→   * Generate vulnerability report from scan results
+  2086→   */
+  2087→  generateReport(scanResult: XXEScanResult): XXEVulnerability[] {
+  2088→    const vulnerabilities: XXEVulnerability[] = [];
+  2089→
+  2090→    for (const result of scanResult.results.filter(r => r.vulnerable)) {
+  2091→      const vuln: XXEVulnerability = {
+  2092→        id: `XXE-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
+  2093→        type: this.getVulnType(result.payloadType),
+  2094→        severity: this.getSeverityFromConfidence(result.confidence),
+  2095→        title: this.generateTitle(result),
+  2096→        description: this.generateDescription(result),
+  2097→        payload: result.payload,
+  2098→        contentType: result.contentType,
+  2099→        evidence: result.evidence || 'No evidence captured',
+  2100→        confidence: result.confidence,
+  2101→        remediation: this.getRemediation(result.payloadType),
+  2102→        cveReferences: this.getCVEs(result.payloadType),
+  2103→        owaspCategory: this.getOWASPCategory(result.payloadType),
+  2104→        impact: this.getImpact(result.payloadType),
+  2105→      };
+  2106→
+  2107→      vulnerabilities.push(vuln);
+  2108→    }
+  2109→
+  2110→    return vulnerabilities;
+  2111→  }
+  2112→
+  2113→  private getVulnType(type: XXEPayloadType): string {
+  2114→    switch (type) {
+  2115→      case XXEPayloadType.BLIND_OOB_HTTP:
+  2116→      case XXEPayloadType.BLIND_OOB_DNS:
+  2117→      case XXEPayloadType.BLIND_OOB_FTP:
+  2118→        return 'Blind XXE (Out-of-Band)';
+  2119→      case XXEPayloadType.DOS_BILLION_LAUGHS:
+  2120→      case XXEPayloadType.DOS_YAML_BOMB:
+  2121→      case XXEPayloadType.DOS_ENTITY_EXPANSION:
+  2122→        return 'XML Entity Expansion Denial of Service';
+  2123→      case XXEPayloadType.FILE_UPLOAD_SVG:
+  2124→      case XXEPayloadType.FILE_UPLOAD_DOCX:
+  2125→      case XXEPayloadType.FILE_UPLOAD_XLSX:
+  2126→        return 'XXE via File Upload';
+  2127→      case XXEPayloadType.SOAP_ENVELOPE:
+  2128→        return 'XXE via SOAP Envelope';
+  2129→      case XXEPayloadType.ATOM_FEED:
+  2130→      case XXEPayloadType.RSS_FEED:
+  2131→        return 'XXE via Feed Parser';
+  2132→      default:
+  2133→        return 'XML External Entity Injection';
+  2134→    }
+  2135→  }
+  2136→
+  2137→  private getSeverityFromConfidence(confidence: number): Severity {
+  2138→    if (confidence >= 0.85) return Severity.CRITICAL;
+  2139→    if (confidence >= 0.7) return Severity.HIGH;
+  2140→    if (confidence >= 0.5) return Severity.MEDIUM;
+  2141→    if (confidence >= 0.3) return Severity.LOW;
+  2142→    return Severity.INFO;
+  2143→  }
+  2144→
+  2145→  private generateTitle(result: XXEPayloadResult): string {
+  2146→    const typeNames: Record<XXEPayloadType, string> = {
+  2147→      [XXEPayloadType.BASIC_FILE_READ]: 'Basic XXE File Read',
+  2148→      [XXEPayloadType.PARAMETER_ENTITY]: 'Parameter Entity XXE',
+  2149→      [XXEPayloadType.BLIND_OOB_HTTP]: 'Blind XXE (HTTP OOB)',
+  2150→      [XXEPayloadType.BLIND_OOB_DNS]: 'Blind XXE (DNS OOB)',
+  2151→      [XXEPayloadType.BLIND_OOB_FTP]: 'Blind XXE (FTP OOB)',
+  2152→      [XXEPayloadType.UTF7_ENCODED]: 'UTF-7 Encoded XXE',
+  2153→      [XXEPayloadType.UTF16_ENCODED]: 'UTF-16 Encoded XXE',
+  2154→      [XXEPayloadType.ISO2022JP_ENCODED]: 'ISO-2022-JP Encoded XXE',
+  2155→      [XXEPayloadType.EBCDIC_ENCODED]: 'EBCDIC Encoded XXE',
+  2156→      [XXEPayloadType.CONTENT_TYPE_XML]: 'XXE via application/xml',
+  2157→      [XXEPayloadType.CONTENT_TYPE_TEXT_XML]: 'XXE via text/xml',
+  2158→      [XXEPayloadType.CONTENT_TYPE_MODIFIED]: 'XXE via Modified Content-Type',
+  2159→      [XXEPayloadType.FILE_UPLOAD_SVG]: 'XXE via SVG Upload',
+  2160→      [XXEPayloadType.FILE_UPLOAD_DOCX]: 'XXE via DOCX Upload',
+  2161→      [XXEPayloadType.FILE_UPLOAD_XLSX]: 'XXE via XLSX Upload',
+  2162→      [XXEPayloadType.SOAP_ENVELOPE]: 'XXE via SOAP Envelope',
+  2163→      [XXEPayloadType.ATOM_FEED]: 'XXE via Atom Feed',
+  2164→      [XXEPayloadType.RSS_FEED]: 'XXE via RSS Feed',
+  2165→      [XXEPayloadType.PDF_UPLOAD]: 'XXE via PDF Upload',
+  2166→      [XXEPayloadType.DOS_BILLION_LAUGHS]: 'Billion Laughs Attack',
+  2167→      [XXEPayloadType.DOS_YAML_BOMB]: 'YAML Bomb Variant',
+  2168→      [XXEPayloadType.DOS_ENTITY_EXPANSION]: 'Entity Expansion DoS',
+  2169→      [XXEPayloadType.ERROR_BASED]: 'Error-Based XXE Detection',
+  2170→      [XXEPayloadType.EXTERNAL_DTD]: 'External DTD Inclusion',
+  2171→      [XXEPayloadType.CDATA_INJECTION]: 'CDATA Injection XXE',
+  2172→      [XXEPayloadType.COMMENT_BASED]: 'Comment-Based XXE',
+  2173→      [XXEPayloadType.PROCESSING_INSTRUCTION]: 'Processing Instruction XXE',
+  2174→    };
+  2175→
+  2176→    return `${typeNames[result.payloadType]} Detected`;
+  2177→  }
+  2178→
+  2179→  private generateDescription(result: XXEPayloadResult): string {
+  2180→    return `An ${this.getVulnType(result.payloadType)} vulnerability was detected using ${result.contentType} content type. Confidence score: ${(result.confidence * 100).toFixed(1)}%. Evidence: ${result.evidence || 'None captured'}`;
+  2181→  }
+  2182→
+  2183→  private getRemediation(type: XXEPayloadType): string {
+  2184→    const remediations: Partial<Record<XXEPayloadType, string>> = {
+  2185→      [XXEPayloadType.BASIC_FILE_READ]: 'Disable external entity processing in your XML parser. Use parser configurations that disable DTDs entirely.',
+  2186→      [XXEPayloadType.PARAMETER_ENTITY]: 'Disable parameter entity processing. Configure XML parser to not process external DTDs.',
+  2187→      [XXEPayloadType.BLIND_OOB_HTTP]: 'Disable all external entity loading. Block outbound HTTP requests from XML parser context.',
+  2188→      [XXEPayloadType.BLIND_OOB_DNS]: 'Configure DNS resolution restrictions for XML parsers. Disable external entity resolution.',
+  2189→      [XXEPayloadType.DOS_BILLION_LAUGHS]: 'Implement entity expansion limits in XML parser. Set maximum entity expansion depth and size limits.',
+  2190→      [XXEPayloadType.DOS_ENTITY_EXPANSION]: 'Configure entity expansion limits. Use streaming XML parsers that limit memory usage.',
+  2191→      [XXEPayloadType.FILE_UPLOAD_SVG]: 'Validate uploaded SVG files. Sanitize XML content before processing. Disable entity resolution in image processors.',
+  2192→      [XXEPayloadType.SOAP_ENVELOPE]: 'Configure SOAP framework to disable DTD processing. Validate and sanitize all incoming XML.',
+  2193→    };
+  2194→
+  2195→    return remediations[type] || 'Disable DTD processing and external entity resolution in your XML parser. Use a secure configuration that disables external entity loading completely.';
+  2196→  }
+  2197→
+  2198→  private getCVEs(type: XXEPayloadType): string[] {
+  2199→    const cveMap: Partial<Record<XXEPayloadType, string[]>> = {
+  2200→      [XXEPayloadType.BASIC_FILE_READ]: ['CVE-2019-12384', 'CVE-2018-8088', 'CVE-2020-10675'],
+  2201→      [XXEPayloadType.PARAMETER_ENTITY]: ['CVE-2019-12384', 'CVE-2020-10675'],
+  2202→      [XXEPayloadType.BLIND_OOB_HTTP]: ['CVE-2019-12384'],
+  2203→      [XXEPayloadType.DOS_BILLION_LAUGHS]: ['CVE-2018-8088', 'CVE-2019-12384'],
+  2204→      [XXEPayloadType.DOS_ENTITY_EXPANSION]: ['CVE-2018-8088', 'CVE-2020-10675'],
+  2205→      [XXEPayloadType.FILE_UPLOAD_SVG]: ['CVE-2020-10675', 'CVE-2019-12384'],
+  2206→      [XXEPayloadType.SOAP_ENVELOPE]: ['CVE-2013-4547', 'CVE-2017-9791'],
+  2207→    };
+  2208→
+  2209→    return cveMap[type] || ['CVE-2019-12384'];
+  2210→  }
+  2211→
+  2212→  private getOWASPCategory(type: XXEPayloadType): string {
+  2213→    switch (type) {
+  2214→      case XXEPayloadType.DOS_BILLION_LAUGHS:
+  2215→      case XXEPayloadType.DOS_YAML_BOMB:
+  2216→      case XXEPayloadType.DOS_ENTITY_EXPANSION:
+  2217→        return 'A05:2021-Security Misconfiguration';
+  2218→      default:
+  2219→        return 'A03:2021-Injection';
+  2220→    }
+  2221→  }
+  2222→
+  2223→  private getImpact(type: XXEPayloadType): XXEVulnerability['impact'] {
+  2224→    const isDoSType = this.isDoSPayloadType(type);
+  2225→    const isBlindType = [
+  2226→      XXEPayloadType.BLIND_OOB_HTTP,
+  2227→      XXEPayloadType.BLIND_OOB_DNS,
+  2228→      XXEPayloadType.BLIND_OOB_FTP,
+  2229→    ].includes(type);
+  2230→
+  2231→    return {
+  2232→      dataExposure: !isDoSType,
+  2233→      dosPossible: isDoSType,
+  2234→      sstiPossible: false,
+  2235→      ssrfPossible: isBlindType,
+  2236→    };
+  2237→  }
+  2238→}
+  2239→
+  2240→// ============================================================================
+  2241→// HTTP API Server
+  2242→// ============================================================================
+  2243→
+  2244→/**
+  2245→ * Start the HTTP API server
+  2246→ */
+  2247→function startServer(port: number = 3044): void {
+  2248→  const server = serve({
+  2249→    port,
+  2250→    async fetch(req: Request): Promise<Response> {
+  2251→      const url = new URL(req.url);
+  2252→
+  2253→      // CORS headers
+  2254→      const corsHeaders = {
+  2255→        'Access-Control-Allow-Origin': '*',
+  2256→        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  2257→        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  2258→        'Content-Type': 'application/json',
+  2259→      };
+  2260→
+  2261→      // Handle preflight
+  2262→      if (req.method === 'OPTIONS') {
+  2263→        return new Response(null, { status: 204, headers: corsHeaders });
+  2264→      }
+  2265→
+  2266→      try {
+  2267→        // Health check endpoint
+  2268→        if (url.pathname === '/health' || url.pathname === '/') {
+  2269→          return Response.json({
+  2270→            success: true,
+  2271→            data: {
+  2272→              service: 'XML External Entity (XXE) Vulnerability Scanner',
+  2273→              version: '1.0.0',
+  2274→              status: 'healthy',
+  2275→              uptime: process.uptime(),
+  2276→              port,
+  2277→              endpoints: [
+  2278→                'GET /health - Service health check',
+  2279→                'GET /api/payload-types - List XXE payload types',
+  2280→                'GET /api/payload-counts - Payload counts per type',
+  2281→                'POST /api/scan - Run full XXE scan',
+  2282→                'POST /api/quick-scan - Quick scan (essential payloads)',
+  2283→                'POST /api/comprehensive - Comprehensive scan (all payloads)',
+  2284→                'POST /api/blind-scan - Blind/OOB XXE focused scan',
+  2285→                'POST /api/encoding-scan - Encoded XXE focused scan',
+  2286→              ],
+  2287→              totalPayloads: new XXEPayloadDatabase().getTotalCount(),
+  2288→            },
+  2289→            timestamp: new Date().toISOString(),
+  2290→          }, { headers: corsHeaders });
+  2291→        }
+  2292→
+  2293→        // List payload types
+  2294→        if (url.pathname === '/api/payload-types') {
+  2295→          return Response.json({
+  2296→            success: true,
+  2297→            data: {
+  2298→              types: Object.values(XXEPayloadType),
+  2299→              descriptions: {
+  2300→                [XXEPayloadType.BASIC_FILE_READ]: 'Standard XXE file read attacks using general entities',
+  2301→                [XXEPayloadType.PARAMETER_ENTITY]: 'Parameter entity attacks for advanced exploitation',
+  2302→                [XXEPayloadType.BLIND_OOB_HTTP]: 'Blind XXE via HTTP out-of-band data exfiltration',
+  2303→                [XXEPayloadType.BLIND_OOB_DNS]: 'Blind XXE via DNS out-of-band detection',
+  2304→                [XXEPayloadType.BLIND_OOB_FTP]: 'Blind XXE via FTP out-of-band detection',
+  2305→                [XXEPayloadType.UTF7_ENCODED]: 'UTF-7 encoded XXE bypass techniques',
+  2306→                [XXEPayloadType.UTF16_ENCODED]: 'UTF-16 (BE/LE) encoded XXE payloads',
+  2307→                [XXEPayloadType.ISO2022JP_ENCODED]: 'ISO-2022-JP/JIS encoded XXE payloads',
+  2308→                [XXEPayloadType.EBCDIC_ENCODED]: 'EBCDIC (CP037) encoded XXE payloads',
+  2309→                [XXEPayloadType.CONTENT_TYPE_XML]: 'XXE via application/xml Content-Type',
+  2310→                [XXEPayloadType.CONTENT_TYPE_TEXT_XML]: 'XXE via text/xml Content-Type',
+  2311→                [XXEPayloadType.CONTENT_TYPE_MODIFIED]: 'XXE via modified/mismatched Content-Type',
+  2312→                [XXEPayloadType.FILE_UPLOAD_SVG]: 'XXE via malicious SVG file upload',
+  2313→                [XXEPayloadType.FILE_UPLOAD_DOCX]: 'XXE via malicious DOCX file upload',
+  2314→                [XXEPayloadType.FILE_UPLOAD_XLSX]: 'XXE via malicious XLSX file upload',
+  2315→                [XXEPayloadType.SOAP_ENVELOPE]: 'XXE via SOAP envelope injection',
+  2316→                [XXEPayloadType.ATOM_FEED]: 'XXE via Atom/RSS feed parsing',
+  2317→                [XXEPayloadType.RSS_FEED]: 'XXE via RSS feed parsing',
+  2318→                [XXEPayloadType.PDF_UPLOAD]: 'XXE via PDF file upload',
+  2319→                [XXEPayloadType.DOS_BILLION_LAUGHS]: 'Billion laughs DoS attack detection',
+  2320→                [XXEPayloadType.DOS_YAML_BOMB]: 'YAML bomb variant DoS detection',
+  2321→                [XXEPayloadType.DOS_ENTITY_EXPANSION]: 'General entity expansion DoS detection',
+  2322→                [XXEPayloadType.ERROR_BASED]: 'Error-based XXE detection (file contents in errors)',
+  2323→                [XXEPayloadType.EXTERNAL_DTD]: 'External DTD inclusion attacks',
+  2324→                [XXEPayloadType.CDATA_INJECTION]: 'XXE via CDATA section injection',
+  2325→                [XXEPayloadType.COMMENT_BASED]: 'XXE via XML comment extraction',
+  2326→                [XXEPayloadType.PROCESSING_INSTRUCTION]: 'XXE via processing instruction abuse',
+  2327→              },
+  2328→            },
+  2329→            timestamp: new Date().toISOString(),
+  2330→          }, { headers: corsHeaders });
+  2331→        }
+  2332→
+  2333→        // Get payload counts
+  2334→        if (url.pathname === '/api/payload-counts') {
+  2335→          return Response.json({
+  2336→            success: true,
+  2337→            data: XXEScanner.getPayloadCounts(),
+  2338→            total: new XXEPayloadDatabase().getTotalCount(),
+  2339→            timestamp: new Date().toISOString(),
+  2340→          }, { headers: corsHeaders });
+  2341→        }
+  2342→
+  2343→        // Run full scan
+  2344→        if (url.pathname === '/api/scan' && req.method === 'POST') {
+  2345→          const body = await req.json() as XXEScannerConfig;
+  2346→
+  2347→          if (!body.targetUrl) {
+  2348→            return Response.json({
+  2349→              success: false,
+  2350→              error: 'targetUrl is required',
+  2351→              timestamp: new Date().toISOString(),
+  2352→            }, { status: 400, headers: corsHeaders });
+  2353→          }
+  2354→
+  2355→          const scanner = new XXEScanner(body);
+  2356→          const result = await scanner.scan();
+  2357→          const report = scanner.generateReport(result);
+  2358→
+  2359→          return Response.json({
+  2360→            success: true,
+  2361→            data: {
+  2362→              scan: result,
+  2363→              vulnerabilities: report,
+  2364→              totalVulnerabilities: report.length,
+  2365→            },
+  2366→            timestamp: new Date().toISOString(),
+  2367→          }, { headers: corsHeaders });
+  2368→        }
+  2369→
+  2370→        // Quick scan
+  2371→        if (url.pathname === '/api/quick-scan' && req.method === 'POST') {
+  2372→          const body = await req.json() as XXEScannerConfig;
+  2373→
+  2374→          if (!body.targetUrl) {
+  2375→            return Response.json({
+  2376→              success: false,
+  2377→              error: 'targetUrl is required',
+  2378→              timestamp: new Date().toISOString(),
+  2379→            }, { status: 400, headers: corsHeaders });
+  2380→          }
+  2381→
+  2382→          const scanner = new XXEScanner(body);
+  2383→          const result = await scanner.quickScan();
+  2384→          const report = scanner.generateReport(result);
+  2385→
+  2386→          return Response.json({
+  2387→            success: true,
+  2388→            data: {
+  2389→              scan: result,
+  2390→              vulnerabilities: report,
+  2391→              totalVulnerabilities: report.length,
+  2392→            },
+  2393→            timestamp: new Date().toISOString(),
+  2394→          }, { headers: corsHeaders });
+  2395→        }
+  2396→
+  2397→        // Comprehensive scan
+  2398→        if (url.pathname === '/api/comprehensive' && req.method === 'POST') {
+  2399→          const body = await req.json() as XXEScannerConfig;
+  2400→
+  2401→          if (!body.targetUrl) {
+  2402→            return Response.json({
+  2403→              success: false,
+  2404→              error: 'targetUrl is required',
+  2405→              timestamp: new Date().toISOString(),
+  2406→            }, { status: 400, headers: corsHeaders });
+  2407→          }
+  2408→
+  2409→          const scanner = new XXEScanner(body);
+  2410→          const result = await scanner.comprehensiveScan();
+  2411→          const report = scanner.generateReport(result);
+  2412→
+  2413→          return Response.json({
+  2414→            success: true,
+  2415→            data: {
+  2416→              scan: result,
+  2417→              vulnerabilities: report,
+  2418→              totalVulnerabilities: report.length,
+  2419→            },
+  2420→            timestamp: new Date().toISOString(),
+  2421→          }, { headers: corsHeaders });
+  2422→        }
+  2423→
+  2424→        // Blind XXE scan
+  2425→        if (url.pathname === '/api/blind-scan' && req.method === 'POST') {
+  2426→          const body = await req.json() as XXEScannerConfig & { oobCallbackUrl?: string };
+  2427→
+  2428→          if (!body.targetUrl) {
+  2429→            return Response.json({
+  2430→              success: false,
+  2431→              error: 'targetUrl is required',
+  2432→              timestamp: new Date().toISOString(),
+  2433→            }, { status: 400, headers: corsHeaders });
+  2434→          }
+  2435→
+  2436→          const scanner = new XXEScanner(body);
+  2437→          const result = await scanner.blindXXEScan(body.oobCallbackUrl);
+  2438→          const report = scanner.generateReport(result);
+  2439→
+  2440→          return Response.json({
+  2441→            success: true,
+  2442→            data: {
+  2443→              scan: result,
+  2444→              vulnerabilities: report,
+  2445→              totalVulnerabilities: report.length,
+  2446→              note: 'Blind XXE requires monitoring OOB callback server for confirmation',
+  2447→            },
+  2448→            timestamp: new Date().toISOString(),
+  2449→          }, { headers: corsHeaders });
+  2450→        }
+  2451→
+  2452→        // Encoding scan
+  2453→        if (url.pathname === '/api/encoding-scan' && req.method === 'POST') {
+  2454→          const body = await req.json() as XXEScannerConfig;
+  2455→
+  2456→          if (!body.targetUrl) {
+  2457→            return Response.json({
+  2458→              success: false,
+  2459→              error: 'targetUrl is required',
+  2460→              timestamp: new Date().toISOString(),
+  2461→            }, { status: 400, headers: corsHeaders });
+  2462→          }
+  2463→
+  2464→          const scanner = new XXEScanner(body);
+  2465→          const result = await scanner.encodingScan();
+  2466→          const report = scanner.generateReport(result);
+  2467→
+  2468→          return Response.json({
+  2469→            success: true,
+  2470→            data: {
+  2471→              scan: result,
+  2472→              vulnerabilities: report,
+  2473→              totalVulnerabilities: report.length,
+  2474→            },
+  2475→            timestamp: new Date().toISOString(),
+  2476→          }, { headers: corsHeaders });
+  2477→        }
+  2478→
+  2479→        // 404 for unknown routes
+  2480→        return Response.json({
+  2481→          success: false,
+  2482→          error: 'Endpoint not found',
+  2483→          availableEndpoints: [
+  2484→            'GET /health',
+  2485→            'GET /api/payload-types',
+  2486→            'GET /api/payload-counts',
+  2487→            'POST /api/scan',
+  2488→            'POST /api/quick-scan',
+  2489→            'POST /api/comprehensive',
+  2490→            'POST /api/blind-scan',
+  2491→            'POST /api/encoding-scan',
+  2492→          ],
+  2493→          timestamp: new Date().toISOString(),
+  2494→        }, { status: 404, headers: corsHeaders });
+  2495→
+  2496→      } catch (error) {
+  2497→        console.error('Server error:', error);
+  2498→        return Response.json({
+  2499→          success: false,
+  2500→          error: error instanceof Error ? error.message : 'Internal server error',
+  2501→          timestamp: new Date().toISOString(),
+  2502→        }, { status: 500, headers: corsHeaders });
+  2503→      }
+  2504→    },
+  2505→  });
+  2506→
+  2507→  console.log(`
+  2508→╔═══════════════════════════════════════════════════════════════╗
+  2509→║     XML External Entity (XXE) Vulnerability Scanner           ║
+  2510→║                                                               ║
+  2511→║     Version: 1.0.0                                            ║
+  2512→║     Port: ${port}                                                ║
+  2513→║     Total Payloads: ${new XXEPayloadDatabase().getTotalCount()}+                              ║
+  2514→║                                                               ║
+  2515→║     Endpoints:                                                ║
+  2516→║     GET  /health           - Service health                   ║
+  2517→║     GET  /api/payload-types - List payload types              ║
+  2518→║     GET  /api/payload-counts - Payload statistics             ║
+  2519→║     POST /api/scan          - Full XXE vulnerability scan     ║
+  2520→║     POST /api/quick-scan    - Quick scan                      ║
+  2521→║     POST /api/comprehensive - Comprehensive scan              ║
+  2522→║     POST /api/blind-scan    - Blind/OOB XXE scan              ║
+  2523→║     POST /api/encoding-scan - Encoded XXE scan               ║
+  2524→╚═══════════════════════════════════════════════════════════════╝
+  2525→  `);
+  2526→}
+  2527→
+  2528→// Start server when run directly
+  2529→const PORT = parseInt(process.env.PORT || '3044', 10);
+  2530→startServer(PORT);
+  2531→
+  2532→// Keep the process alive
+  2533→setInterval(() => {}, 1000);
+  2534→
+  2535→export default startServer;
+  2536→

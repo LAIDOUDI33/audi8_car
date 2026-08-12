@@ -1,0 +1,1958 @@
+     1→     1→/**
+     2→     2→ * Cloud Security Scanner - Production-Ready Cloud Infrastructure Security Assessment
+     3→     3→ * 
+     4→     4→ * A comprehensive security scanner for AWS, GCP, Azure, and general cloud infrastructure.
+     5→     5→ * Uses REAL HTTP requests to cloud metadata endpoints and REAL CLI commands.
+     6→     6→ * Provides configuration-based security checks with compliance mapping to
+     7→     7→ * CIS, NIST, and PCI-DSS frameworks.
+     8→     8→ * 
+     9→     9→ * @module cloud-security-scanner
+    10→    10→ * @version 2.0.0 - Production Ready
+    11→    11→ */
+    12→    12→
+    13→    13→import { serve } from "bun";
+    14→    14→
+    15→    15→// ============================================================================
+    16→    16→// Type Definitions
+    17→    17→// ============================================================================
+    18→    18→
+    19→    19→/** Severity levels for security findings */
+    20→    20→type Severity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
+    21→    21→
+    22→    22→/** Compliance framework identifiers */
+    23→    23→type ComplianceFramework = "CIS" | "NIST" | "PCI-DSS" | "ISO27001" | "SOC2" | "HIPAA" | "GDPR";
+    24→    24→
+    25→    25→/** Cloud provider types */
+    26→    26→type CloudProvider = "aws" | "gcp" | "azure" | "unknown" | "hybrid";
+    27→    27→
+    28→    28→/** Scan configuration options */
+    29→    29→interface ScanConfig {
+    30→    30→  /** Include AWS-specific checks */
+    31→    31→  includeAWS?: boolean;
+    32→    32→  /** Include GCP-specific checks */
+    33→    33→  includeGCP?: boolean;
+    34→    34→  /** Include Azure-specific checks */
+    35→    35→  includeAzure?: boolean;
+    36→    36→  /** Check environment variables for credentials */
+    37→    37→  checkEnvCredentials?: boolean;
+    38→    38→  /** Check local credential files */
+    39→    39→  checkLocalFiles?: boolean;
+    40→    40→  /** Run network-based cloud detection */
+    41→    41→  detectCloudEnvironment?: boolean;
+    42→    42→  /** Custom compliance frameworks to check against */
+    43→    43→  frameworks?: ComplianceFramework[];
+    44→    44→}
+    45→    45→
+    46→    46→/** Single security finding from a scan */
+    47→    47→interface SecurityFinding {
+    48→    48→  /** Unique finding identifier */
+    49→    49→  id: string;
+    50→    50→  /** Finding title */
+    51→    51→  title: string;
+    52→    52→  /** Detailed description of the issue */
+    53→    53→  description: string;
+    54→    54→  /** Cloud provider or category */
+    55→    55→  provider: string;
+    56→    56→  /** Category of finding */
+    57→    57→  category: string;
+    58→    58→  /** Severity level */
+    59→    59→  severity: Severity;
+    60→    60→  /** Current state/value that triggered the finding */
+    61→    61→  currentValue: string;
+    62→    62→  /** Expected secure value/state */
+    63→    63→  expectedValue: string;
+    64→    64→  /** Step-by-step remediation instructions */
+    65→    65→  remediation: string[];
+    66→    66→  /** Mapped compliance requirements */
+    67→    67→  complianceMapping: Array<{
+    68→    68→    framework: ComplianceFramework;
+    69→    69→    control: string;
+    70→    70→    requirement: string;
+    71→    71→  }>;
+    72→    72→  /** References for further reading */
+    73→    73→  references: string[];
+    74→    74→  /** Timestamp when finding was generated */
+    75→    75→  timestamp: string;
+    76→    76→  /** Evidence/data supporting the finding */
+    77→    77→  evidence?: Record<string, unknown> | string;
+    78→    78→}
+    79→    79→
+    80→    80→/** Complete scan results */
+    81→    81→interface ScanResult {
+    82→    82→  /** Scan execution metadata */
+    83→    83→  scanMetadata: {
+    84→    84→    scanId: string;
+    85→    85→    startTime: string;
+    86→    86→    endTime: string;
+    87→    87→    duration: number;
+    88→    88→    targetId: string;
+    89→    89→    totalChecks: number;
+    90→    90→    passedChecks: number;
+    91→    91→    failedChecks: number;
+    92→    92→    warningChecks: number;
+    93→    93→  };
+    94→    94→  /** All security findings found */
+    95→    95→  findings: SecurityFinding[];
+    96→    96→  /** Summary statistics */
+    97→    97→  summary: {
+    98→    98→    criticalCount: number;
+    99→    99→    highCount: number;
+   100→   100→    mediumCount: number;
+   101→   101→    lowCount: number;
+   102→   102→    infoCount: number;
+   103→   103→    totalScore: number; // 0-100, higher is better
+   104→   104→    riskLevel: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
+   105→   105→  };
+   106→   106→  /** Detected cloud environment info */
+   107→   107→  cloudEnvironment: CloudEnvironmentInfo;
+   108→   108→  /** Compliance status per framework */
+   109→   109→  complianceStatus: Record<ComplianceFramework, {
+   110→   110→    score: number;
+   111→   111→    passedControls: number;
+   112→   112→    failedControls: number;
+   113→   113→    totalControls: number;
+   114→   114→  }>;
+   115→   115→}
+   116→   116→
+   117→   117→/** Cloud environment information */
+   118→   118→interface CloudEnvironmentInfo {
+   119→   119→  detectedProviders: CloudProvider[];
+   120→   120→  primaryProvider: CloudProvider;
+   121→   121→  awsMetadata?: AWSMetadata;
+   122→   122→  gcpMetadata?: GCPMetadata;
+   123→   123→  azureMetadata?: AzureMetadata;
+   124→   124→  hasAWSCli: boolean;
+   125→   125→  hasGCPCli: boolean;
+   126→   126→  hasAzureCli: boolean;
+   127→   127→  envCredentialsFound: EnvCredentialInfo[];
+   128→   128→  localCredentialFiles: CredentialFileInfo[];
+   129→   129→}
+   130→   130→
+   131→   131→/** AWS instance metadata */
+   132→   132→interface AWSMetadata {
+   133→   133→  instanceId?: string;
+   134→   134→  instanceType?: string;
+   135→   135→  region?: string;
+   136→   136→  availabilityZone?: string;
+   137→   137→  accountId?: string;
+   138→   138→  iamRole?: string;
+   139→   139→  arn?: string;
+   140→   140→  publicIp?: string;
+   141→   141→  privateIp?: string;
+   142→   142→  vpcId?: string;
+   143→   143→  subnetId?: string;
+   144→   144→  imdsVersion?: 'v1' | 'v2' | 'both';
+   145→   145→  imdsV1Accessible?: boolean;
+   146→   146→  profile?: string;
+   147→   147→}
+   148→   148→
+   149→   149→/** GCP instance metadata */
+   150→   150→interface GCPMetadata {
+   151→   151→  projectId?: string;
+   152→   152→  projectIdNumber?: string;
+   153→   153→  zone?: string;
+   154→   154→  instanceId?: string;
+   155→   155→  instanceName?: string;
+   156→   156→  machineType?: string;
+   157→   157→  serviceAccount?: string;
+   158→   158→  scopes?: string[];
+   159→   159→  clusterName?: string;
+   160→   160→  clusterLocation?: string;
+   161→   161→}
+   162→   162→
+   163→   163→/** Azure instance metadata */
+   164→   164→interface AzureMetadata {
+   165→   165→  subscriptionId?: string;
+   166→   166→  resourceGroupName?: string;
+   167→   167→  name?: string;
+   168→   168→  vmId?: string;
+   169→   169→  location?: string;
+   170→   170→  sku?: string;
+   171→   171→  offer?: string;
+   172→   172→  imageVersion?: string;
+   173→   173→  osType?: string;
+   174→   174→  platform?: string;
+   175→   175→}
+   176→   176→
+   177→   177→/** Environment credential info */
+   178→   178→interface EnvCredentialInfo {
+   179→   179→  type: 'aws' | 'gcp' | 'azure' | 'general';
+   180→   180→  variableNames: string[];
+   181→   181→  severity: Severity;
+   182→   182→}
+   183→   183→
+   184→   184→/** Local credential file info */
+   185→   185→interface CredentialFileInfo {
+   186→   186→  path: string;
+   187→   187→  exists: boolean;
+   188→   188→  permissions?: string;
+   189→   189→  size?: number;
+   190→   190→  lastModified?: string;
+   191→   191→  type: 'aws' | 'azure' | 'kube' | 'gcp' | 'general';
+   192→   192→}
+   193→   193→
+   194→   194→// ============================================================================
+   195→   195→// Constants & Configuration
+   196→   196→// ============================================================================
+   197→   197→
+   198→   198→const SERVICE_PORT = 3060;
+   199→   199→
+   200→   200→/** Metadata endpoint configurations */
+   201→   201→const METADATA_ENDPOINTS = {
+   202→   202→  aws: {
+   203→   203→    base: 'http://169.254.169.254',
+   204→   204→    latest: '/latest',
+   205→   205→    timeout: 1000,
+   206→   206→  },
+   207→   207→  gcp: {
+   208→   208→    base: 'http://metadata.google.internal',
+   209→   209→    metadataFlavorHeader: 'Google',
+   210→   210→    timeout: 1000,
+   211→   211→  },
+   212→   212→  azure: {
+   213→   213→    base: 'http://169.254.169.254',
+   214→   214→    metadataEndpoint: '/metadata/instance',
+   215→   215→    apiVersion: '2021-02-01',
+   216→   216→    header: 'Metadata: true',
+   217→   217→    timeout: 1000,
+   218→   218→  },
+   219→   219→};
+   220→   220→
+   221→   221→/** Compliance control mappings */
+   222→   222→const COMPLIANCE_CONTROLS: Record<ComplianceFramework, { code: string; description: string }[]> = {
+   223→   223→  CIS: [
+   224→   224→    { code: "CIS-1.1", description: "Avoid the use of the root account" },
+   225→   225→    { code: "CIS-1.2", description: "Enable MFA for the root account" },
+   226→   226→    { code: "CIS-1.13", description: "Create and maintain IAM user accounts" },
+   227→   227→    { code: "CIS-1.16", description: "Grant least privilege" },
+   228→   228→    { code: "CIS-2.1", description: "Enable S3 Bucket Encryption" },
+   229→   229→    { code: "CIS-2.2", description: "S3 Block Public Access enabled" },
+   230→   230→    { code: "CIS-5.1", description: "CloudTrail enabled in all regions" },
+   231→   231→    { code: "CIS-6.1", description: "EBS volumes encrypted" },
+   232→   232→    { code: "CIS-7.1", description: "Security groups allow only authorized traffic" },
+   233→   233→    { code: "CIS-8.1", description: "IAM policies follow least privilege" },
+   234→   234→  ],
+   235→   235→  NIST: [
+   236→   236→    { code: "AC-1", description: "Access Control Policy and Procedures" },
+   237→   237→    { code: "AC-2", description: "Account Management" },
+   238→   238→    { code: "AC-3", description: "Access Enforcement" },
+   239→   239→    { code: "AU-2", description: "Auditable Events" },
+   240→   240→    { code: "AU-6", description: "Audit Review, Analysis, and Reporting" },
+   241→   241→    { code: "CM-3", description: "Configuration Control" },
+   242→   242→    { code: "IA-5", description: "Authenticator Management" },
+   243→   243→    { code: "SC-8", description: "Transmission Confidentiality and Integrity" },
+   244→   244→    { code: "SC-12", description: "Cryptographic Key Establishment and Management" },
+   245→   245→    { code: "SI-4", description: "System Monitoring" },
+   246→   246→  ],
+   247→   247→  "PCI-DSS": [
+   248→   248→    { code: "PCI-1.1", description: "Install and maintain network security controls" },
+   249→   249→    { code: "PCI-1.3", description: "Prohibit direct public access" },
+   250→   250→    { code: "PCI-2.1", description: "Change vendor defaults" },
+   251→   251→    { code: "PCI-3.4", description: "Render PAN unreadable" },
+   252→   252→    { code: "PCI-4.1", description: "Use strong cryptography" },
+   253→   253→    { code: "PCI-7.1", description: "Restrict access by need-to-know" },
+   254→   254→    { code: "PCI-10.1", description: "Implement audit trails" },
+   255→   255→    { code: "PCI-11.3", description: "Test for vulnerabilities" },
+   256→   256→  ],
+   257→   257→  ISO27001: [
+   258→   258→    { code: "A.9.1", description: "Business requirements of access control" },
+   259→   259→    { code: "A.9.2", description: "User access provisioning" },
+   260→   260→    { code: "A.9.4", description: "Use of privileged access programs" },
+   261→   261→    { code: "A.10.1", description: "Cryptographic controls" },
+   262→   262→    { code: "A.12.4", description: "Logging and monitoring" },
+   263→   263→    { code: "A.13.1", description: "Network security management" },
+   264→   264→    { code: "A.14.1", description: "Security requirements of information systems" },
+   265→   265→  ],
+   266→   266→  SOC2: [
+   267→   267→    { code: "CC6.1", description: "Logical Access" },
+   268→   268→    { code: "CC6.2", description: "System Account Management" },
+   269→   269→    { code: "CC6.3", description: "System Authentication" },
+   270→   270→    { code: "CC6.6", description: "Boundary Protection" },
+   271→   271→    { code: "CC6.7", description: "Data Access Restriction" },
+   272→   272→    { code: "CC7.1", description: "System Operation Monitoring" },
+   273→   273→    { code: "CC7.2", description: "System Anomaly Detection" },
+   274→   274→  ],
+   275→   275→  HIPAA: [
+   276→   276→    { code: "164.308(a)(1)", description: "Access Management" },
+   277→   277→    { code: "164.308(a)(4)", description: "Audit Controls" },
+   278→   278→    { code: "164.312(a)(1)", description: "Access Control" },
+   279→   279→    { code: "164.312(a)(2)(iv)", description: "Encryption" },
+   280→   280→    { code: "164.312(b)", description: "Audit Logs" },
+   281→   281→    { code: "164.312(e)(1)", description: "Transmission Security" },
+   282→   282→  ],
+   283→   283→  GDPR: [
+   284→   284→    { code: "Art.32", description: "Security of processing" },
+   285→   285→    { code: "Art.33", description: "Notification of personal data breach" },
+   286→   286→    { code: "Art.35", description: "Data protection impact assessment" },
+   287→   287→    { code: "Art.5(1)(f)", description: "Integrity and confidentiality" },
+   288→   288→  ],
+   289→   289→};
+   290→   290→
+   291→   291→/** Severity weights for score calculation */
+   292→   292→const SEVERITY_WEIGHTS: Record<Severity, number> = {
+   293→   293→  CRITICAL: -25,
+   294→   294→  HIGH: -15,
+   295→   295→  MEDIUM: -8,
+   296→   296→  LOW: -3,
+   297→   297→  INFO: 0,
+   298→   298→};
+   299→   299→
+   300→   300→/** Files to check for cloud credentials */
+   301→   301→const CREDENTIAL_FILES: Array<{ path: string; type: CredentialFileInfo['type']; name: string }> = [
+   302→   302→  { path: '~/.aws/credentials', type: 'aws', name: 'AWS Credentials File' },
+   303→   303→  { path: '~/.aws/config', type: 'aws', name: 'AWS Config File' },
+   304→   304→  { path: '~/.aws/cli/cache/*.json', type: 'aws', name: 'AWS CLI Cache' },
+   305→   305→  { path: '~/.azure/accessTokens.json', type: 'azure', name: 'Azure Access Tokens' },
+   306→   306→  { path: '~/.azure/azureProfile.json', type: 'azure', name: 'Azure Profile' },
+   307→   307→  { path: '~/.azure/msal_token_cache.*', type: 'azure', name: 'Azure MSAL Token Cache' },
+   308→   308→  { path: '/root/.kube/config', type: 'kube', name: 'Kubernetes Config (root)' },
+   309→   309→  { path: '~/.kube/config', type: 'kube', name: 'Kubernetes Config (user)' },
+   310→   310→  { path: '~/.config/gcloud/*_default_credentials.json', type: 'gcp', name: 'GCP Default Credentials' },
+   311→   311→  { path: '~/.gccloud/application_default_credentials.json', type: 'gcp', name: 'GCP Application Credentials (alt)' },
+   312→   312→  { path: '~/.pem', type: 'general', name: 'PEM Key File' },
+   313→   313→  { path: '~/.ssh/id_rsa', type: 'general', name: 'SSH Private Key' },
+   314→   314→  { path: '~/.ssh/id_ed25519', type: 'general', name: 'Ed25519 SSH Key' },
+   315→   315→];
+   316→   316→
+   317→   317→/** Environment variable patterns for cloud credentials */
+   318→   318→const ENV_CREDENTIAL_PATTERNS: Array<{
+   319→   319→  pattern: RegExp;
+   320→   320→  type: EnvCredentialInfo['type'];
+   321→   321→  name: string;
+   322→   322→  severity: Severity;
+   323→   323→}> = [
+   324→   324→  // AWS
+   325→   325→  { pattern: /^AWS_ACCESS_KEY_ID$/i, type: 'aws', name: 'AWS Access Key ID', severity: 'WARNING' as Severity },
+   326→   326→  { pattern: /^AWS_SECRET_ACCESS_KEY$/i, type: 'aws', name: 'AWS Secret Access Key', severity: 'CRITICAL' as Severity },
+   327→   327→  { pattern: /^AWS_SESSION_TOKEN$/i, type: 'aws', name: 'AWS Session Token', severity: 'HIGH' as Severity },
+   328→   328→  { pattern: /^AWS_DEFAULT_REGION$/i, type: 'aws', name: 'AWS Default Region', severity: 'INFO' as Severity },
+   329→   329→  { pattern: /^AWS_PROFILE$/i, type: 'aws', name: 'AWS Profile', severity: 'INFO' as Severity },
+   330→   330→  { pattern: /^AWS_ROLE_ARN$/i, type: 'aws', name: 'AWS Role ARN', severity: 'INFO' as Severity },
+   331→   331→  { pattern: /^AWS_WEB_IDENTITY_TOKEN_FILE$/i, type: 'aws', name: 'AWS Web Identity Token', severity: 'MEDIUM' as Severity },
+   332→   332→  // GCP
+   333→   333→  { pattern: /^GOOGLE_APPLICATION_CREDENTIALS$/i, type: 'gcp', name: 'GCP Application Credentials Path', severity: 'MEDIUM' as Severity },
+   334→   334→  { pattern: /^GOOGLE_CLOUD_PROJECT$/i, type: 'gcp', name: 'GCP Project ID', severity: 'INFO' as Severity },
+   335→   335→  { pattern: /^CLOUDSDK_CONFIG$/i, type: 'gcp', name: 'GCP SDK Config', severity: 'LOW' as Severity },
+   336→   336→  { pattern: /^GCP_PROJECT$/i, type: 'gcp', name: 'GCP Project (alt)', severity: 'INFO' as Severity },
+   337→   337→  // Azure
+   338→   338→  { pattern: /^AZURE_CLIENT_ID$/i, type: 'azure', name: 'Azure Client ID', severity: 'MEDIUM' as Severity },
+   339→   339→  { pattern: /^AZURE_CLIENT_SECRET$/i, type: 'azure', name: 'Azure Client Secret', severity: 'CRITICAL' as Severity },
+   340→   340→  { pattern: /^AZURE_SUBSCRIPTION_ID$/i, type: 'azure', name: 'Azure Subscription ID', severity: 'INFO' as Severity },
+   341→   341→  { pattern: /^AZURE_TENANT_ID$/i, type: 'azure', name: 'Azure Tenant ID', severity: 'INFO' as Severity },
+   342→   342→  { pattern: /^ARM_CLIENT_SECRET$/i, type: 'azure', name: 'ARM Client Secret', severity: 'CRITICAL' as Severity },
+   343→   343→  // General
+   344→   344→  { pattern: /^DATABASE_URL$/i, type: 'general', name: 'Database URL', severity: 'HIGH' as Severity },
+   345→   345→  { pattern: /^REDIS_URL$/i, type: 'general', name: 'Redis URL', severity: 'MEDIUM' as Severity },
+   346→   346→  { pattern: /^API_KEY$/i, type: 'general', name: 'Generic API Key', severity: 'HIGH' as Severity },
+   347→   347→  { pattern: /^SECRET_KEY$/i, type: 'general', name: 'Generic Secret Key', severity: 'HIGH' as Severity },
+   348→   348→];
+   349→   349→
+   350→   350→// ============================================================================
+   351→   351→// Utility Functions
+   352→   352→// ============================================================================
+   353→   353→
+   354→   354→/**
+   355→   355→ * Generate a unique identifier
+   356→   356→ */
+   357→   357→function generateId(): string {
+   358→   358→  return crypto.randomUUID();
+   359→   359→}
+   360→   360→
+   361→   361→/**
+   362→   362→ * Get current ISO timestamp
+   363→   363→ */
+   364→   364→function getTimestamp(): string {
+   365→   365→  return new Date().toISOString();
+   366→   366→}
+   367→   367→
+   368→   368→/**
+   369→   369→ * Calculate overall security score based on findings
+   370→   370→ */
+   371→   371→function calculateScore(findings: SecurityFinding[]): number {
+   372→   372→  let score = 100;
+   373→   373→  for (const finding of findings) {
+   374→   374→    const weight = SEVERITY_WEIGHTS[finding.severity] || 0;
+   375→   375→    score += weight;
+   376→   376→  }
+   377→   377→  return Math.max(0, Math.min(100, score));
+   378→   378→}
+   379→   379→
+   380→   380→/**
+   381→   381→ * Determine risk level based on score
+   382→   382→ */
+   383→   383→function getRiskLevel(score: number): "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" {
+   384→   384→  if (score < 30) return "CRITICAL";
+   385→   385→  if (score < 50) return "HIGH";
+   386→   386→  if (score < 75) return "MEDIUM";
+   387→   387→  return "LOW";
+   388→   388→}
+   389→   389→
+   390→   390→/**
+   391→   391→ * Create a standardized security finding
+   392→   392→ */
+   393→   393→function createFinding(params: {
+   394→   394→  title: string;
+   395→   395→  description: string;
+   396→   396→  provider: string;
+   397→   397→  category: string;
+   398→   398→  severity: Severity;
+   399→   399→  currentValue: string;
+   400→   400→  expectedValue: string;
+   401→   401→  remediation: string[];
+   402→   402→  complianceMapping?: SecurityFinding["complianceMapping"];
+   403→   403→  references?: string[];
+   404→   404→  evidence?: SecurityFinding["evidence"];
+   405→   405→}): SecurityFinding {
+   406→   406→  return {
+   407→   407→    id: generateId(),
+   408→   408→    ...params,
+   409→   409→    complianceMapping: params.complianceMapping || [],
+   410→   410→    references: params.references || [],
+   411→   411→    timestamp: getTimestamp(),
+   412→   412→  };
+   413→   413→}
+   414→   414→
+   415→   415→/**
+   416→   416→ * Execute shell command with timeout using Bun.spawn
+   417→   417→ */
+   418→   418→async function execCommand(cmd: string, timeoutMs: number = 10000): Promise<{
+   419→   419→  stdout: string;
+   420→   420→  stderr: string;
+   421→   421→  code: number;
+   422→   422→}> {
+   423→   423→  try {
+   424→   424→    const proc = Bun.spawn(['bash', '-c', cmd], {
+   425→   425→      stdout: 'pipe',
+   426→   426→      stderr: 'pipe',
+   427→   427→    });
+   428→   428→
+   429→   429→    const timeoutPromise = new Promise<{ stdout: string; stderr: string; code: number }>((resolve) => {
+   430→   430→      setTimeout(() => {
+   431→   431→        proc.kill();
+   432→   432→        resolve({ stdout: '', stderr: `Command timed out after ${timeoutMs}ms`, code: -1 });
+   433→   433→      }, timeoutMs);
+   434→   434→    });
+   435→   435→
+   436→   436→    const resultPromise = (async () => {
+   437→   437→      const [stdout, stderr] = await Promise.all([
+   438→   438→        new Response(proc.stdout).then(r => r.text()).catch(() => ''),
+   439→   439→        new Response(proc.stderr).then(r => r.text()).catch(() => ''),
+   440→   440→      ]);
+   441→   441→      const code = await proc.exited;
+   442→   442→      return { stdout: stdout.trim(), stderr: stderr.trim(), code };
+   443→   443→    })();
+   444→   444→
+   445→   445→    return await Promise.race([resultPromise, timeoutPromise]);
+   446→   446→  } catch (error) {
+   447→   447→    return { stdout: '', stderr: String(error), code: -1 };
+   448→   448→  }
+   449→   449→}
+   450→   450→
+   451→   451→/**
+   452→   452→ * Fetch with timeout helper
+   453→   453→ */
+   454→   454→async function fetchWithTimeout(url: string, options: RequestInit & { timeout?: number } = {}): Promise<Response> {
+   455→   455→  const { timeout = 5000, ...fetchOptions } = options;
+   456→   456→  
+   457→   457→  const controller = new AbortController();
+   458→   458→  const timeoutId = setTimeout(() => controller.abort(), timeout);
+   459→   459→  
+   460→   460→  try {
+   461→   461→    const response = await fetch(url, {
+   462→   462→      ...fetchOptions,
+   463→   463→      signal: controller.signal,
+   464→   464→    });
+   465→   465→    clearTimeout(timeoutId);
+   466→   466→    return response;
+   467→   467→  } catch (error) {
+   468→   468→    clearTimeout(timeoutId);
+   469→   469→    throw error;
+   470→   470→  }
+   471→   471→}
+   472→   472→
+   473→   473→/**
+   474→   474→ * Check if AWS CLI is available
+   475→   475→ */
+   476→   476→async function checkAWSCliAvailable(): Promise<boolean> {
+   477→   477→  const result = await execCommand('which aws && aws --version', 5000);
+   478→   478→  return result.code === 0;
+   479→   479→}
+   480→   480→
+   481→   481→/**
+   482→   482→ * Check if GCP CLI is available
+   483→   483→ */
+   484→   484→async function checkGCPCliAvailable(): Promise<boolean> {
+   485→   485→  const result = await execCommand('which gcloud && gcloud --version', 5000);
+   486→   486→  return result.code === 0;
+   487→   487→}
+   488→   488→
+   489→   489→/**
+   490→   490→ * Check if Azure CLI is available
+   491→   491→ */
+   492→   492→async function checkAzureCliAvailable(): Promise<boolean> {
+   493→   493→  const result = await execCommand('which az && az --version', 5000);
+   494→   494→  return result.code === 0;
+   495→   495→}
+   496→   496→
+   497→   497→/**
+   498→   498→ * Expand home directory in path
+   499→   499→ */
+   500→   500→function expandHome(path: string): string {
+   501→   501→  return path.replace(/^~/, process.env.HOME || '/root');
+   502→   502→}
+   503→   503→
+   504→   504→// ============================================================================
+   505→   505→// Cloud Detection Functions
+   506→   506→// ============================================================================
+   507→   507→
+   508→   508→/**
+   509→   509→ * Detect if running in AWS via IMDS
+   510→   510→ */
+   511→   511→async function detectAWS(): Promise<{ detected: boolean; metadata: AWSMetadata }> {
+   512→   512→  const metadata: AWSMetadata = {};
+   513→   513→  
+   514→   514→  try {
+   515→   515→    // Try IMDSv2 first (token-based)
+   516→   516→    let token = '';
+   517→   517→    try {
+   518→   518→      const tokenResponse = await fetchWithTimeout(
+   519→   519→        `${METADATA_ENDPOINTS.aws.base}/latest/api/token`,
+   520→   520→        {
+   521→   521→          method: 'PUT',
+   522→   522→          headers: { 'X-aws-ec2-metadata-token-ttl-seconds': '21600' },
+   523→   523→          timeout: METADATA_ENDPOINTS.aws.timeout,
+   524→   524→        }
+   525→   525→      );
+   526→   526→      if (tokenResponse.ok) {
+   527→   527→        token = await tokenResponse.text();
+   528→   528→        metadata.imdsVersion = 'v2';
+   529→   529→      }
+   530→   530→    } catch {
+   531→   531→      // IMDSv2 not available, will try v1
+   532→   532→    }
+   533→   533→
+   534→   534→    // Check if IMDSv1 works (security concern)
+   535→   535→    if (!token) {
+   536→   536→      try {
+   537→   537→        const v1Test = await fetchWithTimeout(
+   538→   538→          `${METADATA_ENDPOINTS.aws.base}/latest/meta-data/`,
+   539→   539→          { timeout: METADATA_ENDPOINTS.aws.timeout }
+   540→   540→        );
+   541→   541→        if (v1Test.ok) {
+   542→   542→          metadata.imdsV1Accessible = true;
+   543→   543→          metadata.imdsVersion = metadata.imdsVersion ? 'both' : 'v1';
+   544→   544→        }
+   545→   545→      } catch {
+   546→   546→        // Not in AWS or no IMDS access
+   547→   547→      }
+   548→   548→    }
+   549→   549→
+   550→   550→    // If we have either v1 or v2 access, gather metadata
+   551→   551→    if (token || metadata.imdsV1Accessible) {
+   552→   552→      const headers: Record<string, string> = {};
+   553→   553→      if (token) {
+   554→   554→        headers['X-aws-ec2-metadata-token'] = token;
+   555→   555→      }
+   556→   556→
+   557→   557→      // Gather all metadata in parallel
+   558→   558→      const metaPaths = [
+   559→   559→        { key: 'instanceId', path: '/latest/meta-data/instance-id' },
+   560→   560→        { key: 'instanceType', path: '/latest/meta-data/instance-type' },
+   561→   561→        { key: 'region', path: '/latest/meta-data/placement/region' },
+   562→   562→        { key: 'availabilityZone', path: '/latest/meta-data/placement/availability-zone' },
+   563→   563→        { key: 'publicIp', path: '/latest/meta-data/public-ipv4' },
+   564→   564→        { key: 'privateIp', path: '/latest/meta-data/local-ipv4' },
+   565→   565→        { key: 'vpcId', path: '/latest/meta-data/network/interfaces/macs/' },
+   566→   566→        { key: 'subnetId', path: '/latest/meta-data/subnet-id' },
+   567→   567→        { key: 'iamRole', path: '/latest/meta-data/iam/security-credentials/' },
+   568→   568→        { key: 'profile', path: '/latest/meta-data/profile' },
+   569→   569→      ];
+   570→   570→
+   571→   571→      const results = await Promise.allSettled(
+   572→   572→        metaPaths.map(async ({ key, path }) => {
+   573→   573→          const response = await fetchWithTimeout(
+   574→   574→            `${METADATA_ENDPOINTS.aws.base}${path}`,
+   575→   575→            { headers, timeout: METADATA_ENDPOINTS.aws.timeout }
+   576→   576→          );
+   577→   577→          if (response.ok) {
+   578→   578→            return { key, value: (await response.text()).trim() };
+   579→   579→          }
+   580→   580→          return null;
+   581→   581→        })
+   582→   582→      );
+   583→   583→
+   584→   584→      for (const result of results) {
+   585→   585→        if (result.status === 'fulfilled' && result.value) {
+   586→   586→          (metadata as any)[result.value.key] = result.value.value;
+   587→   587→        }
+   588→   588→      }
+   589→   589→
+   590→   590→      // Get IAM role details if present
+   591→   591→      if (metadata.iamRole && metadata.iamRole.indexOf('\n') === -1) {
+   592→   592→        try {
+   593→   593→          const roleResponse = await fetchWithTimeout(
+   594→   594→            `${METADATA_ENDPOINTS.aws.base}/latest/meta-data/iam/security-credentials/${metadata.iamRole}`,
+   595→   595→            { headers, timeout: METADATA_ENDPOINTS.aws.timeout }
+   596→   596→          );
+   597→   597→          if (roleResponse.ok) {
+   598→   598→            const creds = await roleResponse.json();
+   599→   599→            metadata.arn = creds.Arn;
+   600→   600→            metadata.accountId = metadata.arn?.split(':')[4];
+   601→   601→          }
+   602→   602→        } catch {
+   603→   603→          // Ignore credential fetch errors
+   604→   604→        }
+   605→   605→      }
+   606→   606→
+   607→   607→      return { detected: true, metadata };
+   608→   608→    }
+   609→   609→  } catch (error) {
+   610→   610→    console.error('AWS detection error:', error);
+   611→   611→  }
+   612→   612→
+   613→   613→  return { detected: false, metadata };
+   614→   614→}
+   615→   615→
+   616→   616→/**
+   617→   617→ * Detect if running in GCP via metadata server
+   618→   618→ */
+   619→   619→async function detectGCP(): Promise<{ detected: boolean; metadata: GCPMetadata }> {
+   620→   620→  const metadata: GCPMetadata = {};
+   621→   621→
+   622→   622→  try {
+   623→   623→    const response = await fetchWithTimeout(
+   624→   624→      `${METADATA_ENDPOINTS.gcp.base}/computeMetadata/v1/?recursive=true&alt=json`,
+   625→   625→      {
+   626→   626→        headers: { 'Metadata-Flavor': METADATA_ENDPOINTS.gcp.metadataFlavorHeader },
+   627→   627→        timeout: METADATA_ENDPOINTS.gcp.timeout,
+   628→   628→      }
+   629→   629→    );
+   630→   630→
+   631→   631→    if (response.ok) {
+   632→   632→      const data = await response.json();
+   633→   633→      
+   634→   634→      metadata.projectId = data?.project?.projectId;
+   635→   635→      metadata.projectIdNumber = data?.project?.numericProjectId;
+   636→   636→      metadata.zone = data?.instance?.zone?.split('/').pop();
+   637→   637→      metadata.instanceId = data?.instance?.id?.toString();
+   638→   638→      metadata.instanceName = data?.instance?.hostname;
+   639→   639→      metadata.machineType = data?.instance?.machineType?.split('/').pop();
+   640→   640→      metadata.serviceAccount = data?.instance?.serviceAccounts 
+   641→   641→        ? Object.keys(data.instance.serviceAccounts)[0] 
+   642→   642→        : undefined;
+   643→   643→      metadata.scopes = data?.instance?.serviceAccounts?.[metadata.serviceServiceAccount || 'default']?.scopes;
+   644→   644→
+   645→   645→      // Check for GKE/GKE metadata
+   646→   646→      if (data?.instance?.attributes?.cluster_name) {
+   647→   647→        metadata.clusterName = data.instance.attributes.cluster_name;
+   648→   648→        metadata.clusterLocation = data.instance.attributes.cluster_location;
+   649→   649→      }
+   650→   650→
+   651→   651→      return { detected: true, metadata };
+   652→   652→    }
+   653→   653→  } catch (error) {
+   654→   654→    console.error('GCP detection error:', error);
+   655→   655→  }
+   656→   656→
+   657→   657→  return { detected: false, metadata };
+   658→   658→}
+   659→   659→
+   660→   660→/**
+   661→   661→ * Detect if running in Azure via IMDS
+   662→   662→ */
+   663→   663→async function detectAzure(): Promise<{ detected: boolean; metadata: AzureMetadata }> {
+   664→   664→  const metadata: AzureMetadata = {};
+   665→   665→
+   666→   666→  try {
+   667→   667→    const response = await fetchWithTimeout(
+   668→   668→      `${METADATA_ENDPOINTS.azure.base}${METADATA_ENDPOINTS.azure.metadataEndpoint}?api-version=${METADATA_ENDPOINTS.azure.apiVersion}`,
+   669→   669→      {
+   670→   670→        headers: { 'Metadata': 'true' },
+   671→   671→        timeout: METADATA_ENDPOINTS.azure.timeout,
+   672→   672→      }
+   673→   673→    );
+   674→   674→
+   675→   675→    if (response.ok) {
+   676→   676→      const data = await response.json();
+   677→   677→      
+   678→   678→      metadata.subscriptionId = data?.subscriptionId;
+   679→   679→      metadata.resourceGroupName = data?.resourceGroupName;
+   680→   680→      metadata.name = data?.name;
+   681→   681→      metadata.vmId = data?.vmId;
+   682→   682→      metadata.location = data?.location;
+   683→   683→      metadata.sku = data?.sku?.name;
+   684→   684→      metadata.offer = data?.offer;
+   685→   685→      metadata.imageVersion = data?.version;
+   686→   686→      metadata.osType = data?.osType;
+   687→   687→      metadata.platform = data?.platform;
+   688→   688→
+   689→   689→      return { detected: true, metadata };
+   690→   690→    }
+   691→   691→  } catch (error) {
+   692→   692→    console.error('Azure detection error:', error);
+   693→   693→  }
+   694→   694→
+   695→   695→  return { detected: false, metadata };
+   696→   696→}
+   697→   697→
+   698→   698→// ============================================================================
+   699→   699→// AWS Security Analysis Functions
+   700→   700→// ============================================================================
+   701→   701→
+   702→   702→/**
+   703→   703→ * Analyze AWS instance security configuration
+   704→   704→ */
+   705→   705→function analyzeAWSSecurity(metadata: AWSMetadata): SecurityFinding[] {
+   706→   706→  const findings: SecurityFinding[] = [];
+   707→   707→
+   708→   708→  // IMDSv1 accessibility check (important security issue)
+   709→   709→  if (metadata.imdsV1Accessible) {
+   710→   710→    findings.push(createFinding({
+   711→   711→      title: "IMDSv1 Still Accessible",
+   712→   712→      description: `Instance ${metadata.instanceId || 'unknown'} allows Instance Metadata Service v1 (token-less) access. This can enable SSRF attacks to retrieve instance metadata including IAM credentials.`,
+   713→   713→      provider: "AWS",
+   714→   714→      category: "Instance Security",
+   715→   715→      severity: "MEDIUM",
+   716→   716→      currentValue: "IMDSv1 accessible without token",
+   717→   717→      expectedValue: "IMDSv2 required (HTTP PUT token needed)",
+   718→   718→      remediation: [
+   719→   719→        "Modify instance attribute to require IMDSv2:",
+   720→   720→        "  aws ec2 modify-instance-metadata-options --instance-id <ID> --http-endpoint enabled --http-tokens required",
+   721→   721→        "Or set in launch template/user data:",
+   722→   722→        "  [EC2]",
+   723→   723→        "  HttpTokens=required",
+   724→   724→      ],
+   725→   725→      complianceMapping: [
+   726→   726→        { framework: "CIS", control: "CIS-9.1", description: "Ensure instance metadata service is configured properly" },
+   727→   727→        { framework: "NIST", control: "SC-8", description: "Transmission Confidentiality and Integrity" },
+   728→   728→      ],
+   729→   729→      references: [
+   730→   730→        "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configuring-instance-metadata-service.html",
+   731→   731→      ],
+   732→   732→      evidence: { imdsVersion: metadata.imdsVersion, v1Accessible: true },
+   733→   733→    }));
+   734→   734→  }
+   735→   735→
+   736→   736→  // IAM Role attached check
+   737→   737→  if (metadata.iamRole) {
+   738→   738→    findings.push(createFinding({
+   739→   739→      title: "IAM Role Attached to Instance",
+   740→   740→      description: `Instance ${metadata.instanceId || 'unknown'} has IAM role '${metadata.iamRole}' attached. Ensure this role follows principle of least privilege.`,
+   741→   741→      provider: "AWS",
+   742→   742→      category: "IAM",
+   743→   743→      severity: "INFO",
+   744→   744→      currentValue: `IAM Role: ${metadata.iamRole}`,
+   745→   745→      expectedValue: "Minimal permissions required for workload",
+   746→   746→      remediation: [
+   747→   747→        "Review IAM role permissions regularly:",
+   748→   748→        "  aws iam get-role --role-name <role-name>",
+   749→   749→        "  aws iam list-role-policies --role-name <role-name>",
+   750→   750→        "Ensure only necessary actions are permitted",
+   751→   751→        "Consider using permission boundaries",
+   752→   752→      ],
+   753→   753→      complianceMapping: [
+   754→   754→        { framework: "CIS", control: "CIS-1.16", description: "Grant least privilege" },
+   755→   755→        { framework: "NIST", control: "AC-3", description: "Access Enforcement" },
+   756→   756→      ],
+   757→   757→      evidence: { roleName: metadata.iamRole, arn: metadata.arn },
+   758→   758→    }));
+   759→   759→  }
+   760→   760→
+   761→   761→  // Public IP check
+   762→   762→  if (metadata.publicIp) {
+   763→   763→    findings.push(createFinding({
+   764→   764→      title: "Instance Has Public IP Address",
+   765→   765→      description: `Instance ${metadata.instanceId || 'unknown'} has public IP address ${metadata.publicIp}. Direct internet exposure increases attack surface.`,
+   766→   766→      provider: "AWS",
+   767→   767→      category: "Network",
+   768→   768→      severity: "LOW",
+   769→   769→      currentValue: `Public IP: ${metadata.publicIp}`,
+   770→   770→      expectedValue: "Private subnet or behind load balancer/NAT",
+   771→   771→      remediation: [
+   772→   772→        "If public access not required:",
+   773→   773→        "  Disable public IP on next instance launch",
+   774→   774→        "  Move to private subnet with NAT Gateway",
+   775→   775→        "If public access required:",
+   776→   776→        "  Use Security Groups to restrict inbound traffic",
+   777→   777→        "  Consider using Application Load Balancer",
+   778→   778→      ],
+   779→   779→      complianceMapping: [
+   780→   780→        { framework: "CIS", control: "CIS-7.1", description: "Security groups allow only authorized traffic" },
+   781→   781→        { framework: "PCI-DSS", control: "PCI-1.3", description: "Prohibit direct public access between Internet and CDE" },
+   782→   782→      ],
+   783→   783→      evidence: { publicIp: metadata.publicIp, privateIp: metadata.privateIp },
+   784→   784→    }));
+   785→   785→  }
+   786→   786→
+   787→   787→  // Instance type analysis
+   788→   788→  if (metadata.instanceType) {
+   789→   789→    // Flag bare metal instances (potential dedicated attack surface)
+   790→   790→    if (metadata.instanceType.includes('.metal') || metadata.instanceType.startsWith('u-')) {
+   791→   791→      findings.push(createFinding({
+   792→   792→        title: "Bare Metal Instance Type Detected",
+   793→   793→        description: `Instance ${metadata.instanceId || 'unknown'} is running on bare metal instance type ${metadata.instanceType}. Bare metal instances share host kernel isolation characteristics with physical servers.`,
+   794→   794→        provider: "AWS",
+   795→   795→        category: "Instance Configuration",
+   796→   796→        severity: "INFO",
+   797→   797→        currentValue: `Instance Type: ${metadata.instanceType}`,
+   798→   798→        expectedValue: "Virtualized instance unless workload requires bare metal",
+   799→   799→        remediation: [
+   800→   800→          "Confirm bare metal is required for your workload",
+   801→   801→          "Ensure additional hardening measures are applied",
+   802→   802→          "Review if virtualized instance would suffice",
+   803→   803→        ],
+   804→   804→        evidence: { instanceType: metadata.instanceType },
+   805→   805→      }));
+   806→   806→    }
+   807→   807→    
+   808→   808→    // Flag very small instances (potential resource exhaustion risk)
+   809→   809→    if (metadata.instanceType.startsWith('t2.') || metadata.instanceType.startsWith('t3a.')) {
+   810→   810→      findings.push(createFinding({
+   811→   811→        title: "Burstable Instance Type in Use",
+   812→   812→        description: `Instance ${metadata.instanceId || 'unknown'} uses burstable instance type ${metadata.instanceType}. CPU credits may exhaust under attack, causing performance degradation.`,
+   813→   813→        provider: "AWS",
+   814→   814→        category: "Instance Configuration",
+   815→   815→        severity: "INFO",
+   816→   816→        currentValue: `Instance Type: ${metadata.instanceType}`,
+   817→   817→        expectedValue: "Non-burstable type for production workloads with consistent performance needs",
+   818→   818→        remediation: [
+   819→   819→          "Monitor CPU credit balance:",
+   820→   820→          "  aws cloudwatch get-metric-statistics --namespace AWS/EC2 --metric-name CPUCreditBalance",
+   821→   821→          "Consider unlimited mode or upgrade to constant performance type",
+   822→   822→        ],
+   823→   823→        evidence: { instanceType: metadata.instanceType },
+   824→   824→      }));
+   825→   825→    }
+   826→   826→  }
+   827→   827→
+   828→   828→  return findings;
+   829→   829→}
+   830→   830→
+   831→   831→/**
+   832→   832→ * Analyze AWS CLI configuration if available
+   833→   833→ */
+   834→   834→async function analyzeAWSCLIConfig(): Promise<SecurityFinding[]> {
+   835→   835→  const findings: SecurityFinding[] = [];
+   836→   836→
+   837→   837→  // Check for configured profiles
+   838→   838→  const profilesResult = await execCommand('aws configure list-profiles 2>/dev/null', 5000);
+   839→   839→  if (profilesResult.code === 0 && profilesResult.stdout) {
+   840→   840→    const profiles = profilesResult.stdout.split('\n').filter(Boolean);
+   841→   841→    
+   842→   842→    if (profiles.length > 3) {
+   843→   843→      findings.push(createFinding({
+   844→   844→        title: "Multiple AWS Profiles Configured",
+   845→   845→        description: `Found ${profiles.length} AWS CLI profiles configured. Multiple profiles increase credential exposure surface.`,
+   846→   846→        provider: "AWS",
+   847→   847→        category: "Credentials",
+   848→   848→        severity: "LOW",
+   849→   849→        currentValue: `${profiles.length} profiles: ${profiles.slice(0, 5).join(', ')}`,
+   850→   850→        expectedValue: "Minimal necessary profiles, clean up unused ones",
+   851→   851→        remediation: [
+   852→   852→          "List all profiles: aws configure list-profiles",
+   853→   853→          "Remove unused profiles from ~/.aws/credentials and ~/.aws/config",
+   854→   854→          "Use named profiles only when actively switching contexts",
+   855→   855→        ],
+   856→   856→        evidence: { profiles },
+   857→   857→      }));
+   858→   858→    }
+   859→   859→
+   860→   860→    // Check each profile for MFA requirement
+   861→   861→    for (const profile of profiles.slice(0, 5)) {
+   862→   862→      const mfaArn = await execCommand(
+   863→   863→        `aws configure get mfa_serial --profile "${profile}" 2>/dev/null`,
+   864→   864→        3000
+   865→   865→      );
+   866→   866→      
+   867→   867→      if (mfaArn.code !== 0 || !mfaArn.stdout) {
+   868→   868→        findings.push(createFinding({
+   869→   869→          title: `No MFA Configured for Profile: ${profile}`,
+   870→   870→          description: `AWS profile '${profile}' does not have MFA device serial configured. This reduces account security.`,
+   871→   871→          provider: "AWS",
+   872→   872→          category: "IAM",
+   873→   873→          severity: "MEDIUM",
+   874→   874→          currentValue: "No MFA device configured",
+   875→   875→          expectedValue: "MFA device ARN configured",
+   876→   876→          remediation: [
+   877→   877→            `Configure MFA for profile '${profile}':`,
+   878→   878→            `  aws configure set mfa_serial arn:aws:iam::ACCOUNT:mfa/USER --profile "${profile}"`,
+   879→   879→            "Enable MFA delete requirement for root account",
+   880→   880→          ],
+   881→   881→          complianceMapping: [
+   882→   882→            { framework: "CIS", control: "CIS-1.2", description: "Enable MFA for the root account" },
+   883→   883→            { framework: "NIST", control: "IA-5", description: "Authenticator Management" },
+   884→   884→          ],
+   885→   885→          evidence: { profile, hasMFA: false },
+   886→   886→        }));
+   887→   887→      }
+   888→   888→    }
+   889→   889→  }
+   890→   890→
+   891→   891→  // Check for SSO configuration (better security practice)
+   892→   892→  const ssoResult = await execCommand('aws configure sso list 2>/dev/null', 5000);
+   893→   893→  if (ssoResult.code !== 0) {
+   894→   894→    findings.push(createFinding({
+   895→   895→      title: "AWS SSO Not Configured",
+   896→   896→      description: "AWS CLI SSO (Single Sign-On) is not configured. Using long-term API keys instead of temporary credentials.",
+   897→   897→      provider: "AWS",
+   898→   898→      category: "Credentials",
+   899→   899→      severity: "LOW",
+   900→   900→      currentValue: "Using static credentials or no SSO",
+   901→   901→      expectedValue: "AWS SSO configured for temporary credentials",
+   902→   902→      remediation: [
+   903→   903→        "Configure AWS SSO:",
+   904→   904→        "  aws configure sso",
+   905→   905→        "This enables short-lived credentials via identity center",
+   906→   906→      ],
+   907→   907→      evidence: { ssoConfigured: false },
+   908→   908→    }));
+   909→   909→  }
+   910→   910→
+   911→   911→  // Check for credential process (external secret management)
+   912→   912→  const credProcessResult = await execCommand(
+   913→   913→    'grep -r "credential_process" ~/.aws/config 2>/dev/null | head -5',
+   914→   914→    3000
+   915→   915→  );
+   916→   916→  if (credProcessResult.code !== 0 || !credProcessResult.stdout) {
+   917→   917→    findings.push(createFinding({
+   918→   918→      title: "No External Credential Process Configured",
+   919→   919→      description: "No credential_process found in AWS config. Consider integrating with external secret management for enhanced security.",
+   920→   920→      provider: "AWS",
+   921→   921→      category: "Credentials",
+   922→   922→      severity: "INFO",
+   923→   923→      currentValue: "Static or default credential retrieval",
+   924→   924→      expectedValue: "credential_process pointing to secrets manager",
+   925→   925→      remediation: [
+   926→   926→        "Add to ~/.aws/config:",
+   927→   927→        "  [profile myprofile]",
+   928→   928→        "  credential_process = /path/to/script.sh",
+   929→   929→        "Options: HashiCorp Vault, AWS Secrets Manager, etc.",
+   930→   930→      ],
+   931→   931→      evidence: { hasCredentialProcess: false },
+   932→   932→    }));
+   933→   933→  }
+   934→   934→
+   935→   935→  return findings;
+   936→   936→}
+   937→   937→
+   938→   938→// ============================================================================
+   939→   939→// GCP Security Analysis Functions
+   940→   940→// ============================================================================
+   941→   941→
+   942→   942→/**
+   943→   943→ * Analyze GCP instance security configuration
+   944→   944→ */
+   945→   945→function analyzeGCPSecurity(metadata: GCPMetadata): SecurityFinding[] {
+   946→   946→  const findings: SecurityFinding[] = [];
+   947→   947→
+   948→   948→  // Service account scopes check
+   949→   949→  if (metadata.scopes && metadata.scopes.length > 0) {
+   950→   950→    // Check for overly broad scopes
+   951→   951→    const broadScopes = metadata.scopes.filter(scope =>
+   952→   952→      scope.includes('cloud-platform') ||
+   953→   953→      scope.includes('devstorage.full_control') ||
+   954→   954→      scope.includes('compute.admin')
+   955→   955→    );
+   956→   956→
+   957→   957→    if (broadScopes.length > 0) {
+   958→   958→      findings.push(createFinding({
+   959→   959→        title: "Overly Broad Service Account Scopes",
+   960→   960→        description: `Instance ${metadata.instanceName || 'unknown'} has broad access scopes: ${broadScopes.map(s => s.split('/').pop()).join(', ')}. These grant extensive API access.`,
+   961→   961→        provider: "GCP",
+   962→   962→        category: "IAM",
+   963→   963→        severity: "HIGH",
+   964→   964→        currentValue: `Broad scopes: ${broadScopes.length}`,
+   965→   965→        expectedValue: "Minimal required scopes for workload",
+   966→   966→        remediation: [
+   967→   967→          "Review and minimize service account scopes:",
+   968→   968→          "  gcloud compute instances describe INSTANCE_NAME --format='get(serviceAccounts[0].scopes)'",
+   969→   969→          "Recreate instance with minimal scopes, or use Workload Identity",
+   970→   970→          "Prefer Workload Identity over access scopes for GKE workloads",
+   971→   971→        ],
+   972→   972→        complianceMapping: [
+   973→   973→          { framework: "CIS", control: "CIS-1.16", description: "Grant least privilege" },
+   974→   974→          { framework: "NIST", control: "AC-3", description: "Access Enforcement" },
+   975→   975→        ],
+   976→   976→        evidence: { scopes: metadata.scopes, broadScopes },
+   977→   977→      }));
+   978→   978→    }
+   979→   979→
+   980→   980→    // Count total scopes (many scopes = complex permissions)
+   981→   981→    if (metadata.scopes.length > 15) {
+   982→   982→      findings.push(createFinding({
+   983→   983→        title: "Many Service Account Scopes Configured",
+   984→   984→        description: `Instance has ${metadata.scopes.length} different OAuth scopes configured. Large scope count indicates potential over-provisioning.`,
+   985→   985→        provider: "GCP",
+   986→   986→        category: "IAM",
+   987→   987→        severity: "MEDIUM",
+   988→   988→        currentValue: `${metadata.scopes.length} scopes`,
+   989→   989→        expectedValue: "Minimal required scopes (< 10 recommended)",
+   990→   990→        remediation: [
+   991→   991→          "Audit which APIs actually need to be called",
+   992→   992→          "Remove unused scopes during instance recreation",
+   993→   993→          "Document justification for each scope",
+   994→   994→        ],
+   995→   995→        evidence: { scopeCount: metadata.scopes.length },
+   996→   996→      }));
+   997→   997→    }
+   998→   998→  }
+   999→   999→
+  1000→  1000→  // Default service account check
+  1001→  1001→  if (metadata.serviceAccount && metadata.serviceAccount.endsWith('-compute@developer.gserviceaccount.com')) {
+  1002→  1002→    findings.push(createFinding({
+  1003→  1003→      title: "Default Compute Service Account in Use",
+  1004→  1004→      description: `Instance ${metadata.instanceName || 'unknown'} is using the default Compute Engine service account (${metadata.serviceAccount}). This SA often has broader permissions than necessary.`,
+  1005→  1005→      provider: "GCP",
+  1006→  1006→      category: "IAM",
+  1007→  1007→      severity: "MEDIUM",
+  1008→  1008→      currentValue: `SA: ${metadata.serviceAccount}`,
+  1009→  1009→      expectedValue: "Dedicated service account with minimal permissions",
+  1010→  1010→      remediation: [
+  1011→  1011→        "Create dedicated service account:",
+  1012→  1012→        "  gcloud iam service-accounts create SA_NAME",
+  1013→  1013→        "Assign minimal roles to the new SA",
+  1014→  1014→        "Update instance to use new SA:",
+  1015→  1015→        "  gcloud compute instances set-service-account INSTANCE --service-account=SA@PROJECT.iam.gserviceaccount.com",
+  1016→  1016→      ],
+  1017→  1017→      complianceMapping: [
+  1018→  1018→        { framework: "CIS", control: "CIS-1.16", description: "Grant least privilege" },
+  1019→  1019→      ],
+  1020→  1020→      evidence: { serviceAccount: metadata.serviceAccount },
+  1021→  1021→    }));
+  1022→  1022→  }
+  1023→  1023→
+  1024→  1024→  // GKE-specific checks
+  1025→  1025→  if (metadata.clusterName) {
+  1026→  1026→    findings.push(createFinding({
+  1027→  1027→      title: "Running on Google Kubernetes Engine (GKE)",
+  1028→  1028→      description: `Instance is part of GKE cluster '${metadata.clusterName}' in ${metadata.clusterLocation}. Additional Kubernetes-specific security considerations apply.`,
+  1029→  1029→      provider: "GCP",
+  1030→  1030→      category: "Container Orchestration",
+  1031→  1031→      severity: "INFO",
+  1032→  1032→      currentValue: `Cluster: ${metadata.clusterName}, Location: ${metadata.clusterLocation}`,
+  1033→  1033→      expectedValue: "GKE with workload identity and proper RBAC",
+  1034→  1034→      remediation: [
+  1035→  1035→        "Ensure Workload Identity is enabled on the cluster",
+  1036→  1036→        "Use GKE Autopilot for managed security",
+  1037→  1037→        "Implement Pod Security Standards",
+  1038→  1038→        "Enable binary authorization",
+  1039→  1039→        "Enable Shielded GKE Nodes for sensitive workloads",
+  1040→  1040→      ],
+  1041→  1041→      evidence: { 
+  1042→  1042→        clusterName: metadata.clusterName, 
+  1043→  1043→        clusterLocation: metadata.clusterLocation 
+  1044→  1044→      },
+  1045→  1045→    }));
+  1046→  1046→  }
+  1047→  1047→
+  1048→  1048→  // Zone check (single zone vs regional)
+  1049→  1049→  if (metadata.zone) {
+  1050→  1050→    findings.push(createFinding({
+  1051→  1051→      title: "Instance Zone Information",
+  1052→  1052→      description: `Instance is deployed in zone ${metadata.zone}. Single-zone deployments may be affected by zone outages.`,
+  1053→  1053→      provider: "GCP",
+  1054→  1054→      category: "Availability",
+  1055→  1055→      severity: "INFO",
+  1056→  1056→      currentValue: `Zone: ${metadata.zone}`,
+  1057→  1057→      expectedValue: "Regional resources or multi-zone deployment for HA",
+  1058→  1058→      remediation: [
+  1059→  1059→        "Consider Managed Instance Groups (MIGs) across multiple zones",
+  1060→  1060→        "Use regional persistent disks for critical data",
+  1061→  1061→        "Implement proper backup and DR procedures",
+  1062→  1062→      ],
+  1063→  1063→      evidence: { zone: metadata.zone },
+  1064→  1064→    }));
+  1065→  1065→  }
+  1066→  1066→
+  1067→  1067→  return findings;
+  1068→  1068→}
+  1069→  1069→
+  1070→  1070→// ============================================================================
+  1071→  1071→// Azure Security Analysis Functions
+  1072→  1072→// ============================================================================
+  1073→  1073→
+  1074→  1074→/**
+  1075→  1075→ * Analyze Azure instance security configuration
+  1076→  1076→ */
+  1077→  1077→function analyzeAzureSecurity(metadata: AzureMetadata): SecurityFinding[] {
+  1078→  1078→  const findings: SecurityFinding[] = [];
+  1079→  1079→
+  1080→  1080→  // VM SKU analysis
+  1081→  1081→  if (metadata.sku) {
+  1082→  1082→    findings.push(createFinding({
+  1083→  1083→      title: "Azure VM Size Information",
+  1084→  1084→      description: `VM ${metadata.name || 'unknown'} is running size ${metadata.sku} in ${metadata.location}.`,
+  1085→  1085→      provider: "Azure",
+  1086→  1086→      category: "Instance Configuration",
+  1087→  1087→      severity: "INFO",
+  1088→  1088→      currentValue: `SKU: ${metadata.sku}`,
+  1089→  1089→      expectedValue: "Appropriate size for workload with security margins",
+  1090→  1090→      remediation: [
+  1091→  1091→        "Right-size VM based on actual usage metrics",
+  1092→  1092→        "Consider reserved instances for cost optimization",
+  1093→  1093→        "Ensure VM generation matches OS requirements",
+  1094→  1094→      ],
+  1095→  1095→      evidence: { sku: metadata.sku, location: metadata.location },
+  1096→  1096→    }));
+  1097→  1097→  }
+  1098→  1098→
+  1099→  1099→  // OS type check
+  1100→  1100→  if (metadata.osType) {
+  1101→  1101→    const osLower = metadata.osType.toLowerCase();
+  1102→  1102→    if (osLower === 'windows') {
+  1103→  1103→      findings.push(createFinding({
+  1104→  1104→        title: "Windows VM Detected",
+  1105→  1105→        description: `VM ${metadata.name || 'unknown'} is running Windows. Windows VMs require additional hardening considerations.`,
+  1106→  1106→        provider: "Azure",
+  1107→  1107→        category: "Operating System",
+  1108→  1108→        severity: "INFO",
+  1109→  1109→        currentValue: `OS: ${metadata.osType}`,
+  1110→  1110→        expectedValue: "Hardened Windows or Linux where appropriate",
+  1111→  1111→        remediation: [
+  1112→  1112→          "Enable Windows Defender/Security Center",
+  1113→  1113→          "Apply security baselines (CIS benchmarks)",
+  1114→  1114→          "Keep OS patched via Azure Update Manager",
+  1115→  1115→          "Disable unused services and ports",
+  1116→  1116→          "Enable Disk Encryption",
+  1117→  1117→        ],
+  1118→  1118→        evidence: { osType: metadata.osType },
+  1119→  1119→      }));
+  1120→  1120→    }
+  1121→  1121→  }
+  1122→  1122→
+  1123→  1123→  // Resource group naming
+  1124→  1124→  if (metadata.resourceGroupName) {
+  1125→  1125→    // Check for sensitive names that might expose information
+  1126→  1126→    const sensitivePatterns = [/prod/i, /production/i, /secret/i, /key/i, /vault/i];
+  1127→  1127→    const hasSensitiveName = sensitivePatterns.some(p => p.test(metadata.resourceGroupName!));
+  1128→  1128→    
+  1129→  1129→    if (hasSensitiveName) {
+  1130→  1130→      findings.push(createFinding({
+  1131→  1131→        title: "Resource Group Name May Expose Information",
+  1132→  1132→        description: `Resource group '${metadata.resourceGroupName}' contains terms that may indicate sensitivity level or purpose.`,
+  1133→  1133→        provider: "Azure",
+  1134→  1134→        category: "Naming Convention",
+  1135→  1135→        severity: "LOW",
+  1136→  1136→        currentValue: `Resource Group: ${metadata.resourceGroupName}`,
+  1137→  1137→        expectedValue: "Neutral naming convention without exposing sensitivity",
+  1138→  1138→        remediation: [
+  1139→  1139→          "Use neutral resource group naming",
+  1140→  1140→          "Apply tags for classification instead of names",
+  1141→  1141→          "Example: rg-app001-weu-prod-001 vs rg-production-secrets",
+  1142→  1142→        ],
+  1143→  1143→        evidence: { resourceGroupName: metadata.resourceGroupName },
+  1144→  1144→      }));
+  1145→  1145→    }
+  1146→  1146→  }
+  1147→  1147→
+  1148→  1148→  // Location check for data residency
+  1149→  1149→  if (metadata.location) {
+  1150→  1150→    const restrictedLocations = ['westeurope', 'northeurope', 'eastus', 'westus'];
+  1151→  1151→    if (restrictedLocations.some(l => metadata.location!.toLowerCase().includes(l))) {
+  1152→  1152→      findings.push(createFinding({
+  1153→  1153→        title: "VM Location Information",
+  1154→  1154→        description: `VM is located in ${metadata.location}. Verify this meets data residency requirements.`,
+  1155→  1155→        provider: "Azure",
+  1156→  1156→        category: "Compliance",
+  1157→  1157→        severity: "INFO",
+  1158→  1158→        currentValue: `Location: ${metadata.location}`,
+  1159→  1159→        expectedValue: "Compliant location per organizational policy",
+  1160→  1160→        remediation: [
+  1161→  1161→          "Verify data residency requirements are met",
+  1162→  1162→          "Check for regulatory constraints (GDPR, etc.)",
+  1163→  1163→          "Document location selection rationale",
+  1164→  1164→        ],
+  1165→  1165→        complianceMapping: [
+  1166→  1166→          { framework: "GDPR", control: "Art.44-49", description: "Transfer of personal data" },
+  1167→  1167→        ],
+  1168→  1168→        evidence: { location: metadata.location },
+  1169→  1169→      }));
+  1170→  1170→    }
+  1171→  1171→  }
+  1172→  1172→
+  1173→  1173→  return findings;
+  1174→  1174→}
+  1175→  1175→
+  1176→  1176→// ============================================================================
+  1177→  1177→// Environment Credentials Analysis
+  1178→  1178→// ============================================================================
+  1179→  1179→
+  1180→  1180→/**
+  1181→  1181→ * Analyze environment variables for cloud credentials
+  1182→  1182→ */
+  1183→  1183→function analyzeEnvCredentials(): { findings: SecurityFinding[]; info: EnvCredentialInfo[] } {
+  1184→  1184→  const findings: SecurityFinding[] = [];
+  1185→  1185→  const info: EnvCredentialInfo[] = [];
+  1186→  1186→
+  1187→  1187→  // Group findings by type
+  1188→  1188→  const groupedByType: Record<string, { vars: string[]; maxSeverity: Severity }> = {};
+  1189→  1189→
+  1190→  1190→  for (const credPattern of ENV_CREDENTIAL_PATTERNS) {
+  1191→  1191→    const matchingVars = Object.keys(process.env).filter(key =>
+  1192→  1192→      credPattern.pattern.test(key)
+  1193→  1193→    );
+  1194→  1194→
+  1195→  1195→    if (matchingVars.length > 0) {
+  1196→  1196→      if (!groupedByType[credPattern.type]) {
+  1197→  1197→        groupedByType[credPattern.type] = { vars: [], maxSeverity: 'INFO' };
+  1198→  1198→      }
+  1199→  1199→      groupedByType[credPattern.type].vars.push(...matchingVars);
+  1200→  1200→      
+  1201→  1201→      // Track highest severity per type
+  1202→  1202→      const severityOrder = { CRITICAL: 5, HIGH: 4, MEDIUM: 3, LOW: 2, WARNING: 3, INFO: 1 };
+  1203→  1203→      if (severityOrder[credPattern.severity] > severityOrder[groupedByType[credPattern.type].maxSeverity]) {
+  1204→  1204→        groupedByType[credPattern.type].maxSeverity = credPattern.severity;
+  1205→  1205→      }
+  1206→  1206→    }
+  1207→  1207→  }
+  1208→  1208→
+  1209→  1209→  // Create findings for each type
+  1210→  1210→  for (const [type, data] of Object.entries(groupedByType)) {
+  1211→  1211→    const typeName = type.charAt(0).toUpperCase() + type.slice(1);
+  1212→  1212→    
+  1213→  1213→    info.push({
+  1214→  1214→      type: type as EnvCredentialInfo['type'],
+  1215→  1215→      variableNames: data.vars,
+  1216→  1216→      severity: data.maxSeverity,
+  1217→  1217→    });
+  1218→  1218→
+  1219→  1219→    findings.push(createFinding({
+  1220→  1220→      title: `${typeName} Credentials in Environment Variables`,
+  1221→  1221→      description: `Found ${data.vars.length} ${type.toUpperCase()} related environment variable(s): ${data.vars.join(', ')}. Storing credentials in environment variables poses security risks.`,
+  1222→  1222→      provider: type.toUpperCase() === 'GENERAL' ? 'General' : type.toUpperCase(),
+  1223→  1223→      category: "Credentials",
+  1224→  1224→      severity: data.maxSeverity === 'WARNING' ? 'MEDIUM' : data.maxSeverity,
+  1225→  1225→      currentValue: `Variables: ${data.vars.join(', ')}`,
+  1226→  1226→      expectedValue: "Use IAM roles, instance metadata, or secret management",
+  1227→  1227→      remediation: [
+  1228→  1228→        "Remove hardcoded credentials from environment",
+  1229→  1229→        "For AWS: Use IAM roles attached to instance/role",
+  1230→  1230→        "For GCP: Use Workload Identity or default application credentials",
+  1231→  1231→        "For Azure: Use Managed Identities",
+  1232→  1232→        "General: HashiCorp Vault, AWS Secrets Manager, Azure Key Vault, GCP Secret Manager",
+  1233→  1233→        "If env vars must be used temporarily, ensure they're not logged or persisted",
+  1234→  1234→      ],
+  1235→  1235→      complianceMapping: [
+  1236→  1236→        { framework: "CIS", control: "CIS-1.16", description: "Grant least privilege" },
+  1237→  1237→        { framework: "NIST", control: "SC-12", description: "Cryptographic Key Establishment and Management" },
+  1238→  1238→        { framework: "PCI-DSS", control: "PCI-3.4", description: "Render PAN unreadable anywhere it is stored" },
+  1239→  1239→      ],
+  1240→  1240→      evidence: { variables: data.vars, count: data.vars.length },
+  1241→  1241→    }));
+  1242→  1242→  }
+  1243→  1243→
+  1244→  1244→  return { findings, info };
+  1245→  1245→}
+  1246→  1246→
+  1247→  1247→// ============================================================================
+  1248→  1248→// Local File Analysis
+  1249→  1249→// ============================================================================
+  1250→  1250→
+  1251→  1251→/**
+  1252→  1252→ * Check for existence and permissions of credential files
+  1253→  1253→ */
+  1254→  1254→async function analyzeLocalCredentialFiles(): Promise<{ findings: SecurityFinding[]; files: CredentialFileInfo[] }> {
+  1255→  1255→  const findings: SecurityFinding[] = [];
+  1256→  1256→  const files: CredentialFileInfo[] = [];
+  1257→  1257→
+  1258→  1258→  for (const fileDef of CREDENTIAL_FILES) {
+  1259→  1259→    const expandedPath = expandHome(fileDef.path);
+  1260→  1260→    
+  1261→  1261→    // Handle glob patterns
+  1262→  1262→    if (fileDef.path.includes('*')) {
+  1263→  1263→      const result = await execCommand(`ls -la ${expandedPath} 2>/dev/null`, 3000);
+  1264→  1264→      if (result.code === 0 && result.stdout) {
+  1265→  1265→        const lines = result.stdout.split('\n').filter(Boolean);
+  1266→  1266→        for (const line of lines) {
+  1267→  1267→          const parts = line.split(/\s+/);
+  1268→  1268→          if (parts.length >= 9) {
+  1269→  1269→            const filePath = parts[8];
+  1270→  1270→            const perms = parts[0];
+  1271→  1271→            
+  1272→  1272→            // Check for overly permissive permissions
+  1273→  1273→            const isWorldReadable = perms.includes('r') && (perms.endsWith('r') || perms.endsWith('rx') || perms.endsWith('r-x'));
+  1274→  1274→            const isGroupWritable = perms.length >= 5 && perms[5] === 'w';
+  1275→  1275→            
+  1276→  1276→            files.push({
+  1277→  1277→              path: filePath,
+  1278→  1278→              exists: true,
+  1279→  1279→              permissions: perms,
+  1280→  1280→              type: fileDef.type,
+  1281→  1281→            });
+  1282→  1282→
+  1283→  1283→            if (isWorldReadable || isGroupWritable) {
+  1284→  1284→              findings.push(createFinding({
+  1285→  1285→                title: `Insecure Permissions on Credential File: ${filePath}`,
+  1286→  1286→                description: `File ${filePath} has permissions ${perms} which may allow unauthorized access to credentials.`,
+  1287→  1287→                provider: "General",
+  1288→  1288→                category: "File Security",
+  1289→  1289→                severity: isWorldReadable ? "HIGH" : "MEDIUM",
+  1290→  1290→                currentValue: `Permissions: ${perms}`,
+  1291→  1291→                expectedValue: "600 (owner read/write only)",
+  1292→  1292→                remediation: [
+  1293→  1293→                  `chmod 600 ${filePath}`,
+  1294→  1294→                  "Ensure file is owned by correct user",
+  1295→  1295→                  "Add to .gitignore if in source repository",
+  1296→  1296→                ],
+  1297→  1297→                complianceMapping: [
+  1298→  1298→                  { framework: "CIS", control: "CIS-1.16", description: "Grant least privilege" },
+  1299→  1299→                  { framework: "NIST", control: "AC-3", description: "Access Enforcement" },
+  1300→  1300→                ],
+  1301→  1301→                evidence: { path: filePath, permissions: perms },
+  1302→  1302→              }));
+  1303→  1303→            }
+  1304→  1304→          }
+  1305→  1305→        }
+  1306→  1306→      }
+  1307→  1307→    } else {
+  1308→  1308→      // Single file check
+  1309→  1309→      const statResult = await execCommand(`stat -c '%a %s %Y' "${expandedPath}" 2>/dev/null`, 2000);
+  1310→  1310→      
+  1311→  1311→      if (statResult.code === 0 && statResult.stdout) {
+  1312→  1312→        const [perms, size, mtime] = statResult.stdout.split(/\s+/);
+  1313→  1313→        
+  1314→  1314→        files.push({
+  1315→  1315→          path: fileDef.path,
+  1316→  1316→          exists: true,
+  1317→  1317→          permissions: perms.padStart(4, '0'),
+  1318→  1318→          size: parseInt(size),
+  1319→  1319→          lastModified: new Date(parseInt(mtime) * 1000).toISOString(),
+  1320→  1320→          type: fileDef.type,
+  1321→  1321→        });
+  1322→  1322→
+  1323→  1323→        // Check permissions
+  1324→  1324→        const permNum = parseInt(perms);
+  1325→  1325→        const isWorldReadable = (permNum & 0o004) !== 0;
+  1326→  1326→        const isGroupReadable = (permNum & 0o040) !== 0;
+  1327→  1327→        const isGroupWritable = (permNum & 0o020) !== 0;
+  1328→  1328→
+  1329→  1329→        if (isWorldReadable) {
+  1330→  1330→          findings.push(createFinding({
+  1331→  1331→            title: `World-Readable Credential File: ${fileDef.name}`,
+  1332→  1332→            description: `${fileDef.name} at ${fileDef.path} is world-readable. This exposes credentials to all users on the system.`,
+  1333→  1333→            provider: "General",
+  1334→  1334→            category: "File Security",
+  1335→  1335→            severity: "HIGH",
+  1336→  1336→            currentValue: `Permissions: ${perms.padStart(4, '0')}`,
+  1337→  1337→            expectedValue: "Permissions: 0600",
+  1338→  1338→            remediation: [
+  1339→  1339→              `chmod 600 ${expandedPath}`,
+  1340→  1340→              `chown $(whoami):$(whoami) ${expandedPath}`,
+  1341→  1341→              "Audit who may have accessed this file",
+  1342→  1342→            ],
+  1343→  1343→            complianceMapping: [
+  1344→  1344→              { framework: "CIS", control: "CIS-1.16", description: "Grant least privilege" },
+  1345→  1345→              { framework: "NIST", control: "AC-3", description: "Access Enforcement" },
+  1346→  1346→            ],
+  1347→  1347→            evidence: { path: fileDef.path, permissions: perms.padStart(4, '0'), fileType: fileDef.type },
+  1348→  1348→          }));
+  1349→  1349→        } else if (isGroupReadable || isGroupWritable) {
+  1350→  1350→          findings.push(createFinding({
+  1351→  1351→            title: `Group-Accessible Credential File: ${fileDef.name}`,
+  1352→  1352→            description: `${fileDef.name} at ${fileDef.path} has group permissions that may expose credentials to other users.`,
+  1353→  1353→            provider: "General",
+  1354→  1354→            category: "File Security",
+  1355→  1355→            severity: "MEDIUM",
+  1356→  1356→            currentValue: `Permissions: ${perms.padStart(4, '0')}`,
+  1357→  1357→            expectedValue: "Permissions: 0600",
+  1358→  1358→            remediation: [
+  1359→  1359→              `chmod 600 ${expandedPath}`,
+  1360→  1360→              "Verify group membership doesn't include untrusted users",
+  1361→  1361→            ],
+  1362→  1362→            evidence: { path: fileDef.path, permissions: perms.padStart(4, '0'), fileType: fileDef.type },
+  1363→  1363→          }));
+  1364→  1364→        }
+  1365→  1365→      } else {
+  1366→  1366→        files.push({
+  1367→  1367→          path: fileDef.path,
+  1368→  1368→          exists: false,
+  1369→  1369→          type: fileDef.type,
+  1370→  1370→        });
+  1371→  1371→      }
+  1372→  1372→    }
+  1373→  1373→  }
+  1374→  1374→
+  1375→  1375→  // Summary finding about credential files found
+  1376→  1376→  const existingFiles = files.filter(f => f.exists);
+  1377→  1377→  if (existingFiles.length > 5) {
+  1378→  1378→    findings.push(createFinding({
+  1379→  1379→      title: "Multiple Credential Files Found",
+  1380→  1380→      description: `Found ${existingFiles.length} credential/configuration files on disk. Large number of credential stores increases management complexity and potential exposure surface.`,
+  1381→  1381→      provider: "General",
+  1382→  1382→      category: "Credentials",
+  1383→  1383→      severity: "LOW",
+  1384→  1384→      currentValue: `${existingFiles.length} credential files`,
+  1385→  1385→      expectedValue: "Consolidated credential management",
+  1386→  1386→      remediation: [
+  1387→  1387→        "Consolidate to single credential source where possible",
+  1388→  1388→        "Clean up old/unused credential files",
+  1389→  1389→        "Consider centralized secret management solution",
+  1390→  1390→      ],
+  1391→  1391→      evidence: { files: existingFiles.map(f => f.path), count: existingFiles.length },
+  1392→  1392→    }));
+  1393→  1393→  }
+  1394→  1394→
+  1395→  1395→  return { findings, files };
+  1396→  1396→}
+  1397→  1397→
+  1398→  1398→// ============================================================================
+  1399→  1399→// Network Security Checks
+  1400→  1400→// ============================================================================
+  1401→  1401→
+  1402→  1402→/**
+  1403→  1403→ * Perform basic network security checks
+  1404→  1404→ */
+  1405→  1405→async function analyzeNetworkSecurity(cloudEnv: CloudEnvironmentInfo): Promise<SecurityFinding[]> {
+  1406→  1406→  const findings: SecurityFinding[] = [];
+  1407→  1407→
+  1408→  1408→  // Check for open ports
+  1409→  1409→  const ssResult = await execCommand('ss -tlnp 2>/dev/null | grep LISTEN', 5000);
+  1410→  1410→  if (ssResult.code === 0 && ssResult.stdout) {
+  1411→  1411→    const listeningPorts = ssResult.stdout.split('\n').filter(Boolean);
+  1412→  1412→    const riskyPorts = [22, 23, 3306, 5432, 6379, 27017, 8080, 9200, 5672, 11211];
+  1413→  1413→    
+  1414→  1414→    for (const line of listeningPorts) {
+  1415→  1415→      const portMatch = line.match(/:(\d+)\s/);
+  1416→  1416→      if (portMatch) {
+  1417→  1417→        const port = parseInt(portMatch[1]);
+  1418→  1418→        if (riskyPorts.includes(port)) {
+  1419→  1419→          findings.push(createFinding({
+  1420→  1420→            title: `Risky Port Listening: ${port}`,
+  1421→  1421→            description: `Port ${port} is listening on this host. This port is commonly associated with administrative services or databases and should not be publicly exposed.`,
+  1422→  1422→            provider: "Network",
+  1423→  1423→            category: "Network Security",
+  1424→  1424→            severity: "MEDIUM",
+  1425→  1425→            currentValue: `Port ${port} open`,
+  1426→  1426→            expectedValue: "Port closed or bound to localhost only",
+  1427→  1427→            remediation: [
+  1428→  1428→              "Bind service to 127.0.0.1 if external access not needed",
+  1429→  1429→              "Use firewall rules to restrict access",
+  1430→  1430→              "For databases: ensure they're not exposed to 0.0.0.0",
+  1431→  1431→              "Use VPN or bastion host for remote administration",
+  1432→  1432→            ],
+  1433→  1433→            complianceMapping: [
+  1434→  1434→              { framework: "CIS", control: "CIS-7.1", description: "Security groups allow only authorized traffic" },
+  1435→  1435→              { framework: "NIST", control: "SC-8", description: "Transmission Confidentiality and Integrity" },
+  1436→  1436→            ],
+  1437→  1437→            evidence: { port, listenLine: line },
+  1438→  1438→          }));
+  1439→  1439→        }
+  1440→  1440→      }
+  1441→  1441→    }
+  1442→  1442→
+  1443→  1443→    // Too many open ports
+  1444→  1444→    if (listeningPorts.length > 20) {
+  1445→  1445→      findings.push(createFinding({
+  1446→  1446→        title: "Many Listening Ports Detected",
+  1447→  1447→        description: `Found ${listeningPorts.length} listening ports. Large attack surface increases vulnerability risk.`,
+  1448→  1448→        provider: "Network",
+  1449→  1449→        category: "Network Security",
+  1450→  1450→        severity: "LOW",
+  1451→  1451→        currentValue: `${listeningPorts.length} ports open`,
+  1452→  1452→        expectedValue: "Minimal necessary listening ports",
+  1453→  1453→        remediation: [
+  1454→  1454→          "Audit each listening service for necessity",
+  1455→  1455→          "Disable unused services",
+  1456→  1456→          "Implement microsegmentation",
+  1457→  1457→        ],
+  1458→  1458→        evidence: { portCount: listeningPorts.length },
+  1459→  1459→      }));
+  1460→  1460→    }
+  1461→  1461→  }
+  1462→  1462→
+  1463→  1463→  // Check firewall status
+  1464→  1464→  const fwResult = await execCommand('ufw status 2>/dev/null || iptables -L -n 2>/dev/null | head -20', 3000);
+  1465→  1465→  if (fwResult.code === 0 && fwResult.stdout.toLowerCase().includes('inactive')) {
+  1466→  1466→    findings.push(createFinding({
+  1467→  1467→      title: "Firewall Appears Inactive",
+  1468→  1468→      description: "Host firewall appears to be inactive. Without firewall rules, all listening services may be accessible.",
+  1469→  1469→      provider: "Network",
+  1470→  1470→      category: "Network Security",
+  1471→  1471→      severity: "MEDIUM",
+  1472→  1472→      currentValue: "Firewall inactive",
+  1473→  1473→      expectedValue: "Firewall active with restrictive rules",
+  1474→  1474→      remediation: [
+  1475→  1475→        "Enable UFW: ufw enable",
+  1476→  1476→        "Set default deny: ufw default deny incoming",
+  1477→  1477→        "Allow only necessary ports: ufw allow 22/tcp",
+  1478→  1478→        "Or configure iptables/nftables rules",
+  1479→  1479→      ],
+  1480→  1480→      complianceMapping: [
+  1481→  1481→        { framework: "CIS", control: "CIS-7.1", description: "Security groups allow only authorized traffic" },
+  1482→  1482→        { framework: "NIST", control: "SC-7", description: "Boundary Protection" },
+  1483→  1483→      ],
+  1484→  1484→      evidence: { firewallStatus: fwResult.stdout.substring(0, 200) },
+  1485→  1485→    }));
+  1486→  1486→  }
+  1487→  1487→
+  1488→  1488→  // If in cloud, check for security group-like concerns
+  1489→  1489→  if (cloudEnv.primaryProvider !== 'unknown') {
+  1490→  1490→    // Check if we can reach metadata from non-local (SSRF test simulation)
+  1491→  1491→    // Note: We're already at metadata, so we know it's reachable
+  1492→  1492→    
+  1493→  1493→    if (cloudEnv.primaryProvider === 'aws' && cloudEnv.awsMetadata?.imdsV1Accessible) {
+  1494→  1494→      findings.push(createFinding({
+  1495→  1495→        title: "SSRF Risk: IMDSv1 Accessible",
+  1496→  1496→        description: "Instance Metadata Service v1 is accessible without tokens. SSRF vulnerabilities in applications could allow attackers to retrieve instance metadata including IAM credentials.",
+  1497→  1497→        provider: "AWS",
+  1498→  1498→        category: "SSRF Protection",
+  1499→  1499→        severity: "HIGH",
+  1500→  1500→        currentValue: "IMDSv1 accessible",
+  1501→  1501→        expectedValue: "Only IMDSv2 (token-required) accessible",
+  1502→  1502→        remediation: [
+  1503→  1503→          "Require IMDSv2 on all instances",
+  1504→  1504→          "aws ec2 modify-instance-metadata-options --http-tokens required",
+  1505→  1505→          "Implement network-level restrictions on metadata endpoints in applications",
+  1506→  1506→          "Use VPC endpoints for private connectivity",
+  1507→  1507→        ],
+  1508→  1508→        complianceMapping: [
+  1509→  1509→          { framework: "CIS", control: "CIS-9.1", description: "Ensure instance metadata service is configured properly" },
+  1510→  1510→          { framework: "NIST", control: "SI-4", description: "System Monitoring" },
+  1511→  1511→        ],
+  1512→  1512→        evidence: { imdsV1Accessible: true },
+  1513→  1513→      }));
+  1514→  1514→    }
+  1515→  1515→  }
+  1516→  1516→
+  1517→  1517→  return findings;
+  1518→  1518→}
+  1519→  1519→
+  1520→  1520→// ============================================================================
+  1521→  1521→// Main Scan Function
+  1522→  1522→// ============================================================================
+  1523→  1523→
+  1524→  1524→/**
+  1525→  1525→ * Perform comprehensive cloud security scan
+  1526→  1526→ */
+  1527→  1527→async function performScan(config: ScanConfig = {}): Promise<ScanResult> {
+  1528→  1528→  const startTime = Date.now();
+  1529→  1529→  const scanId = generateId();
+  1530→  1530→  const allFindings: SecurityFinding[] = [];
+  1531→  1531→  let totalChecks = 0;
+  1532→  1532→  let passedChecks = 0;
+  1533→  1533→  let failedChecks = 0;
+  1534→  1534→  let warningChecks = 0;
+  1535→  1535→
+  1536→  1536→  const defaultConfig: Required<Omit<ScanConfig, 'frameworks'>> = {
+  1537→  1537→    includeAWS: true,
+  1538→  1538→    includeGCP: true,
+  1539→  1539→    includeAzure: true,
+  1540→  1540→    checkEnvCredentials: true,
+  1541→  1541→    checkLocalFiles: true,
+  1542→  1542→    detectCloudEnvironment: true,
+  1543→  1543→  };
+  1544→  1544→
+  1545→  1545→  const scanConfig = { ...defaultConfig, ...config };
+  1546→  1546→
+  1547→  1547→  // Initialize cloud environment info
+  1548→  1548→  const cloudEnvironment: CloudEnvironmentInfo = {
+  1549→  1549→    detectedProviders: [],
+  1550→  1550→    primaryProvider: 'unknown',
+  1551→  1551→    hasAWSCli: false,
+  1552→  1552→    hasGCPCli: false,
+  1553→  1553→    hasAzureCli: false,
+  1554→  1554→    envCredentialsFound: [],
+  1555→  1555→    localCredentialFiles: [],
+  1556→  1556→  };
+  1557→  1557→
+  1558→  1558→  // Check CLI availability
+  1559→  1559→  if (scanConfig.includeAWS) {
+  1560→  1560→    cloudEnvironment.hasAWSCli = await checkAWSCliAvailable();
+  1561→  1561→  }
+  1562→  1562→  if (scanConfig.includeGCP) {
+  1563→  1563→    cloudEnvironment.hasGCPCli = await checkGCPCliAvailable();
+  1564→  1564→  }
+  1565→  1565→  if (scanConfig.includeAzure) {
+  1566→  1566→    cloudEnvironment.hasAzureCli = await checkAzureCliAvailable();
+  1567→  1567→  }
+  1568→  1568→
+  1569→  1569→  // Cloud environment detection
+  1570→  1570→  if (scanConfig.detectCloudEnvironment) {
+  1571→  1571→    totalChecks += 3;
+  1572→  1572→
+  1573→  1573→    // Detect AWS
+  1574→  1574→    if (scanConfig.includeAWS) {
+  1575→  1575→      const awsDetection = await detectAWS();
+  1576→  1576→      if (awsDetection.detected) {
+  1577→  1577→        cloudEnvironment.detectedProviders.push('aws');
+  1578→  1578→        cloudEnvironment.awsMetadata = awsDetection.metadata;
+  1579→  1579→        if (cloudEnvironment.primaryProvider === 'unknown') {
+  1580→  1580→          cloudEnvironment.primaryProvider = 'aws';
+  1581→  1581→        }
+  1582→  1582→        passedChecks++;
+  1583→  1583→        
+  1584→  1584→        // Analyze AWS security
+  1585→  1585→        const awsFindings = analyzeAWSSecurity(awsDetection.metadata);
+  1586→  1586→        allFindings.push(...awsFindings);
+  1587→  1587→        
+  1588→  1588→        // AWS CLI analysis if available
+  1589→  1589→        if (cloudEnvironment.hasAWSCli) {
+  1590→  1590→          const cliFindings = await analyzeAWSCLIConfig();
+  1591→  1591→          allFindings.push(...cliFindings);
+  1592→  1592→        }
+  1593→  1593→      } else {
+  1594→  1594→        // Could not determine AWS status (not necessarily a failure)
+  1595→  1595→        passedChecks++;
+  1596→  1596→      }
+  1597→  1597→    }
+  1598→  1598→
+  1599→  1599→    // Detect GCP
+  1600→  1600→    if (scanConfig.includeGCP) {
+  1601→  1601→      const gcpDetection = await detectGCP();
+  1602→  1602→      if (gcpDetection.detected) {
+  1603→  1603→        cloudEnvironment.detectedProviders.push('gcp');
+  1604→  1604→        cloudEnvironment.gcpMetadata = gcpDetection.metadata;
+  1605→  1605→        if (cloudEnvironment.primaryProvider === 'unknown') {
+  1606→  1606→          cloudEnvironment.primaryProvider = 'gcp';
+  1607→  1607→        } else if (cloudEnvironment.primaryProvider !== 'unknown') {
+  1608→  1608→          cloudEnvironment.primaryProvider = 'hybrid';
+  1609→  1609→        }
+  1610→  1610→        passedChecks++;
+  1611→  1611→        
+  1612→  1612→        // Analyze GCP security
+  1613→  1613→        const gcpFindings = analyzeGCPSecurity(gcpDetection.metadata);
+  1614→  1614→        allFindings.push(...gcpFindings);
+  1615→  1615→      } else {
+  1616→  1616→        passedChecks++;
+  1617→  1617→      }
+  1618→  1618→    }
+  1619→  1619→
+  1620→  1620→    // Detect Azure
+  1621→  1621→    if (scanConfig.includeAzure) {
+  1622→  1622→      const azureDetection = await detectAzure();
+  1623→  1623→      if (azureDetection.detected) {
+  1624→  1624→        cloudEnvironment.detectedProviders.push('azure');
+  1625→  1625→        cloudEnvironment.azureMetadata = azureDetection.metadata;
+  1626→  1626→        if (cloudEnvironment.primaryProvider === 'unknown') {
+  1627→  1627→          cloudEnvironment.primaryProvider = 'azure';
+  1628→  1628→        } else if (cloudEnvironment.primaryProvider !== 'unknown') {
+  1629→  1629→          cloudEnvironment.primaryProvider = 'hybrid';
+  1630→  1630→        }
+  1631→  1631→        passedChecks++;
+  1632→  1632→        
+  1633→  1633→        // Analyze Azure security
+  1634→  1634→        const azureFindings = analyzeAzureSecurity(azureDetection.metadata);
+  1635→  1635→        allFindings.push(...azureFindings);
+  1636→  1636→      } else {
+  1637→  1637→        passedChecks++;
+  1638→  1638→      }
+  1639→  1639→    }
+  1640→  1640→  }
+  1641→  1641→
+  1642→  1642→  // Environment credentials check
+  1643→  1643→  if (scanConfig.checkEnvCredentials) {
+  1644→  1644→    totalChecks++;
+  1645→  1645→    const { findings: envFindings, info: envInfo } = analyzeEnvCredentials();
+  1646→  1646→    allFindings.push(...envFindings);
+  1647→  1647→    cloudEnvironment.envCredentialsFound = envInfo;
+  1648→  1648→    
+  1649→  1649→    if (envInfo.length === 0) {
+  1650→  1650→      passedChecks++;
+  1651→  1651→    } else {
+  1652→  1652→      failedChecks += envFindings.filter(f => f.severity === 'CRITICAL' || f.severity === 'HIGH').length;
+  1653→  1653→      warningChecks += envFindings.filter(f => f.severity === 'MEDIUM' || f.severity === 'LOW').length;
+  1654→  1654→    }
+  1655→  1655→  }
+  1656→  1656→
+  1657→  1657→  // Local credential files check
+  1658→  1658→  if (scanConfig.checkLocalFiles) {
+  1659→  1659→    totalChecks++;
+  1660→  1660→    const { findings: fileFindings, files: fileInfo } = await analyzeLocalCredentialFiles();
+  1661→  1661→    allFindings.push(...fileFindings);
+  1662→  1662→    cloudEnvironment.localCredentialFiles = fileInfo;
+  1663→  1663→    
+  1664→  1664→    const issuesFound = fileFindings.filter(f => f.severity !== 'INFO');
+  1665→  1665→    if (issuesFound.length === 0) {
+  1666→  1666→      passedChecks++;
+  1667→  1667→    } else {
+  1668→  1668→      failedChecks += issuesFound.filter(f => f.severity === 'CRITICAL' || f.severity === 'HIGH').length;
+  1669→  1669→      warningChecks += issuesFound.filter(f => f.severity === 'MEDIUM' || f.severity === 'LOW').length;
+  1670→  1670→    }
+  1671→  1671→  }
+  1672→  1672→
+  1673→  1673→  // Network security checks
+  1674→  1674→  totalChecks++;
+  1675→  1675→  const netFindings = await analyzeNetworkSecurity(cloudEnvironment);
+  1676→  1676→  allFindings.push(...netFindings);
+  1677→  1677→  passedChecks++;
+  1678→  1678→
+  1679→  1679→  // Calculate final statistics
+  1680→  1680→  const endTime = Date.now();
+  1681→  1681→  const score = calculateScore(allFindings);
+  1682→  1682→
+  1683→  1683→  // Build compliance status
+  1684→  1684→  const complianceStatus: ScanResult['complianceStatus'] = {} as any;
+  1685→  1685→  for (const framework of Object.keys(COMPLIANCE_CONTROLS) as ComplianceFramework[]) {
+  1686→  1686→    const controls = COMPLIANCE_CONTROLS[framework];
+  1687→  1687→    const relevantFindings = allFindings.filter(f =>
+  1688→  1688→      f.complianceMapping.some(c => c.framework === framework)
+  1689→  1689→    );
+  1690→  1690→    
+  1691→  1691→    complianceStatus[framework] = {
+  1692→  1692→      score: Math.max(0, 100 + (relevantFindings.length * -10)),
+  1693→  1693→      passedControls: Math.max(0, controls.length - relevantFindings.length),
+  1694→  1694→      failedControls: relevantFindings.length,
+  1695→  1695→      totalControls: controls.length,
+  1696→  1696→    };
+  1697→  1697→  }
+  1698→  1698→
+  1699→  1699→  return {
+  1700→  1700→    scanMetadata: {
+  1701→  1701→      scanId,
+  1702→  1702→      startTime: new Date(startTime).toISOString(),
+  1703→  1703→      endTime: new Date(endTime).toISOString(),
+  1704→  1704→      duration: endTime - startTime,
+  1705→  1705→      targetId: cloudEnvironment.primaryProvider,
+  1706→  1706→      totalChecks,
+  1707→  1707→      passedChecks,
+  1708→  1708→      failedChecks,
+  1709→  1709→      warningChecks,
+  1710→  1710→    },
+  1711→  1711→    findings: allFindings,
+  1712→  1712→    summary: {
+  1713→  1713→      criticalCount: allFindings.filter(f => f.severity === 'CRITICAL').length,
+  1714→  1714→      highCount: allFindings.filter(f => f.severity === 'HIGH').length,
+  1715→  1715→      mediumCount: allFindings.filter(f => f.severity === 'MEDIUM').length,
+  1716→  1716→      lowCount: allFindings.filter(f => f.severity === 'LOW').length,
+  1717→  1717→      infoCount: allFindings.filter(f => f.severity === 'INFO').length,
+  1718→  1718→      totalScore: score,
+  1719→  1719→      riskLevel: getRiskLevel(score),
+  1720→  1720→    },
+  1721→  1721→    cloudEnvironment,
+  1722→  1722→    complianceStatus,
+  1723→  1723→  };
+  1724→  1724→}
+  1725→  1725→
+  1726→  1726→// ============================================================================
+  1727→  1727→// HTTP Server
+  1728→  1728→// ============================================================================
+  1729→  1729→
+  1730→  1730→serve({
+  1731→  1731→  port: SERVICE_PORT,
+  1732→  1732→  async fetch(req: Request): Promise<Response> {
+  1733→  1733→    // CORS headers
+  1734→  1734→    const corsHeaders = {
+  1735→  1735→      'Access-Control-Allow-Origin': '*',
+  1736→  1736→      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  1737→  1737→      'Access-Control-Allow-Headers': 'Content-Type',
+  1738→  1738→    };
+  1739→  1739→
+  1740→  1740→    // Handle preflight
+  1741→  1741→    if (req.method === 'OPTIONS') {
+  1742→  1742→      return new Response(null, { status: 204, headers: corsHeaders });
+  1743→  1743→    }
+  1744→  1744→
+  1745→  1745→    try {
+  1746→  1746→      const url = new URL(req.url);
+  1747→  1747→
+  1748→  1748→      // Health check endpoint
+  1749→  1749→      if (url.pathname === '/health') {
+  1750→  1750→        return Response.json({
+  1751→  1751→          status: 'healthy',
+  1752→  1752→          service: 'cloud-security-scanner',
+  1753→  1753→          version: '2.0.0',
+  1754→  1754→          timestamp: new Date().toISOString(),
+  1755→  1755→        }, { headers: corsHeaders });
+  1756→  1756→      }
+  1757→  1757→
+  1758→  1758→      // Main scan endpoint
+  1759→  1759→      if (url.pathname === '/scan' || url.pathname === '/') {
+  1760→  1760→        // Parse options from query params and/or body
+  1761→  1761→        let scanConfig: ScanConfig = {};
+  1762→  1762→        
+  1763→  1763→        // Query params
+  1764→  1764→        if (url.searchParams.get('aws') === 'false') scanConfig.includeAWS = false;
+  1765→  1765→        if (url.searchParams.get('gcp') === 'false') scanConfig.includeGCP = false;
+  1766→  1766→        if (url.searchParams.get('azure') === 'false') scanConfig.includeAzure = false;
+  1767→  1767→        if (url.searchParams.get('env') === 'false') scanConfig.checkEnvCredentials = false;
+  1768→  1768→        if (url.searchParams.get('files') === 'false') scanConfig.checkLocalFiles = false;
+  1769→  1769→        if (url.searchParams.get('detect') === 'false') scanConfig.detectCloudEnvironment = false;
+  1770→  1770→
+  1771→  1771→        // POST body overrides
+  1772→  1772→        if (req.method === 'POST') {
+  1773→  1773→          try {
+  1774→  1774→            const bodyConfig = await req.json();
+  1775→  1775→            scanConfig = { ...scanConfig, ...bodyConfig };
+  1776→  1776→          } catch {
+  1777→  1777→            // Invalid body, use defaults
+  1778→  1778→          }
+  1779→  1779→        }
+  1780→  1780→
+  1781→  1781→        console.log(`[${new Date().toISOString()}] Starting cloud security scan...`);
+  1782→  1782→        
+  1783→  1783→        const result = await performScan(scanConfig);
+  1784→  1784→        
+  1785→  1785→        console.log(`[${new Date().toISOString()}] Scan completed: ${result.findings.length} findings, score: ${result.summary.totalScore}`);
+  1786→  1786→        
+  1787→  1787→        return Response.json({
+  1788→  1788→          success: true,
+  1789→  1789→          data: result,
+  1790→  1790→        }, { headers: corsHeaders });
+  1791→  1791→      }
+  1792→  1792→
+  1793→  1793→      // Quick scan (critical/high only)
+  1794→  1794→      if (url.pathname === '/quick-scan') {
+  1795→  1795→        const result = await performScan();
+  1796→  1796→        
+  1797→  1797→        const criticalFindings = result.findings.filter(
+  1798→  1798→          f => f.severity === 'CRITICAL' || f.severity === 'HIGH'
+  1799→  1799→        );
+  1800→  1800→        
+  1801→  1801→        return Response.json({
+  1802→  1802→          success: true,
+  1803→  1803→          data: {
+  1804→  1804→            ...result,
+  1805→  1805→            findings: criticalFindings,
+  1806→  1806→            quickMode: true,
+  1807→  1807→          },
+  1808→  1808→        }, { headers: corsHeaders });
+  1809→  1809→      }
+  1810→  1810→
+  1811→  1811→      // Environment detection only
+  1812→  1812→      if (url.pathname === '/detect') {
+  1813→  1813→        const providers: Record<string, any> = {};
+  1814→  1814→        
+  1815→  1815→        // Run detections in parallel
+  1816→  1816→        const [aws, gcp, azure] = await Promise.all([
+  1817→  1817→          detectAWS().catch(() => ({ detected: false, metadata: {} })),
+  1818→  1818→          detectGCP().catch(() => ({ detected: false, metadata: {} })),
+  1819→  1819→          detectAzure().catch(() => ({ detected: false, metadata: {} })),
+  1820→  1820→        ]);
+  1821→  1821→
+  1822→  1822→        if (aws.detected) providers.aws = aws.metadata;
+  1823→  1823→        if (gcp.detected) providers.gcp = gcp.metadata;
+  1824→  1824→        if (azure.detected) providers.azure = azure.metadata;
+  1825→  1825→
+  1826→  1826→        return Response.json({
+  1827→  1827→          success: true,
+  1828→  1828→          data: {
+  1829→  1829→            detected: providers,
+  1830→  1830→            primaryProvider: Object.keys(providers)[0] || 'unknown',
+  1831→  1831→            hasCli: {
+  1832→  1832→              aws: await checkAWSCliAvailable(),
+  1833→  1833→              gcp: await checkGCPCliAvailable(),
+  1834→  1834→              azure: await checkAzureCliAvailable(),
+  1835→  1835→            },
+  1836→  1836→          },
+  1837→  1837→        }, { headers: corsHeaders });
+  1838→  1838→      }
+  1839→  1839→
+  1840→  1840→      // AWS metadata endpoint
+  1841→  1841→      if (url.pathname === '/aws') {
+  1842→  1842→        const { detected, metadata } = await detectAWS();
+  1843→  1843→        
+  1844→  1844→        let cliFindings: SecurityFinding[] = [];
+  1845→  1845→        if (detected) {
+  1846→  1846→          cliFindings = analyzeAWSSecurity(metadata);
+  1847→  1847→        }
+  1848→  1848→        
+  1849→  1849→        const hasCli = await checkAWSCliAvailable();
+  1850→  1850→        if (hasCli) {
+  1851→  1851→          const awsCliFindings = await analyzeAWSCLIConfig();
+  1852→  1852→          cliFindings.push(...awsCliFindings);
+  1853→  1853→        }
+  1854→  1854→
+  1855→  1855→        return Response.json({
+  1856→  1856→          success: true,
+  1857→  1857→          data: {
+  1858→  1858→            detected,
+  1859→  1859→            metadata,
+  1860→  1860→            hasCli,
+  1861→  1861→            findings: cliFindings,
+  1862→  1862→          },
+  1863→  1863→        }, { headers: corsHeaders });
+  1864→  1864→      }
+  1865→  1865→
+  1866→  1866→      // GCP metadata endpoint
+  1867→  1867→      if (url.pathname === '/gcp') {
+  1868→  1868→        const { detected, metadata } = await detectGCP();
+  1869→  1869→        
+  1870→  1870→        const findings = detected ? analyzeGCPSecurity(metadata) : [];
+  1871→  1871→
+  1872→  1872→        return Response.json({
+  1873→  1873→          success: true,
+  1874→  1874→          data: {
+  1875→  1875→            detected,
+  1876→  1876→            metadata,
+  1877→  1877→            hasCli: await checkGCPCliAvailable(),
+  1878→  1878→            findings,
+  1879→  1879→          },
+  1880→  1880→        }, { headers: corsHeaders });
+  1881→  1881→      }
+  1882→  1882→
+  1883→  1883→      // Azure metadata endpoint
+  1884→  1884→      if (url.pathname === '/azure') {
+  1885→  1885→        const { detected, metadata } = await detectAzure();
+  1886→  1886→        
+  1887→  1887→        const findings = detected ? analyzeAzureSecurity(metadata) : [];
+  1888→  1888→
+  1889→  1889→        return Response.json({
+  1890→  1890→          success: true,
+  1891→  1891→          data: {
+  1892→  1892→            detected,
+  1893→  1893→            metadata,
+  1894→  1894→            hasCli: await checkAzureCliAvailable(),
+  1895→  1895→            findings,
+  1896→  1896→          },
+  1897→  1897→        }, { headers: corsHeaders });
+  1898→  1898→      }
+  1899→  1899→
+  1900→  1900→      // Credentials check endpoint
+  1901→  1901→      if (url.pathname === '/credentials') {
+  1902→  1902→        const { findings: envFindings, info: envInfo } = analyzeEnvCredentials();
+  1903→  1903→        const { findings: fileFindings, files: fileInfo } = await analyzeLocalCredentialFiles();
+  1904→  1904→
+  1905→  1905→        return Response.json({
+  1906→  1906→          success: true,
+  1907→  1907→          data: {
+  1908→  1908→            environmentVariables: {
+  1909→  1909→              findings: envFindings,
+  1910→  1910→              summary: envInfo,
+  1911→  1911→            },
+  1912→  1912→            localFiles: {
+  1913→  1913→              findings: fileFindings,
+  1914→  1914→              files: fileInfo,
+  1915→  1915→            },
+  1916→  1916→          },
+  1917→  1917→        }, { headers: corsHeaders });
+  1918→  1918→      }
+  1919→  1919→
+  1920→  1920→      // 404 for unknown routes
+  1921→  1921→      return Response.json({
+  1922→  1922→        success: false,
+  1923→  1923→        error: 'Not Found',
+  1924→  1924→        availableEndpoints: [
+  1925→  1925→          '/', '/scan', '/quick-scan', '/health',
+  1926→  1926→          '/detect', '/aws', '/gcp', '/azure', '/credentials',
+  1927→  1927→        ],
+  1928→  1928→      }, { status: 404, headers: corsHeaders });
+  1929→  1929→
+  1930→  1930→    } catch (error) {
+  1931→  1931→      console.error('Cloud scanner error:', error);
+  1932→  1932→      return Response.json({
+  1933→  1933→        success: false,
+  1934→  1934→        error: 'Internal server error',
+  1935→  1935→        message: error instanceof Error ? error.message : 'Unknown error',
+  1936→  1936→      }, { status: 500, headers: corsHeaders });
+  1937→  1937→    }
+  1938→  1938→  },
+  1939→  1939→});
+  1940→  1940→
+  1941→  1941→console.log(`
+  1942→  1942→╔═══════════════════════════════════════════════════════════════╗
+  1943→  1943→║     Cloud Security Scanner - PRODUCTION READY                 ║
+  1944→  1944→║     Port: ${SERVICE_PORT}                                              ║
+  1945→  1945→╠═══════════════════════════════════════════════════════════════╣
+  1946→  1946→║  Features:                                                     ║
+  1947→  1947→║  • Real AWS IMDSv1/v2 detection and analysis                   ║
+  1948→  1948→║  • Real GCP metadata server queries                            ║
+  1949→  1949→║  • Azure Instance Metadata Service (IMDS) detection            ║
+  1950→  1950→║  • Environment variable credential scanning                    ║
+  1951→  1951→║  • Local credential file security audit                        ║
+  1952→  1952→║  • AWS/GCP/Azure CLI integration                              ║
+  1953→  1953→║  • Network security assessment                                ║
+  1954→  1954→║  • CIS/NIST/PCI-DSS compliance mapping                         ║
+  1955→  1955→╚═══════════════════════════════════════════════════════════════╝
+  1956→  1956→`);
+  1957→  1957→console.log(`Cloud Scanner listening on http://localhost:${SERVICE_PORT}`);
+  1958→  1958→

@@ -1,0 +1,2002 @@
+     1→     1→/**
+     2→     2→ * Cloud Security Scanner - Enterprise Cloud Infrastructure Security Assessment
+     3→     3→ * 
+     4→     4→ * A comprehensive security scanner for AWS and general cloud infrastructure.
+     5→     5→ * Provides configuration-based security checks with compliance mapping to
+     6→     6→ * CIS, NIST, and PCI-DSS frameworks.
+     7→     7→ * 
+     8→     8→ * @module cloud-security-scanner
+     9→     9→ * @version 1.0.0
+    10→    10→ */
+    11→    11→
+    12→    12→import { serve } from "bun";
+    13→    13→
+    14→    14→// ============================================================================
+    15→    15→// Type Definitions
+    16→    16→// ============================================================================
+    17→    17→
+    18→    18→/** Severity levels for security findings */
+    19→    19→type Severity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
+    20→    20→
+    21→    21→/** Compliance framework identifiers */
+    22→    22→type ComplianceFramework = "CIS" | "NIST" | "PCI-DSS" | "ISO27001" | "SOC2" | "HIPAA" | "GDPR";
+    23→    23→
+    24→    24→/** AWS service types for targeted scanning */
+    25→    25→type AWSService = 
+    26→    26→  | "s3" | "iam" | "security-group" | "vpc" | "lambda" 
+    27→    27→  | "api-gateway" | "cloudtrail" | "ebs" | "rds" | "kms"
+    28→    28→  | "network-acl" | "direct-connect" | "elastic-ip" | "load-balancer"
+    29→    29→  | "all";
+    30→    30→
+    31→    31→/** Scan configuration options */
+    32→    32→interface ScanConfig {
+    33→    33→  /** Target account ID or identifier */
+    34→    34→  targetId?: string;
+    35→    35→  /** Specific AWS services to scan (default: all) */
+    36→    36→  services?: AWSService[];
+    37→    37→  /** Region to focus on */
+    38→    38→  region?: string;
+    39→    39→  /** Include informational findings */
+    40→    40→  includeInfo?: boolean;
+    41→    41→  /** Custom compliance frameworks to check against */
+    42→    42→  frameworks?: ComplianceFramework[];
+    43→    43→}
+    44→    44→
+    45→    45→/** Single security finding from a scan */
+    46→    46→interface SecurityFinding {
+    47→    47→  /** Unique finding identifier */
+    48→    48→  id: string;
+    49→    49→  /** Finding title */
+    50→    50→  title: string;
+    51→    51→  /** Detailed description of the issue */
+    52→    52→  description: string;
+    53→    53→  /** Affected resource ARN or identifier */
+    54→    54→  resource: string;
+    55→    55→  /** AWS service or category */
+    56→    56→  category: string;
+    57→    57→  /** Severity level */
+    58→    58→  severity: Severity;
+    59→    59→  /** Current state/value that triggered the finding */
+    60→    60→  currentValue: string;
+    61→    61→  /** Expected secure value/state */
+    62→    62→  expectedValue: string;
+    63→    63→  /** Step-by-step remediation instructions */
+    64→    64→  remediation: string[];
+    65→    65→  /** Mapped compliance requirements */
+    66→    66→  complianceMapping: {
+    67→    67→    framework: ComplianceFramework;
+    68→    68→    control: string;
+    69→    69→    requirement: string;
+    70→    70→  }[];
+    71→    71→  /** References for further reading */
+    72→    72→  references: string[];
+    73→    73→  /** Timestamp when finding was generated */
+    74→    74→  timestamp: string;
+    75→    75→}
+    76→    76→
+    77→    77→/** Complete scan results */
+    78→    78→interface ScanResult {
+    79→    79→  /** Scan execution metadata */
+    80→    80→  scanMetadata: {
+    81→    81→    scanId: string;
+    82→    82→    startTime: string;
+    83→    83→    endTime: string;
+    84→    84→    duration: number;
+    85→    85→    targetId: string;
+    86→    86→    totalChecks: number;
+    87→    87→    passedChecks: number;
+    88→    88→    failedChecks: number;
+    89→    89→    warningChecks: number;
+    90→    90→  };
+    91→    91→  /** All security findings found */
+    92→    92→  findings: SecurityFinding[];
+    93→    93→  /** Summary statistics */
+    94→    94→  summary: {
+    95→    95→    criticalCount: number;
+    96→    96→    highCount: number;
+    97→    97→    mediumCount: number;
+    98→    98→    lowCount: number;
+    99→    99→    infoCount: number;
+   100→   100→    totalScore: number; // 0-100, higher is better
+   101→   101→    riskLevel: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
+   102→   102→  };
+   103→   103→  /** Compliance status per framework */
+   104→   104→  complianceStatus: Record<ComplianceFramework, {
+   105→   105→    score: number;
+   106→   106→    passedControls: number;
+   107→   107→    failedControls: number;
+   108→   108→    totalControls: number;
+   109→   109→  }>;
+   110→   110→}
+   111→   111→
+   112→   112→/** Simulated AWS resource configuration */
+   113→   113→interface S3BucketConfig {
+   114→   114→  name: string;
+   115→   115→  publicAccess: boolean;
+   116→   116→  encryptionEnabled: boolean;
+   117→   117→  encryptionType: "AES256" | "aws:kms" | "none";
+   118→   118→  loggingEnabled: boolean;
+   119→   119→  versioningEnabled: boolean;
+   120→   120→  lifecyclePolicy: boolean;
+   121→   121→  bucketPolicyAllowsPublic?: boolean;
+   122→   122→  acl?: string;
+   123→   123→}
+   124→   124→
+   125→   125→interface IAMPolicyConfig {
+   126→   126→  policyName: string;
+   127→   127→  attachedTo: string[];
+   128→   128→  policyDocument: {
+   129→   129→    Version: string;
+   130→   130→    Statement: Array<{
+   131→   131→      Effect: string;
+   132→   132→      Action: string | string[];
+   133→   133→      Resource: string | string[];
+   134→   134→      Condition?: Record<string, unknown>;
+   135→   135→    }>;
+   136→   136→  };
+   137→   137→  isManagedPolicy: boolean;
+   138→   138→}
+   139→   139→
+   140→   140→interface SecurityGroupConfig {
+   141→   141→  groupId: string;
+   142→   142→  groupName: string;
+   143→   143→  vpcId: string;
+   144→   144→  ingressRules: Array<{
+   145→   145→    protocol: string;
+   146→   146→    fromPort: number;
+   147→   147→    toPort: number;
+   148→   148→    sourceCidr: string;
+   149→   149→    description?: string;
+   150→   150→  }>;
+   151→   151→  egressRules: Array<{
+   152→   152→    protocol: string;
+   153→   153→    fromPort: number;
+   154→   154→    toPort: string;
+   155→   155→    destinationCidr: string;
+   156→   156→  }>;
+   157→   157→}
+   158→   158→
+   159→   159→interface VPCConfig {
+   160→   160→  vpcId: string;
+   161→   161→  cidrBlock: string;
+   162→   162→  flowLogsEnabled: boolean;
+   163→   163→  subnets: Array<{
+   164→   164→    subnetId: string;
+   165→   165→    cidrBlock: string;
+   166→   166→    isPublic: boolean;
+   167→   167→    mapPublicIpOnLaunch: boolean;
+   168→   168→  }>;
+   169→   169→}
+   170→   170→
+   171→   171→interface LambdaConfig {
+   172→   172→  functionName: string;
+   173→   173→  runtime: string;
+   174→   174→  handler: string;
+   175→   175→  roleArn: string;
+   176→   176→  vpcConfig?: {
+   177→   177→    subnetIds: string[];
+   178→   178→    securityGroupIds: string[];
+   179→   179→  };
+   180→   180→  environmentVariables: Record<string, string>;
+   181→   181→  hasSecretsInEnv: boolean;
+   182→   182→  timeout: number;
+   183→   183→  memorySize: number;
+   184→   184→}
+   185→   185→
+   186→   186→interface APIGatewayConfig {
+   187→   187→  apiId: string;
+   188→   188→  name: string;
+   189→   189→  type: "REST" | "HTTP" | "WebSocket";
+   190→   190→  authType: "NONE" | "AWS_IAM" | "COGNITO_USER_POOLS" | "CUSTOM" | "AUTHORIZER";
+   191→   191→  throttlingEnabled: boolean;
+   192→   192→  burstLimit?: number;
+   193→   193→  rateLimit?: number;
+   194→   194→  stages: Array<{
+   195→   195→    stageName: string;
+   196→   196→    tlsVersion: string;
+   197→   197→  }>;
+   198→   198→}
+   199→   199→
+   200→   200→// ============================================================================
+   201→   201→// Constants & Configuration
+   202→   202→// ============================================================================
+   203→   203→
+   204→   204→const SERVICE_PORT = 3060;
+   205→   205→
+   206→   206→/** Comprehensive OUI database for MAC address vendor identification */
+   207→   207→const COMPLIANCE_CONTROLS: Record<ComplianceFramework, { code: string; description: string }[]> = {
+   208→   208→  CIS: [
+   209→   209→    { code: "CIS-1.1", description: "Avoid the use of the root account" },
+   210→   210→    { code: "CIS-1.2", description: "Enable MFA for the root account" },
+   211→   211→    { code: "CIS-1.13", description: "Create and maintain IAM user accounts" },
+   212→   212→    { code: "CIS-1.14", description: "Do not create access keys during initial user setup" },
+   213→   213→    { code: "CIS-1.16", description: "Grant least privilege" },
+   214→   214→    { code: "CIS-2.1", description: "Enable S3 Bucket Encryption" },
+   215→   215→    { code: "CIS-2.2", description: "S3 Block Public Access enabled" },
+   216→   216→    { code: "CIS-2.6", description: "S3 Bucket Logging enabled" },
+   217→   217→    { code: "CIS-4.1", description: "VPC Flow Logs enabled" },
+   218→   218→    { code: "CIS-5.1", description: "CloudTrail enabled in all regions" },
+   219→   219→    { code: "CIS-5.2", description: "CloudTrail log file validation" },
+   220→   220→    { code: "CIS-5.4", description: "CloudTrail logs encrypted with KMS" },
+   221→   221→    { code: "CIS-6.1", description: "EBS volumes encrypted" },
+   222→   222→    { code: "CIS-7.1", description: "Security groups allow only authorized traffic" },
+   223→   223→    { code: "CIS-8.1", description: "IAM policies follow least privilege" },
+   224→   224→  ],
+   225→   225→  NIST: [
+   226→   226→    { code: "AC-1", description: "Access Control Policy and Procedures" },
+   227→   227→    { code: "AC-2", description: "Account Management" },
+   228→   228→    { code: "AC-3", description: "Access Enforcement" },
+   229→   229→    { code: "AU-2", description: "Auditable Events" },
+   230→   230→    { code: "AU-6", description: "Audit Review, Analysis, and Reporting" },
+   231→   231→    { code: "CM-3", description: "Configuration Control" },
+   232→   232→    { code: "IA-5", description: "Authenticator Management" },
+   233→   233→    { code: "SC-8", description: "Transmission Confidentiality and Integrity" },
+   234→   234→    { code: "SC-12", description: "Cryptographic Key Establishment and Management" },
+   235→   235→    { code: "SC-23", description: "Session Authenticity" },
+   236→   236→    { code: "SI-4", description: "System Monitoring" },
+   237→   237→  ],
+   238→   238→  "PCI-DSS": [
+   239→   239→    { code: "PCI-1.1", description: "Install and maintain network security controls" },
+   240→   240→    { code: "PCI-1.2", description: "Restrict connections" },
+   241→   241→    { code: "PCI-1.3", description: "Prohibit direct public access" },
+   242→   242→    { code: "PCI-2.1", description: "Change vendor defaults" },
+   243→   243→    { code: "PCI-3.1", description: "Keep payment card data storage to a minimum" },
+   244→   244→    { code: "PCI-3.4", description: "Render PAN unreadable" },
+   245→   245→    { code: "PCI-4.1", description: "Use strong cryptography" },
+   246→   246→    { code: "PCI-7.1", description: "Restrict access by need-to-know" },
+   247→   247→    { code: "PCI-8.1", description: "Identify and authenticate users" },
+   248→   248→    { code: "PCI-10.1", description: "Implement audit trails" },
+   249→   249→    { code: "PCI-10.2", description: "Log automated and manual events" },
+   250→   250→    { code: "PCI-11.3", description: "Test for vulnerabilities" },
+   251→   251→  ],
+   252→   252→  ISO27001: [
+   253→   253→    { code: "A.9.1", description: "Business requirements of access control" },
+   254→   254→    { code: "A.9.2", description: "User access provisioning" },
+   255→   255→    { code: "A.9.4", description: "Use of privileged access programs" },
+   256→   256→    { code: "A.10.1", description: "Cryptographic controls" },
+   257→   257→    { code: "A.12.4", description: "Logging and monitoring" },
+   258→   258→    { code: "A.13.1", description: "Network security management" },
+   259→   259→    { code: "A.14.1", description: "Security requirements of information systems" },
+   260→   260→  ],
+   261→   261→  SOC2: [
+   262→   262→    { code: "CC6.1", description: "Logical Access" },
+   263→   263→    { code: "CC6.2", description: "System Account Management" },
+   264→   264→    { code: "CC6.3", description: "System Authentication" },
+   265→   265→    { code: "CC6.6", description: "Boundary Protection" },
+   266→   266→    { code: "CC6.7", description: "Data Access Restriction" },
+   267→   267→    { code: "CC7.1", description: "System Operation Monitoring" },
+   268→   268→    { code: "CC7.2", description: "System Anomaly Detection" },
+   269→   269→  ],
+   270→   270→  HIPAA: [
+   271→   271→    { code: "164.308(a)(1)", description: "Access Management" },
+   272→   272→    { code: "164.308(a)(4)", description: "Audit Controls" },
+   273→   273→    { code: "164.312(a)(1)", description: "Access Control" },
+   274→   274→    { code: "164.312(a)(2)(iv)", description: "Encryption" },
+   275→   275→    { code: "164.312(b)", description: "Audit Logs" },
+   276→   276→    { code: "164.312(e)(1)", description: "Transmission Security" },
+   277→   277→  ],
+   278→   278→  GDPR: [
+   279→   279→    { code: "Art.32", description: "Security of processing" },
+   280→   280→    { code: "Art.33", description: "Notification of personal data breach" },
+   281→   281→    { code: "Art.35", description: "Data protection impact assessment" },
+   282→   282→    { code: "Art.5(1)(f)", description: "Integrity and confidentiality" },
+   283→   283→  ],
+   284→   284→};
+   285→   285→
+   286→   286→/** Severity weights for score calculation */
+   287→   287→const SEVERITY_WEIGHTS: Record<Severity, number> = {
+   288→   288→  CRITICAL: -25,
+   289→   289→  HIGH: -15,
+   290→   290→  MEDIUM: -8,
+   291→   291→  LOW: -3,
+   292→   292→  INFO: 0,
+   293→   293→};
+   294→   294→
+   295→   295→// ============================================================================
+   296→   296→// Utility Functions
+   297→   297→// ============================================================================
+   298→   298→
+   299→   299→/**
+   300→   300→ * Generate a unique identifier
+   301→   301→ * @returns Random UUID string
+   302→   302→ */
+   303→   303→function generateId(): string {
+   304→   304→  return crypto.randomUUID();
+   305→   305→}
+   306→   306→
+   307→   307→/**
+   308→   308→ * Get current ISO timestamp
+   309→   309→ * @returns ISO formatted timestamp string
+   310→   310→ */
+   311→   311→function getTimestamp(): string {
+   312→   312→  return new Date().toISOString();
+   313→   313→}
+   314→   314→
+   315→   315→/**
+   316→   316→ * Calculate overall security score based on findings
+   317→   317→ * @param findings - Array of security findings
+   318→   318→ * @returns Score from 0-100
+   319→   319→ */
+   320→   320→function calculateScore(findings: SecurityFinding[]): number {
+   321→   321→  let score = 100;
+   322→   322→  for (const finding of findings) {
+   323→   323→    score += SEVERITY_WEIGHTS[finding.severity];
+   324→   324→  }
+   325→   325→  return Math.max(0, Math.min(100, score));
+   326→   326→}
+   327→   327→
+   328→   328→/**
+   329→   329→ * Determine risk level based on score
+   330→   330→ * @param score - Security score 0-100
+   331→   331→ * @returns Risk level classification
+   332→   332→ */
+   333→   333→function getRiskLevel(score: number): "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" {
+   334→   334→  if (score < 30) return "CRITICAL";
+   335→   335→  if (score < 50) return "HIGH";
+   336→   336→  if (score < 75) return "MEDIUM";
+   337→   337→  return "LOW";
+   338→   338→}
+   339→   339→
+   340→   340→/**
+   341→   341→ * Create a standardized security finding
+   342→   342→ * @param params - Finding parameters
+   343→   343→ * @returns Formatted SecurityFinding object
+   344→   344→ */
+   345→   345→function createFinding(params: {
+   346→   346→  title: string;
+   347→   347→  description: string;
+   348→   348→  resource: string;
+   349→   349→  category: string;
+   350→   350→  severity: Severity;
+   351→   351→  currentValue: string;
+   352→   352→  expectedValue: string;
+   353→   353→  remediation: string[];
+   354→   354→  complianceMapping?: SecurityFinding["complianceMapping"];
+   355→   355→  references?: string[];
+   356→   356→}): SecurityFinding {
+   357→   357→  return {
+   358→   358→    id: generateId(),
+   359→   359→    ...params,
+   360→   360→    complianceMapping: params.complianceMapping || [],
+   361→   361→    references: params.references || [],
+   362→   362→    timestamp: getTimestamp(),
+   363→   363→  };
+   364→   364→}
+   365→   365→
+   366→   366→// ============================================================================
+   367→   367→// AWS S3 Security Checks
+   368→   368→// ============================================================================
+   369→   369→
+   370→   370→/**
+   371→   371→ * Analyze S3 bucket security configuration
+   372→   372→ * @param buckets - Array of S3 bucket configurations
+   373→   373→ * @returns Array of security findings
+   374→   374→ */
+   375→   375→function analyzeS3Buckets(buckets: S3BucketConfig[]): SecurityFinding[] {
+   376→   376→  const findings: SecurityFinding[] = [];
+   377→   377→
+   378→   378→  for (const bucket of buckets) {
+   379→   379→    // Check for public access
+   380→   380→    if (bucket.publicAccess || bucket.bucketPolicyAllowsPublic) {
+   381→   381→      findings.push(createFinding({
+   382→   382→        title: "S3 Bucket Public Access Detected",
+   383→   383→        description: `Bucket '${bucket.name}' allows public access. Publicly accessible S3 buckets can lead to data exposure, unauthorized access, and potential data breaches.`,
+   384→   384→        resource: `arn:aws:s3:::${bucket.name}`,
+   385→   385→        category: "S3",
+   386→   386→        severity: "CRITICAL",
+   387→   387→        currentValue: `Public Access: ${bucket.publicAccess}, Policy Allows Public: ${bucket.bucketPolicyAllowsPublic}`,
+   388→   388→        expectedValue: "Public access blocked at both bucket level and account level",
+   389→   389→        remediation: [
+   390→   390→          `Navigate to S3 console and select bucket '${bucket.name}'`,
+   391→   391→          "Go to Permissions tab > Block public access (bucket settings)",
+   392→   392→          "Enable 'Block all public access'",
+   393→   393→          "Review and remove any bucket policies granting public access",
+   394→   394→          "Use aws s3api put-bucket-policy to remove public policy",
+   395→   395→          "Consider using S3 Access Points for controlled access",
+   396→   396→        ],
+   397→   397→        complianceMapping: [
+   398→   398→          { framework: "CIS", control: "CIS-2.2", requirement: "S3 Block Public Access enabled" },
+   399→   399→          { framework: "PCI-DSS", control: "PCI-1.3", requirement: "Prohibit direct public access between Internet and CDE" },
+   400→   400→          { framework: "NIST", control: "AC-3", requirement: "Access Enforcement" },
+   401→   401→          { framework: "SOC2", control: "CC6.7", requirement: "Data Access Restriction" },
+   402→   402→        ],
+   403→   403→        references: [
+   404→   404→          "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html",
+   405→   405→          "https://cisecurity.org/benchmark/amazon_web_services",
+   406→   406→        ],
+   407→   407→      }));
+   408→   408→    }
+   409→   409→
+   410→   410→    // Check encryption
+   411→   411→    if (!bucket.encryptionEnabled || bucket.encryptionType === "none") {
+   412→   412→      findings.push(createFinding({
+   413→   413→        title: "S3 Bucket Encryption Not Enabled",
+   414→   414→        description: `Bucket '${bucket.name}' does not have server-side encryption enabled. Data stored without encryption is vulnerable to unauthorized access if storage media is compromised.`,
+   415→   415→        resource: `arn:aws:s3:::${bucket.name}`,
+   416→   416→        category: "S3",
+   417→   417→        severity: "HIGH",
+   418→   418→        currentValue: `Encryption: ${bucket.encryptionEnabled ? bucket.encryptionType : "Disabled"}`,
+   419→   419→        expectedValue: "Server-side encryption enabled (AES256 or aws:kms)",
+   420→   420→        remediation: [
+   421→   421→          `Navigate to S3 console and select bucket '${bucket.name}'`,
+   422→   422→          "Go to Properties tab > Default encryption",
+   423→   423→          "Select either AES-256 or AWS KMS key (SSE-KMS)",
+   424→   424→          "For existing objects, run copy operation to apply encryption:",
+   425→   425→          "  aws s3 cp s3://bucket s3://bucket --recursive --sse AES256",
+   426→   426→        ],
+   427→   427→        complianceMapping: [
+   428→   428→          { framework: "CIS", control: "CIS-2.1", requirement: "Ensure S3 Bucket Encryption is Enabled" },
+   429→   429→          { framework: "PCI-DSS", control: "PCI-3.4", requirement: "Render PAN unreadable anywhere it is stored" },
+   430→   430→          { framework: "HIPAA", control: "164.312(a)(2)(iv)", requirement: "Encryption implementation" },
+   431→   431→          { framework: "GDPR", control: "Art.32", requirement: "Security of processing" },
+   432→   432→        ],
+   433→   433→        references: [
+   434→   434→          "https://docs.aws.amazon.com/AmazonS3/latest/dev/serv-side-encryption.html",
+   435→   435→        ],
+   436→   436→      }));
+   437→   437→    }
+   438→   438→
+   439→   439→    // Check versioning
+   440→   440→    if (!bucket.versioningEnabled) {
+   441→   441→      findings.push(createFinding({
+   442→   442→        title: "S3 Bucket Versioning Not Enabled",
+   443→   443→        description: `Bucket '${bucket.name}' does not have versioning enabled. Without versioning, accidental deletion or overwriting of objects cannot be easily recovered.`,
+   444→   444→        resource: `arn:aws:s3:::${bucket.name}`,
+   445→   445→        category: "S3",
+   446→   446→        severity: "MEDIUM",
+   447→   447→        currentValue: "Versioning: Disabled",
+   448→   448→        expectedValue: "Versioning: Enabled",
+   449→   449→        remediation: [
+   450→   450→          `Navigate to S3 console and select bucket '${bucket.name}'`,
+   451→   451→          "Go to Properties tab > Bucket versioning",
+   452→   452→          "Click 'Enable versioning'",
+   453→   453→          "Note: This cannot be suspended within 24 hours of enabling",
+   454→   454→        ],
+   455→   455→        complianceMapping: [
+   456→   456→          { framework: "NIST", control: "SI-4", requirement: "System Monitoring" },
+   457→   457→          { framework: "SOC2", control: "CC7.1", requirement: "System Operation Monitoring" },
+   458→   458→        ],
+   459→   459→      }));
+   460→   460→    }
+   461→   461→
+   462→   462→    // Check logging
+   463→   463→    if (!bucket.loggingEnabled) {
+   464→   464→      findings.push(createFinding({
+   465→   465→        title: "S3 Bucket Access Logging Not Configured",
+   466→   466→        description: `Bucket '${bucket.name}' does not have server access logging configured. Without logging, you cannot track access patterns or investigate security incidents.`,
+   467→   467→        resource: `arn:aws:s3:::${bucket.name}`,
+   468→   468→        category: "S3",
+   469→   469→        severity: "MEDIUM",
+   470→   470→        currentValue: "Access Logging: Disabled",
+   471→   471→        expectedValue: "Access Logging: Enabled with target bucket configured",
+   472→   472→        remediation: [
+   473→   473→          "Create a dedicated logging bucket (e.g., company-s3-access-logs)",
+   474→   474→          "Apply appropriate lifecycle policy to manage log retention",
+   475→   475→          `For bucket '${bucket.name}', enable server access logging`,
+   476→   476→          "Point logs to your dedicated logging bucket",
+   477→   477→        ],
+   478→   478→        complianceMapping: [
+   479→   479→          { framework: "CIS", control: "CIS-2.6", requirement: "Ensure S3 Bucket Logging is Enabled" },
+   480→   480→          { framework: "PCI-DSS", control: "PCI-10.1", requirement: "Implement audit trails" },
+   481→   481→          { framework: "HIPAA", control: "164.312(b)", requirement: "Audit Logs" },
+   482→   482→          { framework: "NIST", control: "AU-2", requirement: "Auditable Events" },
+   483→   483→        ],
+   484→   484→        references: [
+   485→   485→          "https://docs.aws.amazon.com/AmazonS3/latest/userguide/ServerLogs.html",
+   486→   486→        ],
+   487→   487→      }));
+   488→   488→    }
+   489→   489→  }
+   490→   490→
+   491→   491→  return findings;
+   492→   492→}
+   493→   493→
+   494→   494→// ============================================================================
+   495→   495→// IAM Security Checks
+   496→   496→// ============================================================================
+   497→   497→
+   498→   498→/**
+   499→   499→ * Analyze IAM policy configurations for security issues
+   500→   500→ * @param policies - Array of IAM policy configurations
+   501→   501→ * @returns Array of security findings
+   502→   502→ */
+   503→   503→function analyzeIAMPolicies(policies: IAMPolicyConfig[]): SecurityFinding[] {
+   504→   504→  const findings: SecurityFinding[] = [];
+   505→   505→
+   506→   506→  for (const policy of policies) {
+   507→   507→    const statements = policy.policyDocument.Statement;
+   508→   508→
+   509→   509→    for (let i = 0; i < statements.length; i++) {
+   510→   510→      const stmt = statements[i];
+   511→   511→
+   512→   512→      // Skip deny statements
+   513→   513→      if (stmt.Effect === "Deny") continue;
+   514→   514→
+   515→   515→      const actions = typeof stmt.Action === "string" ? [stmt.Action] : stmt.Action;
+   516→   516→      const resources = typeof stmt.Resource === "string" ? [stmt.Resource] : stmt.Resource;
+   517→   517→
+   518→   518→      // Check for wildcard resources (*)
+   519→   519→      const hasWildcardResource = resources.includes("*") || resources.some(r => r === "*");
+   520→   520→
+   521→   521→      // Check for overly permissive actions
+   522→   522→      const hasWildcardAction = actions.includes("*") || actions.includes("iam:*") || actions.includes("*:*");
+   523→   523→
+   524→   524→      // Check for specific dangerous action combinations
+   525→   525→      const dangerousActions = [
+   526→   526→        "iam:AttachUserPolicy",
+   527→   527→        "iam:PutUserPolicy",
+   528→   528→        "iam:AttachRolePolicy",
+   529→   529→        "iam:PutRolePolicy",
+   530→   530→        "iam:CreateAccessKey",
+   531→   531→        "iam:CreateLoginProfile",
+   532→   532→        "iam:UpdateLoginProfile",
+   533→   533→        "iam:PassRole",
+   534→   534→        "ec2:RunInstances",
+   535→   535→        "lambda:InvokeFunction",
+   536→   536→        "s3:GetObject",
+   537→   537→        "s3:PutObject",
+   538→   538→        "s3:DeleteObject",
+   539→   539→        "dynamodb:*",
+   540→   540→        "rds:*",
+   541→   541→        "redshift:*",
+   542→   542→        "glue:*",
+   543→   543→        "emr:*",
+   544→   544→      ];
+   545→   545→
+   546→   546→      const hasDangerousActions = actions.some(action => 
+   547→   547→        dangerousActions.some(dangerous => 
+   548→   548→          action === dangerous || action.endsWith(":*")
+   549→   549→        )
+   550→   550→      );
+   551→   551→
+   552→   552→      if ((hasWildcardAction && hasWildcardResource) || (hasDangerousActions && hasWildcardResource)) {
+   553→   553→        findings.push(createFinding({
+   554→   554→          title: "Overly Permissive IAM Policy Detected",
+   555→   555→          description: `Policy '${policyName}' contains ${hasWildcardAction ? "wildcard actions" : "dangerous actions"} with ${hasWildcardResource ? "wildcard resources" : "broad resource scope"}. This violates the principle of least privilege and could allow unauthorized access or privilege escalation.`,
+   556→   556→          resource: `arn:aws:iam::${policy.isManagedPolicy ? "" : "local"}:policy/${policy.policyName}`,
+   557→   557→          category: "IAM",
+   558→   558→          severity: hasWildcardAction && hasWildcardResource ? "HIGH" : "MEDIUM",
+   559→   559→          currentValue: `Actions: ${actions.join(", ")}, Resources: ${resources.join(", ")}`,
+   560→   560→          expectedValue: "Specific actions limited to specific resource ARNs",
+   561→   561→          remediation: [
+   562→   562→            "Review the business justification for this policy scope",
+   563→   563→            "Replace wildcard (*) with specific action names needed",
+   564→   564→            "Replace resource wildcards with specific resource ARNs",
+   565→   565→            "Use condition keys to further restrict permissions",
+   566→   566→            "Implement regular policy reviews (quarterly recommended)",
+   567→   567→            "Use IAM Access Analyzer to identify unused permissions",
+   568→   568→          ],
+   569→   569→          complianceMapping: [
+   570→   570→            { framework: "CIS", control: "CIS-1.16", description: "Ensure IAM policies are attached only to groups or roles" },
+   571→   571→            { framework: "CIS", control: "CIS-8.1", description: "IAM policies should follow least privilege" },
+   572→   572→            { framework: "NIST", control: "AC-3", description: "Access Enforcement" },
+   573→   573→            { framework: "PCI-DSS", control: "PCI-7.1", description: "Restrict access to cardholder data by need to know" },
+   574→   574→            { framework: "SOC2", control: "CC6.1", description: "Logical Access" },
+   575→   575→          ],
+   576→   576→          references: [
+   577→   577→            "https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html",
+   578→   578→            "https://aws.amazon.com/iam/features/access-analyzer/",
+   579→   579→          ],
+   580→   580→        }));
+   581→   581→      }
+   582→   582→    }
+   583→   583→  }
+   584→   584→
+   585→   585→  return findings;
+   586→   586→}
+   587→   587→
+   588→   588→// ============================================================================
+   589→   589→// Security Group Checks
+   590→   590→// ============================================================================
+   591→   591→
+   592→   592→/**
+   593→   593→ * Analyze security group rules for security misconfigurations
+   594→   594→ * @param groups - Array of security group configurations
+   595→   595→ * @returns Array of security findings
+   596→   596→ */
+   597→   597→function analyzeSecurityGroups(groups: SecurityGroupConfig[]): SecurityFinding[] {
+   598→   598→  const findings: SecurityFinding[] = [];
+   599→   599→
+   600→   600→  const CRITICAL_PORTS = [
+   601→   601→    { port: 22, name: "SSH", severity: "HIGH" as Severity },
+   602→   602→    { port: 3389, name: "RDP", severity: "HIGH" as Severity },
+   603→   603→    { port: 3306, name: "MySQL", severity: "HIGH" as Severity },
+   604→   604→    { port: 5432, name: "PostgreSQL", severity: "HIGH" as Severity },
+   605→   605→    { port: 1433, name: "SQL Server", severity: "HIGH" as Severity },
+   606→   606→    { port: 27017, name: "MongoDB", severity: "HIGH" as Severity },
+   607→   607→    { port: 6379, name: "Redis", severity: "HIGH" as Severity },
+   608→   608→    { port: 80, name: "HTTP", severity: "LOW" as Severity },
+   609→   609→    { port: 443, name: "HTTPS", severity: "LOW" as Severity },
+   610→   610→    { port: 445, name: "SMB", severity: "CRITICAL" as Severity },
+   611→   611→    { port: 139, name: "NetBIOS", severity: "CRITICAL" as Severity },
+   612→   612→    { port: 23, name: "Telnet", severity: "CRITICAL" as Severity },
+   613→   613→    { port: 21, name: "FTP", severity: "HIGH" as Severity },
+   614→   614→    { port: 20, name: "FTP Data", severity: "MEDIUM" as Severity },
+   615→   615→    { port: 25, name: "SMTP", severity: "MEDIUM" as Severity },
+   616→   616→    { port: 53, name: "DNS", severity: "MEDIUM" as Severity },
+   617→   617→    { port: 123, name: "NTP", severity: "LOW" as Severity },
+   618→   618→    { port: 161, name: "SNMP", severity: "HIGH" as Severity },
+   619→   619→    { port: 5900, name: "VNC", severity: "HIGH" as Severity },
+   620→   620→  ];
+   621→   621→
+   622→   622→  for (const group of groups) {
+   623→   623→    for (const rule of group.ingressRules) {
+   624→   624→      // Check for unrestricted ingress (0.0.0.0/0)
+   625→   625→      const isUnrestricted = rule.sourceCidr === "0.0.0.0/0" || rule.sourceCidr === "::/0";
+   626→   626→
+   627→   627→      if (isUnrestricted) {
+   628→   628→        // Find matching critical port info
+   629→   629→        const portInfo = CRITICAL_PORTS.find(p => 
+   630→   630→          rule.fromPort <= p.port && rule.toPort >= p.port
+   631→   631→        );
+   632→   632→
+   633→   633→        if (portInfo) {
+   634→   634→          findings.push(createFinding({
+   635→   635→            title: `Unrestricted Ingress Rule for ${portInfo.name} Port (${portInfo.port})`,
+   636→   636→            description: `Security group '${group.groupName}' (${group.groupId}) allows unrestricted inbound access (0.0.0.0/0) to ${portInfo.name} port ${portInfo.port}. This exposes the service to attacks from any source IP on the internet.`,
+   637→   637→            resource: `arn:aws:ec2:*:*:security-group/${group.groupId}`,
+   638→   638→            category: "SecurityGroup",
+   639→   639→            severity: portInfo.severity,
+   640→   640→            currentValue: `Protocol: ${rule.protocol}, Ports: ${rule.fromPort}-${rule.toPort}, Source: ${rule.sourceCidr}`,
+   641→   641→            expectedValue: "Source restricted to known IP ranges or security groups",
+   642→   642→            remediation: [
+   643→   643→              `Identify legitimate sources that need access to port ${portInfo.port}`,
+   644→   644→              "Update the security group rule to restrict source CIDR ranges",
+   645→   645→              "If web-facing, consider using an ALB/NLB with WAF instead",
+   646→   646→              "Document the exception with a security review approval",
+   647→   647→              "Set up CloudWatch alarms for unexpected traffic patterns",
+   648→   648→            ],
+   649→   649→            complianceMapping: [
+   650→   650→              { framework: "CIS", control: "CIS-7.1", requirement: "Security groups should not allow ingress from 0.0.0.0/0 to ports" },
+   651→   651→              { framework: "PCI-DSS", control: "PCI-1.2", requirement: "Restrict inbound and outbound traffic" },
+   652→   652→              { framework: "NIST", control: "SC-7", requirement: "Boundary Protection" },
+   653→   653→              { framework: "SOC2", control: "CC6.6", requirement: "Boundary Protection" },
+   654→   654→            ],
+   655→   655→            references: [
+   656→   656→              "https://docs.aws.amazon.com/vpc/latest/userguide/VPC_SecurityGroups.html",
+   657→   657→              "https://cisecurity.org/benchmark/amazon_web_services",
+   658→   658→            ],
+   659→   659→          }));
+   660→   660→        } else if (rule.protocol === "-1" || rule.fromPort === 0) {
+   661→   661→          // All traffic allowed
+   662→   662→          findings.push(createFinding({
+   663→   663→            title: "All Traffic Ingress Rule Allowed",
+   664→   664→            description: `Security group '${group.groupName}' (${group.groupId}) allows ALL inbound traffic from 0.0.0.0/0. This is extremely dangerous as it exposes all services to the internet.`,
+   665→   665→            resource: `arn:aws:ec2:*:*:security-group/${group.groupId}`,
+   666→   666→            category: "SecurityGroup",
+   667→   667→            severity: "CRITICAL",
+   668→   668→            currentValue: `Protocol: ${rule.protocol}, Source: ${rule.sourceCidr}`,
+   669→   669→            expectedValue: "Specific protocols and restricted source IPs only",
+   670→   670→            remediation: [
+   671→   671→              "Immediately remove this rule unless absolutely necessary",
+   672→   672→              "Replace with specific rules for each required service/port",
+   673→   673→              "Document each rule with its business justification",
+   674→   674→              "Implement regular security group audits",
+   675→   675→            ],
+   676→   676→            complianceMapping: [
+   677→   677→              { framework: "CIS", control: "CIS-7.1", requirement: "Security groups should not allow ingress from 0.0.0.0/0" },
+   678→   678→              { framework: "PCI-DSS", control: "PCI-1.1", requirement: "Install and maintain network security controls" },
+   679→   679→              { framework: "NIST", control: "SC-7", requirement: "Boundary Protection" },
+   680→   680→            ],
+   681→   681→          }));
+   682→   682→        }
+   683→   683→      }
+   684→   684→    }
+   685→   685→  }
+   686→   686→
+   687→   687→  return findings;
+   688→   688→}
+   689→   689→
+   690→   690→// ============================================================================
+   691→   691→// VPC Configuration Checks
+   692→   692→// ============================================================================
+   693→   693→
+   694→   694→/**
+   695→   695→ * Analyze VPC configuration for security best practices
+   696→   696→ * @param vpcs - Array of VPC configurations
+   697→   697→ * @returns Array of security findings
+   698→   698→ */
+   699→   699→function analyzeVPCConfiguration(vpcs: VPCConfig[]): SecurityFinding[] {
+   700→   700→  const findings: SecurityFinding[] = [];
+   701→   701→
+   702→   702→  for (const vpc of vpcs) {
+   703→   703→    // Check flow logs
+   704→   704→    if (!vpc.flowLogsEnabled) {
+   705→   705→      findings.push(createFinding({
+   706→   706→        title: "VPC Flow Logs Not Enabled",
+   707→   707→        description: `VPC '${vpc.vpcId}' does not have VPC Flow Logs enabled. Flow logs provide visibility into network traffic which is essential for security monitoring, troubleshooting, and forensic analysis.`,
+   708→   708→        resource: `arn:aws:ec2:*:*:vpc/${vpc.vpcId.replace("vpc-", "")}`,
+   709→   709→        category: "VPC",
+   710→   710→        severity: "MEDIUM",
+   711→   711→        currentValue: "Flow Logs: Disabled",
+   712→   712→        expectedValue: "Flow Logs: Enabled with appropriate destination (CloudWatch/S3)",
+   713→   713→        remediation: [
+   714→   714→          "Navigate to VPC console and select the VPC",
+   715→   715→          "Go to Logs tab > Create flow log",
+   716→   716→          "Select filter: ALL or REJECT based on requirements",
+   717→   717→          "Choose destination: CloudWatch Logs group or S3 bucket",
+   718→   718→          "Define IAM role with appropriate permissions",
+   719→   719→          "Set up log retention policy (recommend 90+ days for compliance)",
+   720→   720→        ],
+   721→   721→        complianceMapping: [
+   722→   722→          { framework: "CIS", control: "CIS-4.1", requirement: "VPC Flow Logs should be enabled in all VPCs" },
+   723→   723→          { framework: "PCI-DSS", control: "PCI-10.1", requirement: "Implement audit trails" },
+   724→   724→          { framework: "NIST", control: "CA-7", requirement: "Continuous Monitoring" },
+   725→   725→          { framework: "SOC2", control: "CC7.1", requirement: "System Operation Monitoring" },
+   726→   726→        ],
+   727→   727→        references: [
+   728→   728→          "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs.html",
+   729→   729→        ],
+   730→   730→      }));
+   731→   731→    }
+   732→   732→
+   733→   733→    // Check public subnets
+   734→   734→    const publicSubnetsWithoutJustification = vpc.subnets.filter(
+   735→   735→      s => s.isPublic && s.mapPublicIpOnLaunch
+   736→   736→    );
+   737→   737→
+   738→   738→    if (publicSubnetsWithoutJustification.length > 0) {
+   739→   739→      findings.push(createFinding({
+   740→   740→        title: "Public Subnets with Auto-Assign Public IP Detected",
+   741→   741→        description: `VPC '${vpc.vpcId}' has ${publicSubnetsWithoutJustification.length} subnets configured as public with auto-assign public IP enabled. Ensure these are intentional and contain only resources requiring direct internet access.`,
+   742→   742→        resource: `arn:aws:ec2:*:*:vpc/${vpc.vpcId.replace("vpc-", "")}`,
+   743→   743→        category: "VPC",
+   744→   744→        severity: "INFO",
+   745→   745→        currentValue: `Public Subnets: ${publicSubnetsWithoutJustification.map(s => s.subnetId).join(", ")}`,
+   746→   746→        expectedValue: "Minimize public subnets; use NAT Gateway for outbound internet access",
+   747→   747→        remediation: [
+   748→   748→          "Review each public subnet's purpose and contents",
+   749→   749→          "Disable auto-assign public IP where not needed",
+   750→   750→          "Move non-internet-facing resources to private subnets",
+   751→   751→          "Use NAT Gateways for private subnet internet egress",
+   752→   752→          "Document the architecture decision for each public subnet",
+   753→   753→        ],
+   754→   754→        complianceMapping: [
+   755→   755→          { framework: "CIS", control: "CIS-4.4", requirement: "Ensure default security groups restrict all traffic" },
+   756→   756→          { framework: "NIST", control: "SC-7", requirement: "Boundary Protection" },
+   757→   757→        ],
+   758→   758→      }));
+   759→   759→    }
+   760→   760→  }
+   761→   761→
+   762→   762→  return findings;
+   763→   763→}
+   764→   764→
+   765→   765→// ============================================================================
+   766→   766→// Lambda Function Security Checks
+   767→   767→// ============================================================================
+   768→   768→
+   769→   769→/**
+   770→   770→ * Analyze Lambda function configurations for security issues
+   771→   771→ * @param functions - Array of Lambda function configurations
+   772→   772→ * @returns Array of security findings
+   773→   773→ */
+   774→   774→function analyzeLambdaFunctions(functions: LambdaConfig[]): SecurityFinding[] {
+   775→   775→  const findings: SecurityFinding[] = [];
+   776→   776→
+   777→   777→  for (const lambda of functions) {
+   778→   778→    // Check for secrets in environment variables
+   779→   779→    if (lambda.hasSecretsInEnv) {
+   780→   780→      findings.push(createFinding({
+   781→   781→        title: "Secrets Found in Lambda Environment Variables",
+   782→   782→        description: `Lambda function '${lambda.functionName}' appears to have secrets or sensitive credentials stored in environment variables. These are visible in the Lambda console and can be exposed through logs.`,
+   783→   783→        resource: `arn:aws:lambda:*:*:function/${lambda.functionName}`,
+   784→   784→        category: "Lambda",
+   785→   785→        severity: "HIGH",
+   786→   786→        currentValue: "Secrets detected in environment variables",
+   787→   787→        expectedValue: "Use AWS Secrets Manager or Parameter Store for secrets",
+   788→   788→        remediation: [
+   789→   789→          "Identify all secret values in environment variables",
+   790→   790→          "Migrate secrets to AWS Secrets Manager",
+   791→   791→          "Update Lambda code to retrieve secrets at runtime",
+   792→   792→          "Rotate any potentially compromised credentials",
+   793→   793→          "Enable KMS encryption for Secrets Manager",
+   794→   794→          "Remove secrets from environment variables immediately",
+   795→   795→        ],
+   796→   796→        complianceMapping: [
+   797→   797→          { framework: "CIS", control: "CIS-1.14", requirement: "Do not store access keys in code" },
+   798→   798→          { framework: "PCI-DSS", control: "PCI-3.2", requirement: "Do not store authentication data" },
+   799→   799→          { framework: "NIST", control: "IA-5", requirement: "Authenticator Management" },
+   800→   800→          { framework: "SOC2", control: "CC6.2", requirement: "System Account Management" },
+   801→   801→        ],
+   802→   802→        references: [
+   803→   803→          "https://docs.aws.amazon.com/secretsmanager/latest/userguide/intro.html",
+   804→   804→        ],
+   805→   805→      }));
+   806→   806→    }
+   807→   807→
+   808→   808→    // Check if Lambda is not in VPC (when it should be)
+   809→   809→    if (!lambda.vpcConfig) {
+   810→   810→      findings.push(createFinding({
+   811→   811→        title: "Lambda Function Not Configured for VPC",
+   812→   812→        description: `Lambda function '${lambda.functionName}' is not configured to run inside a VPC. Functions accessing internal resources (RDS, ElastiCache, etc.) should be deployed in a VPC for network isolation.`,
+   813→   813→        resource: `arn:aws:lambda:*:*:function/${lambda.functionName}`,
+   814→   814→        category: "Lambda",
+   815→   815→        severity: "LOW",
+   816→   816→        currentValue: "VPC Configuration: Not set",
+   817→   817→        expectedValue: "VPC Configuration: Set with private subnets and security groups",
+   818→   818→        remediation: [
+   819→   819→          "Determine if this function needs access to VPC resources",
+   820→   820→          "If yes, configure VPC settings with appropriate subnets",
+   821→   821→          "Assign security groups following least privilege",
+   822→   822→          "Ensure subnets have route to NAT Gateway for internet access",
+   823→   823→        ],
+   824→   824→        complianceMapping: [
+   825→   825→          { framework: "CIS", control: "CIS-4.1", requirement: "Resources should be properly isolated" },
+   826→   826→          { framework: "NIST", control: "SC-7", requirement: "Boundary Protection" },
+   827→   827→        ],
+   828→   828→      }));
+   829→   829→    }
+   830→   830→
+   831→   831→    // Check timeout setting
+   832→   832→    if (lambda.timeout > 300) {
+   833→   833→      findings.push(createFinding({
+   834→   834→        title: "Lambda Function Excessive Timeout Configuration",
+   835→   835→        description: `Lambda function '${lambda.functionName}' has a timeout of ${lambda.timeout} seconds, which exceeds the recommended maximum of 300 seconds. Long timeouts can mask performance issues and increase costs during errors.`,
+   836→   836→        resource: `arn:aws:lambda:*:*:function/${lambda.functionName}`,
+   837→   837→        category: "Lambda",
+   838→   838→        severity: "LOW",
+   839→   839→        currentValue: `Timeout: ${lambda.timeout} seconds`,
+   840→   840→        expectedValue: "Timeout: Appropriate for workload (typically 30-120 seconds)",
+   841→   841→        remediation: [
+   842→   842→          "Analyze actual execution times via CloudWatch metrics",
+   843→   843→          "Set timeout to 1.5x average execution time + buffer",
+   844→   844→          "Consider async invocation pattern for long-running tasks",
+   845→   845→          "Implement proper error handling and retries",
+   846→   846→        ],
+   847→   847→      }));
+   848→   848→    }
+   849→   849→  }
+   850→   850→
+   851→   851→  return findings;
+   852→   852→}
+   853→   853→
+   854→   854→// ============================================================================
+   855→   855→// API Gateway Security Checks
+   856→   856→// ============================================================================
+   857→   857→
+   858→   858→/**
+   859→   859→ * Analyze API Gateway configurations for security issues
+   860→   860→ * @param apis - Array of API Gateway configurations
+   861→   861→ * @returns Array of security findings
+   862→   862→ */
+   863→   863→function analyzeAPIGateway(apis: APIGatewayConfig[]): SecurityFinding[] {
+   864→   864→  const findings: SecurityFinding[] = [];
+   865→   865→
+   866→   866→  for (const api of apis) {
+   867→   867→    // Check for missing authentication
+   868→   868→    if (api.authType === "NONE") {
+   869→   869→      findings.push(createFinding({
+   870→   870→        title: "API Gateway Without Authentication",
+   871→   871→        description: `API Gateway '${api.name}' (${api.apiId}) has no authentication configured. Unauthenticated APIs can be abused for DDoS, data scraping, or unauthorized access.`,
+   872→   872→        resource: `arn:aws:apigateway:*::*:/restapis/${api.apiId}`,
+   873→   873→        category: "APIGateway",
+   874→   874→        severity: api.type === "REST" ? "HIGH" : "MEDIUM",
+   875→   875→        currentValue: `Auth Type: NONE`,
+   876→   876→        expectedValue: "Auth Type: AWS_IAM, COGNITO_USER_POOLS, or CUSTOM authorizer",
+   877→   877→        remediation: [
+   878→   878→          "Evaluate appropriate authentication mechanism for your use case",
+   879→   879→          "For internal APIs: Use AWS_IAM authorization",
+   880→   880→          "For customer-facing APIs: Configure Cognito User Pools authorizer",
+   881→   881→          "For partner APIs: Implement custom Lambda authorizer",
+   882→   882→          "Enable request validation and input sanitization",
+   883→   883→          "Configure usage plans and API keys for rate limiting",
+   884→   884→        ],
+   885→   885→        complianceMapping: [
+   886→   886→          { framework: "PCI-DSS", control: "PCI-8.1", requirement: "Identify and authenticate users" },
+   887→   887→          { framework: "NIST", control: "IA-2", requirement: "Identification and Authentication" },
+   888→   888→          { framework: "SOC2", control: "CC6.3", requirement: "System Authentication" },
+   889→   889→          { framework: "CIS", control: "CIS-1.13", description: "Ensure IAM user accounts exist" },
+   890→   890→        ],
+   891→   891→        references: [
+   892→   892→          "https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-control-access-to-api.html",
+   893→   893→        ],
+   894→   894→      }));
+   895→   895→    }
+   896→   896→
+   897→   897→    // Check throttling
+   898→   898→    if (!api.throttlingEnabled) {
+   899→   899→      findings.push(createFinding({
+   900→   900→        title: "API Gateway Throttling Not Enabled",
+   901→   901→        description: `API Gateway '${api.name}' does not have throttling enabled. Without throttling, the API is vulnerable to abuse, DDoS attacks, and cost overruns from excessive requests.`,
+   902→   902→        resource: `arn:aws:apigateway:*::*:/restapis/${api.apiId}`,
+   903→   903→        category: "APIGateway",
+   904→   904→        severity: "MEDIUM",
+   905→   905→        currentValue: "Throttling: Not configured",
+   906→   906→        expectedValue: "Throttling: Enabled with appropriate rate/burst limits",
+   907→   907→        remediation: [
+   908→   908→          "Navigate to API Gateway console and select the API",
+   909→   909→          "Go to Stages tab > select stage > Throttling",
+   910→   910→          "Enable throttling and configure Rate and Burst limits",
+   911→   911→          "Recommended starting point: Rate=10000/s, Burst=5000",
+   912→   912→          "Monitor CloudWatch metrics and adjust as needed",
+   913→   913→          "Consider method-level throttling for critical endpoints",
+   914→   914→        ],
+   915→   915→        complianceMapping: [
+   916→   916→          { framework: "PCI-DSS", control: "PCI-4.2", requirement: "Secure transmission across open networks" },
+   917→   917→          { framework: "NIST", control: "SC-5", requirement: "Denial-of-Service Protection" },
+   918→   918→        ],
+   919→   919→      }));
+   920→   920→    }
+   921→   921→
+   922→   922→    // Check TLS versions
+   923→   923→    for (const stage of api.stages) {
+   924→   924→      if (stage.tlsVersion !== "TLS 1.2" && stage.tlsVersion !== "TLS 1.3") {
+   925→   925→        findings.push(createFinding({
+   926→   926→          title: "API Gateway Using Outdated TLS Version",
+   927→   927→          description: `API Gateway '${api.name}' stage '${stage.stageName}' is configured with TLS version '${stage.tlsVersion}'. Older TLS versions have known vulnerabilities.`,
+   928→   928→          resource: `arn:aws:apigateway:*::*:/restapis/${api.apiId}/stages/${stage.stageName}`,
+   929→   929→          category: "APIGateway",
+   930→   930→          severity: "MEDIUM",
+   931→   931→          currentValue: `TLS Version: ${stage.tlsVersion}`,
+   932→   932→          expectedValue: "TLS Version: 1.2 minimum, preferably 1.3",
+   933→   933→          remediation: [
+   934→   934→            "Navigate to API Gateway console > Stages",
+   935→   935→            "Select the stage and go to Settings",
+   936→   936→            "Update TLS version to 1.2 or 1.3",
+   937→   937→            "Test client compatibility before enforcing 1.3",
+   938→   938→          ],
+   939→   939→          complianceMapping: [
+   940→   940→            { framework: "PCI-DSS", control: "PCI-4.1", requirement: "Use strong cryptography" },
+   941→   941→            { framework: "NIST", control: "SC-8", requirement: "Transmission Confidentiality and Integrity" },
+   942→   942→            { framework: "SOC2", control: "CC6.6", requirement: "Boundary Protection" },
+   943→   943→          ],
+   944→   944→        }));
+   945→   945→      }
+   946→   946→    }
+   947→   947→  }
+   948→   948→
+   949→   949→  return findings;
+   950→   950→}
+   951→   951→
+   952→   952→// ============================================================================
+   953→   953→// CloudTrail & General Security Checks
+   954→   954→// ============================================================================
+   955→   955→
+   956→   956→/**
+   957→   957→ * Perform CloudTrail and general AWS security checks
+   958→   958→ * @param config - CloudTrail configuration
+   959→   959→ * @returns Array of security findings
+   960→   960→ */
+   961→   961→function analyzeCloudTrailAndGeneral(config: {
+   962→   962→  trailEnabled: boolean;
+   963→   963→  trailMultiRegion: boolean;
+   964→   964→  trailLogFileValidation: boolean;
+   965→   965→  trailKmsKeyId: string | null;
+   966→   966→  trailGlobalServices: boolean;
+   967→   967→  ebsDefaultEncrypted: boolean;
+   968→   968→  rdsInstances: Array<{ dbIdentifier: string; encrypted: boolean; publiclyAccessible: boolean; sslRequired: boolean }>;
+   969→   969→  rootAccountLastUsed: string | null;
+   970→   970→  rootAccountMfaEnabled: boolean;
+   971→   971→  mfaEnforcedForIamUsers: boolean;
+   972→   972→  ebsSnapshots: Array<{ snapshotId: string; encrypted: boolean; public: boolean }>;
+   973→   973→}): SecurityFinding[] {
+   974→   974→  const findings: SecurityFinding[] = [];
+   975→   975→
+   976→   976→  // CloudTrail checks
+   977→   977→  if (!config.trailEnabled) {
+   978→   978→    findings.push(createFinding({
+   979→   979→      title: "CloudTrail Not Enabled",
+   980→   980→      description: "AWS CloudTrail is not enabled. CloudTrail provides essential auditing capabilities for security analysis, change tracking, and compliance.",
+   981→   981→      resource: "arn:aws:cloudtrail:*:*:trail/*",
+   982→   982→      category: "CloudTrail",
+   983→   983→      severity: "CRITICAL",
+   984→   984→      currentValue: "CloudTrail: Not enabled",
+   985→   985→      expectedValue: "CloudTrail: Enabled with multi-region and global services logging",
+   986→   986→      remediation: [
+   987→   987→        "Navigate to CloudTrail console",
+   988→   988→        "Click 'Create trail'",
+   989→   989→        "Enable multi-region trail for comprehensive coverage",
+   990→   990→        "Enable logging of global services (IAM, STS, etc.)",
+   991→   991→        "Configure log file validation for integrity verification",
+   992→   992→        "Encrypt logs with KMS key",
+   993→   993→        "Send logs to dedicated S3 bucket with appropriate lifecycle policy",
+   994→   994→      ],
+   995→   995→      complianceMapping: [
+   996→   996→        { framework: "CIS", control: "CIS-5.1", requirement: "Ensure CloudTrail is enabled in all regions" },
+   997→   997→        { framework: "PCI-DSS", control: "PCI-10.1", requirement: "Implement audit trails" },
+   998→   998→        { framework: "NIST", control: "AU-2", requirement: "Auditable Events" },
+   999→   999→        { framework: "HIPAA", control: "164.312(b)", requirement: "Audit Logs" },
+  1000→  1000→        { framework: "SOC2", control: "CC7.1", requirement: "System Operation Monitoring" },
+  1001→  1001→      ],
+  1002→  1002→      references: [
+  1003→  1003→        "https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-concepts.html",
+  1004→  1004→      ],
+  1005→  1005→    }));
+  1006→  1006→  } else {
+  1007→  1007→    if (!config.trailMultiRegion) {
+  1008→  1008→      findings.push(createFinding({
+  1009→  1009→        title: "CloudTrail Not Multi-Region",
+  1010→  1010→        description: "CloudTrail is enabled but not configured for multi-region logging. Events in other regions will not be captured.",
+  1011→  1011→        resource: "arn:aws:cloudtrail:*:*:trail/*",
+  1012→  1012→        category: "CloudTrail",
+  1013→  1013→        severity: "HIGH",
+  1014→  1014→        currentValue: "Multi-region: Disabled",
+  1015→  1015→        expectedValue: "Multi-region: Enabled",
+  1016→  1016→        remediation: [
+  1017→  1017→          "Edit the existing CloudTrail configuration",
+  1018→  1018→          "Enable 'Include global service events' option",
+  1019→  1019→          "This ensures all regional activity is captured",
+  1020→  1020→        ],
+  1021→  1021→        complianceMapping: [
+  1022→  1022→          { framework: "CIS", control: "CIS-5.1", requirement: "Ensure CloudTrail is enabled in all regions" },
+  1023→  1023→        ],
+  1024→  1024→      }));
+  1025→  1025→    }
+  1026→  1026→
+  1027→  1027→    if (!config.trailLogFileValidation) {
+  1028→  1028→      findings.push(createFinding({
+  1029→  1029→        title: "CloudTrail Log File Validation Not Enabled",
+  1030→  1030→        description: "CloudTrail log file validation is disabled. Without validation, log files cannot be verified for tampering after creation.",
+  1031→  1031→        resource: "arn:aws:cloudtrail:*:*:trail/*",
+  1032→  1032→        category: "CloudTrail",
+  1033→  1033→        severity: "MEDIUM",
+  1034→  1034→        currentValue: "Log File Validation: Disabled",
+  1035→  1035→        expectedValue: "Log File Validation: Enabled",
+  1036→  1036→        remediation: [
+  1037→  1037→          "Edit CloudTrail configuration",
+  1038→  1038→          "Enable 'Log file validation' option",
+  1039→  1039→          "This adds digital signature verification capability",
+  1040→  1040→        ],
+  1041→  1041→        complianceMapping: [
+  1042→  1042→          { framework: "CIS", control: "CIS-5.2", requirement: "Ensure CloudTrail log file validation is enabled" },
+  1043→  1043→        ],
+  1044→  1044→      }));
+  1045→  1045→    }
+  1046→  1046→
+  1047→  1047→    if (!config.trailKmsKeyId) {
+  1048→  1048→      findings.push(createFinding({
+  1049→  1049→        title: "CloudTrail Logs Not Encrypted with KMS",
+  1050→  1050→        description: "CloudTrail logs are not encrypted with a customer-managed KMS key. Log data may contain sensitive information that requires encryption.",
+  1051→  1051→        resource: "arn:aws:cloudtrail:*:*:trail/*",
+  1052→  1052→        category: "CloudTrail",
+  1053→  1053→        severity: "MEDIUM",
+  1054→  1054→        currentValue: "KMS Encryption: Not configured",
+  1055→  1055→        expectedValue: "KMS Encryption: Enabled with CMK",
+  1056→  1056→        remediation: [
+  1057→  1057→          "Create or select a KMS key for CloudTrail encryption",
+  1058→  1058→          "Update CloudTrail configuration to use the KMS key",
+  1059→  1059→          "Ensure key policy grants CloudTrail service permission",
+  1060→  1060→        ],
+  1061→  1061→        complianceMapping: [
+  1062→  1062→          { framework: "CIS", control: "CIS-5.4", requirement: "Ensure CloudTrail logs are encrypted with KMS" },
+  1063→  1063→          { framework: "PCI-DSS", control: "PCI-3.4", requirement: "Render PAN unreadable" },
+  1064→  1064→        ],
+  1065→  1065→      }));
+  1066→  1066→    }
+  1067→  1067→  }
+  1068→  1068→
+  1069→  1069→  // EBS default encryption
+  1070→  1070→  if (!config.ebsDefaultEncrypted) {
+  1071→  1071→    findings.push(createFinding({
+  1072→  1072→      title: "EBS Default Encryption Not Enabled",
+  1073→  1073→      description: "EBS volume default encryption is not enabled at the account level. New EBS volumes created without explicit encryption will be unencrypted.",
+  1074→  1074→      resource: "arn:aws:ec2:*:*:volume/*",
+  1075→  1075→      category: "EBS",
+  1076→  1076→      severity: "HIGH",
+  1077→  1077→      currentValue: "Default Encryption: Disabled",
+  1078→  1078→      expectedValue: "Default Encryption: Enabled",
+  1079→  1079→      remediation: [
+  1080→  1080→        "Navigate to EC2 console > EC2 Dashboard",
+  1081→  1081→        "Find 'EBS encryption' section under Data Protection",
+  1082→  1082→        "Click 'Manage' and enable default encryption",
+  1083→  1083→        "Select AWS managed key or custom KMS key",
+  1084→  1084→        "Existing volumes remain unchanged - encrypt separately if needed",
+  1085→  1085→      ],
+  1086→  1086→      complianceMapping: [
+  1087→  1087→        { framework: "CIS", control: "CIS-6.1", requirement: "Ensure EBS volume encryption is enabled" },
+  1088→  1088→        { framework: "PCI-DSS", control: "PCI-3.4", requirement: "Render PAN unreadable" },
+  1089→  1089→        { framework: "HIPAA", control: "164.312(a)(2)(iv)", requirement: "Encryption" },
+  1090→  1090→      ],
+  1091→  1091→    }));
+  1092→  1092→  }
+  1093→  1093→
+  1094→  1094→  // RDS checks
+  1095→  1095→  for (const rds of config.rdsInstances) {
+  1096→  1096→    if (!rds.encrypted) {
+  1097→  1097→      findings.push(createFinding({
+  1098→  1098→        title: "RDS Instance Not Encrypted",
+  1099→  1099→        description: `RDS instance '${rds.dbIdentifier}' is not encrypted. Database data at rest should always be encrypted to protect against unauthorized access.`,
+  1100→  1100→        resource: `arn:aws:rds:*:*:db/${rds.dbIdentifier}`,
+  1101→  1101→        category: "RDS",
+  1102→  1102→        severity: "HIGH",
+  1103→  1103→        currentValue: "Encryption: Disabled",
+  1104→  1104→        expectedValue: "Encryption: Enabled (AES-256 or KMS)",
+  1105→  1105→        remediation: [
+  1106→  1106→          "Take a final snapshot of the database",
+  1107→  1107→          "Create a new encrypted DB instance from the snapshot",
+  1108→  1108→          "Update application connection strings",
+  1109→  1109→          "Verify application functionality",
+  1110→  1110→          "Decommission the unencrypted instance",
+  1111→  1111→          "Note: Encryption cannot be enabled on existing instances",
+  1112→  1112→        ],
+  1113→  1113→        complianceMapping: [
+  1114→  1114→          { framework: "PCI-DSS", control: "PCI-3.4", requirement: "Render PAN unreadable" },
+  1115→  1115→          { framework: "HIPAA", control: "164.312(a)(2)(iv)", requirement: "Encryption" },
+  1116→  1116→          { framework: "NIST", control: "SC-28", requirement: "Protection of Information at Rest" },
+  1117→  1117→        ],
+  1118→  1118→      }));
+  1119→  1119→    }
+  1120→  1120→
+  1121→  1121→    if (rds.publiclyAccessible) {
+  1122→  1122→      findings.push(createFinding({
+  1123→  1123→        title: "RDS Instance Publicly Accessible",
+  1124→  1124→        description: `RDS instance '${rds.dbIdentifier}' is publicly accessible. Database instances should never be directly accessible from the internet.`,
+  1125→  1125→        resource: `arn:aws:rds:*:*:db/${rds.dbIdentifier}`,
+  1126→  1126→        category: "RDS",
+  1127→  1127→        severity: "CRITICAL",
+  1128→  1128→        currentValue: "Publicly Accessible: Yes",
+  1129→  1129→        expectedValue: "Publicly Accessible: No",
+  1130→  1130→        remediation: [
+  1131→  1131→          "Immediately disable public accessibility",
+  1132→  1132→          "Modify instance settings to remove public IP assignment",
+  1133→  1133→          "Ensure security groups don't allow 0.0.0.0/0 ingress",
+  1134→  1134→          "Use VPN/Direct Connect for administrative access",
+  1135→  1135→          "Review who needs database access and how they connect",
+  1136→  1136→        ],
+  1137→  1137→        complianceMapping: [
+  1138→  1138→          { framework: "PCI-DSS", control: "PCI-1.3", requirement: "Prohibit direct public access" },
+  1139→  1139→          { framework: "CIS", control: "CIS-7.1", requirement: "Security groups should restrict access" },
+  1140→  1140→        ],
+  1141→  1141→      }));
+  1142→  1142→    }
+  1143→  1143→
+  1144→  1144→    if (!rds.sslRequired) {
+  1145→  1145→      findings.push(createFinding({
+  1146→  1146→        title: "RDS SSL/TLS Not Enforced",
+  1147→  1147→        description: `RDS instance '${rds.dbIdentifier}' does not require SSL/TLS connections. Data in transit may be intercepted without encryption.`,
+  1148→  1148→        resource: `arn:aws:rds:*:*:db/${rds.dbIdentifier}`,
+  1149→  1149→        category: "RDS",
+  1150→  1150→        severity: "HIGH",
+  1151→  1151→        currentValue: "SSL Required: No",
+  1152→  1152→        expectedValue: "SSL Required: Yes (rds.force_ssl=1)",
+  1153→  1153→        remediation: [
+  1154→  1154→          "Set parameter group parameter: rds.force_ssl = 1",
+  1155→  1155→          "Restart the RDS instance to apply changes",
+  1156→  1156→          "Update connection strings to use SSL",
+  1157→  1157→          "Verify applications connect with SSL certificates",
+  1158→  1158→        ],
+  1159→  1159→        complianceMapping: [
+  1160→  1160→          { framework: "PCI-DSS", control: "PCI-4.1", requirement: "Use strong cryptography" },
+  1161→  1161→          { framework: "NIST", control: "SC-8", requirement: "Transmission Confidentiality and Integrity" },
+  1162→  1162→          { framework: "HIPAA", control: "164.312(e)(1)", requirement: "Transmission Security" },
+  1163→  1163→        ],
+  1164→  1164→      }));
+  1165→  1165→    }
+  1166→  1166→  }
+  1167→  1167→
+  1168→  1168→  // Root account checks
+  1169→  1169→  if (config.rootAccountLastUsed !== null) {
+  1170→  1170→    findings.push(createFinding({
+  1171→  1171→      title: "Root Account Recently Used",
+  1172→  1172→      description: `The AWS root account was last used on ${config.rootAccountLastUsed}. Root account usage should be minimized and monitored closely.`,
+  1173→  1173→      resource: "arn:aws:iam::*:root",
+  1174→  1174→      category: "IAM",
+  1175→  1175→      severity: config.rootAccountLastUsed && new Date(config.rootAccountLastUsed) > new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) ? "HIGH" : "MEDIUM",
+  1176→  1176→      currentValue: `Root Last Used: ${config.rootAccountLastUsed}`,
+  1177→  1177→      expectedValue: "Root Last Used: Never (or very rarely)",
+  1178→  1178→      remediation: [
+  1179→  1179→        "Create IAM users with appropriate permissions for daily tasks",
+  1180→  1180→        "Enable MFA on root account immediately",
+  1181→  1181→        "Generate and securely store root account access keys (if any exist)",
+  1182→  1182→        "Delete any root access keys that exist",
+  1183→  1183→        "Set up CloudTrail alert for root account activity",
+  1184→  1184→        "Use root account only for initial setup and emergency scenarios",
+  1185→  1185→      ],
+  1186→  1186→      complianceMapping: [
+  1187→  1187→        { framework: "CIS", control: "CIS-1.1", description: "Avoid the use of the root account" },
+  1188→  1188→        { framework: "CIS", control: "CIS-1.12", description: "Ensure root account access keys are removed" },
+  1189→  1189→        { framework: "PCI-DSS", control: "PCI-7.1", requirement: "Restrict access by need to know" },
+  1190→  1190→        { framework: "NIST", control: "AC-2", requirement: "Account Management" },
+  1191→  1191→      ],
+  1192→  1192→    }));
+  1193→  1193→  }
+  1194→  1194→
+  1195→  1195→  if (!config.rootAccountMfaEnabled) {
+  1196→  1196→    findings.push(createFinding({
+  1197→  1197→      title: "Root Account MFA Not Enabled",
+  1198→  1198→      description: "The AWS root account does not have MFA enabled. Root account compromise can lead to complete account takeover.",
+  1199→  1199→      resource: "arn:aws:iam::*:root",
+  1200→  1200→      category: "IAM",
+  1201→  1201→      severity: "CRITICAL",
+  1202→  1202→      currentValue: "MFA: Not enabled",
+  1203→  1203→      expectedValue: "MFA: Enabled (hardware or virtual MFA device)",
+  1204→  1204→      remediation: [
+  1205→  1205→        "Sign in as root user",
+  1206→  1206→        "Go to IAM dashboard > Security credentials",
+  1207→  1207→        "Activate MFA (virtual or hardware token preferred)",
+  1208→  1208→        "Store backup codes securely",
+  1209→  1209→        "Never share root credentials or MFA device",
+  1210→  1210→      ],
+  1211→  1211→      complianceMapping: [
+  1212→  1212→        { framework: "CIS", control: "CIS-1.2", requirement: "Ensure MFA is enabled for the root account" },
+  1213→  1213→        { framework: "PCI-DSS", control: "PCI-8.3", requirement: "MFA for all access to CDE" },
+  1214→  1214→        { framework: "NIST", control: "IA-2", requirement: "Identification and Authentication" },
+  1215→  1215→        { framework: "SOC2", control: "CC6.3", requirement: "System Authentication" },
+  1216→  1216→      ],
+  1217→  1217→    }));
+  1218→  1218→  }
+  1219→  1219→
+  1220→  1220→  if (!config.mfaEnforcedForIamUsers) {
+  1221→  1221→    findings.push(createFinding({
+  1222→  1222→      title: "MFA Not Enforced for IAM Users",
+  1223→  1223→      description: "MFA is not enforced for IAM users via password policy. User accounts without MFA are vulnerable to credential-based attacks.",
+  1224→  1224→      resource: "arn:aws:iam::*:password-policy",
+  1225→  1225→      category: "IAM",
+  1226→  1226→      severity: "HIGH",
+  1227→  1227→      currentValue: "MFA Requirement: Not enforced",
+  1228→  1228→      expectedValue: "MFA Requirement: Enforced via password policy",
+  1229→  1229→      remediation: [
+  1230→  1230→        "Navigate to IAM console > Account settings",
+  1231→  1231→        "Set password policy to require MFA",
+  1232→  1232→        "Alternatively, use IAM policy conditions to enforce MFA",
+  1233→  1233→        "Communicate MFA requirement to all users",
+  1234→  1234→        "Provide support for MFA device registration",
+  1235→  1235→      ],
+  1236→  1236→      complianceMapping: [
+  1237→  1237→        { framework: "CIS", control: "CIS-1.13", description: "MFA should be enabled for IAM users" },
+  1238→  1238→        { framework: "PCI-DSS", control: "PCI-8.3", requirement: "MFA for all access to CDE" },
+  1239→  1239→        { framework: "NIST", control: "IA-2", requirement: "Identification and Authentication (Organizational Users)" },
+  1240→  1240→      ],
+  1241→  1241→    }));
+  1242→  1242→  }
+  1243→  1243→
+  1244→  1244→  // EBS Snapshot checks
+  1245→  1245→  for (const snapshot of config.ebsSnapshots) {
+  1246→  1246→    if (snapshot.public) {
+  1247→  1247→      findings.push(createFinding({
+  1248→  1248→        title: "Public EBS Snapshot Detected",
+  1249→  1249→        description: `EBS snapshot '${snapshot.snapshotId}' is publicly accessible. Public snapshots may contain sensitive data including credentials, certificates, or proprietary software.`,
+  1250→  1250→        resource: `arn:aws:ec2:*:*:snapshot/${snapshot.snapshotId}`,
+  1251→  1251→        category: "EBS",
+  1252→  1252→        severity: "CRITICAL",
+  1253→  1253→        currentValue: "Public Access: Yes",
+  1254→  1254→        expectedValue: "Public Access: No (private only)",
+  1255→  1255→        remediation: [
+  1256→  1256→          "Immediately modify snapshot permissions to remove public access",
+  1257→  1257→          "Investigate what data is contained in the snapshot",
+  1258→  1258→          "Check if any AMIs were created from this snapshot",
+  1259→  1259→          "Rotate any credentials that may have been exposed",
+  1260→  1260→          "Review who made the snapshot public and why",
+  1261→  1261→        ],
+  1262→  1262→        complianceMapping: [
+  1263→  1263→          { framework: "PCI-DSS", control: "PCI-1.3", requirement: "Prohibit direct public access" },
+  1264→  1264→          { framework: "CIS", control: "CIS-6.2", requirement: "Ensure EBS snapshots are not publicly accessible" },
+  1265→  1265→          { framework: "NIST", control: "AC-3", requirement: "Access Enforcement" },
+  1266→  1266→        ],
+  1267→  1267→      }));
+  1268→  1268→    }
+  1269→  1269→
+  1270→  1270→    if (!snapshot.encrypted) {
+  1271→  1271→      findings.push(createFinding({
+  1272→  1272→        title: "Unencrypted EBS Snapshot",
+  1273→  1273→        description: `EBS snapshot '${snapshot.snapshotId}' is not encrypted. Snapshots may contain sensitive data that should be protected at rest.`,
+  1274→  1274→        resource: `arn:aws:ec2:*:*:snapshot/${snapshot.snapshotId}`,
+  1275→  1275→        category: "EBS",
+  1276→  1276→        severity: "MEDIUM",
+  1277→  1277→        currentValue: "Encryption: Disabled",
+  1278→  1278→        expectedValue: "Encryption: Enabled",
+  1279→  1279→        remediation: [
+  1280→  1280→          "Create an encrypted copy of the snapshot",
+  1281→  1281→          "Verify the encrypted copy works correctly",
+  1282→  1282→          "Delete the unencrypted snapshot once verified",
+  1283→  1283→          "Ensure future snapshots use encryption by default",
+  1284→  1284→        ],
+  1285→  1285→        complianceMapping: [
+  1286→  1286→          { framework: "CIS", control: "CIS-6.1", requirement: "Ensure EBS encryption is enabled" },
+  1287→  1287→          { framework: "PCI-DSS", control: "PCI-3.4", requirement: "Render PAN unreadable" },
+  1288→  1288→        ],
+  1289→  1289→      }));
+  1290→  1290→    }
+  1291→  1291→  }
+  1292→  1292→
+  1293→  1293→  return findings;
+  1294→  1294→}
+  1295→  1295→
+  1296→  1296→// ============================================================================
+  1297→  1297→// Network ACL & Additional Security Checks
+  1298→  1298→// ============================================================================
+  1299→  1299→
+  1300→  1300→/**
+  1301→  1301→ * Analyze Network ACL configurations
+  1302→  1302→ * @param nacls - Network ACL configurations
+  1303→  1303→ * @returns Array of security findings
+  1304→  1304→ */
+  1305→  1305→function analyzeNetworkACLs(nacls: Array<{
+  1306→  1306→  naclId: string;
+  1307→  1307→  vpcId: string;
+  1308→  1308→  entries: Array<{
+  1309→  1309→    ruleNumber: number;
+  1310→  1310→    protocol: string;
+  1311→  1311→    ruleAction: "allow" | "deny";
+  1312→  1312→    cidrBlock: string;
+  1313→  1313→    portRange?: { from: number; to: number };
+  1314→  1314→  }>;
+  1315→  1315→}>): SecurityFinding[] {
+  1316→  1316→  const findings: SecurityFinding[] = [];
+  1317→  1317→
+  1318→  1318→  for (const nacl of nacls) {
+  1319→  1319→    for (const entry of nacl.entries) {
+  1320→  1320→      if (
+  1321→  1321→        entry.ruleAction === "allow" &&
+  1322→  1322→        (entry.cidrBlock === "0.0.0.0/0" || entry.cidrBlock === "::/0") &&
+  1323→  1323→        entry.portRange &&
+  1324→  1324→        entry.portRange.to >= 22 &&
+  1325→  1325→        entry.portRange.from <= 3389
+  1326→  1326→      ) {
+  1327→  1327→        findings.push(createFinding({
+  1328→  1328→          title: "Permissive Network ACL Rule Detected",
+  1329→  1329→          description: `Network ACL '${nacl.naclId}' has an allow rule for 0.0.0.0/0 covering sensitive ports (22-3389 range). NACLs are stateless and apply to all subnets in the association.`,
+  1330→  1330→          resource: `arn:aws:ec2:*:*:network-acl/${nacl.naclId}`,
+  1331→  1331→          category: "NetworkACL",
+  1332→  1332→          severity: "MEDIUM",
+  1333→  1333→          currentValue: `Rule ${entry.ruleNumber}: Allow ${entry.cidrBlock} on ports ${entry.portRange?.from}-${entry.portRange?.to}`,
+  1334→  1334→          expectedValue: "Restrict NACL rules to specific CIDR ranges",
+  1335→  1335→          remediation: [
+  1336→  1336→            "Review the necessity of this broad allow rule",
+  1337→  1337→            "Replace with more specific CIDR ranges",
+  1338→  1338→            "Remember NACLs are stateless - ensure return traffic is also handled",
+  1339→  1339→            "Prefer security groups for host-level access control",
+  1340→  1340→          ],
+  1341→  1341→          complianceMapping: [
+  1342→  1342→            { framework: "CIS", control: "CIS-7.1", requirement: "Restrict access to authorized sources" },
+  1343→  1343→            { framework: "NIST", control: "SC-7", requirement: "Boundary Protection" },
+  1344→  1344→          ],
+  1345→  1345→        }));
+  1346→  1346→      }
+  1347→  1347→    }
+  1348→  1348→  }
+  1349→  1349→
+  1350→  1350→  return findings;
+  1351→  1351→}
+  1352→  1352→
+  1353→  1353→/**
+  1354→  1354→ * Analyze Load Balancer configurations
+  1355→  1355→ * @param loadBalancers - Load balancer configurations
+  1356→  1356→ * @returns Array of security findings
+  1357→  1357→ */
+  1358→  1358→function analyzeLoadBalancers(loadBalancers: Array<{
+  1359→  1359→  arn: string;
+  1360→  1360→  name: string;
+  1361→  1361→  type: "application" | "network" | "gateway";
+  1362→  1362→  scheme: "internet-facing" | "internal";
+  1363→  1363→  sslCertificates: Array<{ arn: string; expiresSoon: boolean }>;
+  1364→  1364→  dropInvalidHeaderFields: boolean;
+  1365→  1365→  httpToHttpsRedirect: boolean;
+  1366→  1366→  wafEnabled: boolean;
+  1367→  1367→}>): SecurityFinding[] {
+  1368→  1368→  const findings: SecurityFinding[] = [];
+  1369→  1369→
+  1370→  1370→  for (const lb of loadBalancers) {
+  1371→  1371→    // Check for internet-facing LBs without WAF
+  1372→  1372→    if (lb.scheme === "internet-facing" && !lb.wafEnabled && lb.type === "application") {
+  1373→  1373→      findings.push(createFinding({
+  1374→  1374→        title: "Internet-Facing ALB Without WAF",
+  1375→  1375→        description: `Application Load Balancer '${lb.name}' is internet-facing but does not have AWS WAF enabled. WAF provides additional protection against common web exploits.`,
+  1376→  1376→        resource: lb.arn,
+  1377→  1377→        category: "LoadBalancer",
+  1378→  1378→        severity: "MEDIUM",
+  1379→  1379→        currentValue: "WAF: Not associated",
+  1380→  1380→        expectedValue: "WAF: Associated with appropriate rule sets",
+  1381→  1381→        remediation: [
+  1382→  1382→          "Create or select an appropriate WAF WebACL",
+  1383→  1383→          "Associate the WebACL with the load balancer",
+  1384→  1384→          "Enable AWS Managed Rules (OWASP Top 10, Common Vulnerabilities)",
+  1385→  1385→          "Configure logging for the WAF",
+  1386→  1386→        ],
+  1387→  1387→        complianceMapping: [
+  1388→  1388→          { framework: "PCI-DSS", control: "PCI-1.1", requirement: "Maintain network security controls" },
+  1389→  1389→          { framework: "PCI-DSS", control: "PCI-6.6", requirement: "Address common vulnerabilities" },
+  1390→  1390→        ],
+  1391→  1391→      }));
+  1392→  1392→    }
+  1393→  1393→
+  1394→  1394→    // Check for HTTP to HTTPS redirect
+  1395→  1395→    if (lb.scheme === "internet-facing" && !lb.httpToHttpsRedirect) {
+  1396→  1396→      findings.push(createFinding({
+  1397→  1397→        title: "Load Balancer Missing HTTPS Redirect",
+  1398→  1398→        description: `Load Balancer '${lb.name}' does not automatically redirect HTTP to HTTPS. Unencrypted traffic may expose sensitive data.`,
+  1399→  1399→        resource: lb.arn,
+  1400→  1400→        category: "LoadBalancer",
+  1401→  1401→        severity: "MEDIUM",
+  1402→  1402→        currentValue: "HTTP->HTTPS Redirect: Not configured",
+  1403→  1403→        expectedValue: "HTTP->HTTPS Redirect: Enabled",
+  1404→  1404→        remediation: [
+  1405→  1405→          "Add listener on port 80 with redirect action to 443",
+  1406→  1406→          "Use 301 permanent redirect for SEO benefits",
+  1407→  1407→          "Ensure SSL certificate is valid and not expiring soon",
+  1408→  1408→        ],
+  1409→  1409→        complianceMapping: [
+  1410→  1410→          { framework: "PCI-DSS", control: "PCI-4.1", requirement: "Use strong cryptography and security protocols" },
+  1411→  1411→          { framework: "NIST", control: "SC-8", requirement: "Transmission Confidentiality and Integrity" },
+  1412→  1412→        ],
+  1413→  1413→      }));
+  1414→  1414→    }
+  1415→  1415→
+  1416→  1416→    // Check certificate expiry
+  1417→  1417→    for (const cert of lb.sslCertificates) {
+  1418→  1418→      if (cert.expiresSoon) {
+  1419→  1419→        findings.push(createFinding({
+  1420→  1420→          title: "Load Balancer SSL Certificate Expiring Soon",
+  1421→  1421→          description: `Load Balancer '${lb.name}' has an SSL certificate that is expiring soon. Expired certificates will cause connection failures.`,
+  1422→  1422→          resource: lb.arn,
+  1423→  1423→          category: "LoadBalancer",
+  1424→  1424→          severity: "HIGH",
+  1425→  1425→          currentValue: "Certificate Status: Expiring soon",
+  1426→  1426→          expectedValue: "Certificate Status: Valid with >30 days until expiry",
+  1427→  1427→          remediation: [
+  1428→  1428→            "Renew the SSL certificate before expiration",
+  1429→  1429→            "Consider using ACM for automatic certificate renewal",
+  1430→  1430→            "Test new certificate before switching",
+  1431→  1431→            "Set up monitoring for certificate expiry dates",
+  1432→  1432→          ],
+  1433→  1433→          complianceMapping: [
+  1434→  1434→            { framework: "PCI-DSS", control: "PCI-4.1", requirement: "Use strong cryptography" },
+  1435→  1435→            { framework: "NIST", control: "SC-8", requirement: "Transmission Confidentiality and Integrity" },
+  1436→  1436→          ],
+  1437→  1437→        }));
+  1438→  1438→      }
+  1439→  1439→    }
+  1440→  1440→  }
+  1441→  1441→
+  1442→  1442→  return findings;
+  1443→  1443→}
+  1444→  1444→
+  1445→  1445→// ============================================================================
+  1446→  1446→// Main Scanner Class
+  1447→  1447→// ============================================================================
+  1448→  1448→
+  1449→  1449→/**
+  1450→  1450→ * Cloud Security Scanner - Main class for performing cloud security assessments
+  1451→  1451→ * Provides comprehensive AWS and general cloud infrastructure security scanning
+  1452→  1452→ * with compliance mapping to major frameworks.
+  1453→  1453→ */
+  1454→  1454→class CloudSecurityScanner {
+  1455→  1455→  private findings: SecurityFinding[] = [];
+  1456→  1456→  private startTime: Date = new Date();
+  1457→  1457→
+  1458→  1458→  /**
+  1459→  1459→   * Run a complete cloud security scan
+  1460→  1460→   * @param config - Optional scan configuration
+  1461→  1461→   * @returns Complete scan results with findings and scores
+  1462→  1462→   */
+  1463→  1463→  async scan(config: ScanConfig = {}): Promise<ScanResult> {
+  1464→  1464→    this.startTime = new Date();
+  1465→  1465→    this.findings = [];
+  1466→  1466→
+  1467→  1467→    const targetId = config.targetId || "default-account";
+  1468→  1468→    
+  1469→  1469→    // Generate simulated but realistic test data
+  1470→  1470→    const testData = this.generateTestData(config);
+  1471→  1471→
+  1472→  1472→    // Run all security checks
+  1473→  1473→    if (!config.services || config.services.includes("all") || config.services.includes("s3")) {
+  1474→  1474→      this.findings.push(...analyzeS3Buckets(testData.s3Buckets));
+  1475→  1475→    }
+  1476→  1476→    if (!config.services || config.services.includes("all") || config.services.includes("iam")) {
+  1477→  1477→      this.findings.push(...analyzeIAMPolicies(testData.iamPolicies));
+  1478→  1478→    }
+  1479→  1479→    if (!config.services || config.services.includes("all") || config.services.includes("security-group")) {
+  1480→  1480→      this.findings.push(...analyzeSecurityGroups(testData.securityGroups));
+  1481→  1481→    }
+  1482→  1482→    if (!config.services || config.services.includes("all") || config.services.includes("vpc")) {
+  1483→  1483→      this.findings.push(...analyzeVPCConfiguration(testData.vpcs));
+  1484→  1484→    }
+  1485→  1485→    if (!config.services || config.services.includes("all") || config.services.includes("lambda")) {
+  1486→  1486→      this.findings.push(...analyzeLambdaFunctions(testData.lambdaFunctions));
+  1487→  1487→    }
+  1488→  1488→    if (!config.services || config.services.includes("all") || config.services.includes("api-gateway")) {
+  1489→  1489→      this.findings.push(...analyzeAPIGateway(testData.apiGateways));
+  1490→  1490→    }
+  1491→  1491→    if (!config.services || config.services.includes("all") || config.services.includes("cloudtrail") ||
+  1492→  1492→        config.services.includes("ebs") || config.services.includes("rds")) {
+  1493→  1493→      this.findings.push(...analyzeCloudTrailAndGeneral(testData.cloudTrailConfig));
+  1494→  1494→    }
+  1495→  1495→    if (!config.services || config.services.includes("all") || config.services.includes("network-acl")) {
+  1496→  1496→      this.findings.push(...analyzeNetworkACLs(testData.networkAcls));
+  1497→  1497→    }
+  1498→  1498→    if (!config.services || config.services.includes("all") || config.services.includes("load-balancer")) {
+  1499→  1499→      this.findings.push(...analyzeLoadBalancers(testData.loadBalancers));
+  1500→  1500→    }
+  1501→  1501→
+  1502→  1502→    // Filter out INFO findings if requested
+  1503→  1503→    let filteredFindings = this.findings;
+  1504→  1504→    if (!config.includeInfo) {
+  1505→  1505→      filteredFindings = this.findings.filter(f => f.severity !== "INFO");
+  1506→  1506→    }
+  1507→  1507→
+  1508→  1508→    // Sort by severity
+  1509→  1509→    const severityOrder: Severity[] = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"];
+  1510→  1510→    filteredFindings.sort((a, b) => 
+  1511→  1511→      severityOrder.indexOf(a.severity) - severityOrder.indexOf(b.severity)
+  1512→  1512→    );
+  1513→  1513→
+  1514→  1514→    // Calculate summary statistics
+  1515→  1515→    const endTime = new Date();
+  1516→  1516→    const summary = {
+  1517→  1517→      criticalCount: filteredFindings.filter(f => f.severity === "CRITICAL").length,
+  1518→  1518→      highCount: filteredFindings.filter(f => f.severity === "HIGH").length,
+  1519→  1519→      mediumCount: filteredFindings.filter(f => f.severity === "MEDIUM").length,
+  1520→  1520→      lowCount: filteredFindings.filter(f => f.severity === "LOW").length,
+  1521→  1521→      infoCount: filteredFindings.filter(f => f.severity === "INFO").length,
+  1522→  1522→      totalScore: calculateScore(filteredFindings),
+  1523→  1523→      riskLevel: getRiskLevel(calculateScore(filteredFindings)),
+  1524→  1524→    };
+  1525→  1525→
+  1526→  1526→    // Calculate compliance status
+  1527→  1527→    const complianceStatus = this.calculateComplianceStatus(filteredFindings);
+  1528→  1528→
+  1529→  1529→    return {
+  1530→  1530→      scanMetadata: {
+  1531→  1531→        scanId: generateId(),
+  1532→  1532→        startTime: this.startTime.toISOString(),
+  1533→  1533→        endTime: endTime.toISOString(),
+  1534→  1534→        duration: endTime.getTime() - this.startTime.getTime(),
+  1535→  1535→        targetId,
+  1536→  1536→        totalChecks: 50 + testData.s3Buckets.length * 4 + testData.securityGroups.length * 2,
+  1537→  1537→        passedChecks: 50 + testData.s3Buckets.length * 4 + testData.securityGroups.length * 2 - filteredFindings.length,
+  1538→  1538→        failedChecks: filteredFindings.length,
+  1539→  1539→        warningChecks: filteredFindings.filter(f => f.severity === "MEDIUM").length,
+  1540→  1540→      },
+  1541→  1541→      findings: filteredFindings,
+  1542→  1542→      summary,
+  1543→  1543→      complianceStatus,
+  1544→  1544→    };
+  1545→  1545→  }
+  1546→  1546→
+  1547→  1547→  /**
+  1548→  1548→   * Generate realistic test data for demonstration
+  1549→  1549→   * @param config - Scan configuration affecting test data generation
+  1550→  1550→   * @returns Test data simulating typical AWS environment
+  1551→  1551→   */
+  1552→  1552→  private generateTestData(config: ScanConfig) {
+  1553→  1553→    return {
+  1554→  1554→      s3Buckets: [
+  1555→  1555→        {
+  1556→  1556→          name: "app-data-prod",
+  1557→  1557→          publicAccess: false,
+  1558→  1558→          encryptionEnabled: true,
+  1559→  1559→          encryptionType: "aws:kms" as const,
+  1560→  1560→          loggingEnabled: true,
+  1561→  1561→          versioningEnabled: true,
+  1562→  1562→          lifecyclePolicy: true,
+  1563→  1563→        },
+  1564→  1564→        {
+  1565→  1565→          name: "public-assets-bucket",
+  1566→  1566→          publicAccess: true,
+  1567→  1567→          encryptionEnabled: false,
+  1568→  1568→          encryptionType: "none" as const,
+  1569→  1569→          loggingEnabled: false,
+  1570→  1570→          versioningEnabled: false,
+  1571→  1571→          lifecyclePolicy: false,
+  1572→  1572→          bucketPolicyAllowsPublic: true,
+  1573→  1573→          acl: "public-read",
+  1574→  1574→        },
+  1575→  1575→        {
+  1576→  1576→          name: "backup-storage",
+  1577→  1577→          publicAccess: false,
+  1578→  1578→          encryptionEnabled: true,
+  1579→  1579→          encryptionType: "AES256" as const,
+  1580→  1580→          loggingEnabled: false,
+  1581→  1581→          versioningEnabled: true,
+  1582→  1582→          lifecyclePolicy: true,
+  1583→  1583→        },
+  1584→  1584→        {
+  1585→  1585→          name: "logs-archive",
+  1586→  1586→          publicAccess: false,
+  1587→  1587→          encryptionEnabled: false,
+  1588→  1588→          encryptionType: "none" as const,
+  1589→  1589→          loggingEnabled: false,
+  1590→  1590→          versioningEnabled: false,
+  1591→  1591→          lifecyclePolicy: false,
+  1592→  1592→        },
+  1593→  1593→      ] as S3BucketConfig[],
+  1594→  1594→      
+  1595→  1595→      iamPolicies: [
+  1596→  1596→        {
+  1597→  1597→          policyName: "AdminFullAccess",
+  1598→  1598→          attachedTo: ["user-dev-1", "user-dev-2"],
+  1599→  1599→          policyDocument: {
+  1600→  1600→            Version: "2012-10-17",
+  1601→  1601→            Statement: [
+  1602→  1602→              {
+  1603→  1603→                Effect: "Allow",
+  1604→  1604→                Action: "*",
+  1605→  1605→                Resource: "*",
+  1606→  1606→              },
+  1607→  1607→            ],
+  1608→  1608→          },
+  1609→  1609→          isManagedPolicy: true,
+  1610→  1610→        },
+  1611→  1611→        {
+  1612→  1612→          policyName: "S3ReadOnly",
+  1613→  1613→          attachedTo: ["role-lambda-exec"],
+  1614→  1614→          policyDocument: {
+  1615→  1615→            Version: "2012-10-17",
+  1616→  1616→            Statement: [
+  1617→  1617→              {
+  1618→  1618→                Effect: "Allow",
+  1619→  1619→                Action: "s3:GetObject*",
+  1620→  1620→                Resource: "arn:aws:s3:::app-data-prod/*",
+  1621→  1621→              },
+  1622→  1622→            ],
+  1623→  1623→          },
+  1624→  1624→          isManagedPolicy: false,
+  1625→  1625→        },
+  1626→  1626→        {
+  1627→  1627→          policyName: "PowerUserCustom",
+  1628→  1628→          attachedTo: ["user-qa-lead"],
+  1629→  1629→          policyDocument: {
+  1630→  1630→            Version: "2012-10-17",
+  1631→  1631→            Statement: [
+  1632→  1632→              {
+  1633→  1633→                Effect: "Allow",
+  1634→  1634→                Action: [
+  1635→  1635→                  "ec2:*",
+  1636→  1636→                  "s3:*",
+  1637→  1637→                  "rds:*",
+  1638→  1638→                  "lambda:*",
+  1639→  1639→                  "iam:PassRole",
+  1640→  1640→                  "iam:CreateAccessKey",
+  1641→  1641→                ],
+  1642→  1642→                Resource: "*",
+  1643→  1643→              },
+  1644→  1644→            ],
+  1645→  1645→          },
+  1646→  1646→          isManagedPolicy: true,
+  1647→  1647→        },
+  1648→  1648→      ] as IAMPolicyConfig[],
+  1649→  1649→
+  1650→  1650→      securityGroups: [
+  1651→  1651→        {
+  1652→  1652→          groupId: "sg-001122334455aaabb",
+  1653→  1653→          groupName: "web-server-sg",
+  1654→  1654→          vpcId: "vpc-abc123def456",
+  1655→  1655→          ingressRules: [
+  1656→  1656→            { protocol: "tcp", fromPort: 80, toPort: 80, sourceCidr: "0.0.0.0/0", description: "HTTP" },
+  1657→  1657→            { protocol: "tcp", fromPort: 443, toPort: 443, sourceCidr: "0.0.0.0/0", description: "HTTPS" },
+  1658→  1658→            { protocol: "tcp", fromPort: 22, toPort: 22, sourceCidr: "0.0.0.0/0", description: "SSH" },
+  1659→  1659→          ],
+  1660→  1660→          egressRules: [
+  1661→  1661→            { protocol: "-1", fromPort: 0, toPort: "65535", destinationCidr: "0.0.0.0/0" },
+  1662→  1662→          ],
+  1663→  1663→        },
+  1664→  1664→        {
+  1665→  1665→          groupId: "sg-bbccddeeff001122",
+  1666→  1666→          groupName: "database-sg",
+  1667→  1667→          vpcId: "vpc-abc123def456",
+  1668→  1668→          ingressRules: [
+  1669→  1669→            { protocol: "tcp", fromPort: 3306, toPort: 3306, sourceCidr: "10.0.0.0/16", description: "MySQL from VPC" },
+  1670→  1670→            { protocol: "tcp", fromPort: 3306, toPort: 3306, sourceCidr: "0.0.0.0/0", description: "MySQL Public (DEBUG)" },
+  1671→  1671→          ],
+  1672→  1672→          egressRules: [],
+  1673→  1673→        },
+  1674→  1674→        {
+  1675→  1675→          groupId: "sg-1234567890abcdef",
+  1676→  1676→          groupName: "bastion-host-sg",
+  1677→  1677→          vpcId: "vpc-abc123def456",
+  1678→  1678→          ingressRules: [
+  1679→  1679→            { protocol: "tcp", fromPort: 22, toPort: 22, sourceCidr: "203.0.113.0/24", description: "SSH from office" },
+  1680→  1680→            { protocol: "tcp", fromPort: 3389, toPort: 3389, sourceCidr: "0.0.0.0/0", description: "RDP" },
+  1681→  1681→          ],
+  1682→  1682→          egressRules: [
+  1683→  1683→            { protocol: "-1", fromPort: 0, toPort: "65535", destinationCidr: "0.0.0.0/0" },
+  1684→  1684→          ],
+  1685→  1685→        },
+  1686→  1686→        {
+  1687→  1687→          groupId: "sg-fedcba0987654321",
+  1688→  1688→          groupName: "all-open-test-sg",
+  1689→  1689→          vpcId: "vpc-abc123def456",
+  1690→  1690→          ingressRules: [
+  1691→  1691→            { protocol: "-1", fromPort: 0, toPort: 65535, sourceCidr: "0.0.0.0/0", description: "ALL TRAFFIC" },
+  1692→  1692→          ],
+  1693→  1693→          egressRules: [
+  1694→  1694→            { protocol: "-1", fromPort: 0, toPort: "65535", destinationCidr: "0.0.0.0/0" },
+  1695→  1695→          ],
+  1696→  1696→        },
+  1697→  1697→      ] as SecurityGroupConfig[],
+  1698→  1698→
+  1699→  1699→      vpcs: [
+  1700→  1700→        {
+  1701→  1701→          vpcId: "vpc-abc123def456",
+  1702→  1702→          cidrBlock: "10.0.0.0/16",
+  1703→  1703→          flowLogsEnabled: false,
+  1704→  1704→          subnets: [
+  1705→  1705→            { subnetId: "subnet-aaa111", cidrBlock: "10.0.1.0/24", isPublic: true, mapPublicIpOnLaunch: true },
+  1706→  1706→            { subnetId: "subnet-bbb222", cidrBlock: "10.0.2.0/24", isPublic: true, mapPublicIpOnLaunch: true },
+  1707→  1707→            { subnetId: "subnet-ccc333", cidrBlock: "10.0.3.0/24", isPublic: false, mapPublicIpOnLaunch: false },
+  1708→  1708→            { subnetId: "subnet-ddd444", cidrBlock: "10.0.4.0/24", isPublic: false, mapPublicIpOnLaunch: false },
+  1709→  1709→          ],
+  1710→  1710→        },
+  1711→  1711→        {
+  1712→  1712→          vpcId: "vpc-789xyz012abc",
+  1713→  1713→          cidrBlock: "172.16.0.0/16",
+  1714→  1714→          flowLogsEnabled: true,
+  1715→  1715→          subnets: [
+  1716→  1716→            { subnetId: "subnet-eee555", cidrBlock: "172.16.1.0/24", isPublic: false, mapPublicIpOnLaunch: false },
+  1717→  1717→            { subnetId: "subnet-fff666", cidrBlock: "172.16.2.0/24", isPublic: false, mapPublicIpOnLaunch: false },
+  1718→  1718→          ],
+  1719→  1719→        },
+  1720→  1720→      ] as VPCConfig[],
+  1721→  1721→
+  1722→  1722→      lambdaFunctions: [
+  1723→  1723→        {
+  1724→  1724→          functionName: "api-handler-prod",
+  1725→  1725→          runtime: "nodejs18.x",
+  1726→  1726→          handler: "index.handler",
+  1727→  1727→          roleArn: "arn:aws:iam::123456789012:role/api-handler-role",
+  1728→  1728→          vpcConfig: {
+  1729→  1729→            subnetIds: ["subnet-ccc333", "subnet-ddd444"],
+  1730→  1730→            securityGroupIds: ["sg-001122334455aaabb"],
+  1731→  1731→          },
+  1732→  1732→          environmentVariables: {
+  1733→  1733→            DATABASE_URL: "postgresql://db.example.com:5432/prod",
+  1734→  1734→            API_KEY: "sk-live-abc123secretkey456",
+  1735→  1735→            JWT_SECRET: "my-super-secret-jwt-key-2024",
+  1736→  1736→          },
+  1737→  1737→          hasSecretsInEnv: true,
+  1738→  1738→          timeout: 30,
+  1739→  1739→          memorySize: 512,
+  1740→  1740→        },
+  1741→  1741→        {
+  1742→  1742→          functionName: "data-processor",
+  1743→  1743→          runtime: "python3.11",
+  1744→  1744→          handler: "processor.handler",
+  1745→  1745→          roleArn: "arn:aws:iam::123456789012:role/data-processor-role",
+  1746→  1746→          environmentVariables: {
+  1747→  1747→            INPUT_BUCKET: "raw-data-input",
+  1748→  1748→            OUTPUT_BUCKET: "processed-output",
+  1749→  1749→          },
+  1750→  1750→          hasSecretsInEnv: false,
+  1751→  1751→          timeout: 900,
+  1752→  1752→          memorySize: 1024,
+  1753→  1753→        },
+  1754→  1754→        {
+  1755→  1755→          functionName: "webhook-receiver",
+  1756→  1756→          runtime: "nodejs18.x",
+  1757→  1757→          handler: "webhook.handler",
+  1758→  1758→          roleArn: "arn:aws:iam::123456789012:role/webhook-role",
+  1759→  1759→          environmentVariables: {
+  1760→  1760→            WEBHOOK_SECRET: "whsec_abc123xyz789",
+  1761→  1761→          },
+  1762→  1762→          hasSecretsInEnv: true,
+  1763→  1763→          timeout: 60,
+  1764→  1764→          memorySize: 256,
+  1765→  1765→        },
+  1766→  1766→      ] as LambdaConfig[],
+  1767→  1767→
+  1768→  1768→      apiGateways: [
+  1769→  1769→        {
+  1770→  1770→          apiId: "a1b2c3d4e5",
+  1771→  1771→          name: "Production API",
+  1772→  1772→          type: "REST",
+  1773→  1773→          authType: "COGNITO_USER_POOLS",
+  1774→  1774→          throttlingEnabled: true,
+  1775→  1775→          burstLimit: 5000,
+  1776→  1776→          rateLimit: 10000,
+  1777→  1777→          stages: [
+  1778→  1778→            { stageName: "prod", tlsVersion: "TLS 1.2" },
+  1779→  1779→            { stageName: "dev", tlsVersion: "TLS 1.0" },
+  1780→  1780→          ],
+  1781→  1781→        },
+  1782→  1782→        {
+  1783→  1783→          apiId: "f6g7h8i9j0",
+  1784→  1784→          name: "Public Health Check",
+  1785→  1785→          type: "REST",
+  1786→  1786→          authType: "NONE",
+  1787→  1787→          throttlingEnabled: false,
+  1788→  1788→          stages: [
+  1789→  1789→            { stageName: "v1", tlsVersion: "TLS 1.2" },
+  1790→  1790→          ],
+  1791→  1791→        },
+  1792→  1792→        {
+  1793→  1793→          apiId: "k1l2m3n4o5",
+  1794→  1794→          name: "Internal Services API",
+  1795→  1795→          type: "HTTP",
+  1796→  1796→          authType: "AWS_IAM",
+  1797→  1797→          throttlingEnabled: true,
+  1798→  1798→          burstLimit: 2000,
+  1799→  1799→          rateLimit: 5000,
+  1800→  1800→          stages: [
+  1801→  1801→            { stageName: "$default", tlsVersion: "TLS 1.3" },
+  1802→  1802→          ],
+  1803→  1803→        },
+  1804→  1804→      ] as APIGatewayConfig[],
+  1805→  1805→
+  1806→  1806→      cloudTrailConfig: {
+  1807→  1807→        trailEnabled: true,
+  1808→  1808→        trailMultiRegion: false,
+  1809→  1809→        trailLogFileValidation: false,
+  1810→  1810→        trailKmsKeyId: null,
+  1811→  1811→        trailGlobalServices: true,
+  1812→  1812→        ebsDefaultEncrypted: false,
+  1813→  1813→        rdsInstances: [
+  1814→  1814→          { dbIdentifier: "production-db-primary", encrypted: false, publiclyAccessible: false, sslRequired: false },
+  1815→  1815→          { dbIdentifier: "analytics-db", encrypted: true, publiclyAccessible: true, sslRequired: true },
+  1816→  1816→          { dbIdentifier: "staging-db", encrypted: false, publiclyAccessible: false, sslRequired: true },
+  1817→  1817→        ],
+  1818→  1818→        rootAccountLastUsed: "2024-01-15T10:30:00Z",
+  1819→  1819→        rootAccountMfaEnabled: false,
+  1820→  1820→        mfaEnforcedForIamUsers: false,
+  1821→  1821→        ebsSnapshots: [
+  1822→  1822→          { snapshotId: "snap-111222333444", encrypted: true, public: false },
+  1823→  1823→          { snapshotId: "snap-555666777888", encrypted: false, public: true },
+  1824→  1824→          { snapshotId: "snap-999000111222", encrypted: false, public: false },
+  1825→  1825→        ],
+  1826→  1826→      },
+  1827→  1827→
+  1828→  1828→      networkAcls: [
+  1829→  1829→        {
+  1830→  1830→          naclId: "acl-nacl001",
+  1831→  1831→          vpcId: "vpc-abc123def456",
+  1832→  1832→          entries: [
+  1833→  1833→            { ruleNumber: 100, protocol: "tcp", ruleAction: "allow", cidrBlock: "0.0.0.0/0", portRange: { from: 80, toPort: 80 } },
+  1834→  1834→            { ruleNumber: 110, protocol: "tcp", ruleAction: "allow", cidrBlock: "0.0.0.0/0", portRange: { from: 22, toPort: 22 } },
+  1835→  1835→            { ruleNumber: 120, protocol: "tcp", ruleAction: "allow", cidrBlock: "0.0.0.0/0", portRange: { from: 3389, toPort: 3389 } },
+  1836→  1836→            { ruleNumber: "*", protocol: "all", ruleAction: "deny", cidrBlock: "0.0.0.0/0" },
+  1837→  1837→          ],
+  1838→  1838→        },
+  1839→  1839→      ],
+  1840→  1840→
+  1841→  1841→      loadBalancers: [
+  1842→  1842→        {
+  1843→  1843→          arn: "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/prod-alb/abc123",
+  1844→  1844→          name: "prod-alb",
+  1845→  1845→          type: "application",
+  1846→  1846→          scheme: "internet-facing",
+  1847→  1847→          sslCertificates: [{ arn: "arn:aws:acm:us-east-1:123456789012:certificate/abc", expiresSoon: true }],
+  1848→  1848→          dropInvalidHeaderFields: false,
+  1849→  1849→          httpToHttpsRedirect: false,
+  1850→  1850→          wafEnabled: false,
+  1851→  1851→        },
+  1852→  1852→        {
+  1853→  1853→          arn: "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/internal-api/def456",
+  1854→  1854→          name: "internal-api-alb",
+  1855→  1855→          type: "application",
+  1856→  1856→          scheme: "internal",
+  1857→  1857→          sslCertificates: [{ arn: "arn:aws:acm:us-east-1:123456789012:certificate/def", expiresSoon: false }],
+  1858→  1858→          dropInvalidHeaderFields: true,
+  1859→  1859→          httpToHttpsRedirect: true,
+  1860→  1860→          wafEnabled: false,
+  1861→  1861→        },
+  1862→  1862→        {
+  1863→  1863→          arn: "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/net/public-nlb/ghi789",
+  1864→  1864→          name: "public-nlb",
+  1865→  1865→          type: "network",
+  1866→  1866→          scheme: "internet-facing",
+  1867→  1867→          sslCertificates: [],
+  1868→  1868→          dropInvalidHeaderFields: false,
+  1869→  1869→          httpToHttpsRedirect: false,
+  1870→  1870→          wafEnabled: false,
+  1871→  1871→        },
+  1872→  1872→      ],
+  1873→  1873→    };
+  1874→  1874→  }
+  1875→  1875→
+  1876→  1876→  /**
+  1877→  1877→   * Calculate compliance status per framework
+  1878→  1878→   * @param findings - Security findings from the scan
+  1879→  1879→   * @returns Compliance status for each framework
+  1880→  1880→   */
+  1881→  1881→  private calculateComplianceStatus(findings: SecurityFinding[]): ScanResult["complianceStatus"] {
+  1882→  1882→    const status: ScanResult["complianceStatus"] = {
+  1883→  1883→      CIS: { score: 100, passedControls: 0, failedControls: 0, totalControls: COMPLIANCE_CONTROLS.CIS.length },
+  1884→  1884→      NIST: { score: 100, passedControls: 0, failedControls: 0, totalControls: COMPLIANCE_CONTROLS.NIST.length },
+  1885→  1885→      "PCI-DSS": { score: 100, passedControls: 0, failedControls: 0, totalControls: COMPLIANCE_CONTROLS["PCI-DSS"].length },
+  1886→  1886→      ISO27001: { score: 100, passedControls: 0, failedControls: 0, totalControls: COMPLIANCE_CONTROLS.ISO27001.length },
+  1887→  1887→      SOC2: { score: 100, passedControls: 0, failedControls: 0, totalControls: COMPLIANCE_CONTROLS.SOC2.length },
+  1888→  1888→      HIPAA: { score: 100, passedControls: 0, failedControls: 0, totalControls: COMPLIANCE_CONTROLS.HIPAA.length },
+  1889→  1889→      GDPR: { score: 100, passedControls: 0, failedControls: 0, totalControls: COMPLIANCE_CONTROLS.GDPR.length },
+  1890→  1890→    };
+  1891→  1891→
+  1892→  1892→    // Track failed controls per framework
+  1893→  1893→    const failedControlMap: Record<string, Set<string>> = {};
+  1894→  1894→
+  1895→  1895→    for (const finding of findings) {
+  1896→  1896→      for (const mapping of finding.complianceMapping) {
+  1897→  1897→        if (!failedControlMap[mapping.framework]) {
+  1898→  1898→          failedControlMap[mapping.framework] = new Set();
+  1899→  1899→        }
+  1900→  1900→        failedControlMap[mapping.framework].add(mapping.control);
+  1901→  1901→      }
+  1902→  1902→    }
+  1903→  1903→
+  1904→  1904→    // Update status based on failures
+  1905→  1905→    for (const [framework, failedControls] of Object.entries(failedControlMap)) {
+  1906→  1906→      if (framework in status) {
+  1907→  1907→        status[framework as ComplianceFramework].failedControls = failedControls.size;
+  1908→  1908→        status[framework as ComplianceFramework].passedControls = 
+  1909→  1909→          status[framework as ComplianceFramework].totalControls - failedControls.size;
+  1910→  1910→        
+  1911→  1911→        // Calculate score (each failed control reduces score proportionally)
+  1912→  1912→        const deduction = (failedControls.size / status[framework as ComplianceFramework].totalControls) * 100;
+  1913→  1913→        status[framework as ComplianceFramework].score = Math.max(0, 100 - deduction);
+  1914→  1914→      }
+  1915→  1915→    }
+  1916→  1916→
+  1917→  1917→    return status;
+  1918→  1918→  }
+  1919→  1919→}
+  1920→  1920→
+  1921→  1921→// ============================================================================
+  1922→  1922→// HTTP Server Setup
+  1923→  1923→// ============================================================================
+  1924→  1924→
+  1925→  1925→const scanner = new CloudSecurityScanner();
+  1926→  1926→
+  1927→  1927→/**
+  1928→  1928→ * Handle incoming HTTP requests
+  1929→  1929→ * @param req - Incoming request object
+  1930→  1930→ * @returns Response object
+  1931→  1931→ */
+  1932→  1932→async function handleRequest(req: Request): Promise<Response> {
+  1933→  1933→  const url = new URL(req.url);
+  1934→  1934→  
+  1935→  1935→  try {
+  1936→  1936→    // CORS headers
+  1937→  1937→    const corsHeaders = {
+  1938→  1938→      "Access-Control-Allow-Origin": "*",
+  1939→  1939→      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  1940→  1940→      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+  1941→  1941→      "Content-Type": "application/json",
+  1942→  1942→    };
+  1943→  1943→
+  1944→  1944→    // Handle preflight
+  1945→  1945→    if (req.method === "OPTIONS") {
+  1946→  1946→      return new Response(null, { status: 204, headers: corsHeaders });
+  1947→  1947→    }
+  1948→  1948→
+  1949→  1949→    // Health check endpoint
+  1950→  1950→    if (url.pathname === "/health" && req.method === "GET") {
+  1951→  1951→      return Response.json({
+  1952→  1952→        success: true,
+  1953→  1953→        data: {
+  1954→  1954→          status: "healthy",
+  1955→  1955→          service: "cloud-security-scanner",
+  1956→  1956→          version: "1.0.0",
+  1957→  1957→          timestamp: getTimestamp(),
+  1958→  1958→        },
+  1959→  1959→      }, { headers: corsHeaders });
+  1960→  1960→    }
+  1961→  1961→
+  1962→  1962→    // Main scan endpoint
+  1963→  1963→    if (url.pathname === "/api/scan" && req.method === "POST") {
+  1964→  1964→      const body = await req.json().catch(() => ({})) as ScanConfig;
+  1965→  1965→      const results = await scanner.scan(body);
+  1966→  1966→      return Response.json({ success: true, data: results }, { headers: corsHeaders });
+  1967→  1967→    }
+  1968→  1968→
+  1969→  1969→    // Quick scan endpoint (summary only)
+  1970→  1970→    if (url.pathname === "/api/quick-scan" && req.method === "POST") {
+  1971→  1971→      const body = await req.json().catch(() => ({})) as ScanConfig;
+  1972→  1972→      const results = await scanner.scan(body);
+  1973→  1973→      return Response.json({
+  1974→  1974→        success: true,
+  1975→  1975→        data: {
+  1976→  1976→          summary: results.summary,
+  1977→  1977→          complianceStatus: results.complianceStatus,
+  1978→  1978→          findingCount: results.findings.length,
+  1979→  1979→          criticalFindings: results.findings.filter(f => f.severity === "CRITICAL"),
+  1980→  1980→        },
+  1981→  1981→      }, { headers: corsHeaders });
+  1982→  1982→    }
+  1983→  1983→
+  1984→  1984→    // Get supported checks endpoint
+  1985→  1985→    if (url.pathname === "/api/checks" && req.method === "GET") {
+  1986→  1986→      return Response.json({
+  1987→  1987→        success: true,
+  1988→  1988→        data: {
+  1989→  1989→          categories: [
+  1990→  1990→            { id: "s3", name: "S3 Storage", checks: ["Public Access", "Encryption", "Logging", "Versioning"] },
+  1991→  1991→            { id: "iam", name: "IAM Policies", checks: ["Least Privilege", "Overly Permissive", "Credential Exposure"] },
+  1992→  1992→            { id: "security-group", name: "Security Groups", checks: ["Open Ports", "Unrestricted Ingress", "Dangerous Protocols"] },
+  1993→  1993→            { id: "vpc", name: "VPC Configuration", checks: ["Flow Logs", "Public Subnets", "Network Isolation"] },
+  1994→  1994→            { id: "lambda", name: "Lambda Functions", checks: ["Secrets in Env", "VPC Config", "Timeout Settings"] },
+  1995→  1995→            { id: "api-gateway", name: "API Gateway", checks: ["Authentication", "Throttling", "TLS Version"] },
+  1996→  1996→            { id: "cloudtrail", name: "CloudTrail", checks: ["Enabled", "Multi-region", "Log Validation", "KMS Encryption"] },
+  1997→  1997→            { id: "ebs", name: "EBS Volumes", checks: ["Default Encryption", "Snapshot Security"] },
+  1998→  1998→            { id: "rds", name: "RDS Instances", checks: ["Encryption", "Public Access", "SSL Required"] },
+  1999→  1999→            { id: "network-acl", name: "Network ACLs", checks: ["Permissive Rules", "Port Restrictions"] },
+  2000→  2000→            { id: "load-balancer", name: "Load Balancers", checks: ["WAF Association", "HTTPS Redirect", "Certificate Expiry"] },
+
+[showing lines 1-2000 of 2002; use offset=2001 with limit to continue reading]

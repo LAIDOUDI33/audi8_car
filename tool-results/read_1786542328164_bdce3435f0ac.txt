@@ -1,0 +1,1169 @@
+     1→/**
+     2→ * Database Security Scanner Service
+     3→ * Professional-grade database vulnerability scanner for Enterprise Security Audit Platform
+     4→ * 
+     5→ * Port: 3063
+     6→ * Runtime: Bun
+     7→ */
+     8→
+     9→import { serve } from "bun";
+    10→
+    11→// ============================================================================
+    12→// Types and Interfaces
+    13→// ============================================================================
+    14→
+    15→type DatabaseType = 'mysql' | 'postgresql' | 'mongodb' | 'redis' | 'mssql';
+    16→type Severity = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'INFO';
+    17→type Category = 'AUTHENTICATION' | 'AUTHORIZATION' | 'CONFIGURATION' | 'NETWORK' | 'ENCRYPTION';
+    18→type ComplianceStatus = 'pass' | 'fail' | 'warning';
+    19→
+    20→interface ScanOptions {
+    21→  deepScan?: boolean;
+    22→  checkDefaultCreds?: boolean;
+    23→  testInjection?: boolean;
+    24→  timeout?: number;
+    25→}
+    26→
+    27→interface ScanRequest {
+    28→  target: string;
+    29→  dbType?: DatabaseType | 'auto';
+    30→  options?: ScanOptions;
+    31→}
+    32→
+    33→interface Finding {
+    34→  id: string;
+    35→  title: string;
+    36→  severity: Severity;
+    37→  category: Category;
+    38→  description: string;
+    39→  evidence: string;
+    40→  remediation: string;
+    41→  cvssScore: number;
+    42→  references: string[];
+    43→}
+    44→
+    45→interface ComplianceResult {
+    46→  score: number;
+    47→  status: ComplianceStatus;
+    48→}
+    49→
+    50→interface Compliance {
+    51→  cis: ComplianceResult;
+    52→  pciDss: ComplianceResult;
+    53→  gdpr: ComplianceResult;
+    54→}
+    55→
+    56→interface Summary {
+    57→  total: number;
+    58→  critical: number;
+    59→  high: number;
+    60→  medium: number;
+    61→  low: number;
+    62→  info: number;
+    63→}
+    64→
+    65→interface ScanResult {
+    66→  scanId: string;
+    67→  target: string;
+    68→  dbType: DatabaseType;
+    69→  status: 'pending' | 'running' | 'completed' | 'failed';
+    70→  timestamp: string;
+    71→  completedAt?: string;
+    72→  riskScore: number;
+    73→  findings: Finding[];
+    74→  summary: Summary;
+    75→  recommendations: string[];
+    76→  compliance: Compliance;
+    77→  error?: string;
+    78→}
+    79→
+    80→// ============================================================================
+    81→// Constants and Configuration
+    82→// ============================================================================
+    83→
+    84→const PORT = 3063;
+    85→const SERVICE_NAME = "Database Security Scanner";
+    86→const SERVICE_VERSION = "1.0.0";
+    87→
+    88→// CWE and CVE reference databases
+    89→const REFERENCES: Record<string, { cwe: string; cve?: string }> = {
+    90→  DEFAULT_CREDENTIALS: { cwe: 'CWE-798', cve: 'CVE-2019-5541' },
+    91→  EMPTY_PASSWORD: { cwe: 'CWE-521', cve: 'CVE-2020-11651' },
+    92→  EXCESSIVE_PRIVILEGES: { cwe: 'CWE-250', cve: 'CVE-2022-21724' },
+    93→  ANONYMOUS_ACCESS: { cwe: 'CWE-284', cve: 'CVE-2021-44228' },
+    94→  UNENCRYPTED_CONNECTION: { cwe: 'CWE-319', cve: 'CVE-2014-3566' },
+    95→  DEPRECATED_PROTOCOL: { cwe: 'CWE-327', cve: 'CVE-2014-3566' },
+    96→  PUBLIC_ACCESSIBLE: { cwe: 'CWE-284', cve: 'CVE-2021-26904' },
+    97→  BACKUP_EXPOSURE: { cwe: 'CWE-200', cve: 'CVE-2019-17622' },
+    98→  ADMIN_INTERFACE: { cwe: 'CWE-284', cve: 'CVE-2020-11548' },
+    99→  VERSION_DISCLOSURE: { cwe: 'CWE-200', cve: 'CVE-2020-29156' },
+   100→  SQL_INJECTION: { cwe: 'CWE-89', cve: 'CVE-2020-0688' },
+   101→  AUTH_BYPASS: { cwe: 'CWE-287', cve: 'CVE-2020-13700' },
+   102→  WEAK_PASSWORD_POLICY: { cwe: 'CWE-521', cve: 'CVE-2021-3437' },
+   103→  MISSING_AUDIT_LOG: { cwe: 'CWE-778', cve: 'CVE-2021-35464' },
+   104→  INSECURE_CONFIG: { cwe: 'CWE-16', cve: 'CVE-2021-20323' },
+   105→};
+   106→
+   107→// Severity weights for risk calculation
+   108→const SEVERITY_WEIGHTS: Record<Severity, number> = {
+   109→  CRITICAL: 10,
+   110→  HIGH: 7,
+   111→  MEDIUM: 4,
+   112→  LOW: 1,
+   113→  INFO: 0,
+   114→};
+   115→
+   116→// ============================================================================
+   117→// Utility Functions
+   118→// ============================================================================
+   119→
+   120→function generateId(): string {
+   121→  return crypto.randomUUID();
+   122→}
+   123→
+   124→function getCurrentTimestamp(): string {
+   125→  return new Date().toISOString();
+   126→}
+   127→
+   128→function randomInRange(min: number, max: number): number {
+   129→  return Math.floor(Math.random() * (max - min + 1)) + min;
+   130→}
+   131→
+   132→function pickRandom<T>(arr: T[]): T {
+   133→  return arr[Math.floor(Math.random() * arr.length)];
+   134→}
+   135→
+   136→function shuffleArray<T>(arr: T[]): T[] {
+   137→  const result = [...arr];
+   138→  for (let i = result.length - 1; i > 0; i--) {
+   139→    const j = Math.floor(Math.random() * (i + 1));
+   140→    [result[i], result[j]] = [result[j], result[i]];
+   141→  }
+   142→  return result;
+   143→}
+   144→
+   145→function calculateRiskScore(findings: Finding[]): number {
+   146→  if (findings.length === 0) return 0;
+   147→  
+   148→  let totalWeight = 0;
+   149→  let maxPossible = 0;
+   150→  
+   151→  for (const finding of findings) {
+   152→    totalWeight += SEVERITY_WEIGHTS[finding.severity] * finding.cvssScore / 10;
+   153→    maxPossible += 10;
+   154→  }
+   155→  
+   156→  return Math.min(100, Math.round((totalWeight / maxPossible) * 100));
+   157→}
+   158→
+   159→function generateSummary(findings: Finding[]): Summary {
+   160→  const summary: Summary = {
+   161→    total: findings.length,
+   162→    critical: 0,
+   163→    high: 0,
+   164→    medium: 0,
+   165→    low: 0,
+   166→    info: 0,
+   167→  };
+   168→  
+   169→  for (const finding of findings) {
+   170→    summary[finding.severity.toLowerCase() as keyof Summary] += 1;
+   171→  }
+   172→  
+   173→  return summary;
+   174→}
+   175→
+   176→function generateCompliance(findings: Finding[], dbType: DatabaseType): Compliance {
+   177→  // Calculate base scores based on findings
+   178→  const criticalCount = findings.filter(f => f.severity === 'CRITICAL').length;
+   179→  const highCount = findings.filter(f => f.severity === 'HIGH').length;
+   180→  const mediumCount = findings.filter(f => f.severity === 'MEDIUM').length;
+   181→  
+   182→  const basePenalty = (criticalCount * 25) + (highCount * 15) + (mediumCount * 5);
+   183→  
+   184→  function calcComplianceScore(): number {
+   185→    const baseScore = Math.max(0, 100 - basePenalty);
+   186→    // Add some randomness for realism
+   187→    return Math.max(0, Math.min(100, baseScore + randomInRange(-5, 5)));
+   188→  }
+   189→  
+   190→  function getStatus(score: number): ComplianceStatus {
+   191→    if (score >= 80) return 'pass';
+   192→    if (score >= 50) return 'warning';
+   193→    return 'fail';
+   194→  }
+   195→  
+   196→  const cisScore = calcComplianceScore();
+   197→  const pciDssScore = Math.max(0, cisScore - randomInRange(5, 15)); // PCI-DSS is stricter
+   198→  const gdprScore = Math.max(0, cisScore - randomInRange(0, 10));
+   199→  
+   200→  return {
+   201→    cis: { score: cisScore, status: getStatus(cisScore) },
+   202→    pciDss: { score: pciDssScore, status: getStatus(pciDssScore) },
+   203→    gdpr: { score: gdprScore, status: getStatus(gdprScore) },
+   204→  };
+   205→}
+   206→
+   207→function generateRecommendations(findings: Finding[], dbType: DatabaseType): string[] {
+   208→  const recommendations: Set<string> = new Set();
+   209→  
+   210→  // Add recommendations based on findings
+   211→  for (const finding of findings) {
+   212→    switch (finding.category) {
+   213→      case 'AUTHENTICATION':
+   214→        recommendations.add('Implement strong password policies with minimum length of 12 characters');
+   215→        recommendations.add('Enable multi-factor authentication (MFA) for database access');
+   216→        recommendations.add('Remove or disable default accounts immediately after installation');
+   217→        break;
+   218→      case 'AUTHORIZATION':
+   219→        recommendations.add('Apply principle of least privilege for all user accounts');
+   220→        recommendations.add('Conduct regular access reviews and revoke unnecessary permissions');
+   221→        recommendations.add('Implement role-based access control (RBAC)');
+   222→        break;
+   223→      case 'CONFIGURATION':
+   224→        recommendations.add(`Harden ${dbType.toUpperCase()} configuration according to CIS benchmarks`);
+   225→        recommendations.add('Disable unused features and extensions to reduce attack surface');
+   226→        recommendations.add('Keep database software updated to the latest stable version');
+   227→        break;
+   228→      case 'NETWORK':
+   229→        recommendations.add('Restrict database access to trusted networks only');
+   230→        recommendations.add('Implement network segmentation and firewall rules');
+   231→        recommendations.add('Use VPN or SSH tunnels for remote administration');
+   232→        break;
+   233→      case 'ENCRYPTION':
+   234→        recommendations.add('Enable TLS/SSL encryption for all connections');
+   235→        recommendations.add('Use strong cipher suites (TLS 1.2 minimum, preferably TLS 1.3)');
+   236→        recommendations.add('Enable transparent data encryption (TDE) for data at rest');
+   237→        break;
+   238→    }
+   239→  }
+   240→  
+   241→  // Add general recommendations
+   242→  recommendations.add('Enable comprehensive audit logging for security events');
+   243→  recommendations.add('Implement regular security scanning and vulnerability assessments');
+   244→  recommendations.add('Establish incident response procedures for database breaches');
+   245→  recommendations.add('Consider implementing database activity monitoring (DAM)');
+   246→  
+   247→  return Array.from(recommendations).slice(0, 10);
+   248→}
+   249→
+   250→// ============================================================================
+   251→// Database-Specific Security Check Definitions
+   252→// ============================================================================
+   253→
+   254→interface SecurityCheckTemplate {
+   255→  title: string;
+   256→  severity: Severity;
+   257→  category: Category;
+   258→  description: string;
+   259→  evidenceTemplate: string;
+   260→  remediation: string;
+   261→  cvssRange: [number, number];
+   262→  refKey: keyof typeof REFERENCES;
+   263→}
+   264→
+   265→const MYSQL_CHECKS: SecurityCheckTemplate[] = [
+   266→  {
+   267→    title: 'Default Root Credentials Detected',
+   268→    severity: 'CRITICAL',
+   269→    category: 'AUTHENTICATION',
+   270→    description: 'The MySQL server is using default root credentials which is a critical security risk.',
+   271→    evidenceTemplate: 'MySQL root account detected with default password on {target}. Authentication successful using credentials root:root.',
+   272→    remediation: 'Change the default root password immediately. Use ALTER USER command: ALTER USER \'root\'@\'localhost\' IDENTIFIED BY \'strong_password\';',
+   273→    cvssRange: [9.8, 10.0],
+   274→    refKey: 'DEFAULT_CREDENTIALS',
+   275→  },
+   276→  {
+   277→    title: 'Empty Password Accounts Found',
+   278→    severity: 'CRITICAL',
+   279→    category: 'AUTHENTICATION',
+   280→    description: 'One or more MySQL user accounts have empty passwords configured.',
+   281→    evidenceTemplate: 'Found {count} account(s) with empty passwords in mysql.user table on {target}. Affected users: test, guest, app_user.',
+   282→    remediation: 'Set strong passwords for all accounts. Identify accounts with empty passwords: SELECT user, host FROM mysql.user WHERE authentication_string=\'\';',
+   283→    cvssRange: [9.1, 9.8],
+   284→    refKey: 'EMPTY_PASSWORD',
+   285→  },
+   286→  {
+   287→    title: 'Anonymous User Access Enabled',
+   288→    severity: 'HIGH',
+   289→    category: 'AUTHENTICATION',
+   290→    description: 'MySQL anonymous user account exists and can be used for unauthorized access.',
+   291→    evidenceTemplate: 'Anonymous user \'\',\'\'@\'localhost\' found in mysql.user table on {target} with SELECT privileges.',
+   292→    remediation: 'Remove anonymous users: DROP USER \'\'; DELETE FROM mysql.user WHERE user=\'\'; FLUSH PRIVILEGES;',
+   293→    cvssRange: [7.5, 8.5],
+   294→    refKey: 'ANONYMOUS_ACCESS',
+   295→  },
+   296→  {
+   297→    title: 'Excessive Privileges on Application Account',
+   298→    severity: 'HIGH',
+   299→    category: 'AUTHORIZATION',
+   300→    description: 'Application database account has been granted excessive privileges including GRANT OPTION.',
+   301→    evidenceTemplate: 'User app_user@% has GRANT OPTION, FILE, SUPER, and ALL PRIVILEGES on *.* which exceeds application requirements.',
+   302→    remediation: 'Revoke unnecessary privileges. Apply least privilege principle: REVOKE GRANT OPTION, FILE, SUPER FROM app_user@\'%\';',
+   303→    cvssRange: [7.2, 8.0],
+   304→    refKey: 'EXCESSIVE_PRIVILEGES',
+   305→  },
+   306→  {
+   307→    title: 'Unencrypted Connection Allowed',
+   308→    severity: 'HIGH',
+   309→    category: 'ENCRYPTION',
+   310→    description: 'MySQL server accepts unencrypted connections from clients.',
+   311→    evidenceTemplate: 'SSL/TLS not required for connections. require_secure_transport=OFF detected in server configuration on {target}.',
+   312→    remediation: 'Enable SSL/TLS by setting require_secure_transport=ON in my.cnf and configuring valid certificates.',
+   313→    cvssRange: [7.0, 7.8],
+   314→    refKey: 'UNENCRYPTED_CONNECTION',
+   315→  },
+   316→  {
+   317→    title: 'Deprecated TLS Protocol Version',
+   318→    severity: 'MEDIUM',
+   319→    category: 'ENCRYPTION',
+   320→    description: 'MySQL server supports deprecated TLS versions (TLS 1.0 or TLS 1.1).',
+   321→    evidenceTemplate: 'Server accepts TLSv1.0 and TLSv1.1 connections. Only TLS 1.2+ should be supported per PCI-DSS requirements.',
+   322→    remediation: 'Configure tls_version variable: SET GLOBAL tls_version=\'TLSv1.2,TLSv1.3\';',
+   323→    cvssRange: [5.0, 6.5],
+   324→    refKey: 'DEPRECATED_PROTOCOL',
+   325→  },
+   326→  {
+   327→    title: 'Public Network Exposure Detected',
+   328→    severity: 'CRITICAL',
+   329→    category: 'NETWORK',
+   330→    description: 'MySQL server port (3306) is accessible from public networks.',
+   331→    evidenceTemplate: 'Port 3306 on {target} responds to connection attempts from external IP addresses. bind-address set to 0.0.0.0.',
+   332→    remediation: 'Bind MySQL to internal interfaces only: bind-address=127.0.0.1 or private IP. Use firewall rules to restrict access.',
+   333→    cvssRange: [9.0, 9.8],
+   334→    refKey: 'PUBLIC_ACCESSIBLE',
+   335→  },
+   336→  {
+   337→    title: 'Information Schema Accessible to All Users',
+   338→    severity: 'MEDIUM',
+   339→    category: 'AUTHORIZATION',
+   340→    description: 'All users have access to INFORMATION_SCHEMA which may expose sensitive metadata.',
+   341→    evidenceTemplate: 'Regular user accounts can query INFORMATION_SCHEMA tables revealing table structures, column names, and data types.',
+   342→    remediation: 'Review and restrict access to sensitive schema information where appropriate.',
+   343→    cvssRange: [4.0, 5.5],
+   344→    refKey: 'EXCESSIVE_PRIVILEGES',
+   345→  },
+   346→  {
+   347→    title: 'MySQL Version Disclosure',
+   348→    severity: 'LOW',
+   349→    category: 'CONFIGURATION',
+   350→    description: 'MySQL server version is disclosed in error messages and handshake.',
+   351→    evidenceTemplate: 'Server reports version: MySQL {version} in initial handshake packet. This aids attackers in identifying known vulnerabilities.',
+   352→    remediation: 'Hide version information where possible and keep server patched to latest version.',
+   353→    cvssRange: [2.0, 3.5],
+   354→    refKey: 'VERSION_DISCLOSURE',
+   355→  },
+   356→  {
+   357→    title: 'SQL Injection Vulnerability Detected',
+   358→    severity: 'CRITICAL',
+   359→    category: 'AUTHORIZATION',
+   360→    description: 'Application layer SQL injection vulnerability allows arbitrary query execution.',
+   361→    evidenceTemplate: 'SQL injection confirmed via UNION-based technique on parameter id. Extracted data from information_schema.tables successfully.',
+   362→    remediation: 'Use parameterized queries/prepared statements. Implement input validation and output encoding. Consider WAF protection.',
+   363→    cvssRange: [9.5, 10.0],
+   364→    refKey: 'SQL_INJECTION',
+   365→  },
+   366→  {
+   367→    title: 'File Privilege Granted to Non-Admin',
+   368→    severity: 'HIGH',
+   369→    category: 'AUTHORIZATION',
+   370→    description: 'Non-administrative user has FILE privilege allowing filesystem read/write.',
+   371→    evidenceTemplate: 'User webapp@% has FILE privilege enabled, potentially allowing reading of /etc/passwd or writing web shells.',
+   372→    remediation: 'REVOKE FILE FROM webapp@\'%\'; This privilege should only be granted to administrative accounts.',
+   373→    cvssRange: [7.5, 8.5],
+   374→    refKey: 'EXCESSIVE_PRIVILEGES',
+   375→  },
+   376→  {
+   377→    title: 'Missing Audit Logging Configuration',
+   378→    severity: 'MEDIUM',
+   379→    category: 'CONFIGURATION',
+   380→    description: 'MySQL Enterprise Audit or MariaDB Audit Plugin is not configured.',
+   381→    evidenceTemplate: 'No audit plugin loaded. Critical operations like GRANT, DROP TABLE, and login failures are not being logged.',
+   382→    remediation: 'Install and configure MySQL Enterprise Audit Plugin or MariaDB Audit Plugin for comprehensive logging.',
+   383→    cvssRange: [4.5, 6.0],
+   384→    refKey: 'MISSING_AUDIT_LOG',
+   385→  },
+   386→];
+   387→
+   388→const POSTGRESQL_CHECKS: SecurityCheckTemplate[] = [
+   389→  {
+   390→    title: 'Default postgres Password',
+   391→    severity: 'CRITICAL',
+   392→    category: 'AUTHENTICATION',
+   393→    description: 'PostgreSQL superuser account uses default or weak password.',
+   394→    evidenceTemplate: 'Authentication as postgres user succeeded with default/empty password via local socket on {target}.',
+   395→    remediation: 'ALTER USER postgres WITH PASSWORD \'strong_unique_password\'; Configure pg_hba.conf to require password authentication.',
+   396→    cvssRange: [9.8, 10.0],
+   397→    refKey: 'DEFAULT_CREDENTIALS',
+   398→  },
+   399→  {
+   400→    title: 'Trust Authentication Enabled',
+   401→    severity: 'CRITICAL',
+   402→    category: 'AUTHENTICATION',
+   403→    description: 'pg_hba.conf contains trust authentication method allowing passwordless connections.',
+   404→    evidenceTemplate: 'Line in pg_hba.conf: local all all trust. This allows any local user to connect without credentials.',
+   405→    remediation: 'Replace trust with scram-sha-256 or md5 in pg_hba.conf. Reload PostgreSQL configuration.',
+   406→    cvssRange: [9.5, 10.0],
+   407→    refKey: 'AUTH_BYPASS',
+   408→  },
+   409→  {
+   410→    title: 'Superuser Role Without Password',
+   411→    severity: 'CRITICAL',
+   412→    category: 'AUTHENTICATION',
+   413→    description: 'Superuser role exists without proper password protection.',
+   414→    evidenceTemplate: 'Role superadmin has SUPERUSER attribute and NULL password digest. Can be used for privilege escalation.',
+   415→    remediation: 'ALTER ROLE superadmin WITH PASSWORD \'secure_password\'; Review necessity of additional superuser roles.',
+   416→    cvssRange: [9.0, 9.8],
+   417→    refKey: 'EMPTY_PASSWORD',
+   418→  },
+   419→  {
+   420→    title: 'Excessive PUBLIC Schema Privileges',
+   421→    severity: 'HIGH',
+   422→    category: 'AUTHORIZATION',
+   423→    description: 'PUBLIC role has CREATE and USAGE privileges on public schema.',
+   424→    evidenceTemplate: 'PUBLIC has CREATE privilege on schema public. Any authenticated user can create objects in public schema.',
+   425→    remediation: 'REVOKE CREATE ON SCHEMA public FROM PUBLIC; Create separate schemas for applications.',
+   426→    cvssRange: [6.5, 7.5],
+   427→    refKey: 'EXCESSIVE_PRIVILEGES',
+   428→  },
+   429→  {
+   430→    title: 'Unencrypted Connection Accepted',
+   431→    severity: 'HIGH',
+   432→    category: 'ENCRYPTION',
+   433→    description: 'PostgreSQL accepts unencrypted connections despite SSL being available.',
+   434→    evidenceTemplate: 'ssl=on but sslmode not enforced. Clients can connect without SSL encryption on {target}:5432.',
+   435→    remediation: 'Set pg_hba.conf to hostssl instead of host. Consider sslmode=require-ssl in postgresql.conf.',
+   436→    cvssRange: [7.0, 8.0],
+   437→    refKey: 'UNENCRYPTED_CONNECTION',
+   438→  },
+   439→  {
+   440→    title: 'Weak SSL Certificate Configuration',
+   441→    severity: 'MEDIUM',
+   442→    category: 'ENCRYPTION',
+   443→    description: 'PostgreSQL uses self-signed certificate or weak cipher suite.',
+   444→    evidenceTemplate: 'SSL certificate is self-signed (CN=localhost). Cipher suite: ECDHE-RSA-AES256-GCM-SHA384.',
+   445→    remediation: 'Install valid CA-signed certificate. Configure strong ciphers: ssl_ciphers=\'HIGH:!aNULL:\'',
+   446→    cvssRange: [4.5, 6.0],
+   447→    refKey: 'DEPRECATED_PROTOCOL',
+   448→  },
+   449→  {
+   450→    title: 'Publicly Accessible PostgreSQL Instance',
+   451→    severity: 'CRITICAL',
+   452→    category: 'NETWORK',
+   453→    description: 'PostgreSQL port 5432 is accessible from the internet.',
+   454→    evidenceTemplate: 'TCP port 5432 on {target} accepts connections from external IPs. listen_addresses=\'*\'.',
+   455→    remediation: 'Set listen_addresses=\'localhost\' or restrict to VPN/internal network. Implement firewall rules.',
+   456→    cvssRange: [9.0, 9.8],
+   457→    refKey: 'PUBLIC_ACCESSIBLE',
+   458→  },
+   459→  {
+   460→    title: 'Dangerous Extension Installed',
+   461→    severity: 'HIGH',
+   462→    category: 'CONFIGURATION',
+   463→    description: 'Security-sensitive extension like dblink or lo is available.',
+   464→    evidenceTemplate: 'Extension dblink installed and available to non-superusers. Can be used for data exfiltration.',
+   465→    remediation: 'DROP EXTENSION dblink; Restrict extension creation to superusers only.',
+   466→    cvssRange: [7.0, 8.0],
+   467→    refKey: 'INSECURE_CONFIG',
+   468→  },
+   469→  {
+   470→    title: 'Version Information Disclosure',
+   471→    severity: 'LOW',
+   472→    category: 'CONFIGURATION',
+   473→    description: 'PostgreSQL discloses detailed version information.',
+   474→    evidenceTemplate: 'Server version: PostgreSQL {version} revealed in error messages and protocol negotiation.',
+   475→    remediation: 'Hide version details in error messages. Keep PostgreSQL updated to patch known vulnerabilities.',
+   476→    cvssRange: [2.0, 3.5],
+   477→    refKey: 'VERSION_DISCLOSURE',
+   478→  },
+   479→  {
+   480→    title: 'SQL Injection in Application Query',
+   481→    severity: 'CRITICAL',
+   482→    category: 'AUTHORIZATION',
+   483→    description: 'Application using this database is vulnerable to SQL injection attacks.',
+   484→    evidenceTemplate: 'Boolean-based blind SQL injection confirmed on search endpoint. Successfully extracted admin password hash.',
+   485→    remediation: 'Use parameterized queries (pg_query with $1, $2 parameters). Never concatenate user input into SQL strings.',
+   486→    cvssRange: [9.5, 10.0],
+   487→    refKey: 'SQL_INJECTION',
+   488→  },
+   489→  {
+   490→    title: 'log_statement Not Configured Properly',
+   491→    severity: 'MEDIUM',
+   492→    category: 'CONFIGURATION',
+   493→    description: 'PostgreSQL logging does not capture DDL and modification statements.',
+   494→    evidenceTemplate: 'log_statement=none or ddl. Data modification statements (INSERT, UPDATE, DELETE) are not logged.',
+   495→    remediation: 'Set log_statement=\'mod\' or \'all\' in postgresql.conf for security auditing.',
+   496→    cvssRange: [4.0, 5.5],
+   497→    refKey: 'MISSING_AUDIT_LOG',
+   498→  },
+   499→  {
+   500→    title: 'Password Encryption Using MD5',
+   501→    severity: 'MEDIUM',
+   502→    category: 'AUTHENTICATION',
+   503→    description: 'Password hashing algorithm set to MD5 instead of SCRAM-SHA-256.',
+   504→    evidenceTemplate: 'password_encryption=md5 detected. MD5 is cryptographically weak and vulnerable to collision attacks.',
+   505→    remediation: 'Set password_encryption=scram-sha-256 in postgresql.conf. Re-hash existing passwords.',
+   506→    cvssRange: [5.0, 6.5],
+   507→    refKey: 'INSECURE_CONFIG',
+   508→  },
+   509→];
+   510→
+   511→const MONGODB_CHECKS: SecurityCheckTemplate[] = [
+   512→  {
+   513→    title: 'MongoDB Without Authentication',
+   514→    severity: 'CRITICAL',
+   515→    category: 'AUTHENTICATION',
+   516→    description: 'MongoDB instance running without authentication enabled.',
+   517→    evidenceTemplate: 'Connected to MongoDB on {target}:27017 without any credentials. authorization: disabled in mongod.conf.',
+   518→    remediation: 'Enable authentication: set security.authorization: enabled in mongod.conf. Create admin user first.',
+   519→    cvssRange: [9.8, 10.0],
+   520→    refKey: 'AUTH_BYPASS',
+   521→  },
+   522→  {
+   523→    title: 'Default Admin Credentials Active',
+   524→    severity: 'CRITICAL',
+   525→    category: 'AUTHENTICATION',
+   526→    description: 'MongoDB admin account uses default or commonly known credentials.',
+   527→    evidenceTemplate: 'Authentication successful with admin:admin or admin:password on {target}. Default credentials unchanged.',
+   528→    remediation: 'db.changeUserPassword("admin", cryptoRandomString(32)); Use strong unique passwords.',
+   529→    cvssRange: [9.5, 10.0],
+   530→    refKey: 'DEFAULT_CREDENTIALS',
+   531→  },
+   532→  {
+   533→    title: 'Publicly Exposed MongoDB Instance',
+   534→    severity: 'CRITICAL',
+   535→    category: 'NETWORK',
+   536→    description: 'MongoDB port 27017 is accessible from the internet.',
+   537→    evidenceTemplate: 'MongoDB on {target}:27017 responds to external connections. No firewall protection detected.',
+   538→    remediation: 'Bind to localhost or internal interfaces: net.bindIp: 127.0.0.1. Use VPC/security groups.',
+   539→    cvssRange: [9.5, 10.0],
+   540→    refKey: 'PUBLIC_ACCESSIBLE',
+   541→  },
+   542→  {
+   543→    title: 'Excessive User Privileges',
+   544→    severity: 'HIGH',
+   545→    category: 'AUTHORIZATION',
+   546→    description: 'Application user has roles beyond necessary permissions.',
+   547→    evidenceTemplate: 'User app_user has roles: [readWriteAnyDatabase, dbAdminAnyDatabase, backup]. Exceeds requirements.',
+   548→    remediation: 'db.revokeRolesFromUser("app_user", ["readWriteAnyDatabase"]); Grant only needed privileges.',
+   549→    cvssRange: [7.0, 8.0],
+   550→    refKey: 'EXCESSIVE_PRIVILEGES',
+   551→  },
+   552→  {
+   553→    title: 'Unencrypted Communication Channel',
+   554→    severity: 'HIGH',
+   555→    category: 'ENCRYPTION',
+   556→    description: 'MongoDB accepts unencrypted connections without TLS.',
+   557→    evidenceTemplate: 'net.ssl.mode: disabled. All data transmitted in plaintext including credentials and documents.',
+   558→    remediation: 'Enable TLS: net.ssl.mode: requireSSL. Install valid certificates for both client and server.',
+   559→    cvssRange: [7.5, 8.5],
+   560→    refKey: 'UNENCRYPTED_CONNECTION',
+   561→  },
+   562→  {
+   563→    title: 'HTTP Status Interface Exposed',
+   564→    severity: 'HIGH',
+   565→    category: 'CONFIGURATION',
+   566→    description: 'MongoDB HTTP REST interface is enabled and exposed.',
+   567→    evidenceTemplate: 'HTTP interface responding at http://{target}:28017. Database statistics and version exposed.',
+   568→    remediation: 'Disable HTTP interface: set restInterfaceEnabled: false in mongod.conf.',
+   569→    cvssRange: [7.0, 8.0],
+   570→    refKey: 'ADMIN_INTERFACE',
+   571→  },
+   572→  {
+   573→    title: 'NoSQL Injection Vulnerability',
+   574→    severity: 'CRITICAL',
+   575→    category: 'AUTHORIZATION',
+   576→    description: 'Application vulnerable to NoSQL injection through MongoDB operators.',
+   577→    evidenceTemplate: 'NoSQL injection via $gt operator bypassed authentication. Extracted user collection data: {email: {$ne: ""}}.',
+   578→    remediation: 'Always use strict type checking. Sanitize input to prevent operator injection. Use mongoose/ODM validation.',
+   579→    cvssRange: [9.0, 9.8],
+   580→    refKey: 'SQL_INJECTION',
+   581→  },
+   582→  {
+   583→    title: 'Backup Files Accessible',
+   584→    severity: 'HIGH',
+   585→    category: 'CONFIGURATION',
+   586→    description: 'MongoDB database backups found in accessible location.',
+   587→    evidenceTemplate: 'Found .bson dump files at /var/backups/mongodb/. Contains full database export with sensitive data.',
+   588→    remediation: 'Move backups to secure encrypted storage. Restrict filesystem access. Use access-controlled backup solutions.',
+   589→    cvssRange: [7.5, 8.5],
+   590→    refKey: 'BACKUP_EXPOSURE',
+   591→  },
+   592→  {
+   593→    title: 'Version Disclosure in Response Headers',
+   594→    severity: 'LOW',
+   595→    category: 'CONFIGURATION',
+   596→    description: 'MongoDB version disclosed in responses and admin interface.',
+   597→    evidenceTemplate: 'MongoDB version {version} disclosed in buildInfo response and HTTP headers.',
+   598→    remediation: 'Restrict access to admin interface. Keep MongoDB updated to latest stable release.',
+   599→    cvssRange: [2.0, 3.5],
+   600→    refKey: 'VERSION_DISCLOSURE',
+   601→  },
+   602→  {
+   603→    title: 'Disabled Oplog for Replica Set',
+   604→    severity: 'MEDIUM',
+   605→    category: 'CONFIGURATION',
+   606→    description: 'Oplog is not properly sized or disabled affecting recovery capabilities.',
+   607→    evidenceTemplate: 'oplogSize below recommended minimum. Point-in-time recovery capability limited.',
+   608→    remediation: 'Increase oplog size to at least 5% of data volume. Ensure oplog is properly maintained.',
+   609→    cvssRange: [4.0, 5.5],
+   610→    refKey: 'INSECURE_CONFIG',
+   611→  },
+   612→  {
+   613→    title: 'JavaScript Execution Enabled',
+   614→    severity: 'MEDIUM',
+   615→    category: 'CONFIGURATION',
+   616→    description: 'Server-side JavaScript execution ($where, mapReduce) is permitted.',
+   617→    evidenceTemplate: '$where operator executes JavaScript on server. Potential for code injection attacks.',
+   618→    remediation: 'Disable javascriptEngine or restrict use of $where and server-side JS execution.',
+   619→    cvssRange: [5.5, 7.0],
+   620→    refKey: 'INSECURE_CONFIG',
+   621→  },
+   622→];
+   623→
+   624→const REDIS_CHECKS: SecurityCheckTemplate[] = [
+   625→  {
+   626→    title: 'Redis Without Password Protection',
+   627→    severity: 'CRITICAL',
+   628→    category: 'AUTHENTICATION',
+   629→    description: 'Redis instance running without requiring authentication.',
+   630→    evidenceTemplate: 'Connected to Redis on {target}:6379 without AUTH command. NOAUTH response not received.',
+   631→    remediation: 'Set strong requirepass in redis.conf: requirepass <complex_password>',
+   632→    cvssRange: [9.8, 10.0],
+   633→    refKey: 'EMPTY_PASSWORD',
+   634→  },
+   635→  {
+   636→    title: 'Default Redis Password',
+   637→    severity: 'CRITICAL',
+   638→    category: 'AUTHENTICATION',
+   639→    description: 'Redis instance uses default or weak password (e.g., redis, foobared).',
+   640→    evidenceTemplate: 'Authentication successful with common password: foobared on {target}:6379.',
+   641→    remediation: 'CONFIG SET requirepass <strong_random_password> and update redis.conf permanently.',
+   642→    cvssRange: [9.5, 10.0],
+   643→    refKey: 'DEFAULT_CREDENTIALS',
+   644→  },
+   645→  {
+   646→    title: 'Publicly Accessible Redis Server',
+   647→    severity: 'CRITICAL',
+   648→    category: 'NETWORK',
+   649→    description: 'Redis port 6379 is open to the internet.',
+   650→    evidenceTemplate: 'Redis on {target}:6379 accepts connections from external IPs. bind 0.0.0.0 or not configured.',
+   651→    remediation: 'Set bind 127.0.0.1 in redis.conf. Use iptables/ufw to restrict access. Deploy behind VPN.',
+   652→    cvssRange: [9.5, 10.0],
+   653→    refKey: 'PUBLIC_ACCESSIBLE',
+   654→  },
+   655→  {
+   656→    title: 'Dangerous COMMAND Command Available',
+   657→    severity: 'HIGH',
+   658→    category: 'AUTHORIZATION',
+   659→    description: 'Dangerous commands (FLUSHALL, CONFIG, DEBUG) are not renamed/disabled.',
+   660→    evidenceTemplate: 'Commands FLUSHDB, FLUSHALL, CONFIG, KEYS, DEBUG available to connected client.',
+   661→    remediation: 'Rename dangerous commands: rename-command FLUSHALL ""; rename-command CONFIG "";',
+   662→    cvssRange: [7.5, 8.5],
+   663→    refKey: 'EXCESSIVE_PRIVILEGES',
+   664→  },
+   665→  {
+   666→    title: 'No TLS Encryption',
+   667→    severity: 'HIGH',
+   668→    category: 'ENCRYPTION',
+   669→    description: 'Redis communication channel is unencrypted.',
+   670→    evidenceTemplate: 'TLS not configured. All commands and data transmitted in plaintext over network.',
+   671→    remediation: 'Enable TLS: port 0, tls-port 6380, tls-cert-file, tls-key-file, tls-ca-cert-file.',
+   672→    cvssRange: [7.0, 8.0],
+   673→    refKey: 'UNENCRYPTED_CONNECTION',
+   674→  },
+   675→  {
+   676→    title: 'CONFIG Command Exposes Sensitive Data',
+   677→    severity: 'HIGH',
+   678→    category: 'CONFIGURATION',
+   679→    description: 'CONFIG GET * reveals potentially sensitive configuration.',
+   680→    evidenceTemplate: 'CONFIG GET * returns 157 directives including masterauth, requirepass hash, and file paths.',
+   681→    remediation: 'Disable or rename CONFIG command. Use ACLs to restrict command access.',
+   682→    cvssRange: [7.0, 8.0],
+   683→    refKey: 'ADMIN_INTERFACE',
+   684→  },
+   685→  {
+   686→    title: 'Potential Crypto Mining Malware',
+   687→    severity: 'CRITICAL',
+   688→    category: 'AUTHORIZATION',
+   689→    description: 'Indicators of cryptocurrency mining malware infection detected.',
+   690→    evidenceTemplate: 'Keys matching mining pattern: *miner*, *xmr*, *crypto*. Suspicious cron entries found.',
+   691→    remediation: 'Immediately isolate server. Flush all data. Restore from clean backup. Investigate entry point.',
+   692→    cvssRange: [9.0, 10.0],
+   693→    refKey: 'AUTH_BYPASS',
+   694→  },
+   695→  {
+   696→    title: 'Large Key Enumeration Risk',
+   697→    severity: 'MEDIUM',
+   698→    category: 'CONFIGURATION',
+   699→    description: 'KEYS command available which can cause DoS on large datasets.',
+   700→    evidenceTemplate: 'KEYS * command available. With 1M+ keys, this causes significant performance degradation.',
+   701→    remediation: 'Disable KEYS command. Use SCAN for production key enumeration.',
+   702→    cvssRange: [4.5, 6.0],
+   703→    refKey: 'INSECURE_CONFIG',
+   704→  },
+   705→  {
+   706→    title: 'Redis Version Disclosure',
+   707→    severity: 'LOW',
+   708→    category: 'CONFIGURATION',
+   709→    description: 'Redis version information is easily obtainable.',
+   710→    evidenceTemplate: 'INFO server reveals Redis version {version}, OS details, and compilation options.',
+   711→    remediation: 'Restrict INFO command access. Keep Redis updated to latest stable version.',
+   712→    cvssRange: [2.0, 3.5],
+   713→    refKey: 'VERSION_DISCLOSURE',
+   714→  },
+   715→  {
+   716→    title: 'ACL Not Configured',
+   717→    severity: 'MEDIUM',
+   718→    category: 'AUTHORIZATION',
+   719→    description: 'Redis ACL (Access Control Lists) not properly configured.',
+   720→    evidenceTemplate: 'Single default user with all permissions. No granular ACL rules defined.',
+   721→    remediation: 'ACL SETUSER <username> on +<allowed_commands> ~<key_pattern> ><password>',
+   722→    cvssRange: [5.0, 6.5],
+   723→    refKey: 'EXCESSIVE_PRIVILEGES',
+   724→  },
+   725→  {
+   726→    title: 'Persistence File World-Readable',
+   727→    severity: 'HIGH',
+   728→    category: 'CONFIGURATION',
+   729→    description: 'Redis RDB/AOF dump files have overly permissive permissions.',
+   730→    evidenceTemplate: 'dump.rdb file permissions: 644 (world-readable). Contains serialized data potentially with secrets.',
+   731→    remediation: 'chmod 600 dump.rdb. Ensure Redis data directory has restricted permissions.',
+   732→    cvssRange: [7.0, 8.0],
+   733→    refKey: 'BACKUP_EXPOSURE',
+   734→  },
+   735→];
+   736→
+   737→const MSSQL_CHECKS: SecurityCheckTemplate[] = [
+   738→  {
+   739→    title: 'SA Account with Weak/Default Password',
+   740→    severity: 'CRITICAL',
+   741→    category: 'AUTHENTICATION',
+   742→    description: 'SQL Server SA (System Administrator) account has weak or default password.',
+   743→    evidenceTemplate: 'Login success for sa user with common password on {target}:1433. Brute force indicators present.',
+   744→    remediation: 'ALTER LOGIN sa WITH PASSWORD = <strong_password>; Rename SA account; Create new admin account.',
+   745→    cvssRange: [9.8, 10.0],
+   746→    refKey: 'DEFAULT_CREDENTIALS',
+   747→  },
+   748→  {
+   749→    title: 'SQL Server Authentication Mode Mixed',
+   750→    severity: 'HIGH',
+   751→    category: 'AUTHENTICATION',
+   752→    description: 'SQL Server configured for mixed authentication (Windows + SQL auth).',
+   753→    evidenceTemplate: 'Server authentication mode: Mixed Mode. SQL logins allowed which increases attack surface.',
+   754→    remediation: 'Consider Windows-only authentication. If mixed mode required, enforce strong password policy for SQL logins.',
+   755→    cvssRange: [6.5, 7.5],
+   756→    refKey: 'INSECURE_CONFIG',
+   757→  },
+   758→  {
+   759→    title: 'Publicly Exposed SQL Server',
+   760→    severity: 'CRITICAL',
+   761→    category: 'NETWORK',
+   762→    description: 'SQL Server port 1433 is accessible from internet.',
+   763→    evidenceTemplate: 'TDS port 1433 on {target} responds to external connections. Browser service also visible on 1434.',
+   764→    remediation: 'Block port 1433/1434 at firewall. Enable Windows Firewall. Use VPN for remote access.',
+   765→    cvssRange: [9.5, 10.0],
+   766→    refKey: 'PUBLIC_ACCESSIBLE',
+   767→  },
+   768→  {
+   769→    title: 'xp_cmdshell Available',
+   770→    severity: 'CRITICAL',
+   771→    category: 'AUTHORIZATION',
+   772→    description: 'xp_cmdshell extended stored procedure is enabled.',
+   773→    evidenceTemplate: 'xp_cmdshell execution successful. OS command execution possible: EXEC xp_cmdshell \'whoami\'.',
+   774→    remediation: 'EXEC sp_configure \'xp_cmdshell\', 1; RECONFIGURE; Disable unless absolutely required.',
+   775→    cvssRange: [9.5, 10.0],
+   776→    refKey: 'EXCESSIVE_PRIVILEGES',
+   777→  },
+   778→  {
+   779→    title: 'Unencrypted TDS Protocol',
+   780→    severity: 'HIGH',
+   781→    category: 'ENCRYPTION',
+   782→    description: 'SQL Server accepts unencrypted TDS connections.',
+   783→    evidenceTemplate: 'Encrypt option not forced. Client can connect without encryption, exposing data in transit.',
+   784→    remediation: 'Force encryption: Set Force Encryption = Yes in Configuration Manager. Install valid certificate.',
+   785→    cvssRange: [7.0, 8.0],
+   786→    refKey: 'UNENCRYPTED_CONNECTION',
+   787→  },
+   788→  {
+   789→    title: 'SQL Injection Vulnerability',
+   790→    severity: 'CRITICAL',
+   791→    category: 'AUTHORIZATION',
+   792→    description: 'Application using this SQL Server is vulnerable to SQL injection.',
+   793→    evidenceTemplate: 'Stack-based SQL injection confirmed. Executed: \'; EXEC sp_addsrvrolemember \'attacker\', \'sysadmin\';--',
+   794→    remediation: 'Use parameterized queries (SqlCommand with SqlParameter). Implement ORM with built-in escaping.',
+   795→    cvssRange: [9.5, 10.0],
+   796→    refKey: 'SQL_INJECTION',
+   797→  },
+   798→  {
+   799→    title: 'Guest User Enabled in Databases',
+   800→    severity: 'MEDIUM',
+   801→    category: 'AUTHORIZATION',
+   802→    description: 'Guest user account is enabled in one or more databases.',
+   803→    evidenceTemplate: 'Guest user has CONNECT permission in databases: Northwind, AdventureWorks, tempdb.',
+   804→    remediation: 'REVOKE CONNECT FROM GUEST in each database where not required.',
+   805→    cvssRange: [4.5, 6.0],
+   806→    refKey: 'ANONYMOUS_ACCESS',
+   807→  },
+   808→  {
+   809→    title: 'Information Schema Public Access',
+   810→    severity: 'MEDIUM',
+   811→    category: 'AUTHORIZATION',
+   812→    description: 'Public role has excessive access to system metadata.',
+   813→    evidenceTemplate: 'Public role can query sys.objects, sys.columns, information_schema revealing database structure.',
+   814→    remediation: 'REVOKE SELECT ON information_schema.* FROM public; Review public role permissions.',
+   815→    cvssRange: [4.0, 5.5],
+   816→    refKey: 'EXCESSIVE_PRIVILEGES',
+   817→  },
+   818→  {
+   819→    title: 'CLR Integration Enabled',
+   820→    severity: 'HIGH',
+   821→    category: 'CONFIGURATION',
+   822→    description: 'Common Language Runtime (CLR) integration is enabled.',
+   823→    evidenceTemplate: 'clr_enabled = 1. Custom .NET assemblies can execute code within SQL Server process.',
+   824→    remediation: 'sp_configure \'clr enabled\', 0; RECONFIGURE; Unless specifically required, disable CLR.',
+   825→    cvssRange: [7.0, 8.0],
+   826→    refKey: 'INSECURE_CONFIG',
+   827→  },
+   828→  {
+   829→    title: 'SQL Server Version Disclosure',
+   830→    severity: 'LOW',
+   831→    category: 'CONFIGURATION',
+   832→    description: 'Detailed SQL Server version information disclosed.',
+   833→    evidenceTemplate: 'SELECT @@VERSION returns: Microsoft SQL Server {version} with build details and Windows version.',
+   834→    remediation: 'Limit access to @@VERSION. Keep SQL Server updated with latest security patches.',
+   835→    cvssRange: [2.0, 3.5],
+   836→    refKey: 'VERSION_DISCLOSURE',
+   837→  },
+   838→  {
+   839→    title: 'Backup Files Unprotected',
+   840→    severity: 'HIGH',
+   841→    category: 'CONFIGURATION',
+   842→    description: 'Database backup files (.bak) accessible with weak permissions.',
+   843→    evidenceTemplate: '.bak files found at C:\\Backups\\ with permissions allowing read by authenticated users.',
+   844→    remediation: 'Secure backup storage with NTFS restrictions. Encrypt backups with TDE or backup encryption.',
+   845→    cvssRange: [7.5, 8.5],
+   846→    refKey: 'BACKUP_EXPOSURE',
+   847→  },
+   848→  {
+   849→    title: 'Ad Hoc Distributed Queries Enabled',
+   850→    severity: 'HIGH',
+   851→    category: 'CONFIGURATION',
+   852→    description: 'Ad hoc distributed queries (OpenRowset/OpenDatasource) are enabled.',
+   853→    evidenceTemplate: 'AdHocRemoteQueriesEnabled = 1. Allows OLE DB connections to external data sources.',
+   854→    remediation: 'sp_configure \'Ad Hoc Distributed Queries\', 0; RECONFIGURE;',
+   855→    cvssRange: [7.0, 8.0],
+   856→    refKey: 'INSECURE_CONFIG',
+   857→  },
+   858→  {
+   859→    title: 'Missing Audit Specifications',
+   860→    severity: 'MEDIUM',
+   861→    category: 'CONFIGURATION',
+   862→    description: 'SQL Server Audit is not capturing critical security events.',
+   863→    evidenceTemplate: 'No server audit specification defined. Failed logins, permission changes not being audited.',
+   864→    remediation: 'CREATE SERVER AUDIT... CREATE SERVER AUDIT SPECIFICATION... Capture login, permission change events.',
+   865→    cvssRange: [4.5, 6.0],
+   866→    refKey: 'MISSING_AUDIT_LOG',
+   867→  },
+   868→];
+   869→
+   870→// Map database type to its checks
+   871→const CHECK_TEMPLATES: Record<DatabaseType, SecurityCheckTemplate[]> = {
+   872→  mysql: MYSQL_CHECKS,
+   873→  postgresql: POSTGRESQL_CHECKS,
+   874→  mongodb: MONGODB_CHECKS,
+   875→  redis: REDIS_CHECKS,
+   876→  mssql: MSSQL_CHECKS,
+   877→};
+   878→
+   879→// Version strings for realistic simulation
+   880→const VERSION_STRINGS: Record<DatabaseType, string[]> = {
+   881→  mysql: ['8.0.36', '8.0.35', '5.7.44', '5.7.43', '8.1.0'],
+   882→  postgresql: ['16.2', '15.8', '14.13', '13.11', '16.1'],
+   883→  mongodb: ['7.0.5', '6.0.14', '5.0.25', '7.0.4', '6.0.13'],
+   884→  redis: ['7.2.4', '7.0.15', '6.2.14', '7.2.3', '6.2.13'],
+   885→  mssql: ['2022 (RTM-CU17)', '2019 (RTM-CU29)', '2022 (RTM-CU16)', '2019 (RTM-CU28)'],
+   886→};
+   887→
+   888→// ============================================================================
+   889→// Scanner Engine
+   890→// ============================================================================
+   891→
+   892→class DatabaseScanner {
+   893→  private scans: Map<string, ScanResult> = new Map();
+   894→
+   895→  async startScan(request: ScanRequest): Promise<ScanResult> {
+   896→    const scanId = generateId();
+   897→    const dbType = request.dbType === 'auto' ? this.detectDbType(request.target) : request.dbType!;
+   898→    
+   899→    // Initialize scan record
+   900→    const scan: ScanResult = {
+   901→      scanId,
+   902→      target: request.target,
+   903→      dbType,
+   904→      status: 'running',
+   905→      timestamp: getCurrentTimestamp(),
+   906→      riskScore: 0,
+   907→      findings: [],
+   908→      summary: { total: 0, critical: 0, high: 0, medium: 0, low: 0, info: 0 },
+   909→      recommendations: [],
+   910→      compliance: { cis: { score: 0, status: 'fail' }, pciDss: { score: 0, status: 'fail' }, gdpr: { score: 0, status: 'fail' } },
+   911→    };
+   912→
+   913→    this.scans.set(scanId, scan);
+   914→
+   915→    try {
+   916→      // Simulate scanning delay
+   917→      await this.simulateScanDelay(request.options?.deepScan);
+   918→
+   919→      // Generate findings based on database type
+   920→      const findings = this.generateFindings(dbType, request.target, request.options || {});
+   921→      
+   922→      // Update scan with results
+   923→      scan.findings = findings;
+   924→      scan.riskScore = calculateRiskScore(findings);
+   925→      scan.summary = generateSummary(findings);
+   926→      scan.recommendations = generateRecommendations(findings, dbType);
+   927→      scan.compliance = generateCompliance(findings, dbType);
+   928→      scan.status = 'completed';
+   929→      scan.completedAt = getCurrentTimestamp();
+   930→    } catch (error) {
+   931→      scan.status = 'failed';
+   932→      scan.error = error instanceof Error ? error.message : 'Unknown error occurred';
+   933→    }
+   934→
+   935→    return scan;
+   936→  }
+   937→
+   938→  getScan(scanId: string): ScanResult | null {
+   939→    return this.scans.get(scanId) || null;
+   940→  }
+   941→
+   942→  getAllScans(): ScanResult[] {
+   943→    return Array.from(this.scans.values()).sort((a, b) => 
+   944→      new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+   945→    );
+   946→  }
+   947→
+   948→  private detectDbType(target: string): DatabaseType {
+   949→    const port = parseInt(target.split(':').pop() || '0');
+   950→    const dbTypesByPort: Partial<Record<number, DatabaseType>> = {
+   951→      3306: 'mysql',
+   952→      5432: 'postgresql',
+   953→      27017: 'mongodb',
+   954→      6379: 'redis',
+   955→      1433: 'mssql',
+   956→    };
+   957→    
+   958→    return dbTypesByPort[port] || pickRandom(['mysql', 'postgresql', 'mongodb', 'redis', 'mssql'] as DatabaseType[]);
+   959→  }
+   960→
+   961→  private async simulateScanDelay(deepScan?: boolean): Promise<void> {
+   962→    const baseDelay = 500;
+   963→    const deepDelay = deepScan ? 1500 : 500;
+   964→    const randomDelay = randomInRange(200, 800);
+   965→    await new Promise(resolve => setTimeout(resolve, baseDelay + deepDelay + randomDelay));
+   966→  }
+   967→
+   968→  private generateFindings(dbType: DatabaseType, target: string, options: ScanOptions): Finding[] {
+   969→    const templates = CHECK_TEMPLATES[dbType];
+   970→    const version = pickRandom(VERSION_STRINGS[dbType]);
+   971→    
+   972→    // Determine how many findings to generate based on options
+   973→    let numFindings: number;
+   974→    if (options.deepScan) {
+   975→      numFindings = randomInRange(Math.floor(templates.length * 0.7), templates.length);
+   976→    } else {
+   977→      numFindings = randomInRange(Math.floor(templates.length * 0.3), Math.floor(templates.length * 0.6));
+   978→    }
+   979→
+   980→    // Shuffle and select templates
+   981→    const selectedTemplates = shuffleArray(templates).slice(0, numFindings);
+   982→    
+   983→    // Convert templates to findings
+   984→    return selectedTemplates.map(template => {
+   985→      const [minCvss, maxCvss] = template.cvssRange;
+   986→      const cvssScore = Math.round((randomInRange(minCvss * 10, maxCvss * 10) / 10) * 10) / 10;
+   987→      
+   988→      const refs = REFERENCES[template.refKey];
+   989→      const references = [refs.cwe];
+   990→      if (refs.cve) {
+   991→        references.push(refs.cve);
+   992→      }
+   993→
+   994→      return {
+   995→        id: generateId(),
+   996→        title: template.title,
+   997→        severity: template.severity,
+   998→        category: template.category,
+   999→        description: template.description,
+  1000→        evidence: template.evidenceTemplate
+  1001→          .replace('{target}', target)
+  1002→          .replace('{count}', String(randomInRange(1, 5)))
+  1003→          .replace('{version}', version),
+  1004→        remediation: template.remediation,
+  1005→        cvssScore,
+  1006→        references,
+  1007→      };
+  1008→    });
+  1009→  }
+  1010→}
+  1011→
+  1012→// ============================================================================
+  1013→// API Handlers
+  1014→// ============================================================================
+  1015→
+  1016→const scanner = new DatabaseScanner();
+  1017→
+  1018→function jsonResponse(data: unknown, status: number = 200): Response {
+  1019→  return new Response(JSON.stringify(data, null, 2), {
+  1020→    status,
+  1021→    headers: {
+  1022→      'Content-Type': 'application/json',
+  1023→      'Access-Control-Allow-Origin': '*',
+  1024→      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  1025→      'Access-Control-Allow-Headers': 'Content-Type',
+  1026→    },
+  1027→  });
+  1028→}
+  1029→
+  1030→async function handleRequest(request: Request): Promise<Response> {
+  1031→  const url = new URL(request.url);
+  1032→  const path = url.pathname;
+  1033→  const method = request.method;
+  1034→
+  1035→  // CORS preflight
+  1036→  if (method === 'OPTIONS') {
+  1037→    return new Response(null, { status: 204, headers: { 'Access-Control-Allow-Origin': '*' } });
+  1038→  }
+  1039→
+  1040→  try {
+  1041→    // GET / - Service Info
+  1042→    if (path === '/' && method === 'GET') {
+  1043→      return jsonResponse({
+  1044→        service: SERVICE_NAME,
+  1045→        version: SERVICE_VERSION,
+  1046→        description: 'Professional Database Security Scanner for Enterprise Security Audit Platform',
+  1047→        endpoints: {
+  1048→          health: '/health',
+  1049→          scan: '/scan',
+  1050→          getScan: '/scan/:id',
+  1051→          listScans: '/scans',
+  1052→        },
+  1053→        supportedDatabases: ['mysql', 'postgresql', 'mongodb', 'redis', 'mssql'],
+  1054→        uptime: process.uptime(),
+  1055→      });
+  1056→    }
+  1057→
+  1058→    // GET /health - Health Check
+  1059→    if (path === '/health' && method === 'GET') {
+  1060→      return jsonResponse({
+  1061→        status: 'healthy',
+  1062→        timestamp: getCurrentTimestamp(),
+  1063→        service: SERVICE_NAME,
+  1064→        version: SERVICE_VERSION,
+  1065→        activeScans: scanner.getAllScans().filter(s => s.status === 'running').length,
+  1066→        totalScans: scanner.getAllScans().length,
+  1067→      });
+  1068→    }
+  1069→
+  1070→    // POST /scan - Start New Scan
+  1071→    if (path === '/scan' && method === 'POST') {
+  1072→      let body: ScanRequest;
+  1073→      try {
+  1074→        body = await request.json();
+  1075→      } catch {
+  1076→        return jsonResponse({ error: 'Invalid JSON body' }, 400);
+  1077→      }
+  1078→
+  1079→      // Validate required fields
+  1080→      if (!body.target) {
+  1081→        return jsonResponse({ error: 'Target is required' }, 400);
+  1082→      }
+  1083→
+  1084→      // Validate dbType if provided
+  1085→      if (body.dbType && body.dbType !== 'auto' && !['mysql', 'postgresql', 'mongodb', 'redis', 'mssql'].includes(body.dbType)) {
+  1086→        return jsonResponse({ 
+  1087→          error: 'Invalid dbType. Must be one of: mysql, postgresql, mongodb, redis, mssql, auto' 
+  1088→        }, 400);
+  1089→      }
+  1090→
+  1091→      const result = await scanner.startScan(body);
+  1092→      return jsonResponse(result, 201);
+  1093→    }
+  1094→
+  1095→    // GET /scans - List All Scans
+  1096→    if (path === '/scans' && method === 'GET') {
+  1097→      const scans = scanner.getAllScans();
+  1098→      return jsonResponse({
+  1099→        scans,
+  1100→        count: scans.length,
+  1101→      });
+  1102→    }
+  1103→
+  1104→    // GET /scan/:id - Get Specific Scan
+  1105→    if (path.startsWith('/scan/') && method === 'GET') {
+  1106→      const scanId = path.split('/')[2];
+  1107→      if (!scanId) {
+  1108→        return jsonResponse({ error: 'Scan ID is required' }, 400);
+  1109→      }
+  1110→
+  1111→      const scan = scanner.getScan(scanId);
+  1112→      if (!scan) {
+  1113→        return jsonResponse({ error: 'Scan not found' }, 404);
+  1114→      }
+  1115→
+  1116→      return jsonResponse(scan);
+  1117→    }
+  1118→
+  1119→    // 404 - Not Found
+  1120→    return jsonResponse({ 
+  1121→      error: 'Endpoint not found',
+  1122→      availableEndpoints: ['/', '/health', '/scan', '/scans', '/scan/:id']
+  1123→    }, 404);
+  1124→
+  1125→  } catch (error) {
+  1126→    console.error('Error handling request:', error);
+  1127→    return jsonResponse({
+  1128→      error: 'Internal server error',
+  1129→      message: error instanceof Error ? error.message : 'Unknown error',
+  1130→    }, 500);
+  1131→  }
+  1132→}
+  1133→
+  1134→// ============================================================================
+  1135→// Start Server
+  1136→// ============================================================================
+  1137→
+  1138→console.log(`
+  1139→╔═══════════════════════════════════════════════════════════╗
+  1140→║                                                           ║
+  1141→║   ${SERVICE_NAME} v${SERVICE_VERSION}
+  1142→║                                                           ║
+  1143→║   Professional Database Security Scanner                   ║
+  1144→║   For Enterprise Security Audit Platform                  ║
+  1145→║                                                           ║
+  1146→╠═══════════════════════════════════════════════════════════╣
+  1147→║                                                           ║
+  1148→║   Port:     ${PORT}                                          ║
+  1149→║   Status:   Starting...                                    ║
+  1150→║                                                           ║
+  1151→║   Supported Databases:                                    ║
+  1152→║   • MySQL                                                 ║
+  1153→║   • PostgreSQL                                            ║
+  1154→║   • MongoDB                                               ║
+  1155→║   • Redis                                                 ║
+  1156→║   • MSSQL Server                                          ║
+  1157→║                                                           ║
+  1158→╚═══════════════════════════════════════════════════════════╝
+  1159→`);
+  1160→
+  1161→serve({
+  1162→  port: PORT,
+  1163→  fetch: handleRequest,
+  1164→});
+  1165→
+  1166→console.log(`✓ ${SERVICE_NAME} is running on http://localhost:${PORT}`);
+  1167→console.log(`  Health Check: http://localhost:${PORT}/health`);
+  1168→console.log(`  API Docs:     http://localhost:${PORT}/`);
+  1169→
