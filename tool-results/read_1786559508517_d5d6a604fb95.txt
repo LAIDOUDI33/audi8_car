@@ -1,0 +1,963 @@
+     1→// ═══════════════════════════════════════════════════════════════════════════════
+     2→// ENTERPRISE SECURITY AUDIT & PENETRATION TESTING PLATFORM
+     3→// Complete Database Schema - Professional Grade - 30+ Security Tools
+     4→// ═══════════════════════════════════════════════════════════════════════════════
+     5→// Models: Asset, Service, Vulnerability, Scan, ScanTarget,
+     6→//         AttackPathNode, AttackPathEdge, Report, ServiceSignature,
+     7→//         Payload, AuditLog, DnsRecord, Subdomain, DiscoveredPath,
+     8→//         TechStack, WafDetection, BruteForceSession, FuzzResult,
+     9→//         ApiEndpoint, ContainerScan, ComplianceResult
+    10→// ═══════════════════════════════════════════════════════════════════════════════
+    11→
+    12→generator client {
+    13→  provider = "prisma-client-js"
+    14→}
+    15→
+    16→datasource db {
+    17→  provider = "sqlite"
+    18→  url      = env("DATABASE_URL")
+    19→}
+    20→
+    21→// ============================================================================
+    22→// ASSET MANAGEMENT
+    23→// ============================================================================
+    24→
+    25→/// Core asset representing a target in the audit scope
+    26→model Asset {
+    27→  id          String   @id @default(cuid())
+    28→  ipAddress   String?  @unique // IPv4/IPv6 address
+    29→  hostname    String?  // DNS hostname (if resolvable)
+    30→  macAddress  String?  // MAC address (if on local network)
+    31→  assetType   AssetType @default(HOST) // HOST, SUBDOMAIN, NETWORK_RANGE, URL
+    32→  osGuess     String?  // OS fingerprinting result
+    33→  status      AssetStatus @default(PENDING) // PENDING, SCANNING, COMPLETED, ERROR
+    34→  
+    35→  // Relationships
+    36→  services    Service[]
+    37→  vulnerabilities Vulnerability[]
+    38→  scanTargets ScanTarget[]
+    39→  attackPathNodes AttackPathNode[]
+    40→  dnsRecords   DnsRecord[]
+    41→  discoveredPaths DiscoveredPath[]
+    42→  techStacks   TechStack[]
+    43→  wafDetection WafDetection?
+    44→  apiEndpoints ApiEndpoint[]
+    45→  
+    46→  // Metadata
+    47→  firstSeen   DateTime @default(now())
+    48→  lastScanned DateTime?
+    49→  tags        String?  // JSON array of tags for grouping
+    50→  
+    51→  createdAt   DateTime @default(now())
+    52→  updatedAt   DateTime @updatedAt
+    53→  
+    54→  @@index([ipAddress])
+    55→  @@index([hostname])
+    56→  @@index([assetType])
+    57→  @@index([status])
+    58→}
+    59→
+    60→enum AssetType {
+    61→  HOST
+    62→  SUBDOMAIN
+    63→  NETWORK_RANGE
+    64→  URL
+    65→}
+    66→
+    67→enum AssetStatus {
+    68→  PENDING
+    69→  SCANNING
+    70→  COMPLETED
+    71→  ERROR
+    72→}
+    73→
+    74→// ============================================================================
+    75→// SERVICE DISCOVERY
+    76→// ============================================================================
+    77→
+    78→/// Open port/service discovered on an asset
+    79→model Service {
+    80→  id            String      @id @default(cuid())
+    81→  assetId       String
+    82→  asset         Asset       @relation(fields: [assetId], references: [id], onDelete: Cascade)
+    83→  
+    84→  port          Int         // Port number (1-65535)
+    85→  protocol      Protocol    @default(TCP) // TCP, UDP
+    86→  state         ServiceState @default(OPEN) // OPEN, FILTERED, CLOSED, OPEN_FILTERED
+    87→  
+    88→  service       String?     // Detected service name (e.g., "http", "ssh", "ftp")
+    89→  product       String?     // Product name (e.g., "Apache", "OpenSSH")
+    90→  version       String?     // Version string (e.g., "2.4.41")
+    91→  banner        String?     // Raw banner response from service
+    92→  confidence    Float       @default(0.0) // 0.0-1.0 confidence in fingerprint
+    93→  
+    94→  // SSL/TLS specific
+    95→  isSsl         Boolean     @default(false)
+    96→  sslVersion    String?
+    97→  sslCipher     String?
+    98→  certificate   String?     // PEM encoded certificate (truncated)
+    99→  
+   100→  // Timing
+   101→  detectedAt    DateTime    @default(now())
+   102→  
+   103→  // Relationships
+   104→  vulnerabilities Vulnerability[]
+   105→  
+   106→  @@unique([assetId, port, protocol]) // Prevent duplicate entries
+   107→  @@index([port])
+   108→  @@index([service])
+   109→  @@index([state])
+   110→}
+   111→
+   112→enum Protocol {
+   113→  TCP
+   114→  UDP
+   115→}
+   116→
+   117→enum ServiceState {
+   118→  OPEN
+   119→  FILTERED
+   120→  CLOSED
+   121→  OPEN_FILTERED
+   122→}
+   123→
+   124→// ============================================================================
+   125→// VULNERABILITY MANAGEMENT
+   126→// ============================================================================
+   127→
+   128→/// Discovered vulnerability with full context
+   129→model Vulnerability {
+   130→  id              String          @id @default(cuid())
+   131→  assetId         String
+   132→  asset           Asset           @relation(fields: [assetId], references: [id], onDelete: Cascade)
+   133→  serviceId       String?
+   134→  service         Service?        @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+   135→  
+   136→  // Classification
+   137→  title           String          // Human-readable vulnerability name
+   138→  description     String?         // Detailed description
+   139→  category        VulnCategory    // Type of vulnerability
+   140→  severity        Severity        @default(INFO) // CVSS-based severity
+   141→  cvssScore       Float?          // 0.0-10.0 CVSS score
+   142→  cvssVector      String?         // CVSS v3.1 vector string
+   143→  
+   144→  // Standard mappings
+   145→  cveId           String?         // CVE identifier if known
+   146→  cweId           String?         // CWE identifier
+   147→  owaspCategory   String?         // OWASP Top 10 category
+   148→  attackPattern   String?         // MITRE ATT&CK technique ID
+   149→  
+   150→  // Detection details
+   151→  location        String?         // URL, parameter, or path where found
+   152→  payloadUsed     String?         // Payload that triggered detection
+   153→  rawResponse     String?         // Server response showing vulnerability
+   154→  requestDetails  String?         // Full request that was sent (JSON)
+   155→  
+   156→  // Verification
+   157→  verificationStatus VerificationStatus @default(UNVERIFIED)
+   158→  verifiedAt      DateTime?
+   159→  proofOfConcept  String?         // Safe PoC output
+   160→  falsePositive   Boolean         @default(false)
+   161→  confidence      Float           @default(0.5) // 0.0-1.0 confidence score
+   162→  
+   163→  // Remediation
+   164→  remediation     String?         // How to fix
+   165→  references      String?         // JSON array of reference URLs
+   166→  
+   167→  // Relationships
+   168→  attackPathEdges AttackPathEdge[] // Edges where this vuln is exploited
+   169→  
+   170→  // Metadata
+   171→  discoveredAt    DateTime        @default(now())
+   172→  discoveredBy    String          @default("automated") // Scanner module name
+   173→  
+   174→  @@index([assetId])
+   175→  @@index([severity])
+   176→  @@index([category])
+   177→  @@index([verificationStatus])
+   178→  @@index([cveId])
+   179→  @@map("vulnerabilities")
+   180→}
+   181→
+   182→enum VulnCategory {
+   183→  // Injection
+   184→  SQL_INJECTION
+   185→  COMMAND_INJECTION
+   186→  XPATH_INJECTION
+   187→  LDAP_INJECTION
+   188→  NOSQL_INJECTION
+   189→  SSTI // Server-Side Template Injection
+   190→  
+   191→  // XSS
+   192→  REFLECTED_XSS
+   193→  STORED_XSS
+   194→  DOM_BASED_XSS
+   195→  
+   196→  // File attacks
+   197→  LOCAL_FILE_INCLUSION
+   198→  REMOTE_FILE_INCLUSION
+   199→  PATH_TRAVERSAL
+   200→  ARBITRARY_FILE_READ
+   201→  ARBITRARY_FILE_WRITE
+   202→  
+   203→  // Access control
+   204→  BROKEN_ACCESS_CONTROL
+   205→  IDOR // Insecure Direct Object Reference
+   206→  PRIVILEGE_ESCALATION
+   207→  
+   208→  // External interactions
+   209→  SSRF // Server-Side Request Forgery
+   210→  OPEN_REDIRECT
+   211→  
+   212→  // Info disclosure
+   213→  INFORMATION_DISCLOSURE
+   214→  SENSITIVE_DATA_EXPOSURE
+   215→  SERVER_INFO_LEAKAGE
+   216→  GIT_DISCLOSURE
+   217→  ENV_DISCLOSURE
+   218→  BACKUP_FILE_DISCLOSURE
+   219→  
+   220→  // Authentication/Session
+   221→  WEAK_AUTHENTICATION
+   222→  SESSION_FIXATION
+   223→  CSRF
+   224→  CLICKJACKING
+   225→  
+   226→  // Configuration
+   227→  SECURITY_MISCONFIGURATION
+   228→  DEFAULT_CREDENTIALS
+   229→  MISSING_SECURITY_HEADERS
+   230→  TLS_MISCONFIGURATION
+   231→  CORS_MISCONFIGURATION
+   232→  
+   233→  // Crypto
+   234→  WEAK_CRYPTOGRAPHY
+   235→  CERTIFICATE_ERROR
+   236→  
+   237→  // Network
+   238→  OPEN_PORT
+   239→  SERVICE_VULNERABILITY
+   240→  DEFAULT_CREDENTIALS_SERVICE
+   241→  
+   242→  // Other
+   243→  DENIAL_OF_SERVICE
+   244→  UNKNOWN
+   245→}
+   246→
+   247→enum Severity {
+   248→  CRITICAL // 9.0-10.0
+   249→  HIGH     // 7.0-8.9
+   250→  MEDIUM   // 4.0-6.9
+   251→  LOW      // 0.1-3.9
+   252→  INFO     // 0.0 (Informational)
+   253→}
+   254→
+   255→enum VerificationStatus {
+   256→  UNVERIFIED
+   257→  VERIFIED_TRUE_POSITIVE
+   258→  VERIFIED_FALSE_POSITIVE
+   259→  CONFIRMED_MANUAL
+   260→  ERROR_DURING_VERIFICATION
+   261→}
+   262→
+   263→// ============================================================================
+   264→// SCAN MANAGEMENT
+   265→// ============================================================================
+   266→
+   267→/// Audit scan job configuration and tracking
+   268→model Scan {
+   269→  id              String        @id @default(cuid())
+   270→  name            String        // Human-readable scan name
+   271→  scanType        ScanType      @default(COMPREHENSIVE)
+   272→  status          ScanStatus    @default(QUEUED)
+   273→  
+   274→  // Scope definition
+   275→  targets         ScanTarget[]  // Assets being scanned
+   276→  
+   277→  // Configuration (JSON)
+   278→  config          String?       // JSON object with scan parameters
+   279→  
+   280→  // Progress tracking
+   281→  progress        Float         @default(0.0) // 0.0-100.0 percentage
+   282→  currentPhase    String?       // Current scanning phase
+   283→  startedAt       DateTime?
+   284→  completedAt     DateTime?
+   285→  
+   286→  // Results summary
+   287→  totalAssets     Int           @default(0)
+   288→  scannedAssets   Int           @default(0)
+   289→  totalServices   Int           @default(0)
+   290→  totalVulns      Int           @default(0)
+   291→  vulnsBySeverity String?       // JSON object {critical: N, high: N, ...}
+   292→  
+   293→  // Error handling
+   294→  errorMessage    String?
+   295→  errorDetails    String?
+   296→  
+   297→  // Relationships
+   298→  report            Report?
+   299→  complianceResults ComplianceResult[]
+   300→  
+   301→  createdAt       DateTime      @default(now())
+   302→  updatedAt       DateTime      @updatedAt
+   303→  
+   304→  @@index([status])
+   305→  @@index([scanType])
+   306→  @@index([createdAt])
+   307→}
+   308→
+   309→/// Individual target within a scan
+   310→model ScanTarget {
+   311→  id          String   @id @default(cuid())
+   312→  scanId      String
+   313→  scan        Scan     @relation(fields: [scanId], references: [id], onDelete: Cascade)
+   314→  assetId     String?
+   315→  asset       Asset?   @relation(fields: [assetId], references: [id], onDelete: SetNull)
+   316→  
+   317→  targetValue String   // IP, hostname, URL, or CIDR range
+   318→  targetType  TargetType @default(IP)
+   319→  
+   320→  status      TargetStatus @default(PENDING)
+   321→  progress    Float    @default(0.0)
+   322→  error       String?
+   323→  
+   324→  createdAt   DateTime @default(now())
+   325→  updatedAt   DateTime @updatedAt
+   326→  
+   327→  @@index([scanId])
+   328→  @@index([status])
+   329→}
+   330→
+   331→enum ScanType {
+   332→  PORT_SCAN           // Network port scanning only
+   333→  SERVICE_DETECT      // Service fingerprinting
+   334→  WEB_SCAN            // Web application vulnerability scan
+   335→  COMPREHENSIVE       // Full audit (port + service + web)
+   336→  STEALTH             // Slow, quiet scanning
+   337→  CUSTOM              // User-defined scan profile
+   338→}
+   339→
+   340→enum ScanStatus {
+   341→  QUEUED
+   342→  RUNNING
+   343→  PAUSED
+   344→  COMPLETED
+   345→  CANCELLED
+   346→  FAILED
+   347→  PARTIAL             // Completed with some errors
+   348→}
+   349→
+   350→enum TargetType {
+   351→  IP
+   352→  HOSTNAME
+   353→  URL
+   354→  CIDR_RANGE
+   355→}
+   356→
+   357→enum TargetStatus {
+   358→  PENDING
+   359→  SCANNING
+   360→  COMPLETED
+   361→  ERROR
+   362→  SKIPPED
+   363→}
+   364→
+   365→// ============================================================================
+   366→// ATTACK PATH MAPPING (Graph Structure)
+   367→// ============================================================================
+   368→
+   369→/// Node in attack path graph (represents an asset or state)
+   370→model AttackPathNode {
+   371→  id          String       @id @default(cuid())
+   372→  graphId     String       // Graph/session identifier
+   373→  assetId     String?
+   374→  asset       Asset?       @relation(fields: [assetId], references: [id], onDelete: Cascade)
+   375→  
+   376→  nodeType    NodeType     @default(ASSET)
+   377→  label       String       // Display label
+   378→  properties  String?      // JSON object with node properties
+   379→  
+   380→  // Position for visualization
+   381→  posX        Float?
+   382→  posY        Float?
+   383→  
+   384→  // Relationships
+   385→  edgesAsSource AttackPathEdge[] @relation("SourceNode")
+   386→  edgesAsTarget AttackPathEdge[] @relation("TargetNode")
+   387→  
+   388→  createdAt   DateTime     @default(now())
+   389→  
+   390→  @@index([graphId])
+   391→  @@index([nodeType])
+   392→}
+   393→
+   394→/// Edge in attack path graph (represents exploitation step)
+   395→model AttackPathEdge {
+   396→  id          String       @id @default(cuid())
+   397→  graphId     String       // Graph/session identifier
+   398→  
+   399→  sourceId    String
+   400→  source      AttackPathNode @relation("SourceNode", fields: [sourceId], references: [id], onDelete: Cascade)
+   401→  
+   402→  targetId    String
+   403→  target      AttackPathNode @relation("TargetNode", fields: [targetId], references: [id], onDelete: Cascade)
+   404→  
+   405→  vulnerabilityId String?
+   406→  vulnerability   Vulnerability? @relation(fields: [vulnerabilityId], references: [id], onDelete: Cascade)
+   407→  
+   408→  edgeType    EdgeType     @default(EXPLOITS)
+   409→  label       String       // Edge label (e.g., "uses default creds")
+   410→  weight      Float        @default(1.0) // Edge weight for path analysis
+   411→  properties  String?      // JSON with additional data
+   412→  
+   413→  createdAt   DateTime     @default(now())
+   414→  
+   415→  @@index([graphId])
+   416→  @@index([vulnerabilityId])
+   417→}
+   418→
+   419→enum NodeType {
+   420→  ASSET
+   421→  VULNERABILITY
+   422→  CREDENTIAL
+   423→  NETWORK_ZONE
+   424→  ENTRY_POINT
+   425→  OBJECTIVE
+   426→}
+   427→
+   428→enum EdgeType {
+   429→  EXPLOITS         // Vulnerability exploitation
+   430→  CONNECTS_TO      // Network connection
+   431→  USES_CREDENTIALS // Authentication relationship
+   432→  ALLOWS_ACCESS_TO // Access granted
+   433→  LEADS_TO         // General progression
+   434→}
+   435→
+   436→// ============================================================================
+   437→// REPORTING
+   438→// ============================================================================
+   439→
+   440→/// Generated audit report
+   441→model Report {
+   442→  id              String        @id @default(cuid())
+   443→  scanId          String        @unique
+   444→  scan            Scan          @relation(fields: [scanId], references: [id], onDelete: Cascade)
+   445→  
+   446→  title           String
+   447→  executiveSummary String?      // Markdown formatted summary
+   448→  methodology     String?       // Testing methodology used
+   449→  findingsSummary String?       // JSON with aggregated findings
+   450→  
+   451→  // Report sections (Markdown/HTML)
+   452→  assetOverview   String?       // Discovered assets section
+   453→  networkFindings String?       // Network-level findings
+   454→  webFindings     String?       // Web application findings
+   455→  attackPaths     String?       // Attack path analysis
+   456→  
+   457→  // Statistics
+   458→  riskScore       Float?        // Overall risk score 0-100
+   459→  recommendations String?       // Remediation recommendations
+   460→  
+   461→  // Output
+   462→  format          ReportFormat  @default(MARKDOWN)
+   463→  content         String?       // Full generated report
+   464→  pdfPath         String?       // Path to generated PDF (if applicable)
+   465→  
+   466→  generatedAt     DateTime      @default(now())
+   467→  
+   468→  @@index([scanId])
+   469→  @@index([generatedAt])
+   470→}
+   471→
+   472→enum ReportFormat {
+   473→  MARKDOWN
+   474→  HTML
+   475→  PDF
+   476→  JSON
+   477→  CSV
+   478→}
+   479→
+   480→// ============================================================================
+   481→// SIGNATURE DATABASE (for service fingerprinting)
+   482→// ============================================================================
+   483→
+   484→/// Service signature for banner matching
+   485→model ServiceSignature {
+   486→  id              String        @id @default(cuid())
+   487→  service         String        // Service name (e.g., "ssh", "http", "ftp")
+   488→  product         String?       // Product name pattern (regex)
+   489→  versionPattern  String?       // Version regex pattern
+   490→  bannerPattern   String        // Regex to match against banner
+   491→  bannerRegex     String        // Compiled regex (same as pattern)
+   492→  confidence      Float         @default(0.8) // Match confidence
+   493→  cpeIdentifier   String?       // Common Platform Enumeration
+   494→  
+   495→  // Categorization
+   496→  category        String?       // Service category
+   497→  description     String?       // Human-readable description
+   498→  
+   499→  // Default ports this service runs on
+   500→  defaultPorts    String?       // JSON array of common ports
+   501→  
+   502→  // Known CVEs for this service pattern
+   503→  knownCves       String?       // JSON array of CVE IDs
+   504→  
+   505→  isActive        Boolean       @default(true)
+   506→  createdAt       DateTime      @default(now())
+   507→  updatedAt       DateTime      @updatedAt
+   508→  
+   509→  @@index([service])
+   510→  @@index([category])
+   511→  @@index([isActive])
+   512→}
+   513→
+   514→// ============================================================================
+   515→// PAYLOAD DATABASE (for vulnerability scanning)
+   516→// ============================================================================
+   517→
+   518→/// Attack payload for vulnerability testing
+   519→model Payload {
+   520→  id              String        @id @default(cuid())
+   521→  category        VulnCategory  // What type of vuln this tests
+   522→  name            String        // Human-readable name
+   523→  payload         String        // Actual payload string
+   524→  encoding        PayloadEncoding @default(NONE) // Encoding applied before sending
+   525→  
+   526→  // Effectiveness
+   527→  successRate     Float         @default(0.0) // Historical success rate
+   528→  severityIfFound Severity      @default(HIGH) // Severity if this payload works
+   529→  
+   530→  // Metadata
+   531→  description     String?       // When/how to use this
+   532→  platform        String?       // Target platform (if specific)
+   533→  source          String?       // Source/reference
+   534→  
+   535→  isActive        Boolean       @default(true)
+   536→  createdAt       DateTime      @default(now())
+   537→  
+   538→  @@index([category])
+   539→  @@index([isActive])
+   540→}
+   541→
+   542→enum PayloadEncoding {
+   543→  NONE
+   544→  URL_ENCODED
+   545→  BASE64
+   546→  HTML_ENTITY
+   547→  DOUBLE_URL_ENCODED
+   548→  UNICODE
+   549→  HEX
+   550→}
+   551→
+   552→// ============================================================================
+   553→// AUDIT LOGGING
+   554→// ============================================================================
+   555→
+   556→/// Comprehensive audit trail
+   557→model AuditLog {
+   558→  id              String        @id @default(cuid())
+   559→  
+   560→  // Action details
+   561→  action          String        // Action performed
+   562→  category        AuditCategory @default(API_CALL)
+   563→  actor           String?       // User or system that performed action
+   564→  resourceId      String?       // Resource affected
+   565→  resourceType    String?       // Type of resource
+   566→  
+   567→  // Details
+   568→  details         String?       // JSON object with action details
+   569→  ipAddress       String?       // Source IP (for API calls)
+   570→  userAgent       String?       // User agent
+   571→  
+   572→  // Outcome
+   573→  success         Boolean       @default(true)
+   574→  errorMessage    String?
+   575→  
+   576→  // Timing
+   577→  duration        Int?          // Duration in milliseconds
+   578→  timestamp       DateTime      @default(now())
+   579→  
+   580→  @@index([action])
+   581→  @@index([category])
+   582→  @@index([timestamp])
+   583→  @@index([resourceId])
+   584→}
+   585→
+   586→enum AuditCategory {
+   587→  SCAN_START
+   588→  SCAN_COMPLETE
+   589→  SCAN_CANCEL
+   590→  VULN_FOUND
+   591→  VULN_VERIFIED
+   592→  API_CALL
+   593→  AUTHENTICATION
+   594→  AUTHORIZATION
+   595→  EXPORT
+   596→  SYSTEM
+   597→  ERROR
+   598→  DNS_ENUMERATION
+   599→  SUBDOMAIN_DISCOVERY
+   600→  DIRECTORY_BRUTEFORCE
+   601→  BRUTE_FORCE_ATTACK
+   602→  FUZZING_TEST
+   603→  EXPLOITATION_ATTEMPT
+   604→}
+   605→
+   606→// ============================================================================
+   607→// DNS RECORDS (for DNS Enumeration Module)
+   608→// ============================================================================
+   609→
+   610→/// DNS record discovered during enumeration
+   611→model DnsRecord {
+   612→  id            String        @id @default(cuid())
+   613→  assetId       String
+   614→  asset         Asset         @relation(fields: [assetId], references: [id], onDelete: Cascade)
+   615→  
+   616→  recordType    DnsRecordType // A, AAAA, MX, NS, TXT, CNAME, SOA, etc.
+   617→  value         String        // Record value (IP address, hostname, text)
+   618→  ttl           Int?          // Time-to-live
+   619→  priority      Int?          // Priority (for MX records)
+   620→  
+   621→  // Metadata
+   622→  discoveredAt  DateTime      @default(now())
+   623→  
+   624→  @@index([assetId])
+   625→  @@index([recordType])
+   626→}
+   627→
+   628→enum DnsRecordType {
+   629→  A
+   630→  AAAA
+   631→  MX
+   632→  NS
+   633→  TXT
+   634→  CNAME
+   635→  SOA
+   636→  PTR
+   637→  SRV
+   638→  CAA
+   639→  DS
+   640→  DNSKEY
+   641→}
+   642→
+   643→// ============================================================================
+   644→// SUBDOMAINS (for Subdomain Enumeration Module)
+   645→// ============================================================================
+   646→
+   647→/// Discovered subdomain
+   648→model Subdomain {
+   649→  id            String        @id @default(cuid())
+   650→  domain        String        // Parent domain (example.com)
+   651→  subdomain     String        // Full subdomain (www.example.com)
+   652→  ipAddress     String?       // Resolved IP address
+   653→  ipAddress6    String?       // IPv6 address if available
+   654→  httpStatus    Int?          // HTTP status code if probed
+   655→  title         String?       // Page title if HTTP accessible
+   656→  technologies  String?       // JSON array of detected technologies
+   657→  cnameChain    String?       // JSON array of CNAME chain
+   658→  takeover      Boolean       @default(false) // Possible takeover?
+   659→  takeoverReason String?     // Why we think it's takeoverable
+   660→  
+   661→  source        String        @default("dns") // How it was found (dns, crt, brute, etc.)
+   662→  discoveredAt  DateTime      @default(now())
+   663→  
+   664→  @@index([domain])
+   665→  @@index([subdomain])
+   666→  @@index([ipAddress])
+   667→  @@index([takeover])
+   668→}
+   669→
+   670→// ============================================================================
+   671→// DISCOVERED PATHS (for Directory Buster Module)
+   672→// ============================================================================
+   673→
+   674→/// Discovered path/file/directory
+   675→model DiscoveredPath {
+   676→  id            String        @id @default(cuid())
+   677→  assetId       String
+   678→  asset         Asset         @relation(fields: [assetId], references: [id], onDelete: Cascade)
+   679→  
+   680→  path          String        // Discovered path (/admin, /backup.sql, etc.)
+   681→  method        String        @default("GET") // HTTP method used
+   682→  statusCode    Int           // Response status code
+   683→  contentType   String?       // Content-Type header
+   684→  contentLength Int?          // Content-Length header
+   685→  size          Int?          // Actual response size
+   686→  responseTime  Float?        // Response time in milliseconds
+   687→  redirectUrl   String?       // If redirect, where to
+   688→  
+   689→  classification PathClass   @default(UNKNOWN) // What type of path is this
+   690→  source        String        @default("directory-buster") // Tool that found it
+   691→  
+   692→  discoveredAt  DateTime      @default(now())
+   693→  
+   694→  @@index([assetId])
+   695→  @@index([statusCode])
+   696→  @@index([classification])
+   697→}
+   698→
+   699→enum PathClass {
+   700→  DIRECTORY
+   701→  FILE
+   702→  API_ENDPOINT
+   703→  BACKUP_FILE
+   704→  CONFIG_FILE
+   705→  SENSITIVE_FILE
+   706→  ADMIN_PANEL
+   707→  DEBUG_ENDPOINT
+   708→  UNKNOWN
+   709→}
+   710→
+   711→// ============================================================================
+   712→// TECHNOLOGY STACK (for Tech Detector Module)
+   713→// ============================================================================
+   714→/// Detected technology on a target
+   715→model TechStack {
+   716→  id            String        @id @default(cuid())
+   717→  assetId       String
+   718→  asset         Asset         @relation(fields: [assetId], references: [id], onDelete: Cascade)
+   719→  
+   720→  category      TechCategory  // Type of technology
+   721→  name          String        // Technology name (e.g., "Nginx", "React")
+   722→  version       String?       // Detected version
+   723→  confidence    Float         @default(0.5) // 0-1 confidence score
+   724→  evidence      String?       // How/where we detected it
+   725→  iconUrl       String?       // Icon URL for display
+   726→  
+   727→  discoveredAt  DateTime      @default(now())
+   728→  
+   729→  @@unique([assetId, category, name]) // Prevent duplicates
+   730→  @@index([assetId])
+   731→  @@index([category])
+   732→  @@index([name])
+   733→}
+   734→
+   735→enum TechCategory {
+   736→  WEB_SERVER
+   737→  PROGRAMMING_LANGUAGE
+   738→  FRAMEWORK_FRONTEND
+   739→  FRAMEWORK_BACKEND
+   740→  CMS
+   741→  DATABASE
+   742→  OPERATING_SYSTEM
+   743→  CDN
+   744→  ANALYTICS
+   745→  ADVERTISING
+   746→  JAVASCRIPT_LIB
+   747→  CSS_FRAMEWORK
+   748→  WEB_SOCKET
+   749→  CONTAINER
+   750→  LOAD_BALANCER
+   751→  SECURITY_WAF
+   752→  SERVER
+   753→  OTHER
+   754→}
+   755→
+   756→// ============================================================================
+   757→// WAF DETECTION RESULTS
+   758→// ============================================================================
+   759→
+   760→/// Web Application Firewall detection result
+   761→model WafDetection {
+   762→  id            String        @id @default(cuid())
+   763→  assetId       String        @unique
+   764→  asset         Asset         @relation(fields: [assetId], references: [id], onDelete: Cascade)
+   765→  
+   766→  wafName       String?       // Detected WAF name (e.g., "Cloudflare")
+   767→  wafVendor     String?       // Vendor (e.g., "Cloudflare Inc.")
+   768→  wafVersion    String?       // Version if detectable
+   769→  confidence    Float         @default(0.0) // Detection confidence
+   770→  
+   771→  signatures    String?       // JSON array of matched signatures
+   772→  bypassHints   String?       // JSON array of potential bypass methods
+   773→  
+   774→  detectedAt    DateTime      @default(now())
+   775→  
+   776→  @@index([assetId])
+   777→}
+   778→
+   779→// ============================================================================
+   780→// BRUTE FORCE SESSIONS
+   781→// ============================================================================
+   782→
+   783→/// Brute force attack session tracking
+   784→model BruteForceSession {
+   785→  id            String        @id @default(cuid())
+   786→  target        String        // Target URL or host:port
+   787→  targetType    TargetService  // Service being attacked
+   788→  
+   789→  status        SessionStatus @default(RUNNING)
+   790→  config        String?       // JSON configuration
+   791→  
+   792→  attempts      Int           @default(0) // Total attempts made
+   793→  successful    Boolean       @default(false)
+   794→  credentials   String?       // JSON {username, password} if found
+   795→  
+   796→  startedAt     DateTime      @default(now())
+   797→  completedAt   DateTime?
+   798→  
+   799→  error         String?       // Error message if failed
+   800→  
+   801→  @@index([target])
+   802→  @@index([status])
+   803→  @@index([targetType])
+   804→}
+   805→
+   806→enum TargetService {
+   807→  HTTP_BASIC
+   808→  HTTP_FORM
+   809→  FTP
+   810→  SSH
+   811→  SMTP
+   812→  POP3
+   813→  IMAP
+   814→  MONGODB
+   815→  REDIS
+   816→  MYSQL
+   817→  POSTGRESQL
+   818→  RDP
+   819→  VNC
+   820→}
+   821→
+   822→enum SessionStatus {
+   823→  RUNNING
+   824→  COMPLETED
+   825→  CANCELLED
+   826→  SUCCESS
+   827→  FAILED
+   828→}
+   829→
+   830→// ============================================================================
+   831→// FUZZING RESULTS
+   832→// ============================================================================
+   833→
+   834→/// Individual fuzzing result
+   835→model FuzzResult {
+   836→  id            String        @id @default(cuid())
+   837→  sessionId     String        // Parent session ID
+   838→  
+   839→  payload       String        // Payload that was sent
+   840→  position      Int           // Position in wordlist
+   841→  
+   842→  statusCode    Int           // Response status code
+   843→  size          Int?          // Response size
+   844→  words         Int?          // Word count in response
+   845→  lines         Int?          // Line count in response
+   846→  time          Float?        // Response time
+   847→  
+   848→  isInteresting Boolean      @default(false)
+   849→  reason        String?       // Why marked interesting
+   850→  
+   851→  responseSnippet String?     // First 500 chars of response
+   852→  
+   853→  testedAt      DateTime      @default(now())
+   854→  
+   855→  @@index([sessionId])
+   856→  @@index([isInteresting])
+   857→  @@index([statusCode])
+   858→}
+   859→
+   860→// ============================================================================
+   861→// API ENDPOINTS DISCOVERED
+   862→// ============================================================================
+   863→
+   864→/// Discovered API endpoint
+   865→model ApiEndpoint {
+   866→  id              String        @id @default(cuid())
+   867→  assetId         String
+   868→  asset           Asset         @relation(fields: [assetId], references: [id], onDelete: Cascade)
+   869→  
+   870→  path            String        // Endpoint path (/api/users, /v2/auth)
+   871→  method          String        @default("GET") // HTTP method
+   872→  
+   873→  authRequired    Boolean       @default(false)
+   874→  authType        String?       // Type of auth (Bearer, Basic, API Key, etc.)
+   875→  parameters      String?       // JSON of query/body params
+   876→  requestFormat   String?       // JSON, XML, form-data
+   877→  responseFormat  String?       // Expected response format
+   878→  
+   879→  description     String?       // Auto-detected or user-added description
+   880→  vulnerabilityIds String?     // JSON array of related vulnerability IDs
+   881→  
+   882→  discoveredAt    DateTime      @default(now())
+   883→  
+   884→  @@index([assetId])
+   885→  @@index([method])
+   886→  @@index([authRequired])
+   887→}
+   888→
+   889→// ============================================================================
+   890→// CONTAINER SCANS
+   891→// ============================================================================
+   892→
+   893→/// Container security scan result
+   894→model ContainerScan {
+   895→  id            String        @id @default(cuid())
+   896→  containerId   String        // Container ID or name
+   897→  imageName     String?       // Docker image name
+   898→  imageTag      String?       // Image tag
+   899→  
+   900→  findings      String?       // JSON array of findings
+   901→  riskScore     Float         @default(0.0) // 0-100 risk score
+   902→  
+   903→  // Configuration issues
+   904→  isPrivileged  Boolean       @default(false)
+   905→  hasSensitiveMounts Boolean  @default(false)
+   906→  hasNetworkAccess   Boolean  @default(false)
+   907→  capabilities  String?       // JSON of container capabilities
+   908→  
+   909→  scannedAt     DateTime      @default(now())
+   910→  
+   911→  @@index([containerId])
+   912→  @@index([riskScore])
+   913→}
+   914→
+   915→// ============================================================================
+   916→// COMPLIANCE RESULTS
+   917→// ============================================================================
+   918→
+   919→/// Compliance check result
+   920→model ComplianceResult {
+   921→  id            String        @id @default(cuid())
+   922→  scan          Scan          @relation(fields: [scanId], references: [id], onDelete: Cascade)
+   923→  scanId        String
+   924→  
+   925→  framework     ComplianceFramework // Which compliance framework
+   926→  control       String        // Control identifier/code
+   927→  controlName   String?       // Human-readable control name
+   928→  
+   929→  status        ControlStatus  // Pass/Fail/Warning/Info
+   930→  score         Float         @default(0.0) // Control-specific score
+   931→  
+   932→  evidence      String?       // Evidence of pass/fail
+   933→  remediation   String?       // How to fix if failed
+   934→  severity      Severity      @default(INFO)
+   935→  
+   936→  checkedAt     DateTime      @default(now())
+   937→  
+   938→  @@index([scanId])
+   939→  @@index([framework])
+   940→  @@index([status])
+   941→}
+   942→
+   943→enum ComplianceFramework {
+   944→  OWASP_TOP10
+   945→  PCI_DSS
+   946→  ISO_27001
+   947→  SOC2
+   948→  NIST_CSF
+   949→  HIPAA
+   950→  GDPR
+   951→  CIS_BENCHMARKS
+   952→  NIST_800_53
+   953→}
+   954→
+   955→enum ControlStatus {
+   956→  PASS
+   957→  FAIL
+   958→  WARNING
+   959→  INFO
+   960→  NOT_APPLICABLE
+   961→  NOT_TESTED
+   962→}
+   963→
