@@ -347,11 +347,22 @@ export async function POST(
         },
       });
 
-      // Return proxied response with metadata
+      // CRITICAL FIX: Check if the SERVICE reported success, not just HTTP 200
+      // The mini-service returns { success: true/false, ... } in responseData
+      const serviceSuccess = responseData && typeof responseData === 'object' 
+        ? responseData.success !== false 
+        : true;
+      
+      const serviceError = responseData && typeof responseData === 'object' 
+        ? responseData.error || responseData.message 
+        : null;
+
+      // Return proxied response with CORRECT success status
       return NextResponse.json(
         {
-          success: response.ok,
+          success: serviceSuccess,  // Use SERVICE's success, not HTTP status
           data: responseData,
+          error: serviceError || undefined,
           meta: {
             tool: toolName,
             port: toolConfig.port,
@@ -361,7 +372,7 @@ export async function POST(
             timestamp: new Date().toISOString(),
           },
         },
-        { status: response.status }
+        { status: serviceSuccess ? response.status : 422 }  // 422 Unprocessable Entity for scan errors
       );
     } catch (serviceError) {
       clearTimeout(timeoutId);
