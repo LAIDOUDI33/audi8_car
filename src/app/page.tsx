@@ -1391,18 +1391,49 @@ function ToolLauncherModal({
         ) : (
           /* ===== RESULTS VIEW ===== */
           <div className="space-y-6 py-4">
+            {/* ⚠️ SIMULATION MODE WARNING - Only shown when results are fake */}
+            {executionResult.meta?.isSimulated && (
+              <div className="p-4 rounded-lg bg-amber-500/10 border border-amber-500/40 animate-pulse">
+                <div className="flex items-start gap-3">
+                  <div className="p-2 rounded-full bg-amber-500/20 flex-shrink-0">
+                    <AlertTriangle className="h-5 w-5 text-amber-500" />
+                  </div>
+                  <div className="flex-1">
+                    <p className="font-bold text-amber-700 dark:text-amber-400">
+                      ⚠️ SIMULATION MODE - NOT A REAL SCAN
+                    </p>
+                    <p className="text-sm text-amber-600 dark:text-amber-500 mt-1">
+                      {executionResult.meta?.warningDetails || executionResult.meta?.warning || 'The security scanner service is not running. The results below are DEMO DATA only, not from an actual security scan.'}
+                    </p>
+                    <div className="mt-2 p-2 rounded bg-amber-500/10 text-xs font-mono text-amber-700 dark:text-amber-400">
+                      Target "{executionResult.target}" was NOT actually scanned. Start the microservices to perform real scans.
+                    </div>
+                  </div>
+                  <Badge variant="outline" className="bg-amber-500/20 border-amber-500/50 text-amber-600 flex-shrink-0">
+                    DEMO
+                  </Badge>
+                </div>
+              </div>
+            )}
+
             {/* Success Header */}
-            <div className="flex items-center justify-between p-4 rounded-lg bg-emerald-500/10 border border-emerald-500/30">
+            <div className={`flex items-center justify-between p-4 rounded-lg border ${executionResult.meta?.isSimulated ? 'bg-amber-500/10 border-amber-500/30' : 'bg-emerald-500/10 border-emerald-500/30'}`}>
               <div className="flex items-center gap-3">
-                <div className="p-2 rounded-full bg-emerald-500/20">
-                  <CheckCircle2 className="h-5 w-5 text-emerald-500" />
+                <div className={`p-2 rounded-full ${executionResult.meta?.isSimulated ? 'bg-amber-500/20' : 'bg-emerald-500/20'}`}>
+                  {executionResult.meta?.isSimulated ? (
+                    <AlertTriangle className="h-5 w-5 text-amber-500" />
+                  ) : (
+                    <CheckCircle2 className="h-5 w-5 text-emerald-500" />
+                  )}
                 </div>
                 <div>
-                  <p className="font-semibold text-emerald-700 dark:text-emerald-400">Scan Completed Successfully</p>
+                  <p className={`font-semibold ${executionResult.meta?.isSimulated ? 'text-amber-700 dark:text-amber-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
+                    {executionResult.meta?.isSimulated ? 'Demo Results Returned (Not Real)' : 'Scan Completed Successfully'}
+                  </p>
                   <p className="text-sm text-muted-foreground">Target: {executionResult.target}</p>
                 </div>
               </div>
-              <Badge variant="outline" className="bg-emerald-500/10 border-emerald-500/30 text-emerald-600">
+              <Badge variant="outline" className={`${executionResult.meta?.isSimulated ? 'bg-amber-500/10 border-amber-500/30 text-amber-600' : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600'}`}>
                 {executionResult.meta?.executionTimeMs || 'N/A'}ms
               </Badge>
             </div>
@@ -1472,10 +1503,16 @@ function ToolLauncherModal({
                 </div>
               </div>
             ) : (
-              <div className="p-8 text-center text-muted-foreground border border-dashed rounded-lg">
-                <CheckCircle2 className="h-12 w-12 mx-auto mb-3 opacity-30" />
-                <p className="font-medium">No vulnerabilities found</p>
-                <p className="text-sm mt-1">The target appears secure for this check</p>
+              <div className={`p-8 text-center border border-dashed rounded-lg ${executionResult.meta?.isSimulated ? 'bg-amber-500/5 border-amber-500/30' : ''}`}>
+                <CheckCircle2 className={`h-12 w-12 mx-auto mb-3 ${executionResult.meta?.isSimulated ? 'text-amber-500/30' : 'opacity-30'}`} />
+                <p className={`font-medium ${executionResult.meta?.isSimulated ? 'text-amber-700 dark:text-amber-400' : ''}`}>
+                  {executionResult.meta?.isSimulated ? 'No Real Scan Performed' : 'No vulnerabilities found'}
+                </p>
+                <p className="text-sm mt-1">
+                  {executionResult.meta?.isSimulated 
+                    ? 'Demo data cannot find real issues - start microservices for actual scanning'
+                    : 'The target appears secure for this check'}
+                </p>
               </div>
             )}
 

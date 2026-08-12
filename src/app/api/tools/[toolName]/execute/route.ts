@@ -154,7 +154,7 @@ export async function POST(
           },
         });
 
-        // Return simulated result
+        // Return simulated result with CLEAR WARNING
         return NextResponse.json({
           success: true,
           data: responseData,
@@ -166,7 +166,9 @@ export async function POST(
             requestId: auditLog.id,
             timestamp: new Date().toISOString(),
             mode: 'simulation',
-            note: 'Running in simulation mode - microservice not available',
+            warning: '⚠️ SIMULATION MODE - No real scan performed!',
+            warningDetails: 'The microservice is not running. Results are demo data only, NOT from an actual security scan.',
+            isSimulated: true,
           },
         });
       }
@@ -239,7 +241,9 @@ export async function POST(
           requestId: auditLog.id,
           timestamp: new Date().toISOString(),
           mode: 'simulation',
-          note: `Service unavailable - running in simulation mode`,
+          warning: '⚠️ SIMULATION MODE - No real scan performed!',
+          warningDetails: `Service unavailable (${errorMessage}). Results are demo data only, NOT from an actual security scan.`,
+          isSimulated: true,
         },
       });
     }
@@ -347,17 +351,21 @@ export async function GET(
 
 /**
  * Generate simulated scan results for development/demo mode
+ * ⚠️ WARNING: This returns FAKE data for UI testing only!
+ * Real scans require the microservices to be running.
  */
 function generateSimulatedResult(toolName: string, body: Record<string, any>): any {
   const target = body.target || body.targets?.[0] || body.url || body.host || 'unknown';
   
-  // Base result structure
+  // Base result structure - clearly marked as simulated
   const baseResult = {
     tool: toolName,
     target,
     timestamp: new Date().toISOString(),
     status: 'completed',
     executionTime: Math.floor(Math.random() * 5000) + 1000,
+    _simulated: true,
+    _disclaimer: 'THIS IS DEMO DATA - NOT A REAL SECURITY SCAN',
   };
 
   // Tool-specific simulated results
@@ -437,9 +445,14 @@ function generateSimulatedResult(toolName: string, body: Record<string, any>): a
     default:
       return {
         ...baseResult,
-        message: `${toolName} scan completed on ${target}`,
+        message: `⚠️ [DEMO] ${toolName} did NOT perform a real scan on ${target}`,
         findings: [],
-        summary: { itemsScanned: 10, issuesFound: 0 },
+        summary: { 
+          itemsScanned: 0, 
+          issuesFound: 0,
+          _note: 'Microservice not running - no actual scan performed',
+        },
+        resultType: 'SIMULATED_NOT_REAL',
       };
   }
 }
