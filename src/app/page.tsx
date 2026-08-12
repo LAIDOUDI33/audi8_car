@@ -1918,10 +1918,10 @@ export default function SecurityAuditDashboard() {
       } else if (selectedScanForReport) {
         // Try to get target from recentScans data
         const selectedScan = data?.recentScans?.find((s: ScanItem) => s.id === selectedScanForReport);
-        targetUrl = selectedScan?.target || scanTargets || target || 'Unknown Target';
+        targetUrl = selectedScan?.target || scanTargets || 'Unknown Target';
       } else {
         // Use current input or scan targets
-        targetUrl = scanTargets || target || 'Unknown Target';
+        targetUrl = scanTargets || 'Unknown Target';
       }
 
       let content: string;

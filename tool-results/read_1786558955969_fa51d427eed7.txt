@@ -1,0 +1,2002 @@
+     1→     1→/**
+     2→     2→ * Detailed Technical Report API Endpoint
+     3→     3→ * Generates comprehensive technical reports for security teams with all findings,
+     4→     4→ * test details, exact locations, and remediation guidance
+     5→     5→ */
+     6→     6→
+     7→     7→import { NextRequest, NextResponse } from 'next/server';
+     8→     8→import { db } from '@/lib/db';
+     9→     9→
+    10→    10→// ============================================================================
+    11→    11→// GET /api/reports/scan/[scanId]/technical - Generate detailed technical report
+    12→    12→// ============================================================================
+    13→    13→export async function GET(
+    14→    14→  request: NextRequest,
+    15→    15→  { params }: { params: Promise<{ scanId: string }> }
+    16→    16→) {
+    17→    17→  try {
+    18→    18→    const { scanId } = await params;
+    19→    19→    
+    20→    20→    // Fetch complete scan data with ALL related information
+    21→    21→    const scan = await db.scan.findUnique({
+    22→    22→      where: { id: scanId },
+    23→    23→      include: {
+    24→    24→        targets: {
+    25→    25→          include: {
+    26→    26→            asset: {
+    27→    27→              include: {
+    28→    28→                services: {
+    29→    29→                  orderBy: { port: 'asc' },
+    30→    30→                },
+    31→    31→                vulnerabilities: {
+    32→    32→                  orderBy: [{ severity: 'desc' }, { cvssScore: 'desc' }],
+    33→    33→                },
+    34→    34→                dnsRecords: true,
+    35→    35→                discoveredPaths: true,
+    36→    36→              },
+    37→    37→            },
+    38→    38→          },
+    39→    39→        },
+    40→    40→        report: true,
+    41→    41→      },
+    42→    42→    });
+    43→    43→
+    44→    44→    if (!scan) {
+    45→    45→      return NextResponse.json(
+    46→    46→        { success: false, error: 'Scan not found' },
+    47→    47→        { status: 404 }
+    48→    48→      );
+    49→    49→    }
+    50→    50→
+    51→    51→    // Generate the detailed technical report HTML
+    52→    52→    const htmlContent = generateDetailedTechnicalReport(scan);
+    53→    53→
+    54→    54→    return new NextResponse(htmlContent, {
+    55→    55→      status: 200,
+    56→    56→      headers: {
+    57→    57→        'Content-Type': 'text/html; charset=utf-8',
+    58→    58→        'Content-Disposition': `attachment; filename="detailed-technical-report-${scan.name}-${new Date().toISOString().split('T')[0]}.html"`,
+    59→    59→      },
+    60→    60→    });
+    61→    61→  } catch (error) {
+    62→    62→    console.error('Error generating technical report:', error);
+    63→    63→    return NextResponse.json(
+    64→    64→      { success: false, error: 'Failed to generate technical report' },
+    65→    65→      { status: 500 }
+    66→    66→    );
+    67→    67→  }
+    68→    68→}
+    69→    69→
+    70→    70→// ============================================================================
+    71→    71→// DETAILED TECHNICAL REPORT GENERATOR
+    72→    72→// ============================================================================
+    73→    73→
+    74→    74→interface ScanData {
+    75→    75→  id: string;
+    76→    76→  name: string;
+    77→    77→  scanType: string;
+    78→    78→  status: string;
+    79→    79→  progress: number | null;
+    80→    80→  startedAt: Date | null;
+    81→    81→  completedAt: Date | null;
+    82→    82→  createdAt: Date;
+    83→    83→  config?: string | null;
+    84→    84→  targets: TargetData[];
+    85→    85→  report: any;
+    86→    86→}
+    87→    87→
+    88→    88→interface TargetData {
+    89→    89→  id: string;
+    90→    90→  targetValue: string;
+    91→    91→  targetType: string;
+    92→    92→  status: string;
+    93→    93→  asset: AssetData | null;
+    94→    94→}
+    95→    95→
+    96→    96→interface AssetData {
+    97→    97→  id: string;
+    98→    98→  ipAddress: string | null;
+    99→    99→  hostname: string | null;
+   100→   100→  macAddress: string | null;
+   101→   101→  assetType: string;
+   102→   102→  osGuess: string | null;
+   103→   103→  status: string;
+   104→   104→  services: ServiceData[];
+   105→   105→  vulnerabilities: VulnerabilityData[];
+   106→   106→  dnsRecords: DnsRecordData[];
+   107→   107→  discoveredPaths: DiscoveredPathData[];
+   108→   108→}
+   109→   109→
+   110→   110→interface ServiceData {
+   111→   111→  id: string;
+   112→   112→  port: number;
+   113→   113→  protocol: string;
+   114→   114→  service: string | null;
+   115→   115→  product: string | null;
+   116→   116→  version: string | null;
+   117→   117→  banner: string | null;
+   118→   118→  state: string;
+   119→   119→  tlsVersion: string | null;
+   120→   120→  tlsCipher: string | null;
+   121→   121→  certificateInfo: string | null;
+   122→   122→}
+   123→   123→
+   124→   124→interface VulnerabilityData {
+   125→   125→  id: string;
+   126→   126→  title: string;
+   127→   127→  description: string | null;
+   128→   128→  category: string;
+   129→   129→  severity: string;
+   130→   130→  cvssScore: number | null;
+   131→   131→  cvssVector: string | null;
+   132→   132→  cveId: string | null;
+   133→   133→  cweId: string | null;
+   134→   134→  owaspCategory: string | null;
+   135→   135→  attackPattern: string | null;
+   136→   136→  location: string | null;
+   137→   137→  payloadUsed: string | null;
+   138→   138→  rawResponse: string | null;
+   139→   139→  requestDetails: string | null;
+   140→   140→  verificationStatus: string;
+   141→   141→  verifiedAt: Date | null;
+   142→   142→  proofOfConcept: string | null;
+   143→   143→  falsePositive: boolean;
+   144→   144→  confidence: number;
+   145→   145→  remediation: string | null;
+   146→   146→  references: string | null;
+   147→   147→  discoveredAt: Date;
+   148→   148→}
+   149→   149→
+   150→   150→interface DnsRecordData {
+   151→   151→  id: string;
+   152→   152→  type: string;
+   153→   153→  value: string;
+   154→   154→  ttl: number | null;
+   155→   155→}
+   156→   156→
+   157→   157→interface DiscoveredPathData {
+   158→   158→  id: string;
+   159→   159→  path: string;
+   160→   160→  method: string;
+   161→   161→  statusCode: number;
+   162→   162→  contentType: string | null;
+   163→   163→  size: number | null;
+   164→   164→}
+   165→   165→
+   166→   166→function generateDetailedTechnicalReport(scan: ScanData): string {
+   167→   167→  const now = new Date().toLocaleString();
+   168→   168→  
+   169→   169→  // Extract and organize data
+   170→   170→  const allAssets = scan.targets.map(t => t.asset).filter(Boolean) as AssetData[];
+   171→   171→  const allServices = allAssets.flatMap(a => a.services);
+   172→   172→  const allVulns = allAssets.flatMap(a => a.vulnerabilities);
+   173→   173→  const allDnsRecords = allAssets.flatMap(a => a.dnsRecords);
+   174→   174→  const allDiscoveredPaths = allAssets.flatMap(a => a.discoveredPaths);
+   175→   175→  
+   176→   176→  // Calculate statistics
+   177→   177→  const stats = calculateStatistics(allVulns, allServices, allAssets);
+   178→   178→  
+   179→   179→  // Generate report sections
+   180→   180→  const headerSection = generateHeaderSection(scan, now, stats);
+   181→   181→  const tocSection = generateTableOfContents(stats);
+   182→   182→  const execSummary = generateExecutiveSummary(scan, stats, allVulns);
+   183→   183→  const scopeSection = generateScopeSection(scan, allAssets);
+   184→   184→  const methodologySection = generateMethodologySection();
+   185→   185→  const findingsByTarget = generateFindingsByTargetSection(scan.targets, allVulns);
+   186→   186→  const detailedFindings = generateDetailedFindingsSection(allVulns);
+   187→   187→  const networkAnalysis = generateNetworkAnalysisSection(allAssets, allServices, allDnsRecords);
+   188→   188→  const webAppAnalysis = generateWebApplicationSection(allDiscoveredPaths, allVulns);
+   189→   189→  const attackSurface = generateAttackSurfaceSection(allVulns, allServices);
+   190→   190→  const remediationPlan = generateRemediationPlanSection(allVulns, stats);
+   191→   191→  const appendix = generateAppendixSection(allVulns);
+   192→   192→
+   193→   193→  return `<!DOCTYPE html>
+   194→   194→<html lang="en">
+   195→   195→<head>
+   196→   196→  <meta charset="UTF-8">
+   197→   197→  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+   198→   198→  <title>Detailed Technical Security Report - ${escapeHtml(scan.name)}</title>
+   199→   199→  <style>
+   200→   200→    ${getReportStyles()}
+   201→   201→  </style>
+   202→   202→</head>
+   203→   203→<body class="report-body">
+   204→   204→  <div class="container">
+   205→   205→    ${headerSection}
+   206→   206→    ${tocSection}
+   207→   207→    ${execSummary}
+   208→   208→    ${scopeSection}
+   209→   209→    ${methodologySection}
+   210→   210→    ${findingsByTarget}
+   211→   211→    ${detailedFindings}
+   212→   212→    ${networkAnalysis}
+   213→   213→    ${webAppAnalysis}
+   214→   214→    ${attackSurface}
+   215→   215→    ${remediationPlan}
+   216→   216→    ${appendix}
+   217→   217→    ${generateFooter(now, scan)}
+   218→   218→  </div>
+   219→   219→</body>
+   220→   220→</html>`;
+   221→   221→}
+   222→   222→
+   223→   223→// ============================================================================
+   224→   224→// SECTION GENERATORS
+   225→   225→// ============================================================================
+   226→   226→
+   227→   227→function getReportStyles(): string {
+   228→   228→  return `
+   229→   229→    :root {
+   230→   230→      --critical: #dc2626;
+   231→   231→      --high: #ea580c;
+   232→   232→      --medium: #ca8a04;
+   233→   233→      --low: #2563eb;
+   234→   234→      --info: #64748b;
+   235→   235→      --bg-primary: #ffffff;
+   236→   236→      --bg-secondary: #f8fafc;
+   237→   237→      --bg-code: #1e293b;
+   238→   238→      --text-primary: #0f172a;
+   239→   239→      --text-secondary: #475569;
+   240→   240→      --border: #e2e8f0;
+   241→   241→      --accent: #3b82f6;
+   242→   242→    }
+   243→   243→    
+   244→   244→    * { margin: 0; padding: 0; box-sizing: border-box; }
+   245→   245→    
+   246→   246→    body {
+   247→   247→      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+   248→   248→      line-height: 1.6;
+   249→   249→      color: var(--text-primary);
+   250→   250→      background: var(--bg-secondary);
+   251→   251→      padding: 20px;
+   252→   252→      font-size: 14px;
+   253→   253→    }
+   254→   254→    
+   255→   255→    .container {
+   256→   256→      max-width: 1200px;
+   257→   257→      margin: 0 auto;
+   258→   258→      background: var(--bg-primary);
+   259→   259→      border-radius: 12px;
+   260→   260→      box-shadow: 0 4px 24px rgba(0,0,0,0.08);
+   261→   261→      overflow: hidden;
+   262→   262→    }
+   263→   263→    
+   264→   264→    /* Header */
+   265→   265→    .report-header {
+   266→   266→      background: linear-gradient(135deg, #1e3a5f 0%, #2d1b4e 100%);
+   267→   267→      color: white;
+   268→   268→      padding: 50px 40px;
+   269→   269→      position: relative;
+   270→   270→      overflow: hidden;
+   271→   271→    }
+   272→   272→    
+   273→   273→    .report-header::before {
+   274→   274→      content: '';
+   275→   275→      position: absolute;
+   276→   276→      top: -50%;
+   277→   277→      right: -20%;
+   278→   278→      width: 400px;
+   279→   279→      height: 400px;
+   280→   280→      background: radial-gradient(circle, rgba(59,130,246,0.15) 0%, transparent 70%);
+   281→   281→      border-radius: 50%;
+   282→   282→    }
+   283→   283→    
+   284→   284→    .report-header h1 {
+   285→   285→      font-size: 32px;
+   286→   286→      font-weight: 800;
+   287→   287→      margin-bottom: 8px;
+   288→   288→      position: relative;
+   289→   289→    }
+   290→   290→    
+   291→   291→    .report-header .subtitle {
+   292→   292→      font-size: 16px;
+   293→   293→      opacity: 0.9;
+   294→   294→      margin-bottom: 20px;
+   295→   295→      position: relative;
+   296→   296→    }
+   297→   297→    
+   298→   298→    .meta-grid {
+   299→   299→      display: grid;
+   300→   300→      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+   301→   301→      gap: 12px;
+   302→   302→      margin-top: 24px;
+   303→   303→      position: relative;
+   304→   304→    }
+   305→   305→    
+   306→   306→    .meta-item {
+   307→   307→      background: rgba(255,255,255,0.1);
+   308→   308→      backdrop-filter: blur(10px);
+   309→   309→      padding: 12px 16px;
+   310→   310→      border-radius: 8px;
+   311→   311→      border: 1px solid rgba(255,255,255,0.15);
+   312→   312→    }
+   313→   313→    
+   314→   314→    .meta-item label {
+   315→   315→      font-size: 11px;
+   316→   316→      text-transform: uppercase;
+   317→   317→      letter-spacing: 0.5px;
+   318→   318→      opacity: 0.7;
+   319→   319→      display: block;
+   320→   320→      margin-bottom: 4px;
+   321→   321→    }
+   322→   322→    
+   323→   323→    .meta-item value {
+   324→   324→      font-weight: 600;
+   325→   325→      font-size: 14px;
+   326→   326→    }
+   327→   327→    
+   328→   328→    /* Table of Contents */
+   329→   329→    .toc-section {
+   330→   330→      padding: 30px 40px;
+   331→   331→      background: var(--bg-secondary);
+   332→   332→      border-bottom: 1px solid var(--border);
+   333→   333→    }
+   334→   334→    
+   335→   335→    .toc-title {
+   336→   336→      font-size: 18px;
+   337→   337→      font-weight: 700;
+   338→   338→      margin-bottom: 16px;
+   339→   339→      color: var(--text-primary);
+   340→   340→    }
+   341→   341→    
+   342→   342→    .toc-list {
+   343→   343→      columns: 2;
+   344→   344→      column-gap: 40px;
+   345→   345→    }
+   346→   346→    
+   347→   347→    .toc-item {
+   348→   348→      break-inside: avoid;
+   349→   349→      padding: 8px 12px;
+   350→   350→      margin: 4px 0;
+   351→   351→      border-radius: 6px;
+   352→   352→      color: var(--accent);
+   353→   353→      text-decoration: none;
+   354→   354→      display: flex;
+   355→   355→      align-items: center;
+   356→   356→      gap: 10px;
+   357→   357→      transition: background 0.2s;
+   358→   358→    }
+   359→   359→    
+   360→   360→    .toc-item:hover {
+   361→   361→      background: white;
+   362→   362→    }
+   363→   363→    
+   364→   364→    .toc-num {
+   365→   365→      width: 24px;
+   366→   366→      height: 24px;
+   367→   367→      background: var(--accent);
+   368→   368→      color: white;
+   369→   369→      border-radius: 50%;
+   370→   370→      display: flex;
+   371→   371→      align-items: center;
+   372→   372→      justify-content: center;
+   373→   373→      font-size: 11px;
+   374→   374→      font-weight: 700;
+   375→   375→      flex-shrink: 0;
+   376→   376→    }
+   377→   377→    
+   378→   378→    /* Sections */
+   379→   379→    .section {
+   380→   380→      padding: 35px 40px;
+   381→   381→      border-bottom: 1px solid var(--border);
+   382→   382→    }
+   383→   383→    
+   384→   384→    .section:last-child {
+   385→   385→      border-bottom: none;
+   386→   386→    }
+   387→   387→    
+   388→   388→    .section-header {
+   389→   389→      display: flex;
+   390→   390→      align-items: center;
+   391→   391→      gap: 12px;
+   392→   392→      margin-bottom: 24px;
+   393→   393→      padding-bottom: 16px;
+   394→   394→      border-bottom: 2px solid var(--border);
+   395→   395→    }
+   396→   396→    
+   397→   397→    .section-icon {
+   398→   398→      width: 40px;
+   399→   399→      height: 40px;
+   400→   400→      background: linear-gradient(135deg, var(--accent), #8b5cf6);
+   401→   401→      color: white;
+   402→   402→      border-radius: 10px;
+   403→   403→      display: flex;
+   404→   404→      align-items: center;
+   405→   405→      justify-content: center;
+   406→   406→      font-size: 18px;
+   407→   407→      flex-shrink: 0;
+   408→   408→    }
+   409→   409→    
+   410→   410→    .section-title {
+   411→   411→      font-size: 22px;
+   412→   412→      font-weight: 700;
+   413→   413→      color: var(--text-primary);
+   414→   414→    }
+   415→   415→    
+   416→   416→    .section-subtitle {
+   417→   417→      font-size: 13px;
+   418→   418→      color: var(--text-secondary);
+   419→   419→      margin-top: 2px;
+   420→   420→    }
+   421→   421→    
+   422→   422→    /* Risk Score Display */
+   423→   423→    .risk-container {
+   424→   424→      display: flex;
+   425→   425→      align-items: center;
+   426→   426→      gap: 30px;
+   427→   427→      padding: 24px;
+   428→   428→      background: var(--bg-secondary);
+   429→   429→      border-radius: 12px;
+   430→   430→      margin: 20px 0;
+   431→   431→    }
+   432→   432→    
+   433→   433→    .risk-score-circle {
+   434→   434→      width: 120px;
+   435→   435→      height: 120px;
+   436→   436→      border-radius: 50%;
+   437→   437→      display: flex;
+   438→   438→      flex-direction: column;
+   439→   439→      align-items: center;
+   440→   440→      justify-content: center;
+   441→   441→      color: white;
+   442→   442→      flex-shrink: 0;
+   443→   443→      box-shadow: 0 8px 24px rgba(0,0,0,0.15);
+   444→   444→    }
+   445→   445→    
+   446→   446→    .risk-value {
+   447→   447→      font-size: 36px;
+   448→   448→      font-weight: 800;
+   449→   449→      line-height: 1;
+   450→   450→    }
+   451→   451→    
+   452→   452→    .risk-label {
+   453→   453→      font-size: 11px;
+   454→   454→      text-transform: uppercase;
+   455→   455→      letter-spacing: 1px;
+   456→   456→      opacity: 0.9;
+   457→   457→      margin-top: 4px;
+   458→   458→    }
+   459→   459→    
+   460→   460→    .risk-details {
+   461→   461→      flex: 1;
+   462→   462→    }
+   463→   463→    
+   464→   464→    .risk-level-text {
+   465→   465→      font-size: 20px;
+   466→   466→      font-weight: 700;
+   467→   467→      margin-bottom: 8px;
+   468→   468→    }
+   469→   469→    
+   470→   470→    .risk-description {
+   471→   471→      color: var(--text-secondary);
+   472→   472→      line-height: 1.6;
+   473→   473→    }
+   474→   474→    
+   475→   475→    /* Severity Stats Grid */
+   476→   476→    .stats-grid {
+   477→   477→      display: grid;
+   478→   478→      grid-template-columns: repeat(5, 1fr);
+   479→   479→      gap: 16px;
+   480→   480→      margin: 24px 0;
+   481→   481→    }
+   482→   482→    
+   483→   483→    .stat-card {
+   484→   484→      padding: 20px;
+   485→   485→      border-radius: 12px;
+   486→   486→      text-align: center;
+   487→   487→      border: 1px solid var(--border);
+   488→   488→    }
+   489→   489→    
+   490→   490→    .stat-card.critical { background: #fef2f2; border-color: #fecaca; }
+   491→   491→    .stat-card.high { background: #fff7ed; border-color: #fed7aa; }
+   492→   492→    .stat-card.medium { background: #fefce8; border-color: #fef08a; }
+   493→   493→    .stat-card.low { background: #eff6ff; border-color: #bfdbfe; }
+   494→   494→    .stat-card.info { background: #f8fafc; border-color: #e2e8f0; }
+   495→   495→    
+   496→   496→    .stat-value {
+   497→   497→      font-size: 36px;
+   498→   498→      font-weight: 800;
+   499→   499→    }
+   500→   500→    
+   501→   501→    .stat-card.critical .stat-value { color: var(--critical); }
+   502→   502→    .stat-card.high .stat-value { color: var(--high); }
+   503→   503→    .stat-card.medium .stat-value { color: var(--medium); }
+   504→   504→    .stat-card.low .stat-value { color: var(--low); }
+   505→   505→    .stat-card.info .stat-value { color: var(--info); }
+   506→   506→    
+   507→   507→    .stat-label {
+   508→   508→      font-size: 12px;
+   509→   509→      text-transform: uppercase;
+   510→   510→      letter-spacing: 0.5px;
+   511→   511→      color: var(--text-secondary);
+   512→   512→      margin-top: 4px;
+   513→   513→    }
+   514→   514→    
+   515→   515→    /* Tables */
+   516→   516→    .data-table {
+   517→   517→      width: 100%;
+   518→   518→      border-collapse: collapse;
+   519→   519→      margin: 16px 0;
+   520→   520→      font-size: 13px;
+   521→   521→    }
+   522→   522→    
+   523→   523→    .data-table th {
+   524→   524→      background: var(--bg-secondary);
+   525→   525→      padding: 14px 16px;
+   526→   526→      text-align: left;
+   527→   527→      font-weight: 600;
+   528→   528→      color: var(--text-secondary);
+   529→   529→      border-bottom: 2px solid var(--border);
+   530→   530→      font-size: 11px;
+   531→   531→      text-transform: uppercase;
+   532→   532→      letter-spacing: 0.5px;
+   533→   533→    }
+   534→   534→    
+   535→   535→    .data-table td {
+   536→   536→      padding: 14px 16px;
+   537→   537→      border-bottom: 1px solid var(--border);
+   538→   538→      vertical-align: top;
+   539→   539→    }
+   540→   540→    
+   541→   541→    .data-table tr:hover {
+   542→   542→      background: var(--bg-secondary);
+   543→   543→    }
+   544→   544→    
+   545→   545→    .data-table tr:last-child td {
+   546→   546→      border-bottom: none;
+   547→   547→    }
+   548→   548→    
+   549→   549→    /* Severity Badges */
+   550→   550→    .severity-badge {
+   551→   551→      display: inline-flex;
+   552→   552→      align-items: center;
+   553→   553→      gap: 6px;
+   554→   554→      padding: 4px 12px;
+   555→   555→      border-radius: 20px;
+   556→   556→      font-size: 11px;
+   557→   557→      font-weight: 600;
+   558→   558→      text-transform: uppercase;
+   559→   559→      letter-spacing: 0.5px;
+   560→   560→    }
+   561→   561→    
+   562→   562→    .severity-badge.critical { background: #fef2f2; color: var(--critical); }
+   563→   563→    .severity-badge.high { background: #fff7ed; color: var(--high); }
+   564→   564→    .severity-badge.medium { background: #fefce8; color: var(--medium); }
+   565→   565→    .severity-badge.low { background: #eff6ff; color: var(--low); }
+   566→   566→    .severity-badge.info { background: #f1f5f9; color: var(--info); }
+   567→   567→    
+   568→   568→    .severity-dot {
+   569→   569→      width: 8px;
+   570→   570→      height: 8px;
+   571→   571→      border-radius: 50%;
+   572→   572→      background: currentColor;
+   573→   573→    }
+   574→   574→    
+   575→   575→    /* Finding Cards */
+   576→   576→    .finding-card {
+   577→   577→      background: var(--bg-secondary);
+   578→   578→      border: 1px solid var(--border);
+   579→   579→      border-radius: 12px;
+   580→   580→      margin: 16px 0;
+   581→   581→      overflow: hidden;
+   582→   582→    }
+   583→   583→    
+   584→   584→    .finding-header {
+   585→   585→      display: flex;
+   586→   586→      align-items: flex-start;
+   587→   587→      gap: 16px;
+   588→   588→      padding: 20px 24px;
+   589→   589→      background: white;
+   590→   590→      border-bottom: 1px solid var(--border);
+   591→   591→    }
+   592→   592→    
+   593→   593→    .finding-severity {
+   594→   594→      flex-shrink: 0;
+   595→   595→      margin-top: 2px;
+   596→   596→    }
+   597→   597→    
+   598→   598→    .finding-title-area {
+   599→   599→      flex: 1;
+   600→   600→      min-width: 0;
+   601→   601→    }
+   602→   602→    
+   603→   603→    .finding-id {
+   604→   604→      font-size: 11px;
+   605→   605→      color: var(--text-secondary);
+   606→   606→      font-family: monospace;
+   607→   607→      margin-bottom: 4px;
+   608→   608→    }
+   609→   609→    
+   610→   610→    .finding-title {
+   611→   611→      font-size: 16px;
+   612→   612→      font-weight: 700;
+   613→   613→      color: var(--text-primary);
+   614→   614→      margin-bottom: 4px;
+   615→   615→    }
+   616→   616→    
+   617→   617→    .finding-category {
+   618→   618→      font-size: 12px;
+   619→   619→      color: var(--accent);
+   620→   620→    }
+   621→   621→    
+   622→   622→    .finding-cvss {
+   623→   623→      text-align: right;
+   624→   624→      flex-shrink: 0;
+   625→   625→    }
+   626→   626→    
+   627→   627→    .cvss-score {
+   628→   628→      font-size: 28px;
+   629→   629→      font-weight: 800;
+   630→   630→    }
+   631→   631→    
+   632→   632→    .cvss-label {
+   633→   633→      font-size: 11px;
+   634→   634→      color: var(--text-secondary);
+   635→   635→      text-transform: uppercase;
+   636→   636→    }
+   637→   637→    
+   638→   638→    .finding-body {
+   639→   639→      padding: 20px 24px;
+   640→   640→    }
+   641→   641→    
+   642→   642→    .finding-grid {
+   643→   643→      display: grid;
+   644→   644→      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+   645→   645→      gap: 20px;
+   646→   646→    }
+   647→   647→    
+   648→   648→    .finding-field {
+   649→   649→      margin-bottom: 16px;
+   650→   650→    }
+   651→   651→    
+   652→   652→    .field-label {
+   653→   653→      font-size: 11px;
+   654→   654→      text-transform: uppercase;
+   655→   655→      letter-spacing: 0.5px;
+   656→   656→      color: var(--text-secondary);
+   657→   657→      margin-bottom: 6px;
+   658→   658→      display: flex;
+   659→   659→      align-items: center;
+   660→   660→      gap: 6px;
+   661→   661→    }
+   662→   662→    
+   663→   663→    .field-value {
+   664→   664→      font-size: 13px;
+   665→   665→      color: var(--text-primary);
+   666→   666→      line-height: 1.6;
+   667→   667→    }
+   668→   668→    
+   669→   669→    .field-value.location {
+   670→   670→      font-family: monospace;
+   671→   671→      background: var(--bg-code);
+   672→   672→      color: #22d3ee;
+   673→   673→      padding: 8px 12px;
+   674→   674→      border-radius: 6px;
+   675→   675→      word-break: break-all;
+   676→   676→      font-size: 12px;
+   677→   677→    }
+   678→   678→    
+   679→   679→    /* Code Blocks */
+   680→   680→    .code-block {
+   681→   681→      background: var(--bg-code);
+   682→   682→      color: #e2e8f0;
+   683→   683→      padding: 16px;
+   684→   684→      border-radius: 8px;
+   685→   685→      font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
+   686→   686→      font-size: 12px;
+   687→   687→      line-height: 1.6;
+   688→   688→      overflow-x: auto;
+   689→   689→      white-space: pre-wrap;
+   690→   690→      word-break: break-word;
+   691→   691→      max-height: 300px;
+   692→   692→      overflow-y: auto;
+   693→   693→    }
+   694→   694→    
+   695→   695→    .code-label {
+   696→   696→      font-size: 11px;
+   697→   697→      text-transform: uppercase;
+   698→   698→      letter-spacing: 0.5px;
+   699→   699→      color: var(--text-secondary);
+   700→   700→      margin-bottom: 8px;
+   701→   701→      display: block;
+   702→   702→    }
+   703→   703→    
+   704→   704→    /* Target Cards */
+   705→   705→    .target-card {
+   706→   706→      background: var(--bg-secondary);
+   707→   707→      border: 1px solid var(--border);
+   708→   708→      border-radius: 12px;
+   709→   709→      padding: 24px;
+   710→   710→      margin: 16px 0;
+   711→   711→    }
+   712→   712→    
+   713→   713→    .target-header {
+   714→   714→      display: flex;
+   715→   715→      align-items: center;
+   716→   716→      gap: 16px;
+   717→   717→      margin-bottom: 20px;
+   718→   718→      padding-bottom: 16px;
+   719→   719→      border-bottom: 1px solid var(--border);
+   720→   720→    }
+   721→   721→    
+   722→   722→    .target-icon {
+   723→   723→      width: 48px;
+   724→   724→      height: 48px;
+   725→   725→      background: linear-gradient(135deg, #3b82f6, #8b5cf6);
+   726→   726→      color: white;
+   727→   727→      border-radius: 12px;
+   728→   728→      display: flex;
+   729→   729→      align-items: center;
+   730→   730→      justify-content: center;
+   731→   731→      font-size: 20px;
+   732→   732→      flex-shrink: 0;
+   733→   733→    }
+   734→   734→    
+   735→   735→    .target-info h3 {
+   736→   736→      font-size: 18px;
+   737→   737→      font-weight: 700;
+   738→   738→      margin-bottom: 4px;
+   739→   739→    }
+   740→   740→    
+   741→   741→    .target-meta {
+   742→   742→      font-size: 13px;
+   743→   743→      color: var(--text-secondary);
+   744→   744→    }
+   745→   745→    
+   746→   746→    .target-stats {
+   747→   747→      display: flex;
+   748→   748→      gap: 20px;
+   749→   749→      margin-left: auto;
+   750→   750→    }
+   751→   751→    
+   752→   752→    .target-stat {
+   753→   753→      text-align: center;
+   754→   754→    }
+   755→   755→    
+   756→   756→    .target-stat-value {
+   757→   757→      font-size: 20px;
+   758→   758→      font-weight: 700;
+   759→   759→      color: var(--accent);
+   760→   760→    }
+   761→   761→    
+   762→   762→    .target-stat-label {
+   763→   763→      font-size: 11px;
+   764→   764→      color: var(--text-secondary);
+   765→   765→    }
+   766→   766→    
+   767→   767→    /* Remediation Steps */
+   768→   768→    .remediation-step {
+   769→   769→      display: flex;
+   770→   770→      gap: 16px;
+   771→   771→      padding: 20px;
+   772→   772→      background: var(--bg-secondary);
+   773→   773→      border-radius: 10px;
+   774→   774→      margin: 12px 0;
+   775→   775→      border-left: 4px solid var(--accent);
+   776→   776→    }
+   777→   777→    
+   778→   778→    .remediation-step.priority-high { border-left-color: var(--critical); }
+   779→   779→    .remediation-step.priority-medium { border-left-color: var(--medium); }
+   780→   780→    .remediation-step.priority-low { border-left-color: var(--low); }
+   781→   781→    
+   782→   782→    .step-number {
+   783→   783→      width: 32px;
+   784→   784→      height: 32px;
+   785→   785→      background: var(--accent);
+   786→   786→      color: white;
+   787→   787→      border-radius: 50%;
+   788→   788→      display: flex;
+   789→   789→      align-items: center;
+   790→   790→      justify-content: center;
+   791→   791→      font-weight: 700;
+   792→   792→      flex-shrink: 0;
+   793→   793→    }
+   794→   794→    
+   795→   795→    .step-content h4 {
+   796→   796→      font-size: 15px;
+   797→   797→      font-weight: 600;
+   798→   798→      margin-bottom: 6px;
+   799→   799→    }
+   800→   800→    
+   801→   801→    .step-content p {
+   802→   802→      font-size: 13px;
+   803→   803→      color: var(--text-secondary);
+   804→   804→      line-height: 1.6;
+   805→   805→    }
+   806→   806→    
+   807→   807→    /* Info Boxes */
+   808→   808→    .info-box {
+   809→   809→      padding: 16px 20px;
+   810→   810→      border-radius: 10px;
+   811→   811→      margin: 16px 0;
+   812→   812→      display: flex;
+   813→   813→      gap: 12px;
+   814→   814→    }
+   815→   815→    
+   816→   816→    .info-box.note { background: #eff6ff; border-left: 4px solid var(--accent); }
+   817→   817→    .info-box.warning { background: #fffbeb; border-left: 4px solid #f59e0b; }
+   818→   818→    .info-box.success { background: #f0fdf4; border-left: 4px solid #22c55e; }
+   819→   819→    .info-box.danger { background: #fef2f2; border-left: 4px solid var(--critical); }
+   820→   820→    
+   821→   821→    .info-box-icon {
+   822→   822→      font-size: 20px;
+   823→   823→      flex-shrink: 0;
+   824→   824→    }
+   825→   825→    
+   826→   826→    .info-box-content {
+   827→   827→      flex: 1;
+   828→   828→    }
+   829→   829→    
+   830→   830→    .info-box-title {
+   831→   831→      font-weight: 600;
+   832→   832→      margin-bottom: 4px;
+   833→   833→    }
+   834→   834→    
+   835→   835→    .info-box-text {
+   836→   836→      font-size: 13px;
+   837→   837→      color: var(--text-secondary);
+   838→   838→    }
+   839→   839→    
+   840→   840→    /* Footer */
+   841→   841→    .report-footer {
+   842→   842→      background: var(--bg-secondary);
+   843→   843→      padding: 30px 40px;
+   844→   844→      text-align: center;
+   845→   845→      border-top: 1px solid var(--border);
+   846→   846→    }
+   847→   847→    
+   848→   848→    .footer-logo {
+   849→   849→      font-size: 18px;
+   850→   850→      font-weight: 700;
+   851→   851→      color: var(--text-primary);
+   852→   852→      margin-bottom: 8px;
+   853→   853→    }
+   854→   854→    
+   855→   855→    .footer-text {
+   856→   856→      font-size: 12px;
+   857→   857→      color: var(--text-secondary);
+   858→   858→    }
+   859→   859→    
+   860→   860→    /* Print Styles */
+   861→   861→    @media print {
+   862→   862→      body { 
+   863→   863→        padding: 0; 
+   864→   864→        background: white; 
+   865→   865→      }
+   866→   866→      .container { 
+   867→   867→        box-shadow: none; 
+   868→   868→        border-radius: 0;
+   869→   869→      }
+   870→   870→      .section { 
+   871→   871→        page-break-inside: avoid;
+   872→   872→      }
+   873→   873→      .finding-card {
+   874→   874→        page-break-inside: avoid;
+   875→   875→      }
+   876→   876→    }
+   877→   877→    
+   878→   878→    @media (max-width: 768px) {
+   879→   879→      .stats-grid { grid-template-columns: repeat(2, 1fr); }
+   880→   880→      .toc-list { columns: 1; }
+   881→   881→      .meta-grid { grid-template-columns: 1fr; }
+   882→   882→      .finding-grid { grid-template-columns: 1fr; }
+   883→   883→      .section { padding: 24px 20px; }
+   884→   884→      .risk-container { flex-direction: column; text-align: center; }
+   885→   885→    }
+   886→   886→  `;
+   887→   887→}
+   888→   888→
+   889→   889→function calculateStatistics(vulns: VulnerabilityData[], services: ServiceData[], assets: AssetData[]) {
+   890→   890→  const severityCounts = {
+   891→   891→    CRITICAL: vulns.filter(v => v.severity === 'CRITICAL').length,
+   892→   892→    HIGH: vulns.filter(v => v.severity === 'HIGH').length,
+   893→   893→    MEDIUM: vulns.filter(v => v.severity === 'MEDIUM').length,
+   894→   894→    LOW: vulns.filter(v => v.severity === 'LOW').length,
+   895→   895→    INFO: vulns.filter(v => v.severity === 'INFO').length,
+   896→   896→  };
+   897→   897→  
+   898→   898→  const totalVulns = vulns.length;
+   899→   899→  const riskScore = Math.min(100, Math.round(
+   900→   900→    severityCounts.CRITICAL * 25 + severityCounts.HIGH * 15 +
+   901→   901→    severityCounts.MEDIUM * 8 + severityCounts.LOW * 3 + severityCounts.INFO * 0.5
+   902→   902→  ));
+   903→   903→  
+   904→   904→  const riskLevel = riskScore >= 70 ? 'CRITICAL' : riskScore >= 50 ? 'HIGH' : riskScore >= 30 ? 'MEDIUM' : 'LOW';
+   905→   905→  const riskColor = riskScore >= 70 ? '#dc2626' : riskScore >= 50 ? '#ea580c' : riskScore >= 30 ? '#ca8a04' : '#16a34a';
+   906→   906→  
+   907→   907→  // Group by category
+   908→   908→  const byCategory: Record<string, number> = {};
+   909→   909→  vulns.forEach(v => {
+   910→   910→    byCategory[v.category] = (byCategory[v.category] || 0) + 1;
+   911→   911→  });
+   912→   912→  
+   913→   913→  // Group by target
+   914→   914→  const byTarget: Record<string, { vulns: number; services: number }> = {};
+   915→   915→  assets.forEach(asset => {
+   916→   916→    if (asset.ipAddress || asset.hostname) {
+   917→   917→      const key = asset.ipAddress || asset.hostname || 'unknown';
+   918→   918→      byTarget[key] = {
+   919→   919→        vulns: asset.vulnerabilities.length,
+   920→   920→        services: asset.services.length,
+   921→   921→      };
+   922→   922→    }
+   923→   923→  });
+   924→   924→  
+   925→   925→  // Verified counts
+   926→   926→  const verifiedTruePositive = vulns.filter(v => v.verificationStatus === 'VERIFIED_TRUE_POSITIVE').length;
+   927→   927→  const unverified = vulns.filter(v => v.verificationStatus === 'UNVERIFIED').length;
+   928→   928→  
+   929→   929→  return {
+   930→   930→    totalVulns,
+   931→   931→    severityCounts,
+   932→   932→    riskScore,
+   933→   933→    riskLevel,
+   934→   934→    riskColor,
+   935→   935→    byCategory,
+   936→   936→    byTarget,
+   937→   937→    totalAssets: assets.length,
+   938→   938→    totalServices: services.length,
+   939→   939→    verifiedTruePositive,
+   940→   940→    unverified,
+   941→   941→    avgCvss: vulns.filter(v => v.cvssScore).reduce((sum, v) => sum + (v.cvssScore || 0), 0) / (vulns.filter(v => v.cvssScore).length || 1),
+   942→   942→  };
+   943→   943→}
+   944→   944→
+   945→   945→function generateHeaderSection(scan: ScanData, now: string, stats: any): string {
+   946→   946→  const targets = scan.targets.map(t => t.targetValue).join(', ');
+   947→   947→  const duration = scan.startedAt && scan.completedAt 
+   948→   948→    ? formatDuration(new Date(scan.startedAt), new Date(scan.completedAt))
+   949→   949→    : 'In Progress';
+   950→   950→  
+   951→   951→  return `
+   952→   952→  <div class="report-header">
+   953→   953→    <h1>🛡️ Detailed Technical Security Report</h1>
+   954→   954→    <p class="subtitle">${escapeHtml(scan.name)} | Comprehensive Findings & Remediation Guide</p>
+   955→   955→    <div class="meta-grid">
+   956→   956→      <div class="meta-item">
+   957→   957→        <label>Report Generated</label>
+   958→   958→        <value>${now}</value>
+   959→   959→      </div>
+   960→   960→      <div class="meta-item">
+   961→   961→        <label>Scan ID</label>
+   962→   962→        <value style="font-family:monospace;font-size:12px">${scan.id.substring(0, 8)}...</value>
+   963→   963→      </div>
+   964→   964→      <div class="meta-item">
+   965→   965→        <label>Scan Type</label>
+   966→   966→        <value>${escapeHtml(scan.scanType)}</value>
+   967→   967→      </div>
+   968→   968→      <div class="meta-item">
+   969→   969→        <label>Status</label>
+   970→   970→        <value>${scan.status}</value>
+   971→   971→      </div>
+   972→   972→      <div class="meta-item">
+   973→   973→        <label>Duration</label>
+   974→   974→        <value>${duration}</value>
+   975→   975→      </div>
+   976→   976→      <div class="meta-item">
+   977→   977→        <label>Total Targets</label>
+   978→   978→        <value>${scan.targets.length}</value>
+   979→   979→      </div>
+   980→   980→    </div>
+   981→   981→  </div>`;
+   982→   982→}
+   983→   983→
+   984→   984→function generateTableOfContents(stats: any): string {
+   985→   985→  return `
+   986→   986→  <div class="toc-section">
+   987→   987→    <h2 class="toc-title">📋 Table of Contents</h2>
+   988→   988→    <div class="toc-list">
+   989→   989→      <a href="#executive-summary" class="toc-item"><span class="toc-num">1</span> Executive Summary</a>
+   990→   990→      <a href="#scope" class="toc-item"><span class="toc-num">2</span> Assessment Scope & Targets</a>
+   991→   991→      <a href="#methodology" class="toc-item"><span class="toc-num">3</span> Testing Methodology</a>
+   992→   992→      <a href="#findings-by-target" class="toc-item"><span class="toc-num">4</span> Findings by Target</a>
+   993→   993→      <a href="#detailed-findings" class="toc-item"><span class="toc-num">5</span> Detailed Vulnerability Analysis</a>
+   994→   994→      <a href="#network-analysis" class="toc-item"><span class="toc-num">6</span> Network Infrastructure Analysis</a>
+   995→   995→      <a href="#web-analysis" class="toc-item"><span class="toc-num">7</span> Web Application Analysis</a>
+   996→   996→      <a href="#attack-surface" class="toc-item"><span class="toc-num">8</span> Attack Surface Summary</a>
+   997→   997→      <a href="#remediation" class="toc-item"><span class="toc-num">9</span> Remediation Plan</a>
+   998→   998→      <a href="#appendix" class="toc-item"><span class="toc-num">A</span> Appendix & References</a>
+   999→   999→    </div>
+  1000→  1000→  </div>`;
+  1001→  1001→}
+  1002→  1002→
+  1003→  1003→function generateExecutiveSummary(scan: ScanData, stats: any, vulns: VulnerabilityData[]): string {
+  1004→  1004→  const criticalHighCount = stats.severityCounts.CRITICAL + stats.severityCounts.HIGH;
+  1005→  1005→  
+  1006→  1006→  return `
+  1007→  1007→  <div class="section" id="executive-summary">
+  1008→  1008→    <div class="section-header">
+  1009→  1009→      <div class="section-icon">📊</div>
+  1010→  1010→      <div>
+  1011→  1011→        <h2 class="section-title">1. Executive Summary</h2>
+  1012→  1012→        <p class="section-subtitle">High-level overview of security assessment results</p>
+  1013→  1013→      </div>
+  1014→  1014→    </div>
+  1015→  1015→    
+  1016→  1016→    <div class="risk-container">
+  1017→  1017→      <div class="risk-score-circle" style="background:${stats.riskColor}">
+  1018→  1018→        <span class="risk-value">${stats.riskScore}</span>
+  1019→  1019→        <span class="risk-label">/ 100</span>
+  1020→  1020→      </div>
+  1021→  1021→      <div class="risk-details">
+  1022→  1022→        <div class="risk-level-text" style="color:${stats.riskColor}">${stats.riskLevel} RISK LEVEL</div>
+  1023→  1023→        <p class="risk-description">${getRiskDescription(stats.riskScore)}</p>
+  1024→  1024→      </div>
+  1025→  1025→    </div>
+  1026→  1026→    
+  1027→  1027→    <div class="stats-grid">
+  1028→  1028→      <div class="stat-card critical">
+  1029→  1029→        <div class="stat-value">${stats.severityCounts.CRITICAL}</div>
+  1030→  1030→        <div class="stat-label">Critical</div>
+  1031→  1031→      </div>
+  1032→  1032→      <div class="stat-card high">
+  1033→  1033→        <div class="stat-value">${stats.severityCounts.HIGH}</div>
+  1034→  1034→        <div class="stat-label">High</div>
+  1035→  1035→      </div>
+  1036→  1036→      <div class="stat-card medium">
+  1037→  1037→        <div class="stat-value">${stats.severityCounts.MEDIUM}</div>
+  1038→  1038→        <div class="stat-label">Medium</div>
+  1039→  1039→      </div>
+  1040→  1040→      <div class="stat-card low">
+  1041→  1041→        <div class="stat-value">${stats.severityCounts.LOW}</div>
+  1042→  1042→        <div class="stat-label">Low</div>
+  1043→  1043→      </div>
+  1044→  1044→      <div class="stat-card info">
+  1045→  1045→        <div class="stat-value">${stats.severityCounts.INFO}</div>
+  1046→  1046→        <div class="stat-label">Info</div>
+  1047→  1047→      </div>
+  1048→  1048→    </div>
+  1049→  1049→    
+  1050→  1050→    <div class="info-box note">
+  1051→  1051→      <div class="info-box-icon">💡</div>
+  1052→  1052→      <div class="info-box-content">
+  1053→  1053→        <div class="info-box-title">Assessment Overview</div>
+  1054→  1054→        <p class="info-box-text">
+  1055→  1055→          This security assessment was conducted against <strong>${scan.targets.length} target(s)</strong>, 
+  1056→  1056→          identifying <strong>${stats.totalVulns} vulnerability(ies)</strong> across 
+  1057→  1057→          <strong>${Object.keys(stats.byCategory).length}</strong> categories.
+  1058→  1058→          ${criticalHighCount > 0 
+  1059→  1059→            ? `<strong>${criticalHighCount} issue(s)</strong> require immediate attention.` 
+  1060→  1060→            : ' No critical or high-severity issues were identified.'}
+  1061→  1061→          Average CVSS score: <strong>${stats.avgCvss.toFixed(1)}/10</strong>.
+  1062→  1062→        </p>
+  1063→  1063→      </div>
+  1064→  1064→    </div>
+  1065→  1065→    
+  1066→  1066→    <h3 style="margin-top:24px;margin-bottom:12px;font-size:16px;">Key Findings Summary</h3>
+  1067→  1067→    <table class="data-table">
+  1068→  1068→      <thead>
+  1069→  1069→        <tr>
+  1070→  1070→          <th>Priority</th>
+  1071→  1071→          <th>Finding Category</th>
+  1072→  1072→          <th>Count</th>
+  1073→  1073→          <th>Avg CVSS</th>
+  1074→  1074→          <th>Action Required</th>
+  1075→  1075→        </tr>
+  1076→  1076→      </thead>
+  1077→  1077→      <tbody>
+  1078→  1078→        ${Object.entries(stats.byCategory)
+  1079→  1079→          .sort(([,a], [,b]) => (b as number) - (a as number))
+  1080→  1080→          .slice(0, 10)
+  1081→  1081→          .map(([cat, count]) => {
+  1082→  1082→            const catVulns = vulns.filter(v => v.category === cat);
+  1083→  1083→            const avgCvss = catVulns.filter(v => v.cvssScore).reduce((s, v) => s + (v.cvssScore || 0), 0) / (catVulns.filter(v => v.cvssScore).length || 1);
+  1084→  1084→            const priority = catVulns.some(v => ['CRITICAL', 'HIGH'].includes(v.severity)) ? 'Immediate' : 
+  1085→  1085→                           catVulns.some(v => v.severity === 'MEDIUM') ? '30 Days' : '90 Days';
+  1086→  1086→            return `
+  1087→  1087→            <tr>
+  1088→  1088→              <td><span class="severity-badge ${getSeverityClass(catVulns[0]?.severity)}"><span class="severity-dot"></span>${catVulns[0]?.severity || 'INFO'}</span></td>
+  1089→  1089→              <td><strong>${formatCategoryName(cat)}</strong></td>
+  1090→  1090→              <td>${count}</td>
+  1091→  1091→              <td>${avgCvss.toFixed(1)}</td>
+  1092→  1092→              <td>${priority}</td>
+  1093→  1093→            </tr>`;
+  1094→  1094→          }).join('')}
+  1095→  1095→      </tbody>
+  1096→  1096→    </table>
+  1097→  1097→  </div>`;
+  1098→  1098→}
+  1099→  1099→
+  1100→  1100→function generateScopeSection(scan: ScanData, assets: AssetData[]): string {
+  1101→  1101→  return `
+  1102→  1102→  <div class="section" id="scope">
+  1103→  1103→    <div class="section-header">
+  1104→  1104→      <div class="section-icon">🎯</div>
+  1105→  1105→      <div>
+  1106→  1106→        <h2 class="section-title">2. Assessment Scope & Targets</h2>
+  1107→  1107→        <p class="section-subtitle">Complete inventory of scanned targets and discovered assets</p>
+  1108→  1108→      </div>
+  1109→  1109→    </div>
+  1110→  1110→    
+  1111→  1111→    ${scan.targets.map(target => {
+  1112→  1112→      const asset = target.asset;
+  1113→  1113→      if (!asset) return '';
+  1114→  1114→      
+  1115→  1115→      const ipDisplay = asset.ipAddress || 'Not resolved';
+  1116→  1116→      const hostnameDisplay = asset.hostname || 'Not resolved';
+  1117→  1117→      
+  1118→  1118→      return `
+  1119→  1119→      <div class="target-card">
+  1120→  1120→        <div class="target-header">
+  1121→  1121→          <div class="target-icon">🖥️</div>
+  1122→  1122→          <div class="target-info">
+  1123→  1123→            <h3>${escapeHtml(target.targetValue)}</h3>
+  1124→  1124→            <div class="target-meta">
+  1125→  1125→              Type: ${asset.assetType} | OS Guess: ${asset.osGuess || 'Unknown'} | Status: ${asset.status}
+  1126→  1126→            </div>
+  1127→  1127→          </div>
+  1128→  1128→          <div class="target-stats">
+  1129→  1129→            <div class="target-stat">
+  1130→  1130→              <div class="target-stat-value">${asset.services.length}</div>
+  1131→  1131→              <div class="target-stat-label">Services</div>
+  1132→  1132→            </div>
+  1133→  1133→            <div class="target-stat">
+  1134→  1134→              <div class="target-stat-value" style="color:var(--critical)">${asset.vulnerabilities.length}</div>
+  1135→  1135→              <div class="target-stat-label">Vulns</div>
+  1136→  1136→            </div>
+  1137→  1137→          </div>
+  1138→  1138→        </div>
+  1139→  1139→        
+  1140→  1140→        <div class="finding-grid">
+  1141→  1141→          <div class="finding-field">
+  1142→  1142→            <label class="field-label">🌐 IP Address</label>
+  1143→  1143→            <div class="field-value location">${ipDisplay}</div>
+  1144→  1144→          </div>
+  1145→  1145→          <div class="finding-field">
+  1146→  1146→            <label class="field-label">📡 Hostname</label>
+  1147→  1147→            <div class="field-value location">${hostnameDisplay}</div>
+  1148→  1148→          </div>
+  1149→  1149→          ${asset.macAddress ? `
+  1150→  1150→          <div class="finding-field">
+  1151→  1151→            <label class="field-label">🔌 MAC Address</label>
+  1152→  1152→            <div class="field-value location">${asset.macAddress}</div>
+  1153→  1153→          </div>` : ''}
+  1154→  1154→        </div>
+  1155→  1155→        
+  1156→  1156→        ${asset.services.length > 0 ? `
+  1157→  1157→        <h4 style="margin-top:20px;margin-bottom:12px;font-size:14px;">Discovered Services (${asset.services.length})</h4>
+  1158→  1158→        <table class="data-table">
+  1159→  1159→          <thead>
+  1160→  1160→            <tr>
+  1161→  1161→              <th>Port</th>
+  1162→  1162→              <th>Protocol</th>
+  1163→  1163→              <th>Service</th>
+  1164→  1164→              <th>Product</th>
+  1165→  1165→              <th>Version</th>
+  1166→  1166→              <th>TLS</th>
+  1167→  1167→            </tr>
+  1168→  1168→          </thead>
+  1169→  1169→          <tbody>
+  1170→  1170→            ${asset.services.map(s => `
+  1171→  1171→            <tr>
+  1172→  1172→              <td><strong>${s.port}</strong></td>
+  1173→  1173→              <td>${s.protocol.toUpperCase()}</td>
+  1174→  1174→              <td>${s.service || '-'}</td>
+  1175→  1175→              <td>${s.product || '-'}</td>
+  1176→  1176→              <td>${s.version || '-'}</td>
+  1177→  1177→              <td>${s.tlsVersion || '-'}</td>
+  1178→  1178→            </tr>`).join('')}
+  1179→  1179→          </tbody>
+  1180→  1180→        </table>` : '<p style="color:var(--text-secondary);margin-top:12px;">No services discovered.</p>'}
+  1181→  1181→      </div>`;
+  1182→  1182→    }).join('')}
+  1183→  1183→  </div>`;
+  1184→  1184→}
+  1185→  1185→
+  1186→  1186→function generateMethodologySection(): string {
+  1187→  1187→  return `
+  1188→  1188→  <div class="section" id="methodology">
+  1189→  1189→    <div class="section-header">
+  1190→  1190→      <div class="section-icon">🔬</div>
+  1191→  1191→      <div>
+  1192→  1192→        <h2 class="section-title">3. Testing Methodology</h2>
+  1193→  1193→        <p class="section-subtitle">Tools, techniques, and procedures used during this assessment</p>
+  1194→  1194→      </div>
+  1195→  1195→    </div>
+  1196→  1196→    
+  1197→  1197→    <div class="info-box note">
+  1198→  1198→      <div class="info-box-icon">📝</div>
+  1199→  1199→      <div class="info-box-content">
+  1200→  1200→        <div class="info-box-title">Assessment Approach</div>
+  1201→  1201→        <p class="info-box-text">
+  1202→  1202→          This security assessment was conducted using our Enterprise Security Audit Platform, 
+  1203→  1203→          which employs 100% self-contained, native scanning capabilities. The testing followed 
+  1204→  1204→          industry-standard methodologies including OWASP Testing Guide v4, NIST SP 800-115, 
+  1205→  1205→          and PTES (Penetration Testing Execution Standard).
+  1206→  1206→        </p>
+  1207→  1207→      </div>
+  1208→  1208→    </div>
+  1209→  1209→    
+  1210→  1210→    <h3 style="margin-top:24px;margin-bottom:16px;font-size:16px;">Testing Phases</h3>
+  1211→  1211→    
+  1212→  1212→    <div class="remediation-step">
+  1213→  1213→      <div class="step-number">1</div>
+  1214→  1214→      <div class="step-content">
+  1215→  1215→        <h4>Reconnaissance & Discovery</h4>
+  1216→  1216→        <p>Host discovery via TCP/IP probing, DNS enumeration, hostname resolution, and subdomain identification.</p>
+  1217→  1217→      </div>
+  1218→  1218→    </div>
+  1219→  1219→    
+  1220→  1220→    <div class="remediation-step">
+  1221→  1221→      <div class="step-number">2</div>
+  1222→  1222→      <div class="step-content">
+  1223→  1223→        <h4>Service Enumeration</h4>
+  1224→  1224→        <p>Port scanning across common (1-1024) and custom port ranges, service fingerprinting via banner grabbing, SSL/TLS configuration analysis.</p>
+  1225→  1225→      </div>
+  1226→  1226→    </div>
+  1227→  1227→    
+  1228→  1228→    <div class="remediation-step">
+  1229→  1229→      <div class="step-number">3</div>
+  1230→  1230→      <div class="step-content">
+  1231→  1231→        <h4>Vulnerability Assessment</h4>
+  1232→  1232→        <p>Web application testing (SQLi, XSS, SSRF, Path Traversal), authentication mechanism testing, security header analysis, information disclosure checks.</p>
+  1233→  1233→      </div>
+  1234→  1234→    </div>
+  1235→  1235→    
+  1236→  1236→    <div class="remediation-step">
+  1237→  1237→      <div class="step-number">4</div>
+  1238→  1238→      <div class="step-content">
+  1239→  1239→        <h4>Verification & Validation</h4>
+  1240→  1240→        <p>Multi-method verification to eliminate false positives, proof-of-concept exploitation for confirmed vulnerabilities, risk scoring based on CVSS v3.1 framework.</p>
+  1241→  1241→      </div>
+  1242→  1242→    </div>
+  1243→  1243→    
+  1244→  1244→    <h3 style="margin-top:24px;margin-bottom:16px;font-size:16px;">Tools & Techniques Used</h3>
+  1245→  1245→    <table class="data-table">
+  1246→  1246→      <thead>
+  1247→  1247→        <tr>
+  1248→  1248→          <th>Tool/Engine</th>
+  1249→  1249→          <th>Purpose</th>
+  1250→  1250→          <th>Technique</th>
+  1251→  1251→        </tr>
+  1252→  1252→      </thead>
+  1253→  1253→      <tbody>
+  1254→  1254→        <tr><td>Port Scanner</td><td>Network discovery</td><td>Async TCP socket-based scanning</td></tr>
+  1255→  1255→        <tr><td>Service Fingerprinter</td><td>Service identification</td><td>Regex-based banner matching</td></tr>
+  1256→  1256→        <tr><td>Web Vulnerability Scanner</td><td>Web app testing</td><td>HTTP client with payload injection</td></tr>
+  1257→  1257→        <tr><td>SSL/TLS Analyzer</td><td>Crypto assessment</td><td>Certificate chain validation</td></tr>
+  1258→  1258→        <tr><td>Exploitation Verifier</td><td>False positive elimination</td><td>Multi-method verification</td></tr>
+  1259→  1259→        <tr><td>Attack Path Mapper</td><td>Risk correlation</td><td>Graph-based attack chain analysis</td></tr>
+  1260→  1260→      </tbody>
+  1261→  1261→    </table>
+  1262→  1262→  </div>`;
+  1263→  1263→}
+  1264→  1264→
+  1265→  1265→function generateFindingsByTargetSection(targets: TargetData[], allVulns: VulnerabilityData[]): string {
+  1266→  1266→  return `
+  1267→  1267→  <div class="section" id="findings-by-target">
+  1268→  1268→    <div class="section-header">
+  1269→  1269→      <div class="section-icon">📍</div>
+  1270→  1270→      <div>
+  1271→  1271→        <h2 class="section-title">4. Findings by Target</h2>
+  1272→  1272→        <p class="section-subtitle">Vulnerability distribution across assessed targets</p>
+  1273→  1273→      </div>
+  1274→  1274→    </div>
+  1275→  1275→    
+  1276→  1276→    ${targets.map(target => {
+  1277→  1277→      const asset = target.asset;
+  1278→  1278→      if (!asset) return '';
+  1279→  1279→      
+  1280→  1280→      const targetVulns = asset.vulnerabilities;
+  1281→  1281→      if (targetVulns.length === 0) return '';
+  1282→  1282→      
+  1283→  1283→      const criticalCount = targetVulns.filter(v => v.severity === 'CRITICAL').length;
+  1284→  1284→      const highCount = targetVulns.filter(v => v.severity === 'HIGH').length;
+  1285→  1285→      
+  1286→  1286→      return `
+  1287→  1287→      <div class="target-card">
+  1288→  1288→        <div class="target-header">
+  1289→  1289→          <div class="target-icon">🎯</div>
+  1290→  1290→          <div class="target-info">
+  1291→  1291→            <h3>${escapeHtml(target.targetValue)}</h3>
+  1292→  1292→            <div class="target-meta">${asset.ipAddress || asset.hostname || 'Unknown Address'}</div>
+  1293→  1293→          </div>
+  1294→  1294→          <div class="target-stats">
+  1295→  1295→            <div class="target-stat">
+  1296→  1296→              <div class="target-stat-value" style="color:var(--critical)">${criticalCount}</div>
+  1297→  1297→              <div class="target-stat-label">Critical</div>
+  1298→  1298→            </div>
+  1299→  1299→            <div class="target-stat">
+  1300→  1300→              <div class="target-stat-value" style="color:var(--high)">${highCount}</div>
+  1301→  1301→              <div class="target-stat-label">High</div>
+  1302→  1302→            </div>
+  1303→  1303→            <div class="target-stat">
+  1304→  1304→              <div class="target-stat-value">${targetVulns.length}</div>
+  1305→  1305→              <div class="target-stat-label">Total</div>
+  1306→  1306→            </div>
+  1307→  1307→          </div>
+  1308→  1308→        </div>
+  1309→  1309→        
+  1310→  1310→        <table class="data-table">
+  1311→  1311→          <thead>
+  1312→  1312→            <tr>
+  1313→  1313→              <th>Severity</th>
+  1314→  1314→              <th>Vulnerability</th>
+  1315→  1315→              <th>Location</th>
+  1316→  1316→              <th>CVSS</th>
+  1317→  1317→              <th>Status</th>
+  1318→  1318→            </tr>
+  1319→  1319→          </thead>
+  1320→  1320→          <tbody>
+  1321→  1321→            ${targetVulns.map(v => `
+  1322→  1322→            <tr>
+  1323→  1323→              <td><span class="severity-badge ${getSeverityClass(v.severity)}"><span class="severity-dot"></span>${v.severity}</span></td>
+  1324→  1324→              <td><strong>${escapeHtml(v.title)}</strong></td>
+  1325→  1325→              <td style="font-family:monospace;font-size:12px">${escapeHtml(v.location || '-')}</td>
+  1326→  1326→              <td>${v.cvssScore || '-'}</td>
+  1327→  1327→              <td>${formatVerificationStatus(v.verificationStatus)}</td>
+  1328→  1328→            </tr>`).join('')}
+  1329→  1329→          </tbody>
+  1330→  1330→        </table>
+  1331→  1331→      </div>`;
+  1332→  1332→    }).join('')}
+  1333→  1333→  </div>`;
+  1334→  1334→}
+  1335→  1335→
+  1336→  1336→function generateDetailedFindingsSection(vulns: VulnerabilityData[]): string {
+  1337→  1337→  if (vulns.length === 0) {
+  1338→  1338→    return `
+  1339→  1339→    <div class="section" id="detailed-findings">
+  1340→  1340→      <div class="section-header">
+  1341→  1341→        <div class="section-icon">🔍</div>
+  1342→  1342→        <div>
+  1343→  1343→          <h2 class="section-title">5. Detailed Vulnerability Analysis</h2>
+  1344→  1344→          <p class="section-subtitle">In-depth technical analysis of each finding</p>
+  1345→  1345→        </div>
+  1346→  1346→      </div>
+  1347→  1347→      <div class="info-box success">
+  1348→  1348→        <div class="info-box-icon">✅</div>
+  1349→  1349→        <div class="info-box-content">
+  1350→  1350→          <div class="info-box-title">No Vulnerabilities Found</div>
+  1351→  1351→          <p class="info-box-text">No security vulnerabilities were detected during this assessment.</p>
+  1352→  1352→        </div>
+  1353→  1353→      </div>
+  1354→  1354→    </div>`;
+  1355→  1355→  }
+  1356→  1356→  
+  1357→  1357→  return `
+  1358→  1358→  <div class="section" id="detailed-findings">
+  1359→  1359→    <div class="section-header">
+  1360→  1360→      <div class="section-icon">🔍</div>
+  1361→  1361→      <div>
+  1362→  1362→        <h2 class="section-title">5. Detailed Vulnerability Analysis</h2>
+  1363→  1363→        <p class="section-subtitle">In-depth technical analysis of each finding with complete evidence</p>
+  1364→  1364→      </div>
+  1365→  1365→    </div>
+  1366→  1366→    
+  1367→  1367→    ${vulns.map((vuln, index) => generateSingleFindingCard(vuln, index)).join('')}
+  1368→  1368→  </div>`;
+  1369→  1369→}
+  1370→  1370→
+  1371→  1371→function generateSingleFindingCard(vuln: VulnerabilityData, index: number): string {
+  1372→  1372→  const references = parseReferences(vuln.references);
+  1373→  1373→  
+  1374→  1374→  return `
+  1375→  1375→  <div class="finding-card" id="finding-${index + 1}">
+  1376→  1376→    <div class="finding-header">
+  1377→  1377→      <div class="finding-severity">
+  1378→  1378→        <span class="severity-badge ${getSeverityClass(vuln.severity)}">
+  1379→  1379→          <span class="severity-dot"></span>
+  1380→  1380→          ${vuln.severity}
+  1381→  1381→        </span>
+  1382→  1382→      </div>
+  1383→  1383→      <div class="finding-title-area">
+  1384→  1384→        <div class="finding-id">ID: VULN-${String(index + 1).padStart(4, '0')} | ${vuln.id.substring(0, 8)}</div>
+  1385→  1385→        <div class="finding-title">${escapeHtml(vuln.title)}</div>
+  1386→  1386→        <div class="finding-category">${formatCategoryName(vuln.category)}${vuln.cweId ? ` | CWE: ${vuln.cweId}` : ''}${vuln.cveId ? ` | CVE: ${vuln.cveId}` : ''}</div>
+  1387→  1387→      </div>
+  1388→  1388→      <div class="finding-cvss">
+  1389→  1389→        <div class="cvss-score" style="color:${getCvssColor(vuln.cvssScore)}">${vuln.cvssScore || 'N/A'}</div>
+  1390→  1390→        <div class="cvss-label">CVSS Score</div>
+  1391→  1391→      </div>
+  1392→  1392→    </div>
+  1393→  1393→    
+  1394→  1394→    <div class="finding-body">
+  1395→  1395→      <!-- Description -->
+  1396→  1396→      <div class="finding-field">
+  1397→  1397→        <label class="field-label">📄 Description</label>
+  1398→  1398→        <div class="field-value">${escapeHtml(vuln.description || 'No description available.')}</div>
+  1399→  1399→      </div>
+  1400→  1400→      
+  1401→  1401→      <!-- Location -->
+  1402→  1402→      ${vuln.location ? `
+  1403→  1403→      <div class="finding-field">
+  1404→  1404→        <label class="field-label">📍 Exact Location</label>
+  1405→  1405→        <div class="field-value location">${escapeHtml(vuln.location)}</div>
+  1406→  1406→      </div>` : ''}
+  1407→  1407→      
+  1408→  1408→      <!-- Grid for additional fields -->
+  1409→  1409→      <div class="finding-grid">
+  1410→  1410→        ${vuln.owaspCategory ? `
+  1411→  1411→        <div class="finding-field">
+  1412→  1412→          <label class="field-label">🔖 OWASP Category</label>
+  1413→  1413→          <div class="field-value">${escapeHtml(vuln.owaspCategory)}</div>
+  1414→  1414→        </div>` : ''}
+  1415→  1415→        
+  1416→  1416→        ${vuln.attackPattern ? `
+  1417→  1417→        <div class="finding-field">
+  1418→  1418→          <label class="field-label">⚔️ MITRE ATT&CK</label>
+  1419→  1419→          <div class="field-value">${escapeHtml(vuln.attackPattern)}</div>
+  1420→  1420→        </div>` : ''}
+  1421→  1421→        
+  1422→  1422→        <div class="finding-field">
+  1423→  1423→          <label class="field-label">✅ Verification Status</label>
+  1424→  1424→          <div class="field-value">${formatVerificationStatus(vuln.verificationStatus)} (Confidence: ${(vuln.confidence * 100).toFixed(0)}%)</div>
+  1425→  1425→        </div>
+  1426→  1426→        
+  1427→  1427→        <div class="finding-field">
+  1428→  1428→          <label class="field-label">🕐 Discovered</label>
+  1429→  1429→          <div class="field-value">${new Date(vuln.discoveredAt).toLocaleString()}</div>
+  1430→  1430→        </div>
+  1431→  1431→      </div>
+  1432→  1432→      
+  1433→  1433→      <!-- Payload Used -->
+  1434→  1434→      ${vuln.payloadUsed ? `
+  1435→  1435→      <div class="finding-field" style="margin-top:16px">
+  1436→  1436→        <label class="code-label">💉 Payload Used</label>
+  1437→  1437→        <div class="code-block">${escapeHtml(vuln.payloadUsed)}</div>
+  1438→  1438→      </div>` : ''}
+  1439→  1439→      
+  1440→  1440→      <!-- Raw Response / Evidence -->
+  1441→  1441→      ${vuln.rawResponse ? `
+  1442→  1442→      <div class="finding-field" style="margin-top:16px">
+  1443→  1443→        <label class="code-label">📤 Server Response (Evidence)</label>
+  1444→  1444→        <div class="code-block">${escapeHtml(truncate(vuln.rawResponse, 2000))}</div>
+  1445→  1445→      </div>` : ''}
+  1446→  1446→      
+  1447→  1447→      <!-- Request Details -->
+  1448→  1448→      ${vuln.requestDetails ? `
+  1449→  1449→      <div class="finding-field" style="margin-top:16px">
+  1450→  1450→        <label class="code-label">📥 Request Details</label>
+  1451→  1451→        <div class="code-block">${escapeHtml(truncate(vuln.requestDetails, 2000))}</div>
+  1452→  1452→      </div>` : ''}
+  1453→  1453→      
+  1454→  1454→      <!-- Proof of Concept -->
+  1455→  1455→      ${vuln.proofOfConcept ? `
+  1456→  1456→      <div class="finding-field" style="margin-top:16px">
+  1457→  1457→        <label class="code-label">🧪 Proof of Concept</label>
+  1458→  1458→        <div class="code-block">${escapeHtml(vuln.proofOfConcept)}</div>
+  1459→  1459→      </div>` : ''}
+  1460→  1460→      
+  1461→  1461→      <!-- CVSS Vector -->
+  1462→  1462→      ${vuln.cvssVector ? `
+  1463→  1463→      <div class="finding-field" style="margin-top:16px">
+  1464→  1464→        <label class="field-label">📊 CVSS Vector</label>
+  1465→  1465→        <div class="field-value location">${escapeHtml(vuln.cvssVector)}</div>
+  1466→  1466→      </div>` : ''}
+  1467→  1467→      
+  1468→  1468→      <!-- Remediation -->
+  1469→  1469→      ${vuln.remediation ? `
+  1470→  1470→      <div class="finding-field" style="margin-top:16px">
+  1471→  1471→        <label class="field-label">🔧 Remediation Steps</label>
+  1472→  1472→        <div class="field-value" style="white-space:pre-line">${escapeHtml(vuln.remediation)}</div>
+  1473→  1473→      </div>` : ''}
+  1474→  1474→      
+  1475→  1475→      <!-- References -->
+  1476→  1476→      ${references.length > 0 ? `
+  1477→  1477→      <div class="finding-field" style="margin-top:16px">
+  1478→  1478→        <label class="field-label">🔗 References</label>
+  1479→  1479→        <div class="field-value">
+  1480→  1480→          ${references.map(ref => `<a href="${ref}" target="_blank" style="color:var(--accent);word-break:break-all">${ref}</a><br>`).join('')}
+  1481→  1481→        </div>
+  1482→  1482→      </div>` : ''}
+  1483→  1483→    </div>
+  1484→  1484→  </div>`;
+  1485→  1485→}
+  1486→  1486→
+  1487→  1487→function generateNetworkAnalysisSection(assets: AssetData[], services: ServiceData[], dnsRecords: DnsRecordData[]): string {
+  1488→  1488→  // Group services by type
+  1489→  1489→  const servicesByProduct: Record<string, number> = {};
+  1490→  1490→  services.forEach(s => {
+  1491→  1491→    const key = s.product || s.service || 'unknown';
+  1492→  1492→    servicesByProduct[key] = (servicesByProduct[key] || 0) + 1;
+  1493→  1493→  });
+  1494→  1494→  
+  1495→  1495→  // Port distribution
+  1496→  1496→  const portsByRange: Record<string, number> = {
+  1497→  1497→    'Well-known (1-1024)': 0,
+  1498→  1498→    'Registered (1024-49151)': 0,
+  1499→  1499→    'Dynamic/Ephemeral (49151+)': 0,
+  1500→  1500→  };
+  1501→  1501→  services.forEach(s => {
+  1502→  1502→    if (s.port <= 1024) portsByRange['Well-known (1-1024)']++;
+  1503→  1503→    else if (s.port <= 49151) portsByRange['Registered (1024-49151)']++;
+  1504→  1504→    else portsByRange['Dynamic/Ephemeral (49151+)']++;
+  1505→  1505→  });
+  1506→  1506→  
+  1507→  1507→  return `
+  1508→  1508→  <div class="section" id="network-analysis">
+  1509→  1509→    <div class="section-header">
+  1510→  1510→      <div class="section-icon">🌐</div>
+  1511→  1511→      <div>
+  1512→  1512→        <h2 class="section-title">6. Network Infrastructure Analysis</h2>
+  1513→  1513→        <p class="section-subtitle">Discovered services, DNS records, and network topology</p>
+  1514→  1514→      </div>
+  1515→  1515→    </div>
+  1516→  1516→    
+  1517→  1517→    <h3 style="margin-bottom:16px;font-size:16px;">Service Inventory (${services.length} services discovered)</h3>
+  1518→  1518→    <table class="data-table">
+  1519→  1519→      <thead>
+  1520→  1520→        <tr>
+  1521→  1521→          <th>Service/Product</th>
+  1522→  1522→          <th>Instances</th>
+  1523→  1523→          <th>Ports</th>
+  1524→  1524→          <th>Risk Level</th>
+  1525→  1525→        </tr>
+  1526→  1526→      </thead>
+  1527→  1527→      <tbody>
+  1528→  1528→        ${Object.entries(servicesByProduct)
+  1529→  1529→          .sort(([,a], [,b]) => (b as number) - (a as number))
+  1530→  1530→          .map(([product, count]) => {
+  1531→  1531→            const productServices = services.filter(s => (s.product || s.service) === product);
+  1532→  1532→            const ports = [...new Set(productServices.map(s => s.port))].sort((a, b) => a - b);
+  1533→  1533→            const hasKnownVulns = productServices.some(s => [80, 443, 8080, 8443].includes(s.port));
+  1534→  1534→            return `
+  1535→  1535→            <tr>
+  1536→  1536→              <td><strong>${escapeHtml(product)}</strong></td>
+  1537→  1537→              <td>${count}</td>
+  1538→  1538→              <td style="font-family:monospace">${ports.join(', ')}</td>
+  1539→  1539→              <td><span class="severity-badge ${hasKnownVulns ? 'medium' : 'low'}"><span class="severity-dot"></span>${hasKnownVulns ? 'Review' : 'Low'}</span></td>
+  1540→  1540→            </tr>`;
+  1541→  1541→          }).join('')}
+  1542→  1542→      </tbody>
+  1543→  1543→    </table>
+  1544→  1544→    
+  1545→  1545→    <h3 style="margin-top:28px;margin-bottom:16px;font-size:16px;">Port Distribution</h3>
+  1546→  1546→    <div class="stats-grid" style="grid-template-columns:repeat(3,1fr)">
+  1547→  1547→      ${Object.entries(portsByRange).map(([range, count]) => `
+  1548→  1548→      <div class="stat-card info">
+  1549→  1549→        <div class="stat-value">${count}</div>
+  1550→  1550→        <div class="stat-label">${range}</div>
+  1551→  1551→      </div>`).join('')}
+  1552→  1552→    </div>
+  1553→  1553→    
+  1554→  1554→    ${dnsRecords.length > 0 ? `
+  1555→  1555→    <h3 style="margin-top:28px;margin-bottom:16px;font-size:16px;">DNS Records (${dnsRecords.length})</h3>
+  1556→  1556→    <table class="data-table">
+  1557→  1557→      <thead>
+  1558→  1558→        <tr><th>Type</th><th>Value</th><th>TTL</th></tr>
+  1559→  1559→      </thead>
+  1560→  1560→      <tbody>
+  1561→  1561→        ${dnsRecords.map(d => `
+  1562→  1562→        <tr>
+  1563→  1563→          <td><strong>${d.type}</strong></td>
+  1564→  1564→          <td style="font-family:monospace">${escapeHtml(d.value)}</td>
+  1565→  1565→          <td>${d.ttl || '-'}</td>
+  1566→  1566→        </tr>`).join('')}
+  1567→  1567→      </tbody>
+  1568→  1568→    </table>` : ''}
+  1569→  1569→  </div>`;
+  1570→  1570→}
+  1571→  1571→
+  1572→  1572→function generateWebApplicationSection(paths: DiscoveredPathData[], vulns: VulnerabilityData[]): string {
+  1573→  1573→  const webVulns = vulns.filter(v => 
+  1574→  1574→    ['SQL_INJECTION', 'XSS', 'REFLECTED_XSS', 'STORED_XSS', 'SSRF', 'PATH_TRAVERSAL', 
+  1575→  1575→     'COMMAND_INJECTION', 'OPEN_REDIRECT', 'CSRF'].includes(v.category)
+  1576→  1576→  );
+  1577→  1577→  
+  1578→  1578→  return `
+  1579→  1579→  <div class="section" id="web-analysis">
+  1580→  1580→    <div class="section-header">
+  1581→  1581→      <div class="section-icon">🌐</div>
+  1582→  1582→      <div>
+  1583→  1583→        <h2 class="section-title">7. Web Application Analysis</h2>
+  1584→  1584→        <p class="section-subtitle">Discovered endpoints and web-specific vulnerabilities</p>
+  1585→  1585→      </div>
+  1586→  1586→    </div>
+  1587→  1587→    
+  1588→  1588→    ${paths.length > 0 ? `
+  1589→  1589→    <h3 style="margin-bottom:16px;font-size:16px;">Discovered Endpoints (${paths.length})</h3>
+  1590→  1590→    <table class="data-table">
+  1591→  1591→      <thead>
+  1592→  1592→        <tr>
+  1593→  1593→          <th>Path</th>
+  1594→  1594→          <th>Method</th>
+  1595→  1595→          <th>Status</th>
+  1596→  1596→          <th>Content Type</th>
+  1597→  1597→          <th>Size</th>
+  1598→  1598→        </tr>
+  1599→  1599→      </thead>
+  1600→  1600→      <tbody>
+  1601→  1601→        ${paths.slice(0, 50).map(p => `
+  1602→  1602→        <tr>
+  1603→  1603→          <td style="font-family:monospace">${escapeHtml(p.path)}</td>
+  1604→  1604→          <td><span class="severity-badge info"><span class="severity-dot"></span>${p.method}</span></td>
+  1605→  1605→          <td>${getStatusCodeBadge(p.statusCode)}</td>
+  1606→  1606→          <td>${p.contentType || '-'}</td>
+  1607→  1607→          <td>${p.size ? formatBytes(p.size) : '-'}</td>
+  1608→  1608→        </tr>`).join('')}
+  1609→  1609→      </tbody>
+  1610→  1610→    </table>
+  1611→  1611→    ${paths.length > 50 ? `<p style="text-align:center;color:var(--text-secondary);margin-top:12px;">Showing first 50 of ${paths.length} endpoints</p>` : ''}` : `
+  1612→  1612→    <div class="info-box note">
+  1613→  1613→      <div class="info-box-icon">ℹ️</div>
+  1614→  1614→      <div class="info-box-content">
+  1615→  1615→        <div class="info-box-title">No Web Endpoints Discovered</div>
+  1616→  1616→        <p class="info-box-text">This scan did not discover web application endpoints or was focused on infrastructure.</p>
+  1617→  1617→      </div>
+  1618→  1618→    </div>`}
+  1619→  1619→    
+  1620→  1620→    ${webVulns.length > 0 ? `
+  1621→  1621→    <h3 style="margin-top:28px;margin-bottom:16px;font-size:16px;">Web Application Vulnerabilities (${webVulns.length})</h3>
+  1622→  1622→    ${webVulns.map(v => `
+  1623→  1623→    <div class="finding-card" style="margin-top:12px">
+  1624→  1624→      <div class="finding-header" style="padding:16px">
+  1625→  1625→        <span class="severity-badge ${getSeverityClass(v.severity)}"><span class="severity-dot"></span>${v.severity}</span>
+  1626→  1626→        <div class="finding-title-area">
+  1627→  1627→          <div class="finding-title" style="font-size:14px">${escapeHtml(v.title)}</div>
+  1628→  1628→          <div class="finding-category" style="font-size:11px">${v.location || 'Location not specified'}</div>
+  1629→  1629→        </div>
+  1630→  1630→        <div class="finding-cvss">
+  1631→  1631→          <div class="cvss-score" style="font-size:20px;color:${getCvssColor(v.cvssScore)}">${v.cvssScore || '-'}</div>
+  1632→  1632→        </div>
+  1633→  1633→      </div>
+  1634→  1634→    </div>`).join('')}` : ''}
+  1635→  1635→  </div>`;
+  1636→  1636→}
+  1637→  1637→
+  1638→  1638→function generateAttackSurfaceSection(vulns: VulnerabilityData[], services: ServiceData[]): string {
+  1639→  1639→  // Identify entry points
+  1640→  1640→  const entryPoints = vulns.filter(v =>
+  1641→  1641→    ['REFLECTED_XSS', 'STORED_XSS', 'SQL_INJECTION', 'SSRF', 'PATH_TRAVERSAL', 'OPEN_REDIRECT'].includes(v.category)
+  1642→  1642→  );
+  1643→  1643→  
+  1644→  1644→  // Identify sensitive services
+  1645→  1645→  const sensitiveServices = services.filter(s =>
+  1646→  1646→    ['ssh', 'mysql', 'postgresql', 'redis', 'mongodb', 'rdp', 'ftp', 'telnet', 'smtp'].includes(s.service?.toLowerCase() || '')
+  1647→  1647→  );
+  1648→  1648→  
+  1649→  1649→  // Information disclosure
+  1650→  1650→  const infoDisclosures = vulns.filter(v =>
+  1651→  1651→    v.category === 'INFORMATION_DISCLOSURE' || v.category === 'SERVER_VERSION_DISCLOSED'
+  1652→  1652→  );
+  1653→  1653→  
+  1654→  1654→  return `
+  1655→  1655→  <div class="section" id="attack-surface">
+  1656→  1656→    <div class="section-header">
+  1657→  1657→      <div class="section-icon">🎯</div>
+  1658→  1658→      <div>
+  1659→  1659→        <h2 class="section-title">8. Attack Surface Summary</h2>
+  1660→  1660→        <p class="section-subtitle">Key attack vectors and exposure points</p>
+  1661→  1661→      </div>
+  1662→  1662→    </div>
+  1663→  1663→    
+  1664→  1664→    <div class="stats-grid" style="grid-template-columns:repeat(3,1fr)">
+  1665→  1665→      <div class="stat-card critical">
+  1666→  1666→        <div class="stat-value">${entryPoints.length}</div>
+  1667→  1667→        <div class="stat-label">Entry Points</div>
+  1668→  1668→      </div>
+  1669→  1669→      <div class="stat-card high">
+  1670→  1670→        <div class="stat-value">${sensitiveServices.length}</div>
+  1671→  1671→        <div class="stat-label">Sensitive Services</div>
+  1672→  1672→      </div>
+  1673→  1673→      <div class="stat-card medium">
+  1674→  1674→        <div class="stat-value">${infoDisclosures.length}</div>
+  1675→  1675→        <div class="stat-label">Info Disclosures</div>
+  1676→  1676→      </div>
+  1677→  1677→    </div>
+  1678→  1678→    
+  1679→  1679→    ${entryPoints.length > 0 ? `
+  1680→  1680→    <h3 style="margin-top:24px;margin-bottom:16px;font-size:16px;">🚨 Identified Entry Points</h3>
+  1681→  1681→    <div class="info-box danger">
+  1682→  1682→      <div class="info-box-icon">⚠️</div>
+  1683→  1683→      <div class="info-box-content">
+  1684→  1684→        <div class="info-box-title">Exploitable Attack Vectors</div>
+  1685→  1685→        <p class="info-box-text">
+  1686→  1686→          The following vulnerabilities can potentially be exploited by attackers to gain initial access:
+  1687→  1687→        </p>
+  1688→  1688→      </div>
+  1689→  1689→    </div>
+  1690→  1690→    <table class="data-table">
+  1691→  1691→      <thead>
+  1692→  1692→        <tr>
+  1693→  1693→          <th>Type</th>
+  1694→  1694→          <th>Vulnerability</th>
+  1695→  1695→          <th>Location</th>
+  1696→  1696→          <th>Impact</th>
+  1697→  1697→        </tr>
+  1698→  1698→      </thead>
+  1699→  1699→      <tbody>
+  1700→  1700→        ${entryPoints.map(v => `
+  1701→  1701→        <tr>
+  1702→  1702→          <td><span class="severity-badge ${getSeverityClass(v.severity)}"><span class="severity-dot"></span>${v.severity}</span></td>
+  1703→  1703→          <td>${escapeHtml(v.title)}</td>
+  1704→  1704→          <td style="font-family:monospace;font-size:12px">${escapeHtml(v.location || '-')}</td>
+  1705→  1705→          <td>${getImpactLabel(v.category)}</td>
+  1706→  1706→        </tr>`).join('')}
+  1707→  1707→      </tbody>
+  1708→  1708→    </table>` : ''}
+  1709→  1709→    
+  1710→  1710→    ${sensitiveServices.length > 0 ? `
+  1711→  1711→    <h3 style="margin-top:24px;margin-bottom:16px;font-size:16px;">🔒 Sensitive Services Exposed</h3>
+  1712→  1712→    <table class="data-table">
+  1713→  1713→      <thead>
+  1714→  1714→        <tr>
+  1715→  1715→          <th>Port</th>
+  1716→  1716→          <th>Service</th>
+  1717→  1717→          <th>Product</th>
+  1718→  1718→          <th>Concern</th>
+  1719→  1719→        </tr>
+  1720→  1720→      </thead>
+  1721→  1721→      <tbody>
+  1722→  1722→        ${sensitiveServices.map(s => `
+  1723→  1723→        <tr>
+  1724→  1724→          <td><strong>${s.port}</strong></td>
+  1725→  1725→          <td>${s.service}</td>
+  1726→  1726→          <td>${s.product || '-'}</td>
+  1727→  1727→          <td>${getServiceConcern(s.service)}</td>
+  1728→  1728→        </tr>`).join('')}
+  1729→  1729→      </tbody>
+  1730→  1730→    </table>` : ''}
+  1731→  1731→  </div>`;
+  1732→  1732→}
+  1733→  1733→
+  1734→  1734→function generateRemediationPlanSection(vulns: VulnerabilityData[], stats: any): string {
+  1735→  1735→  const criticalVulns = vulns.filter(v => v.severity === 'CRITICAL');
+  1736→  1736→  const highVulns = vulns.filter(v => v.severity === 'HIGH');
+  1737→  1737→  const mediumVulns = vulns.filter(v => v.severity === 'MEDIUM');
+  1738→  1738→  
+  1739→  1739→  // Get unique categories that need attention
+  1740→  1740→  const categoriesNeedingAttention = [
+  1741→  1741→    ...new Set(vulns.filter(v => ['CRITICAL', 'HIGH', 'MEDIUM'].includes(v.severity)).map(v => v.category))
+  1742→  1742→  ];
+  1743→  1743→  
+  1744→  1744→  return `
+  1745→  1745→  <div class="section" id="remediation">
+  1746→  1746→    <div class="section-header">
+  1747→  1747→      <div class="section-icon">🔧</div>
+  1748→  1748→      <div>
+  1749→  1749→        <h2 class="section-title">9. Remediation Plan</h2>
+  1750→  1750→        <p class="section-subtitle">Prioritized action items for the technical team</p>
+  1751→  1751→      </div>
+  1752→  1752→    </div>
+  1753→  1753→    
+  1754→  1754→    <div class="info-box warning" style="margin-bottom:24px">
+  1755→  1755→      <div class="info-box-icon">⏱️</div>
+  1756→  1756→      <div class="info-box-content">
+  1757→  1757→        <div class="info-box-title">Recommended Remediation Timeline</div>
+  1758→  1758→        <p class="info-box-text">
+  1759→  1759→          <strong>Critical:</strong> 24-48 hours | 
+  1760→  1760→          <strong>High:</strong> 7 days | 
+  1761→  1761→          <strong>Medium:</strong> 30 days | 
+  1762→  1762→          <strong>Low:</strong> 90 days
+  1763→  1763→        </p>
+  1764→  1764→      </div>
+  1765→  1765→    </div>
+  1766→  1766→    
+  1767→  1767→    ${criticalVulns.length > 0 ? `
+  1768→  1768→    <h3 style="margin-bottom:16px;font-size:16px;color:var(--critical)">🚨 CRITICAL - Immediate Action Required (${criticalVulns.length})</h3>
+  1769→  1769→    ${criticalVulns.map((v, i) => `
+  1770→  1770→    <div class="remediation-step priority-high">
+  1771→  1771→      <div class="step-number">${i + 1}</div>
+  1772→  1772→      <div class="step-content">
+  1773→  1773→        <h4>${escapeHtml(v.title)}</h4>
+  1774→  1774→        <p>${escapeHtml(v.location || 'See detailed finding for location')}</p>
+  1775→  1775→        ${v.remediation ? `<p style="margin-top:8px;padding:12px;background:white;border-radius:6px;font-size:12px"><strong>Fix:</strong> ${escapeHtml(v.remediation)}</p>` : ''}
+  1776→  1776→      </div>
+  1777→  1777→    </div>`).join('')}` : ''}
+  1778→  1778→    
+  1779→  1779→    ${highVulns.length > 0 ? `
+  1780→  1780→    <h3 style="margin-top:24px;margin-bottom:16px;font-size:16px;color:var(--high)">⚠️ HIGH - Address Within 7 Days (${highVulns.length})</h3>
+  1781→  1781→    ${highVulns.slice(0, 10).map((v, i) => `
+  1782→  1782→    <div class="remediation-step priority-high">
+  1783→  1783→      <div class="step-number">${i + 1}</div>
+  1784→  1784→      <div class="step-content">
+  1785→  1785→        <h4>${escapeHtml(v.title)}</h4>
+  1786→  1786→        <p>${escapeHtml(v.location || 'See detailed finding')}</p>
+  1787→  1787→        ${v.remediation ? `<p style="margin-top:8px;padding:12px;background:white;border-radius:6px;font-size:12px"><strong>Fix:</strong> ${escapeHtml(v.remediation)}</p>` : ''}
+  1788→  1788→      </div>
+  1789→  1789→    </div>`).join('')}` : ''}
+  1790→  1790→    
+  1791→  1791→    ${mediumVulns.length > 0 ? `
+  1792→  1792→    <h3 style="margin-top:24px;margin-bottom:16px;font-size:16px;color:var(--medium)">📋 MEDIUM - Scheduled Remediation (${mediumVulns.length})</h3>
+  1793→  1793→    <div class="remediation-step priority-medium">
+  1794→  1794→      <div class="step-number">•</div>
+  1795→  1795→      <div class="step-content">
+  1796→  1796→        <h4>Medium Severity Issues</h4>
+  1797→  1797→        <p>${mediumVulns.length} medium-severity vulnerability(ies) should be addressed in planned maintenance cycles. See detailed findings section for specifics.</p>
+  1798→  1798→      </div>
+  1799→  1799→    </div>` : ''}
+  1800→  1800→    
+  1801→  1801→    <h3 style="margin-top:32px;margin-bottom:16px;font-size:16px;">📝 General Recommendations</h3>
+  1802→  1802→    
+  1803→  1803→    <div class="remediation-step">
+  1804→  1804→      <div class="step-number">1</div>
+  1805→  1805→      <div class="step-content">
+  1806→  1806→        <h4>Input Validation Framework</h4>
+  1807→  1807→        <p>Implement centralized input validation using parameterized queries, prepared statements, and strict type checking on all user-supplied data.</p>
+  1808→  1808→      </div>
+  1809→  1809→    </div>
+  1810→  1810→    
+  1811→  1811→    <div class="remediation-step">
+  1812→  1812→      <div class="step-number">2</div>
+  1813→  1813→      <div class="step-content">
+  1814→  1814→        <h4>Security Headers Implementation</h4>
+  1815→  1815→        <p>Deploy Content-Security-Policy, X-Frame-Options, X-Content-Type-Options, Strict-Transport-Security, and Referrer-Policy headers on all responses.</p>
+  1816→  1816→      </div>
+  1817→  1817→    </div>
+  1818→  1818→    
+  1819→  1819→    <div class="remediation-step">
+  1820→  1820→      <div class="step-number">3</div>
+  1821→  1821→      <div class="step-content">
+  1822→  1822→        <h4>Error Handling Review</h4>
+  1823→  1823→        <p>Implement generic error messages for production environments. Ensure stack traces, database errors, and internal paths are never exposed to end users.</p>
+  1824→  1824→      </div>
+  1825→  1825→    </div>
+  1826→  1826→    
+  1827→  1827→    <div class="remediation-step">
+  1828→  1828→      <div class="step-number">4</div>
+  1829→  1829→      <div class="step-content">
+  1830→  1830→        <h4>Authentication Hardening</h4>
+  1831→  1831→        <p>Implement multi-factor authentication, account lockout policies, secure password requirements, and session management best practices.</p>
+  1832→  1832→      </div>
+  1833→  1833→    </div>
+  1834→  1834→    
+  1835→  1835→    <div class="remediation-step">
+  1836→  1836→      <div class="step-number">5</div>
+  1837→  1837→      <div class="step-content">
+  1838→  1838→        <h4>Continuous Monitoring</h4>
+  1839→  1839→        <p>Deploy WAF rules for identified attack patterns, establish logging for security events, and implement automated vulnerability scanning in CI/CD pipeline.</p>
+  1840→  1840→      </div>
+  1841→  1841→    </div>
+  1842→  1842→  </div>`;
+  1843→  1843→}
+  1844→  1844→
+  1845→  1845→function generateAppendixSection(vulns: VulnerabilityData[]): string {
+  1846→  1846→  // Get all CVEs
+  1847→  1847→  const cves = vulns.filter(v => v.cveId).map(v => ({ cve: v.cveId, title: v.title }));
+  1848→  1848→  // Get all CWEs
+  1849→  1849→  const cwes = [...new Set(vulns.filter(v => v.cweId).map(v => v.cweId))];
+  1850→  1850→  
+  1851→  1851→  return `
+  1852→  1852→  <div class="section" id="appendix">
+  1853→  1853→    <div class="section-header">
+  1854→  1854→      <div class="section-icon">📎</div>
+  1855→  1855→      <div>
+  1856→  1856→        <h2 class="section-title">A. Appendix & References</h2>
+  1857→  1857→        <p class="section-subtitle">Supporting information, standards mapping, and external resources</p>
+  1858→  1858→      </div>
+  1859→  1859→    </div>
+  1860→  1860→    
+  1861→  1861→    ${cves.length > 0 ? `
+  1862→  1862→    <h3 style="margin-bottom:16px;font-size:16px;">CVE References</h3>
+  1863→  1863→    <table class="data-table">
+  1864→  1864→      <thead>
+  1865→  1865→        <tr><th>CVE ID</th><th>Vulnerability</th><th>NVD Link</th></tr>
+  1866→  1866→      </thead>
+  1867→  1867→      <tbody>
+  1868→  1868→        ${cves.map(c => `
+  1869→  1869→        <tr>
+  1870→  1870→          <td><strong>${c.cve}</strong></td>
+  1871→  1871→          <td>${escapeHtml(c.title)}</td>
+  1872→  1872→          <td><a href="https://nvd.nist.gov/vuln/detail/${c.cve}" target="_blank" style="color:var(--accent)">View in NVD →</a></td>
+  1873→  1873→        </tr>`).join('')}
+  1874→  1874→      </tbody>
+  1875→  1875→    </table>` : ''}
+  1876→  1876→    
+  1877→  1877→    ${cwes.length > 0 ? `
+  1878→  1878→    <h3 style="margin-top:24px;margin-bottom:16px;font-size:16px;">CWE Categories Referenced</h3>
+  1879→  1879→    <div style="display:flex;flex-wrap:wrap;gap:8px">
+  1880→  1880→      ${cwes.map(cwe => `
+  1881→  1881→      <a href="https://cwe.mitre.org/data/definitions/${cwe.replace('CWE-', '')}.html" target="_blank" 
+  1882→  1882→         style="padding:6px 12px;background:var(--bg-secondary);border-radius:6px;font-size:12px;text-decoration:none;color:var(--accent)">
+  1883→  1883→        ${cwe} →
+  1884→  1884→      </a>`).join('')}
+  1885→  1885→    </div>` : ''}
+  1886→  1886→    
+  1887→  1887→    <h3 style="margin-top:28px;margin-bottom:16px;font-size:16px;">Standards & Frameworks</h3>
+  1888→  1888→    <table class="data-table">
+  1889→  1889→      <thead>
+  1890→  1890→        <tr><th>Standard</th><th>Description</th><th>Relevance</th></tr>
+  1891→  1891→      </thead>
+  1892→  1892→      <tbody>
+  1893→  1893→        <tr><td>OWASP Top 10 (2021)</td><td>Web application security risks</td><td>Primary reference</td></tr>
+  1894→  1894→        <tr><td>CVSS v3.1</td><td>Vulnerability scoring standard</td><td>Severity ratings</td></tr>
+  1895→  1895→        <tr><td>CWE v4.x</td><td>Weakness classification</td><td>Vulnerability types</td></tr>
+  1896→  1896→        <tr><td>MITRE ATT&CK</td><td>Adversary techniques</td><td>Attack patterns</td></tr>
+  1897→  1897→        <tr><td>NIST SP 800-53</td><td>Security controls</td><td>Compliance mapping</td></tr>
+  1898→  1898→        <tr><td>ISO 27001</td><td>Information security management</td><td>Framework alignment</td></tr>
+  1899→  1899→      </tbody>
+  1900→  1900→    </table>
+  1901→  1901→    
+  1902→  1902→    <h3 style="margin-top:28px;margin-bottom:16px;font-size:16px;">Glossary</h3>
+  1903→  1903→    <table class="data-table">
+  1904→  1904→      <thead>
+  1905→  1905→        <tr><th>Term</th><th>Definition</th></tr>
+  1906→  1906→      </thead>
+  1907→  1907→      <tbody>
+  1908→  1908→        <tr><td><strong>CVSS</strong></td><td>Common Vulnerability Scoring System - industry standard for rating severity (0-10)</td></tr>
+  1909→  1909→        <tr><td><strong>CVE</strong></td><td>Common Vulnerabilities and Exposures - unique identifier for known vulnerabilities</td></tr>
+  1910→  1910→        <tr><td><strong>CWE</strong></td><td>Common Weakness Enumeration - catalog of software weakness types</td></tr>
+  1911→  1911→        <tr><td><strong>OWASP</strong></td><td>Open Web Application Security Project - security community organization</td></tr>
+  1912→  1912→        <tr><td><strong>XSS</strong></td><td>Cross-Site Scripting - injection of malicious scripts into web pages</td></tr>
+  1913→  1913→        <tr><td><strong>SQLi</strong></td><td>SQL Injection - insertion of malicious SQL queries via input</td></tr>
+  1914→  1914→        <tr><td><strong>SSRF</strong></td><td>Server-Side Request Forgery - forcing server to make requests to unintended destinations</td></tr>
+  1915→  1915→        <tr><td><strong>PoC</strong></td><td>Proof of Concept - demonstration of exploitability</td></tr>
+  1916→  1916→        <tr><td><strong>WAF</strong></td><td>Web Application Firewall - security layer filtering HTTP traffic</td></tr>
+  1917→  1917→      </tbody>
+  1918→  1918→    </table>
+  1919→  1919→  </div>`;
+  1920→  1920→}
+  1921→  1921→
+  1922→  1922→function generateFooter(now: string, scan: ScanData): string {
+  1923→  1923→  return `
+  1924→  1924→  <div class="report-footer">
+  1925→  1925→    <div class="footer-logo">🛡️ SECURITI Enterprise Security Audit Platform</div>
+  1926→  1926→    <p class="footer-text">
+  1927→  1927→      Generated at ${now} | Report ID: RPT-${scan.id}-${Date.now()}<br>
+  1928→  1928→      This report contains confidential security information. Handle according to your organization's data classification policy.<br>
+  1929→  1929→      © ${new Date().getFullYear()} SECURITI Security Platform. All rights reserved.
+  1930→  1930→    </p>
+  1931→  1931→  </div>`;
+  1932→  1932→}
+  1933→  1933→
+  1934→  1934→// ============================================================================
+  1935→  1935→// HELPER FUNCTIONS
+  1936→  1936→// ============================================================================
+  1937→  1937→
+  1938→  1938→function escapeHtml(text: string): string {
+  1939→  1939→  if (!text) return '';
+  1940→  1940→  return text
+  1941→  1941→    .replace(/&/g, '&amp;')
+  1942→  1942→    .replace(/</g, '&lt;')
+  1943→  1943→    .replace(/>/g, '&gt;')
+  1944→  1944→    .replace(/"/g, '&quot;')
+  1945→  1945→    .replace(/'/g, '&#039;');
+  1946→  1946→}
+  1947→  1947→
+  1948→  1948→function truncate(text: string, maxLength: number): string {
+  1949→  1949→  if (!text) return '';
+  1950→  1950→  return text.length > maxLength ? text.substring(0, maxLength) + '...(truncated)' : text;
+  1951→  1951→}
+  1952→  1952→
+  1953→  1953→function formatCategoryName(category: string): string {
+  1954→  1954→  return category
+  1955→  1955→    ? category.split('_').map(w => w.charAt(0) + w.slice(1).toLowerCase()).join(' ')
+  1956→  1956→    : 'Unknown';
+  1957→  1957→}
+  1958→  1958→
+  1959→  1959→function getSeverityClass(severity: string): string {
+  1960→  1960→  switch (severity?.toUpperCase()) {
+  1961→  1961→    case 'CRITICAL': return 'critical';
+  1962→  1962→    case 'HIGH': return 'high';
+  1963→  1963→    case 'MEDIUM': return 'medium';
+  1964→  1964→    case 'LOW': return 'low';
+  1965→  1965→    default: return 'info';
+  1966→  1966→  }
+  1967→  1967→}
+  1968→  1968→
+  1969→  1969→function getCvssColor(score: number | null): string {
+  1970→  1970→  if (!score) return 'var(--text-secondary)';
+  1971→  1971→  if (score >= 9) return 'var(--critical)';
+  1972→  1972→  if (score >= 7) return 'var(--high)';
+  1973→  1973→  if (score >= 4) return 'var(--medium)';
+  1974→  1974→  if (score > 0) return 'var(--low)';
+  1975→  1975→  return 'var(--text-secondary)';
+  1976→  1976→}
+  1977→  1977→
+  1978→  1978→function formatVerificationStatus(status: string): string {
+  1979→  1979→  switch (status) {
+  1980→  1980→    case 'VERIFIED_TRUE_POSITIVE': return '✅ Verified True Positive';
+  1981→  1981→    case 'VERIFIED_FALSE_POSITIVE': return '❌ False Positive';
+  1982→  1982→    case 'EXPLOITABLE': return '⚠️ Exploitable';
+  1983→  1983→    default: return '🔄 Unverified';
+  1984→  1984→  }
+  1985→  1985→}
+  1986→  1986→
+  1987→  1987→function getRiskDescription(score: number): string {
+  1988→  1988→  if (score >= 70) return 'Critical risk level detected. Multiple severe vulnerabilities exist that could lead to complete system compromise. Immediate remediation is required.';
+  1989→  1989→  if (score >= 50) return 'High risk level. Significant security weaknesses were identified that could allow unauthorized access or data breach. Prompt action is recommended.';
+  1990→  1990→  if (score >= 30) return 'Moderate risk level. Several security issues were found that should be addressed in planned maintenance cycles.';
+  1991→  1991→  return 'Low risk level. No critical issues detected. Continue following security best practices and regular monitoring.';
+  1992→  1992→}
+  1993→  1993→
+  1994→  1994→function formatDuration(start: Date, end: Date): string {
+  1995→  1995→  const diffMs = end.getTime() - start.getTime();
+  1996→  1996→  const diffMins = Math.floor(diffMs / 60000);
+  1997→  1997→  const diffHours = Math.floor(diffMins / 60);
+  1998→  1998→  if (diffHours > 0) return `${diffHours}h ${diffMins % 60}m`;
+  1999→  1999→  return `${diffMins}m`;
+  2000→  2000→}
+
+[showing lines 1-2000 of 2002; use offset=2001 with limit to continue reading]
