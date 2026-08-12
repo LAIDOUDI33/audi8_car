@@ -5,6 +5,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { validatePagination } from '@/lib/utils';
 
 // ============================================================================
 // GET /api/reports - List all reports
@@ -12,8 +13,7 @@ import { db } from '@/lib/db';
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
-    const limit = parseInt(searchParams.get('limit') || '20');
-    const offset = parseInt(searchParams.get('offset') || '0');
+    const { limit, offset } = validatePagination(searchParams.get('limit'), searchParams.get('offset'));
 
     const reports = await db.report.findMany({
       orderBy: { generatedAt: 'desc' },

@@ -9,6 +9,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { sanitizeErrorMessage } from '@/lib/utils';
 
 // ============================================================================
 // POST /api/reports/export - Generate downloadable report
@@ -65,7 +66,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error('Error generating report:', error);
     return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : 'Failed to generate report' },
+      { success: false, error: sanitizeErrorMessage(error) },
       { status: 500 }
     );
   }

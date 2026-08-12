@@ -5,6 +5,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { validatePagination } from '@/lib/utils';
 
 // ============================================================================
 // GET /api/vulnerabilities - List all vulnerabilities
@@ -16,8 +17,7 @@ export async function GET(request: NextRequest) {
     const category = searchParams.get('category');
     const verified = searchParams.get('verified');
     const assetId = searchParams.get('assetId');
-    const limit = parseInt(searchParams.get('limit') || '50');
-    const offset = parseInt(searchParams.get('offset') || '0');
+    const { limit, offset } = validatePagination(searchParams.get('limit'), searchParams.get('offset'));
 
     const where: any = {};
     

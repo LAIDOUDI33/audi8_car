@@ -6,6 +6,14 @@
  * All tool executions go through this endpoint for centralized logging,
  * validation, and error handling.
  * 
+ * IMPORTANT: This is a PRODUCTION platform - NO simulation/fake data!
+ * When services are unavailable, proper errors are returned.
+ * 
+ * PROXY ARCHITECTURE:
+ * - Caddy listens on port 81 with XTransformPort query parameter routing
+ * - URL format: /path?XTransformPort=PORT -> proxies to localhost:PORT/path
+ * - Fallback: Direct localhost:PORT connection if proxy fails
+ * 
  * Example: POST /api/tools/sqli-scanner/execute
  *          => Forwards to port 3040 (sqli-scanner service)
  */
@@ -13,6 +21,33 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { TOOL_REGISTRY } from '@/lib/tool-registry';
+
+// ============================================================================
+// TARGET VALIDATION (SSRF Prevention)
+// Prevents requests to internal/private network addresses
+// ============================================================================
+function validateTarget(target: string): { valid: boolean; error?: string } {
+  if (!target || typeof target !== 'string') return { valid: false, error: 'Invalid target' };
+  
+  const blockedPatterns = [
+    /^127\./, /^10\./, /^172\.(1[6-9]|2\d|3[01])\./, /^192\.168\./,
+    /^169\.254\./, /^0\./, /^22[4-9]\./, /^23[0-9]\./,
+    /localhost/i, /metadata/i, /internal/i,
+    /^::1$/, /^fc00:/i, /^fd[0-9a-f][0-9a-f]:/i
+  ];
+  
+  const isBlocked = blockedPatterns.some(p => p.test(target.trim()));
+  if (isBlocked) return { valid: false, error: 'Target address is not allowed (private/internal range)' };
+  
+  // Basic URL format check
+  try {
+    if (target.startsWith('http')) new URL(target);
+  } catch {
+    // Not a URL, could be IP or hostname - that's OK
+  }
+  
+  return { valid: true };
+}
 
 // ============================================================================
 // Rate limiting store (in-memory for simplicity)
@@ -73,7 +108,8 @@ export async function POST(
     }
 
     // Validate required target field
-    if (!body.target && !body.targets && !body.url && !body.host) {
+    const rawTarget = body.target || body.targets?.[0] || body.url || body.host;
+    if (!rawTarget && !body.targets?.length) {
       return NextResponse.json(
         {
           success: false,
@@ -81,6 +117,22 @@ export async function POST(
         },
         { status: 400 }
       );
+    }
+
+    // SSRF Prevention: Validate target address(es)
+    const targetsToValidate = Array.isArray(body.targets) ? body.targets : [rawTarget];
+    for (const tgt of targetsToValidate) {
+      const validation = validateTarget(tgt);
+      if (!validation.valid) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `Target validation failed: ${validation.error}`,
+            target: tgt,
+          },
+          { status: 403 }
+        );
+      }
     }
 
     // Log the execution attempt
@@ -102,75 +154,183 @@ export async function POST(
 
     // Forward request to the mini-service
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 300000); // 5 minute timeout
+    const timeoutId = setTimeout(() => controller.abort(), 600000); // 10 minute timeout for slow services
+
+    // Connection strategies in order of preference
+    const connectionStrategies = [
+      { name: 'caddy-proxy', urlBuilder: (port: string, endpoint: string) => `${endpoint}?XTransformPort=${port}` },
+      { name: 'direct-localhost', urlBuilder: (port: string, endpoint: string) => `http://localhost:${port}${endpoint}` },
+    ];
+
+    // Endpoints to try (in order of preference)
+    const possibleEndpoints = ['/api/execute', '/api/scan', '/api/quick-scan', '/api/test', '/', '/run', '/execute'];
+
+    let responseData;
+    let response: Response | null = null;
+    let lastError: Error | null = null;
+    let attemptedUrls: string[] = [];
+
+    console.log(`[GATEWAY] Executing ${toolName} on port ${toolConfig.port}`);
 
     try {
-      const serviceUrl = `/?XTransformPort=${toolConfig.port}/api/execute`;
-      
-      const response = await fetch(serviceUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Accept': 'application/json',
-          'X-Request-ID': auditLog.id,
-          'X-Source': 'api-gateway',
-        },
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      });
-
-      clearTimeout(timeoutId);
-      
-      const contentType = response.headers.get('content-type') || '';
-      let responseData: any;
-      const executionTime = Date.now() - startTime;
-
-      // Handle response - check if it's JSON or HTML fallback
-      if (contentType.includes('application/json')) {
-        try {
-          responseData = await response.json();
-        } catch {
-          responseData = { raw: await response.text() };
+      // Try each connection strategy and endpoint combination
+      for (const strategy of connectionStrategies) {
+        for (const endpoint of possibleEndpoints) {
+          if (controller.signal.aborted) break;
+          
+          try {
+            const serviceUrl = strategy.urlBuilder(toolConfig.port, endpoint);
+            attemptedUrls.push(serviceUrl);
+            
+            console.log(`[GATEWAY] Attempting ${strategy.name}: ${serviceUrl}`);
+            
+            const fetchStart = Date.now();
+            response = await fetch(serviceUrl, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json, text/plain, */*',
+                'X-Request-ID': auditLog.id,
+                'X-Source': 'api-gateway',
+                'X-Forwarded-Host': request.headers.get('host') || 'localhost',
+              },
+              body: JSON.stringify(body),
+              signal: controller.signal,
+            });
+            const fetchDuration = Date.now() - fetchStart;
+            
+            console.log(`[GATEWAY] ${strategy.name} ${serviceUrl} -> status: ${response.status} (${fetchDuration}ms)`);
+            
+            if (response.ok) {
+              console.log(`[GATEWAY] Success with ${strategy.name} at ${endpoint}`);
+              break; // Found working endpoint
+            }
+            
+            // Log non-ok responses but continue trying
+            const responseText = await response.text().catch(() => '');
+            console.log(`[GATEWAY] Non-ok response (${response.status}): ${responseText.substring(0, 200)}`);
+          } catch (e) {
+            lastError = e instanceof Error ? e : new Error(String(e));
+            console.log(`[GATEWAY] ${strategy.name} failed: ${lastError.message}`);
+            continue;
+          }
         }
-      } else {
-        // Service returned HTML (likely because microservice isn't running)
-        // Return a simulated response for demo/development mode
-        console.log(`[${toolName}] Service returned non-JSON (${contentType}), using simulation mode`);
+        if (response && response.ok) break; // Found working strategy+endpoint
+      }
+
+      if (!response || !response.ok) {
+        // All endpoints and strategies failed
+        clearTimeout(timeoutId);
         
-        responseData = generateSimulatedResult(toolName, body);
+        const executionTime = Date.now() - startTime;
+        const errorMessage = lastError?.message || `Service ${toolName} is not responding on port ${toolConfig.port}`;
         
-        // Update audit log with simulation notice
+        console.error(`[GATEWAY] All connection attempts failed for ${toolName}:`);
+        console.error(`[GATEWAY]   Attempted URLs: ${attemptedUrls.join(', ')}`);
+        console.error(`[GATEWAY]   Last error: ${errorMessage}`);
+
+        // Update audit log with failure info
         await db.auditLog.update({
           where: { id: auditLog.id },
           data: {
+            success: false,
+            duration: executionTime,
             details: JSON.stringify({
               toolName,
               target: body.target || body.targets?.[0] || body.url || body.host,
               timestamp: new Date().toISOString(),
-              mode: 'simulation',
-              reason: 'Microservice not running',
+              error: errorMessage,
+              attemptedUrls,
               executionTimeMs: executionTime,
             }),
           },
         });
 
-        // Return simulated result with CLEAR WARNING
         return NextResponse.json({
-          success: true,
-          data: responseData,
+          success: false,
+          error: `Service ${toolName} is not responding on port ${toolConfig.port}`,
+          details: errorMessage,
+          debug: {
+            attemptedUrls,
+            port: toolConfig.port,
+            serviceType: toolConfig.category,
+          },
           meta: {
             tool: toolName,
             port: toolConfig.port,
-            category: toolConfig.category,
-            executionTimeMs: executionTime,
             requestId: auditLog.id,
             timestamp: new Date().toISOString(),
-            mode: 'simulation',
-            warning: '⚠️ SIMULATION MODE - No real scan performed!',
-            warningDetails: 'The microservice is not running. Results are demo data only, NOT from an actual security scan.',
-            isSimulated: true,
+          },
+        }, { status: 503 });
+      }
+
+      clearTimeout(timeoutId);
+      
+      const contentType = response.headers.get('content-type') || '';
+      const executionTime = Date.now() - startTime;
+
+      console.log(`[GATEWAY] Processing response from ${toolName}: content-type=${contentType}, status=${response.status}`);
+
+      // Handle response - check if it's JSON or other format
+      if (contentType.includes('application/json') || contentType.includes('text/json')) {
+        try {
+          const responseText = await response.text();
+          console.log(`[GATEWAY] Raw JSON response (${responseText.length} chars): ${responseText.substring(0, 500)}...`);
+          responseData = JSON.parse(responseText);
+        } catch (parseError) {
+          console.error(`[GATEWAY] Failed to parse JSON response:`, parseError);
+          const rawText = await response.text().catch(() => 'Unable to read response');
+          responseData = { 
+            raw: rawText,
+            _warning: 'Response was tagged as JSON but could not be parsed'
+          };
+        }
+      } else if (contentType.includes('text/') || contentType === '') {
+        // Handle text responses (some services return text/plain JSON)
+        try {
+          const responseText = await response.text();
+          console.log(`[GATEWAY] Text response (${responseText.length} chars): ${responseText.substring(0, 500)}...`);
+          // Try to parse as JSON anyway (many services return JSON with wrong content-type)
+          responseData = JSON.parse(responseText);
+        } catch {
+          responseData = { raw: await response.text().catch(() => '') };
+        }
+      } else {
+        // Service returned non-text response - could be binary or HTML error page
+        console.error(`[${toolName}] Service returned unexpected response type (${contentType})`);
+        
+        // Update audit log with failure info
+        await db.auditLog.update({
+          where: { id: auditLog.id },
+          data: {
+            success: false,
+            duration: executionTime,
+            details: JSON.stringify({
+              toolName,
+              target: body.target || body.targets?.[0] || body.url || body.host,
+              timestamp: new Date().toISOString(),
+              error: 'Service returned invalid response',
+              contentType,
+              executionTimeMs: executionTime,
+            }),
           },
         });
+
+        // Return proper error - NO fake data in production!
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Service unavailable - real scan cannot be performed',
+            details: `The ${toolName} microservice returned an unexpected response format. Ensure the service is running properly.`,
+            meta: {
+              tool: toolName,
+              port: toolConfig.port,
+              requestId: auditLog.id,
+              timestamp: new Date().toISOString(),
+            },
+          },
+          { status: 503 }
+        );
       }
 
       // Update audit log with result
@@ -206,46 +366,42 @@ export async function POST(
     } catch (serviceError) {
       clearTimeout(timeoutId);
 
-      // Service unreachable or timed out - provide simulated result
+      // Service unreachable or timed out - PRODUCTION MODE: Return real error
       const errorMessage = serviceError instanceof Error ? serviceError.message : 'Service unavailable';
       const executionTime = Date.now() - startTime;
 
-      console.log(`[${toolName}] Service unavailable: ${errorMessage}, using simulation mode`);
+      console.error(`[${toolName}] Service unavailable: ${errorMessage}`);
 
-      // Generate simulated result
-      const simulatedResult = generateSimulatedResult(toolName, body);
-
-      // Update audit log with simulation info
+      // Update audit log with failure info
       await db.auditLog.update({
         where: { id: auditLog.id },
         data: {
-          success: true,
+          success: false,
           duration: executionTime,
           details: JSON.stringify({
             ...JSON.parse(auditLog.details || '{}'),
-            mode: 'simulation',
             error: errorMessage,
             executionTimeMs: executionTime,
           }),
         },
       });
 
-      return NextResponse.json({
-        success: true,
-        data: simulatedResult,
-        meta: {
-          tool: toolName,
-          port: toolConfig.port,
-          category: toolConfig.category,
-          executionTimeMs: executionTime,
-          requestId: auditLog.id,
-          timestamp: new Date().toISOString(),
-          mode: 'simulation',
-          warning: '⚠️ SIMULATION MODE - No real scan performed!',
-          warningDetails: `Service unavailable (${errorMessage}). Results are demo data only, NOT from an actual security scan.`,
-          isSimulated: true,
+      // Return proper error - NO fake/simulated data in production!
+      const status = errorMessage.includes('abort') || errorMessage.includes('timeout') ? 504 : 503;
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Service unavailable - real scan cannot be performed',
+          details: `The ${toolName} microservice is not reachable (${errorMessage}). Please ensure the service is running.`,
+          meta: {
+            tool: toolName,
+            port: toolConfig.port,
+            requestId: auditLog.id,
+            timestamp: new Date().toISOString(),
+          },
         },
-      });
+        { status }
+      );
     }
   } catch (error) {
     console.error(`Error executing tool ${toolName}:`, error);
@@ -283,63 +439,88 @@ export async function GET(
       );
     }
 
-    // Try to get tool info from the service
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 3000);
+    // Try to get tool info from the service using multiple strategies
+    const healthCheckEndpoints = ['/health', '/api/health', '/status', '/api/status', '/'];
+    let serviceStatus = 'offline';
+    let statusMessage = 'Service is currently unreachable';
 
-      const response = await fetch(
-        `/?XTransformPort=${toolConfig.port}/health`,
-        {
-          signal: controller.signal,
-          headers: { 'Accept': 'application/json' },
-        }
-      );
+    console.log(`[GATEWAY] Checking health for ${toolName} on port ${toolConfig.port}`);
 
-      clearTimeout(timeoutId);
-
-      const contentType = response.headers.get('content-type') || '';
+    for (const healthEndpoint of healthCheckEndpoints) {
+      // Try Caddy proxy first, then direct connection
+      const healthUrls = [
+        `${healthEndpoint}?XTransformPort=${toolConfig.port}`,
+        `http://localhost:${toolConfig.port}${healthEndpoint}`,
+      ];
       
-      if (response.ok && contentType.includes('application/json')) {
+      let endpointSuccess = false;
+      
+      for (const healthUrl of healthUrls) {
+        if (endpointSuccess) break;
+        
         try {
-          const healthData = await response.json();
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 10000); // 10 second timeout for health checks
+
+          console.log(`[GATEWAY] Health check for ${toolName}: ${healthUrl}`);
           
-          return NextResponse.json({
-            success: true,
-            data: {
-              name: toolName,
-              ...toolConfig,
-              status: 'online',
-              serviceInfo: healthData,
-            },
+          const response = await fetch(healthUrl, {
+            signal: controller.signal,
+            headers: { 'Accept': 'application/json, text/plain, */*' },
           });
-        } catch {
-          // Invalid JSON even though content-type said json
+
+          clearTimeout(timeoutId);
+
+          const contentType = response.headers.get('content-type') || '';
+          console.log(`[GATEWAY] Health check result: ${healthUrl} -> ${response.status} (${contentType})`);
+        
+          if (response.ok && (contentType.includes('application/json') || contentType.includes('text/json'))) {
+            try {
+              const healthData = await response.json();
+              
+              console.log(`[GATEWAY] Service ${toolName} is online`);
+              
+              return NextResponse.json({
+                success: true,
+                data: {
+                  name: toolName,
+                  ...toolConfig,
+                  status: 'online',
+                  serviceInfo: healthData,
+                },
+              });
+            } catch (parseError) {
+              // Invalid JSON even though content-type said json
+              console.log(`[GATEWAY] Health response parse error:`, parseError);
+            }
+          } else if (response.ok) {
+            // Response OK but not JSON - might still be running
+            serviceStatus = 'error';
+            statusMessage = 'Service returned unexpected format';
+            console.log(`[GATEWAY] Service ${toolName} responded but with non-JSON content`);
+          }
+        } catch (e) {
+          const err = e instanceof Error ? e : new Error(String(e));
+          console.log(`[GATEWAY] Health check failed for ${healthUrl}: ${err.message}`);
+          // Continue trying next URL
         }
       }
-
-      // If we get here, either not OK or not JSON - report as offline/error
-      return NextResponse.json({
-        success: true,
-        data: {
-          name: toolName,
-          ...toolConfig,
-          status: response.ok && !contentType.includes('text/html') ? 'error' : 'offline',
-          message: response.ok ? 'Service returned unexpected format' : 'Service is currently unreachable',
-        },
-      });
-    } catch {
-      // Service is completely unreachable
-      return NextResponse.json({
-        success: true,
-        data: {
-          name: toolName,
-          ...toolConfig,
-          status: 'offline',
-          message: 'Service is currently unreachable',
-        },
-      });
+      
+      if (endpointSuccess) break;
     }
+
+    // If we get here after all attempts, report as offline/error
+    console.log(`[GATEWAY] Final status for ${toolName}: ${serviceStatus}`);
+    
+    return NextResponse.json({
+      success: true,
+      data: {
+        name: toolName,
+        ...toolConfig,
+        status: serviceStatus,
+        message: statusMessage,
+      },
+    });
   } catch (error) {
     console.error(`Error getting tool info ${toolName}:`, error);
     return NextResponse.json(
@@ -349,113 +530,9 @@ export async function GET(
   }
 }
 
-/**
- * Generate simulated scan results for development/demo mode
- * ⚠️ WARNING: This returns FAKE data for UI testing only!
- * Real scans require the microservices to be running.
- */
-function generateSimulatedResult(toolName: string, body: Record<string, any>): any {
-  const target = body.target || body.targets?.[0] || body.url || body.host || 'unknown';
-  
-  // Base result structure - clearly marked as simulated
-  const baseResult = {
-    tool: toolName,
-    target,
-    timestamp: new Date().toISOString(),
-    status: 'completed',
-    executionTime: Math.floor(Math.random() * 5000) + 1000,
-    _simulated: true,
-    _disclaimer: 'THIS IS DEMO DATA - NOT A REAL SECURITY SCAN',
-  };
-
-  // Tool-specific simulated results
-  switch (toolName) {
-    case 'port-scanner':
-      return {
-        ...baseResult,
-        scanType: 'port_scan',
-        results: {
-          openPorts: [
-            { port: 22, protocol: 'tcp', service: 'ssh', state: 'open' },
-            { port: 80, protocol: 'tcp', service: 'http', state: 'open' },
-            { port: 443, protocol: 'tcp', service: 'https', state: 'open' },
-          ],
-          totalPortsScanned: 1000,
-          totalOpenPorts: 3,
-        },
-      };
-
-    case 'sqli-scanner':
-      return {
-        ...baseResult,
-        scanType: 'sqli',
-        vulnerabilities: [
-          {
-            id: 'SQLI-001',
-            severity: 'high',
-            parameter: 'id',
-            payload: "' OR 1=1--",
-            description: 'SQL Injection in id parameter',
-            cwe: 'CWE-89',
-          },
-        ],
-        summary: { testedEndpoints: 15, vulnerable: 1, safe: 14 },
-      };
-
-    case 'xss-scanner':
-      return {
-        ...baseResult,
-        scanType: 'xss',
-        vulnerabilities: [
-          {
-            id: 'XSS-001',
-            severity: 'medium',
-            parameter: 'search',
-            payload: '<script>alert(1)</script>',
-            description: 'Reflected XSS in search parameter',
-            cwe: 'CWE-79',
-          },
-        ],
-        summary: { testedEndpoints: 20, vulnerable: 1, safe: 19 },
-      };
-
-    case 'waf-detector':
-      return {
-        ...baseResult,
-        wafDetected: true,
-        wafInfo: {
-          vendor: 'Cloudflare',
-          version: 'unknown',
-          signatures: ['cf-ray', '__cfduid'],
-        },
-      };
-
-    case 'tls-analyzer':
-      return {
-        ...baseResult,
-        tlsVersion: 'TLSv1.3',
-        cipherSuite: 'TLS_AES_256_GCM_SHA384',
-        certificate: {
-          issuer: "Let's Encrypt",
-          validUntil: '2025-12-31',
-          grade: 'A+',
-        },
-      };
-
-    default:
-      return {
-        ...baseResult,
-        message: `⚠️ [DEMO] ${toolName} did NOT perform a real scan on ${target}`,
-        findings: [],
-        summary: { 
-          itemsScanned: 0, 
-          issuesFound: 0,
-          _note: 'Microservice not running - no actual scan performed',
-        },
-        resultType: 'SIMULATED_NOT_REAL',
-      };
-  }
-}
+// NOTE: Simulation function REMOVED - This is a PRODUCTION platform!
+// Real scans require actual microservices to be running.
+// When services are unavailable, proper 503 errors are returned instead.
 
 /**
  * Check and enforce rate limit for a client

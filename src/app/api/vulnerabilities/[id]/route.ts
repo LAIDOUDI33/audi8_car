@@ -5,6 +5,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { sanitizeErrorMessage } from '@/lib/utils';
 
 // ============================================================================
 // GET /api/vulnerabilities/[id] - Get detailed vulnerability information
@@ -137,7 +138,7 @@ export async function GET(
   } catch (error) {
     console.error('Error fetching vulnerability details:', error);
     return NextResponse.json(
-      { success: false, error: 'Failed to fetch vulnerability details' },
+      { success: false, error: sanitizeErrorMessage(error) },
       { status: 500 }
     );
   }
@@ -235,7 +236,7 @@ export async function PATCH(
   } catch (error) {
     console.error('Error updating vulnerability:', error);
     return NextResponse.json(
-      { success: false, error: 'Failed to update vulnerability' },
+      { success: false, error: sanitizeErrorMessage(error) },
       { status: 500 }
     );
   }
@@ -289,7 +290,7 @@ export async function DELETE(
   } catch (error) {
     console.error('Error deleting vulnerability:', error);
     return NextResponse.json(
-      { success: false, error: 'Failed to delete vulnerability' },
+      { success: false, error: sanitizeErrorMessage(error) },
       { status: 500 }
     );
   }

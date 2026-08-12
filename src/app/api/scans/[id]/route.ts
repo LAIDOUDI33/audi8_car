@@ -5,6 +5,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { sanitizeErrorMessage } from '@/lib/utils';
 
 // ============================================================================
 // GET /api/scans/[id] - Get scan details with progress and findings
@@ -124,7 +125,7 @@ export async function GET(
   } catch (error) {
     console.error('Error fetching scan details:', error);
     return NextResponse.json(
-      { success: false, error: 'Failed to fetch scan details' },
+      { success: false, error: sanitizeErrorMessage(error) },
       { status: 500 }
     );
   }
@@ -347,11 +348,11 @@ export async function POST(
     // Update scan status to FAILED on error
     await db.scan.update({
       where: { id },
-      data: { status: 'FAILED', errorMessage: String(error) },
+      data: { status: 'FAILED', errorMessage: sanitizeErrorMessage(error) },
     }).catch(() => {});
 
     return NextResponse.json(
-      { success: false, error: 'Failed to update scan' },
+      { success: false, error: sanitizeErrorMessage(error) },
       { status: 500 }
     );
   }
@@ -405,7 +406,7 @@ export async function DELETE(
   } catch (error) {
     console.error('Error deleting scan:', error);
     return NextResponse.json(
-      { success: false, error: 'Failed to delete scan' },
+      { success: false, error: sanitizeErrorMessage(error) },
       { status: 500 }
     );
   }

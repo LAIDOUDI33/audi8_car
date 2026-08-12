@@ -5,6 +5,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { sanitizeErrorMessage } from '@/lib/utils';
 
 // ============================================================================
 // GET /api/assets/[id] - Get asset details with all associated findings
@@ -162,7 +163,7 @@ export async function GET(
   } catch (error) {
     console.error('Error fetching asset details:', error);
     return NextResponse.json(
-      { success: false, error: 'Failed to fetch asset details' },
+      { success: false, error: sanitizeErrorMessage(error) },
       { status: 500 }
     );
   }
@@ -256,7 +257,7 @@ export async function PATCH(
   } catch (error) {
     console.error('Error updating asset:', error);
     return NextResponse.json(
-      { success: false, error: 'Failed to update asset' },
+      { success: false, error: sanitizeErrorMessage(error) },
       { status: 500 }
     );
   }
@@ -320,7 +321,7 @@ export async function DELETE(
   } catch (error) {
     console.error('Error deleting asset:', error);
     return NextResponse.json(
-      { success: false, error: 'Failed to delete asset' },
+      { success: false, error: sanitizeErrorMessage(error) },
       { status: 500 }
     );
   }

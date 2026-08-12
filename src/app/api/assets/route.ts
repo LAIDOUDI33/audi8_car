@@ -5,6 +5,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { validatePagination } from '@/lib/utils';
 
 // ============================================================================
 // GET /api/assets - List all discovered assets
@@ -15,8 +16,7 @@ export async function GET(request: NextRequest) {
     const assetType = searchParams.get('type');
     const status = searchParams.get('status');
     const hasVulns = searchParams.get('hasVulns');
-    const limit = parseInt(searchParams.get('limit') || '50');
-    const offset = parseInt(searchParams.get('offset') || '0');
+    const { limit, offset } = validatePagination(searchParams.get('limit'), searchParams.get('offset'));
 
     const where: any = {};
     
