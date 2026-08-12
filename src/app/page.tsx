@@ -1673,13 +1673,220 @@ export default function SecurityAuditDashboard() {
 
   // Export state
   const [isExporting, setIsExporting] = useState(false);
+  
+  // New: Scan-based report generation state
+  const [selectedScanForReport, setSelectedScanForReport] = useState<string>('');
+  const [isGeneratingReport, setIsGeneratingReport] = useState(false);
+  const [reportPreviewData, setReportPreviewData] = useState<any>(null);
+  
+  // Scan Details Modal state
+  const [scanDetailsModalOpen, setScanDetailsModalOpen] = useState(false);
+  const [selectedScanForDetails, setSelectedScanForDetails] = useState<any>(null);
+  const [scanDetailsLoading, setScanDetailsLoading] = useState(false);
+
+  // View scan details handler
+  const handleViewScanDetails = async (scanId: string) => {
+    setSelectedScanForDetails(null);
+    setScanDetailsModalOpen(true);
+    setScanDetailsLoading(true);
+    
+    try {
+      // Fetch detailed scan data
+      const response = await fetch(`/api/reports/scan/${scanId}`);
+      const result = await safeJsonParse(response);
+      
+      if (result && result.success) {
+        setSelectedScanForDetails(result.data);
+      } else {
+        // Fallback to basic scan info from dashboard
+        const scan = data?.recentScans?.find((s: ScanItem) => s.id === scanId);
+        if (scan) {
+          setSelectedScanForDetails({ scan, vulnerabilities: [], statistics: { totalVulns: 0, severityCounts: {}, riskScore: 0 } });
+        }
+      }
+    } catch (error) {
+      console.error('Error fetching scan details:', error);
+    } finally {
+      setScanDetailsLoading(false);
+    }
+  };
+
+  // NEW: Generate report based on selected scan (fetches actual data from API)
+  const handleGenerateScanReport = async () => {
+    if (!selectedScanForReport) return;
+    
+    setIsGeneratingReport(true);
+    setReportPreviewData(null);
+    
+    try {
+      // Fetch actual scan data from the new API endpoint
+      const response = await fetch(`/api/reports/scan/${selectedScanForReport}`);
+      const result = await safeJsonParse(response);
+      
+      if (result && result.success) {
+        setReportPreviewData(result.data);
+        
+        // Also generate and save the report to database
+        await fetch(`/api/reports/scan/${selectedScanForReport}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ format: 'HTML', reportType: 'full' }),
+        });
+      } else {
+        alert('Failed to load scan data. Please try again.');
+      }
+    } catch (error) {
+      console.error('Error generating scan report:', error);
+      alert('Error generating report. Please try again.');
+    } finally {
+      setIsGeneratingReport(false);
+    }
+  };
+
+  // NEW: Download scan report in different formats
+  const downloadScanReport = async (format: string) => {
+    if (!selectedScanForReport || !reportPreviewData) return;
+    
+    setIsExporting(true);
+    try {
+      const { scan, vulnerabilities, statistics } = reportPreviewData;
+      
+      if (format === 'html' || format === 'pdf') {
+        // Generate HTML report from actual data
+        const content = generateHtmlReportFromData(scan, vulnerabilities, statistics, format);
+        const filename = `security-report-${scan.name}-${new Date().toISOString().split('T')[0]}.html`;
+        downloadFile(content, filename, 'text/html');
+      } else if (format === 'json') {
+        const content = JSON.stringify(reportPreviewData, null, 2);
+        const filename = `security-report-${scan.name}-${new Date().toISOString().split('T')[0]}.json`;
+        downloadFile(content, filename, 'application/json');
+      } else if (format === 'csv') {
+        const content = generateCsvFromVulns(vulnerabilities);
+        const filename = `security-report-${scan.name}-${new Date().toISOString().split('T')[0]}.csv`;
+        downloadFile(content, filename, 'text/csv');
+      }
+    } catch (error) {
+      console.error('Error downloading report:', error);
+      alert('Failed to download report.');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  // Helper: Generate HTML report from actual scan data
+  const generateHtmlReportFromData = (scan: any, vulns: any[], stats: any, format: string): string => {
+    const riskLevel = stats.riskScore >= 70 ? 'CRITICAL' : stats.riskScore >= 50 ? 'HIGH' : stats.riskScore >= 30 ? 'MEDIUM' : 'LOW';
+    const riskColor = stats.riskScore >= 70 ? '#dc2626' : stats.riskScore >= 50 ? '#ea580c' : stats.riskScore >= 30 ? '#ca8a04' : '#16a34a';
+    
+    const vulnRows = vulns.length > 0 ? vulns.slice(0, 100).map((v: any) => `
+      <tr>
+        <td><span style="color:${v.severity === 'CRITICAL' ? '#dc2626' : v.severity === 'HIGH' ? '#ea580c' : v.severity === 'MEDIUM' ? '#ca8a04' : '#2563eb'};font-weight:600">${v.severity}</span></td>
+        <td>${v.title || '-'}</td>
+        <td>${v.category || '-'}</td>
+        <td>${v.cvssScore || '-'}</td>
+        <td style="font-size:11px">${v.location || '-'}</td>
+        <td>${v.verificationStatus || '-'}</td>
+      </tr>`).join('') : '<tr><td colspan="6" style="text-align:center;padding:20px;color:#64748b">No vulnerabilities found</td></tr>';
+
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Security Audit Report - ${scan.name}</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; line-height: 1.6; color: #1e293b; background: #f8fafc; padding: 20px; }
+    .container { max-width: 1100px; margin: 0 auto; background: white; border-radius: 12px; box-shadow: 0 4px 24px rgba(0,0,0,0.08); overflow: hidden; }
+    .header { background: linear-gradient(135deg, #1e40af 0%, #7c3aed 100%); color: white; padding: 40px; text-align: center; }
+    .header h1 { font-size: 28px; font-weight: 700; }
+    .risk-section { padding: 30px 40px; }
+    .risk-header { display: flex; align-items: center; gap: 20px; }
+    .risk-score { width: 100px; height: 100px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 32px; font-weight: 800; color: white; background: ${riskColor}; }
+    .stats-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 16px; margin-top: 24px; }
+    .stat-card { padding: 16px; border-radius: 10px; text-align: center; }
+    .stat-card.critical { background: #fef2f2; } .stat-card.high { background: #fff7ed; }
+    .stat-card.medium { background: #fefce8; } .stat-card.low { background: #eff6ff; } .stat-card.info { background: #f8fafc; }
+    .section { padding: 30px 40px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 12px 14px; text-align: left; border-bottom: 1px solid #e2e8f0; }
+    th { background: #f8fafc; font-weight: 600; }
+    @media print { body { padding: 0; } .container { box-shadow: none; } }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <h1>🛡️ Security Audit Report</h1>
+      <p>${scan.name} | Generated: ${new Date().toLocaleString()}</p>
+    </div>
+    <div class="risk-section">
+      <div class="risk-header">
+        <div class="risk-score">${stats.riskScore}</div>
+        <div>
+          <h2>Overall Risk: ${riskLevel}</h2>
+          <p style="color:#64748b">${stats.totalVulns} vulnerabilities found across ${scan.totalTargets} target(s)</p>
+        </div>
+      </div>
+      <div class="stats-grid">
+        <div class="stat-card critical"><div style="font-size:24px;font-weight:700;color:#dc2626">${stats.severityCounts.CRITICAL}</div><div style="font-size:11px;color:#64748b">Critical</div></div>
+        <div class="stat-card high"><div style="font-size:24px;font-weight:700;color:#ea580c">${stats.severityCounts.HIGH}</div><div style="font-size:11px;color:#64748b">High</div></div>
+        <div class="stat-card medium"><div style="font-size:24px;font-weight:700;color:#ca8a04">${stats.severityCounts.MEDIUM}</div><div style="font-size:11px;color:#64748b">Medium</div></div>
+        <div class="stat-card low"><div style="font-size:24px;font-weight:700;color:#2563eb">${stats.severityCounts.LOW}</div><div style="font-size:11px;color:#64748b">Low</div></div>
+        <div class="stat-card info"><div style="font-size:24px;font-weight:700;color:#64748b">${stats.severityCounts.INFO}</div><div style="font-size:11px;color:#64748b">Info</div></div>
+      </div>
+    </div>
+    <div class="section">
+      <h2>Vulnerability Findings (${stats.totalVulns})</h2>
+      <table>
+        <thead><tr><th>Severity</th><th>Title</th><th>Category</th><th>CVSS</th><th>Location</th><th>Status</th></tr></thead>
+        <tbody>${vulnRows}</tbody>
+      </table>
+    </div>
+  </div>
+</body>
+</html>`;
+  };
+
+  // Helper: Generate CSV from vulnerabilities
+  const generateCsvFromVulns = (vulns: any[]): string => {
+    const header = 'Severity,Title,Category,CVSS Score,Location,Verification Status,Discovered At\n';
+    const rows = vulns.map(v => 
+      `${v.severity},"${(v.title || '').replace(/"/g, '""')}",${v.category || ''},${v.cvssScore || ''},"${(v.location || '').replace(/"/g, '""')}",${v.verificationStatus || ''},${v.discoveredAt || ''}`
+    ).join('\n');
+    return header + rows;
+  };
 
   // Generate and export security reports
   const handleExportReport = async (reportType: 'executive' | 'technical' | 'compliance' | 'full', format: string) => {
     setIsExporting(true);
     
     try {
-      // Get current dashboard data for report content
+      // If a scan is selected, use actual scan data
+      if (selectedScanForReport && reportPreviewData) {
+        const { scan, vulnerabilities, statistics } = reportPreviewData;
+        const content = generateHtmlReportFromData(scan, vulnerabilities, statistics, format);
+        const filename = `security-report-${scan.name}-${new Date().toISOString().split('T')[0]}.html`;
+        downloadFile(content, filename, 'text/html');
+        setIsExporting(false);
+        return;
+      }
+      
+      // If scan selected but no preview data yet, fetch it first
+      if (selectedScanForReport) {
+        const response = await fetch(`/api/reports/scan/${selectedScanForReport}`);
+        const result = await safeJsonParse(response);
+        
+        if (result && result.success) {
+          const { scan, vulnerabilities, statistics } = result.data;
+          setReportPreviewData(result.data);
+          const content = generateHtmlReportFromData(scan, vulnerabilities, statistics, format);
+          const filename = `security-report-${scan.name}-${new Date().toISOString().split('T')[0]}.html`;
+          downloadFile(content, filename, 'text/html');
+          setIsExporting(false);
+          return;
+        }
+      }
+      
+      // Fallback: Use dashboard data (for backward compatibility)
       const vulns = data?.recentVulns || [];
       const scans = data?.recentScans || [];
       
@@ -2492,7 +2699,7 @@ export default function SecurityAuditDashboard() {
                                     <Play className="h-4 w-4 mr-2" />
                                     Run Again
                                   </DropdownMenuItem>
-                                  <DropdownMenuItem>
+                                  <DropdownMenuItem onClick={() => handleViewScanDetails(scan.id)}>
                                     <Eye className="h-4 w-4 mr-2" />
                                     View Details
                                   </DropdownMenuItem>
@@ -2689,7 +2896,7 @@ export default function SecurityAuditDashboard() {
                                   </Button>
                                 </DropdownMenuTrigger>
                                 <DropdownMenuContent align="end">
-                                  <DropdownMenuItem>
+                                  <DropdownMenuItem onClick={() => { /* Show vulnerability details */ }}>
                                     <Eye className="h-4 w-4 mr-2" />
                                     View Details
                                   </DropdownMenuItem>
@@ -2918,12 +3125,218 @@ export default function SecurityAuditDashboard() {
                 <div>
                   <h1 className="text-2xl font-bold tracking-tight">Reports & Exports</h1>
                   <p className="text-sm text-muted-foreground mt-1">
-                    Generate professional security audit reports
+                    Generate professional security audit reports based on scan results
                   </p>
                 </div>
               </div>
 
-              {/* Report Types */}
+              {/* SCAN SELECTOR - Choose scan to generate report for */}
+              <Card className="border-primary/30 bg-gradient-to-r from-primary/5 to-purple-500/5">
+                <CardHeader className="pb-4">
+                  <CardTitle className="text-base font-semibold flex items-center gap-2">
+                    <Radar className="h-5 w-5 text-primary" />
+                    Select Scan for Report Generation
+                  </CardTitle>
+                  <CardDescription>Choose a completed scan to generate a professional security report based on actual results</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <div className="flex flex-col sm:flex-row gap-4">
+                    <Select value={selectedScanForReport} onValueChange={setSelectedScanForReport}>
+                      <SelectTrigger className="flex-1">
+                        <SelectValue placeholder="Select a scan..." />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {(data?.recentScans || []).length > 0 ? (
+                          data.recentScans.map((scan: ScanItem) => (
+                            <SelectItem key={scan.id} value={scan.id}>
+                              <div className="flex items-center gap-2">
+                                <span>{scan.name}</span>
+                                <Badge variant="outline" className="text-[10px] ml-2">{scan.status}</Badge>
+                                {scan.totalVulns > 0 && (
+                                  <span className="text-xs text-red-500">{scan.totalVulns} vulns</span>
+                                )}
+                              </div>
+                            </SelectItem>
+                          ))
+                        ) : (
+                          <SelectItem value="no-scans" disabled>No scans available</SelectItem>
+                        )}
+                      </SelectContent>
+                    </Select>
+                    <Button 
+                      onClick={handleGenerateScanReport}
+                      disabled={!selectedScanForReport || selectedScanForReport === '' || isGeneratingReport}
+                      className="gap-2 bg-gradient-to-r from-primary to-purple-600 hover:opacity-90"
+                    >
+                      {isGeneratingReport ? (
+                        <>
+                          <RefreshCw className="h-4 w-4 animate-spin" />
+                          Generating...
+                        </>
+                      ) : (
+                        <>
+                          <FileText className="h-4 w-4" />
+                          Generate Report
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                  
+                  {/* Selected Scan Info */}
+                  {selectedScanForReport && (() => {
+                    const scan = data?.recentScans?.find((s: ScanItem) => s.id === selectedScanForReport);
+                    if (!scan) return null;
+                    return (
+                      <div className="mt-4 p-3 rounded-lg bg-background border border-border/50">
+                        <div className="flex items-center justify-between text-sm">
+                          <div className="flex items-center gap-4">
+                            <span className="font-medium">{scan.name}</span>
+                            <StatusBadge status={scan.status} />
+                            <span className="text-muted-foreground">{scan.scanType}</span>
+                          </div>
+                          <div className="flex items-center gap-4 text-muted-foreground">
+                            <span>Progress: {scan.progress}%</span>
+                            {scan.totalVulns > 0 && (
+                              <Badge variant="destructive" className="text-xs">{scan.totalVulns} Vulnerabilities</Badge>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </CardContent>
+              </Card>
+
+              {/* Report Preview (when scan is selected and data loaded) */}
+              {reportPreviewData && (
+                <Card className="border-border/50">
+                  <CardHeader className="pb-4">
+                    <div className="flex items-center justify-between">
+                      <CardTitle className="text-base font-semibold flex items-center gap-2">
+                        <Eye className="h-5 w-5 text-primary" />
+                        Report Preview - {reportPreviewData.scan?.name}
+                      </CardTitle>
+                      <Badge variant="outline" className="gap-1">
+                        <CheckCircle2 className="h-3 w-3 text-emerald-500" />
+                        Based on Actual Scan Data
+                      </Badge>
+                    </div>
+                  </CardHeader>
+                  <CardContent>
+                    {/* Risk Score Overview */}
+                    <div className="grid grid-cols-2 md:grid-cols-6 gap-4 mb-6">
+                      <div className="col-span-2 p-4 rounded-xl bg-gradient-to-br from-card to-muted border border-border/50 text-center">
+                        <div className={`text-4xl font-bold tabular-nums ${
+                          reportPreviewData.statistics.riskScore >= 70 ? 'text-red-500' :
+                          reportPreviewData.statistics.riskScore >= 50 ? 'text-orange-500' :
+                          reportPreviewData.statistics.riskScore >= 30 ? 'text-yellow-500' : 'text-green-500'
+                        }`}>
+                          {reportPreviewData.statistics.riskScore}
+                        </div>
+                        <div className="text-xs text-muted-foreground mt-1">Risk Score</div>
+                      </div>
+                      <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/20 text-center">
+                        <div className="text-2xl font-bold text-red-500">{reportPreviewData.statistics.severityCounts.CRITICAL}</div>
+                        <div className="text-[10px] text-muted-foreground">Critical</div>
+                      </div>
+                      <div className="p-3 rounded-lg bg-orange-500/10 border border-orange-500/20 text-center">
+                        <div className="text-2xl font-bold text-orange-500">{reportPreviewData.statistics.severityCounts.HIGH}</div>
+                        <div className="text-[10px] text-muted-foreground">High</div>
+                      </div>
+                      <div className="p-3 rounded-lg bg-yellow-500/10 border border-yellow-500/20 text-center">
+                        <div className="text-2xl font-bold text-yellow-500">{reportPreviewData.statistics.severityCounts.MEDIUM}</div>
+                        <div className="text-[10px] text-muted-foreground">Medium</div>
+                      </div>
+                      <div className="p-3 rounded-lg bg-blue-500/10 border border-blue-500/20 text-center">
+                        <div className="text-2xl font-bold text-blue-500">{reportPreviewData.statistics.severityCounts.LOW + reportPreviewData.statistics.severityCounts.INFO}</div>
+                        <div className="text-[10px] text-muted-foreground">Low/Info</div>
+                      </div>
+                    </div>
+
+                    {/* Vulnerabilities Table Preview */}
+                    {reportPreviewData.vulnerabilities.length > 0 ? (
+                      <div className="rounded-lg border border-border/50 overflow-hidden">
+                        <table className="w-full text-sm">
+                          <thead className="bg-muted/50">
+                            <tr>
+                              <th className="text-left p-3 font-semibold text-xs uppercase">Severity</th>
+                              <th className="text-left p-3 font-semibold text-xs uppercase">Title</th>
+                              <th className="text-left p-3 font-semibold text-xs uppercase">Category</th>
+                              <th className="text-left p-3 font-semibold text-xs uppercase">CVSS</th>
+                              <th className="text-left p-3 font-semibold text-xs uppercase">Location</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {reportPreviewData.vulnerabilities.slice(0, 10).map((vuln: any, i: number) => (
+                              <tr key={i} className="border-t border-border/30 hover:bg-accent/20">
+                                <td className="p-3">
+                                  <SeverityBadge severity={vuln.severity} />
+                                </td>
+                                <td className="p-3 font-medium max-w-[200px] truncate">{vuln.title}</td>
+                                <td className="p-3 text-muted-foreground text-xs">{vuln.category || '-'}</td>
+                                <td className="p-3 font-mono text-xs">{vuln.cvssScore || '-'}</td>
+                                <td className="p-3 font-mono text-xs max-w-[180px] truncate">{vuln.location || '-'}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                        {reportPreviewData.vulnerabilities.length > 10 && (
+                          <div className="p-3 text-center text-xs text-muted-foreground bg-muted/30">
+                            Showing 10 of {reportPreviewData.vulnerabilities.length} vulnerabilities
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="text-center py-8 text-muted-foreground border border-dashed rounded-lg">
+                        <ShieldCheck className="h-12 w-12 mx-auto mb-3 opacity-30" />
+                        <p className="font-medium">No vulnerabilities found in this scan</p>
+                        <p className="text-sm mt-1">The target appears secure</p>
+                      </div>
+                    )}
+
+                    {/* Download Options */}
+                    <div className="mt-6 pt-6 border-t border-border/50">
+                      <p className="text-sm font-medium mb-3">Download Report As:</p>
+                      <div className="flex flex-wrap gap-2">
+                        <Button 
+                          size="sm" 
+                          variant="outline" 
+                          className="gap-2"
+                          onClick={() => downloadScanReport('html')}
+                        >
+                          <Globe className="h-4 w-4" /> HTML Report
+                        </Button>
+                        <Button 
+                          size="sm" 
+                          variant="outline" 
+                          className="gap-2"
+                          onClick={() => downloadScanReport('pdf')}
+                        >
+                          <FileText className="h-4 w-4" /> PDF
+                        </Button>
+                        <Button 
+                          size="sm" 
+                          variant="outline" 
+                          className="gap-2"
+                          onClick={() => downloadScanReport('json')}
+                        >
+                          <Database className="h-4 w-4" /> JSON
+                        </Button>
+                        <Button 
+                          size="sm" 
+                          variant="outline" 
+                          className="gap-2"
+                          onClick={() => downloadScanReport('csv')}
+                        >
+                          <BarChart3 className="h-4 w-4" /> CSV
+                        </Button>
+                      </div>
+                    </div>
+                  </CardContent>
+                </Card>
+              )}
+
+              {/* Report Types Templates (for quick generation without selection) */}
               <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
                 {/* Executive Report */}
                 <Card className="border-border/50 hover:shadow-xl transition-shadow group">
@@ -2943,15 +3356,15 @@ export default function SecurityAuditDashboard() {
                       <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> Risk Assessment</li>
                       <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> Top Findings</li>
                       <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> Remediation Priorities</li>
-                      <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> Compliance Mapping</li>
                     </ul>
                     
                     <Button 
                       className="w-full" variant="outline"
                       onClick={() => handleExportReport('executive', 'html')}
+                      disabled={!selectedScanForReport}
                     >
                       <Download className="h-4 w-4 mr-2" />
-                      Generate PDF
+                      Generate {selectedScanForReport ? 'from Scan' : '(Select Scan)'}
                     </Button>
                   </CardContent>
                 </Card>
@@ -2972,7 +3385,6 @@ export default function SecurityAuditDashboard() {
                     <ul className="space-y-2 text-sm text-muted-foreground pl-14">
                       <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> Complete Findings</li>
                       <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> Proof of Concept</li>
-                      <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> Request/Response</li>
                       <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> Attack Paths</li>
                       <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> Raw Data</li>
                     </ul>
@@ -2980,9 +3392,10 @@ export default function SecurityAuditDashboard() {
                     <Button 
                       className="w-full" variant="outline"
                       onClick={() => handleExportReport('technical', 'html')}
+                      disabled={!selectedScanForReport}
                     >
                       <Download className="h-4 w-4 mr-2" />
-                      Generate PDF
+                      Generate {selectedScanForReport ? 'from Scan' : '(Select Scan)'}
                     </Button>
                   </CardContent>
                 </Card>
@@ -3005,15 +3418,15 @@ export default function SecurityAuditDashboard() {
                       <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> PCI-DSS</li>
                       <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> NIST 800-53</li>
                       <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> CIS Benchmarks</li>
-                      <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" /> SOC 2</li>
                     </ul>
                     
                     <Button 
                       className="w-full" variant="outline"
                       onClick={() => handleExportReport('compliance', 'html')}
+                      disabled={!selectedScanForReport}
                     >
                       <Download className="h-4 w-4 mr-2" />
-                      Generate PDF
+                      Generate {selectedScanForReport ? 'from Scan' : '(Select Scan)'}
                     </Button>
                   </CardContent>
                 </Card>
@@ -3024,24 +3437,26 @@ export default function SecurityAuditDashboard() {
                 <CardHeader>
                   <CardTitle className="text-base font-semibold flex items-center gap-2">
                     <Download className="h-5 w-5 text-primary" />
-                    Export Options
+                    Quick Export Formats
                   </CardTitle>
+                  <CardDescription>Export data in various formats for integration with other tools</CardDescription>
                 </CardHeader>
                 <CardContent>
                   <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3">
                     {[
-                      { format: 'PDF', icon: FileText, desc: 'Professional report', color: 'bg-red-500/10 text-red-500' },
                       { format: 'HTML', icon: Globe, desc: 'Interactive view', color: 'bg-blue-500/10 text-blue-500' },
                       { format: 'JSON', icon: Database, desc: 'Machine-readable', color: 'bg-green-500/10 text-green-500' },
                       { format: 'CSV', icon: BarChart3, desc: 'Spreadsheet ready', color: 'bg-purple-500/10 text-purple-500' },
                       { format: 'XML', icon: CodeXml, desc: 'Structured data', color: 'bg-orange-500/10 text-orange-500' },
                       { format: 'Markdown', icon: FileText, desc: 'Documentation', color: 'bg-slate-500/10 text-slate-500' },
+                      { format: 'PDF', icon: FileText, desc: 'Print-ready', color: 'bg-red-500/10 text-red-500' },
                     ].map(fmt => (
                       <Button 
                         key={fmt.format} 
                         variant="outline" 
                         className="gap-2 h-auto flex-col py-4 hover:bg-accent"
                         onClick={() => handleExportReport('full', fmt.format.toLowerCase())}
+                        disabled={!selectedScanForReport}
                       >
                         <div className={`p-2 rounded-lg ${fmt.color}`}>
                           <fmt.icon className="h-5 w-5" />
@@ -3052,28 +3467,6 @@ export default function SecurityAuditDashboard() {
                         </div>
                       </Button>
                     ))}
-                  </div>
-                </CardContent>
-              </Card>
-
-              {/* Scheduled Reports */}
-              <Card className="border-border/50">
-                <CardHeader>
-                  <CardTitle className="text-base font-semibold flex items-center gap-2">
-                    <Calendar className="h-5 w-5 text-primary" />
-                    Scheduled Reports
-                  </CardTitle>
-                  <CardDescription>Automate report generation and delivery</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <div className="text-center py-8 text-muted-foreground">
-                    <Calendar className="h-12 w-12 mx-auto mb-3 opacity-30" />
-                    <p className="font-medium">No scheduled reports</p>
-                    <p className="text-sm mt-1">Set up automated report delivery</p>
-                    <Button variant="outline" className="mt-4">
-                      <Plus className="h-4 w-4 mr-2" />
-                      Schedule Report
-                    </Button>
                   </div>
                 </CardContent>
               </Card>
@@ -3115,6 +3508,177 @@ export default function SecurityAuditDashboard() {
         open={toolModalOpen}
         onClose={() => setToolModalOpen(false)}
       />
+
+      {/* Scan Details Modal */}
+      <Dialog open={scanDetailsModalOpen} onOpenChange={setScanDetailsModalOpen}>
+        <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-3">
+              <div className="p-2.5 rounded-xl bg-gradient-to-br from-primary to-purple-600 text-white">
+                <FileText className="h-6 w-6" />
+              </div>
+              <div>
+                <div>Scan Details</div>
+                {selectedScanForDetails?.scan && (
+                  <div className="text-sm font-normal text-muted-foreground flex items-center gap-2 mt-1">
+                    <span>{selectedScanForDetails.scan.name}</span>
+                    <StatusBadge status={selectedScanForDetails.scan.status} />
+                  </div>
+                )}
+              </div>
+            </DialogTitle>
+            <DialogDescription>
+              View detailed scan results and vulnerabilities
+            </DialogDescription>
+          </DialogHeader>
+
+          {scanDetailsLoading ? (
+            <div className="flex items-center justify-center py-12">
+              <RefreshCw className="h-8 w-8 animate-spin text-primary" />
+              <span className="ml-3 text-muted-foreground">Loading scan details...</span>
+            </div>
+          ) : selectedScanForDetails ? (
+            <div className="space-y-6 py-4">
+              {/* Scan Overview */}
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                <div className="p-3 rounded-lg bg-muted/50 border border-border/50">
+                  <p className="text-xs text-muted-foreground">Risk Score</p>
+                  <p className={`text-2xl font-bold ${
+                    (selectedScanForDetails.statistics?.riskScore || 0) >= 70 ? 'text-red-500' :
+                    (selectedScanForDetails.statistics?.riskScore || 0) >= 50 ? 'text-orange-500' :
+                    (selectedScanForDetails.statistics?.riskScore || 0) >= 30 ? 'text-yellow-500' : 'text-green-500'
+                  }`}>{selectedScanForDetails.statistics?.riskScore || 0}</p>
+                </div>
+                <div className="p-3 rounded-lg bg-muted/50 border border-border/50">
+                  <p className="text-xs text-muted-foreground">Vulnerabilities</p>
+                  <p className="text-2xl font-bold">{selectedScanForDetails.statistics?.totalVulns || 0}</p>
+                </div>
+                <div className="p-3 rounded-lg bg-muted/50 border border-border/50">
+                  <p className="text-xs text-muted-foreground">Targets</p>
+                  <p className="text-2xl font-bold">{selectedScanForDetails.scan?.totalTargets || 0}</p>
+                </div>
+                <div className="p-3 rounded-lg bg-muted/50 border border-border/50">
+                  <p className="text-xs text-muted-foreground">Type</p>
+                  <p className="text-lg font-semibold">{selectedScanForDetails.scan?.scanType || '-'}</p>
+                </div>
+              </div>
+
+              {/* Severity Breakdown */}
+              <div className="grid grid-cols-5 gap-3">
+                {['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'].map(sev => (
+                  <div key={sev} className={`p-3 rounded-lg text-center ${
+                    sev === 'CRITICAL' ? 'bg-red-500/10 border border-red-500/20' :
+                    sev === 'HIGH' ? 'bg-orange-500/10 border border-orange-500/20' :
+                    sev === 'MEDIUM' ? 'bg-yellow-500/10 border border-yellow-500/20' :
+                    sev === 'LOW' ? 'bg-blue-500/10 border border-blue-500/20' :
+                    'bg-gray-500/10 border border-gray-500/20'
+                  }`}>
+                    <p className={`text-xl font-bold tabular-nums ${
+                      sev === 'CRITICAL' ? 'text-red-500' : sev === 'HIGH' ? 'text-orange-500' :
+                      sev === 'MEDIUM' ? 'text-yellow-500' : sev === 'LOW' ? 'text-blue-500' : 'text-gray-500'
+                    }`}>
+                      {selectedScanForDetails.statistics?.severityCounts?.[sev] || 0}
+                    </p>
+                    <p className="text-[10px] text-muted-foreground">{sev}</p>
+                  </div>
+                ))}
+              </div>
+
+              {/* Vulnerabilities List */}
+              {(selectedScanForDetails.vulnerabilities?.length > 0) ? (
+                <div className="space-y-3 max-h-[300px] overflow-y-auto">
+                  <h4 className="font-semibold flex items-center gap-2">
+                    <Bug className="h-4 w-4 text-orange-500" />
+                    Vulnerabilities ({selectedScanForDetails.vulnerabilities.length})
+                  </h4>
+                  <div className="space-y-2">
+                    {selectedScanForDetails.vulnerabilities.slice(0, 50).map((vuln: any, i: number) => (
+                      <div key={i} className="p-3 rounded-lg bg-muted/30 border border-border/50 space-y-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="font-medium text-sm">{vuln.title || 'Untitled Vulnerability'}</span>
+                          <SeverityBadge severity={vuln.severity} />
+                        </div>
+                        {vuln.description && (
+                          <p className="text-xs text-muted-foreground line-clamp-2">{vuln.description}</p>
+                        )}
+                        <div className="flex items-center gap-4 text-[10px] text-muted-foreground">
+                          {vuln.category && <span>Category: {vuln.category}</span>}
+                          {vuln.cvssScore && <span>CVSS: {vuln.cvssScore}</span>}
+                          {vuln.location && <span className="font-mono truncate max-w-[180px]">📍 {vuln.location}</span>}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  {selectedScanForDetails.vulnerabilities.length > 50 && (
+                    <p className="text-center text-xs text-muted-foreground py-2">
+                      Showing 50 of {selectedScanForDetails.vulnerabilities.length} vulnerabilities
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div className="py-8 text-center text-muted-foreground border border-dashed rounded-lg">
+                  <ShieldCheck className="h-12 w-12 mx-auto mb-3 opacity-30" />
+                  <p className="font-medium">No vulnerabilities found in this scan</p>
+                  <p className="text-sm mt-1">The target appears secure</p>
+                </div>
+              )}
+
+              {/* Targets Info */}
+              {selectedScanForDetails.targets?.length > 0 && (
+                <div className="space-y-2">
+                  <h4 className="font-semibold flex items-center gap-2">
+                    <Target className="h-4 w-4 text-primary" />
+                    Scanned Targets ({selectedScanForDetails.targets.length})
+                  </h4>
+                  <div className="space-y-1">
+                    {selectedScanForDetails.targets.map((target: any, i: number) => (
+                      <div key={i} className="flex items-center justify-between p-2 rounded bg-muted/30 text-sm">
+                        <code className="font-mono">{target.targetValue}</code>
+                        <Badge variant="outline" className="text-[10px]">{target.status || 'Unknown'}</Badge>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="py-8 text-center text-muted-foreground">
+              <p>No scan data available</p>
+            </div>
+          )}
+
+          <DialogFooter className="gap-2">
+            {selectedScanForDetails && !scanDetailsLoading && (
+              <>
+                <Button 
+                  variant="outline" 
+                  onClick={() => {
+                    handleExportScanReport(selectedScanForDetails.scan.id, selectedScanForDetails.scan.name);
+                    setScanDetailsModalOpen(false);
+                  }}
+                >
+                  <Download className="h-4 w-4 mr-2" />
+                  Export Report
+                </Button>
+                <Button 
+                  onClick={() => {
+                    setSelectedScanForReport(selectedScanForDetails.scan.id);
+                    setActiveView('reports');
+                    setScanDetailsModalOpen(false);
+                  }}
+                  className="gap-2 bg-gradient-to-r from-primary to-purple-600"
+                >
+                  <FileText className="h-4 w-4" />
+                  Generate Full Report
+                </Button>
+              </>
+            )}
+            <Button variant="outline" onClick={() => setScanDetailsModalOpen(false)}>
+              Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
