@@ -558,3 +558,54 @@ All 7 tools are **REAL production-grade security reconnaissance tools**, NOT fak
 ---
 
 *End of Audit Report*
+
+---
+Task ID: 3
+Agent: Main Developer
+Task: Add Report Customization Feature (Client Name, Auditor, Date, etc.)
+
+Work Log:
+- Created ReportCustomizer component at `/home/z/my-project/src/components/reports/report-customizer.tsx`
+- Implemented 3-tab interface: Basic Info, Details & Scope, Branding & Contact
+- Added 15+ customization fields:
+  - Client/Organization Name
+  - Lead Auditor Name
+  - Project/Engagement Name
+  - Report Date + Audit Period (Start/End)
+  - Classification Level (Public/Internal/Confidential/Strictly Confidential)
+  - Company Logo URL with preview
+  - Executive Summary (custom text)
+  - Scope of Assessment
+  - Methodology description
+  - Custom Disclaimers
+  - Auditor Contact Info (Email, Phone, Organization)
+- Updated `/home/z/my-project/src/app/api/reports/export/route.ts`:
+  - Added ReportCustomization interface
+  - Added classification configuration (colors, icons, labels)
+  - Updated generateHTMLReport() to include all custom fields in output
+  - Updated generateMarkdownReport() to include customization data
+  - Updated generateCSVReport() to include client/auditor info
+  - Updated getFilename() to use custom project/client name for filenames
+- Integrated ReportCustomizer into main page (`/home/z/my-project/src/app/page.tsx`):
+  - Added import for ReportCustomizer component and types
+  - Added state management for reportCustomization and reportCustomizerOpen
+  - Added downloadCustomizedReport() function for API-based report generation
+  - Added handleApplyCustomization() function
+  - Added "Customize Your Report" UI section in Reports tab
+  - Added "Custom Report" download button
+  - Added ReportCustomizer dialog component
+
+Stage Summary:
+- **Feature Complete**: Users can now customize reports with client name, auditor name, project details, dates, classification level, logo, executive summary, scope, methodology, disclaimers, and contact information
+- **Files Modified**: 
+  - NEW: `src/components/reports/report-customizer.tsx` (~550 lines)
+  - MODIFIED: `src/app/api/reports/export/route.ts` (+200 lines of customization support)
+  - MODIFIED: `src/app/page.tsx` (+150 lines integration code)
+- **UI Features**:
+  - Tabbed dialog interface (Basic Info / Details & Scope / Branding & Contact)
+  - Classification badge preview (Public 🌐 / Internal 🏢 / Confidential 🔒 / Strictly Confidential 🔐)
+  - Logo URL preview
+  - Customization summary display when fields are filled
+  - "Customize" button with gradient styling
+  - "Custom Report" download button
+- **Report Output**: HTML reports now include cover page with logo, client info, auditor info, classification badge, metadata table, custom sections (executive summary, scope, methodology, disclaimers), and footer with contact info

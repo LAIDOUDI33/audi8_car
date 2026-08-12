@@ -79,8 +79,15 @@ import {
   Pause, SkipForward, RotateCcw, MoreVertical,
   Maximize2, Minimize2, ZoomIn, ListFilter,
   ArrowUpDown, Star, Flag, Tag, Calendar,
-  Loader2,
+  Loader2, Sparkles,
 } from 'lucide-react';
+
+// Import Report Customizer
+import { 
+  ReportCustomizer, 
+  DEFAULT_CUSTOMIZATION,
+  type ReportCustomization as ReportCustomizationType
+} from '@/components/reports/report-customizer';
 
 // ============================================================================
 // TYPE DEFINITIONS
@@ -1717,6 +1724,10 @@ export default function SecurityAuditDashboard() {
   const [isGeneratingReport, setIsGeneratingReport] = useState(false);
   const [reportPreviewData, setReportPreviewData] = useState<any>(null);
   
+  // Report Customization state
+  const [reportCustomization, setReportCustomization] = useState<ReportCustomizationType>(DEFAULT_CUSTOMIZATION);
+  const [reportCustomizerOpen, setReportCustomizerOpen] = useState(false);
+  
   // Scan Details Modal state
   const [scanDetailsModalOpen, setScanDetailsModalOpen] = useState(false);
   const [selectedScanForDetails, setSelectedScanForDetails] = useState<any>(null);
@@ -1790,12 +1801,12 @@ export default function SecurityAuditDashboard() {
       const { scan, vulnerabilities, statistics } = reportPreviewData;
       
       if (format === 'html' || format === 'pdf') {
-        // Generate HTML report from actual data
+        // Generate HTML report from actual data with customization
         const content = generateHtmlReportFromData(scan, vulnerabilities, statistics, format);
-        const filename = `security-report-${scan.name}-${new Date().toISOString().split('T')[0]}.html`;
+        const filename = `${reportCustomization.projectName || reportCustomization.clientName || 'security-report'}-${new Date(reportCustomization.reportDate || new Date()).toISOString().split('T')[0]}.html`;
         downloadFile(content, filename, 'text/html');
       } else if (format === 'json') {
-        const content = JSON.stringify(reportPreviewData, null, 2);
+        const content = JSON.stringify({ ...reportPreviewData, customization: reportCustomization }, null, 2);
         const filename = `security-report-${scan.name}-${new Date().toISOString().split('T')[0]}.json`;
         downloadFile(content, filename, 'application/json');
       } else if (format === 'csv') {
@@ -1809,6 +1820,51 @@ export default function SecurityAuditDashboard() {
     } finally {
       setIsExporting(false);
     }
+  };
+
+  // NEW: Download customized report via API
+  const downloadCustomizedReport = async (format: string = 'html') => {
+    if (!selectedScanForReport && !reportPreviewData) return;
+    
+    setIsExporting(true);
+    try {
+      const response = await fetch('/api/reports/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scanId: selectedScanForReport,
+          format,
+          reportType: 'full',
+          customization: reportCustomization,
+        }),
+      });
+      
+      if (response.ok) {
+        const blob = await response.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = response.headers.get('Content-Disposition')?.split('filename=')[1]?.replace(/"/g, '') || `custom-report.${format}`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      } else {
+        throw new Error('Failed to generate report');
+      }
+    } catch (error) {
+      console.error('Error downloading customized report:', error);
+      alert('Failed to generate customized report.');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  // Handle apply from customizer - generates the report
+  const handleApplyCustomization = () => {
+    setReportCustomizerOpen(false);
+    // Download the customized report
+    downloadCustomizedReport('html');
   };
 
   // Helper: Generate HTML report from actual scan data
@@ -3396,6 +3452,50 @@ export default function SecurityAuditDashboard() {
 
                     {/* Download Options */}
                     <div className="mt-6 pt-6 border-t border-border/50">
+                      {/* Customize Report Button */}
+                      <div className="mb-4 p-4 bg-gradient-to-r from-amber-50 to-orange-50 dark:from-amber-950/20 dark:to-orange-950/20 rounded-lg border border-amber-200 dark:border-amber-800">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-3">
+                            <div className="p-2 bg-white dark:bg-background rounded-lg shadow-sm">
+                              <Sparkles className="h-5 w-5 text-amber-600" />
+                            </div>
+                            <div>
+                              <p className="font-medium text-sm">Customize Your Report</p>
+                              <p className="text-xs text-muted-foreground">Add client name, auditor info, logo & more</p>
+                            </div>
+                          </div>
+                          <Button 
+                            size="sm" 
+                            className="gap-2 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600"
+                            onClick={() => setReportCustomizerOpen(true)}
+                          >
+                            <Settings className="h-4 w-4" />
+                            Customize
+                          </Button>
+                        </div>
+                        
+                        {/* Show customization summary if any field is filled */}
+                        {(reportCustomization.clientName || reportCustomization.auditorName || reportCustomization.projectName) && (
+                          <div className="mt-3 pt-3 border-t border-amber-200 dark:border-amber-800 flex flex-wrap gap-2">
+                            {reportCustomization.clientName && (
+                              <span className="text-xs px-2 py-1 bg-white dark:bg-background rounded-full border">
+                                Client: {reportCustomization.clientName}
+                              </span>
+                            )}
+                            {reportCustomization.auditorName && (
+                              <span className="text-xs px-2 py-1 bg-white dark:bg-background rounded-full border">
+                                Auditor: {reportCustomization.auditorName}
+                              </span>
+                            )}
+                            {reportCustomization.projectName && (
+                              <span className="text-xs px-2 py-1 bg-white dark:bg-background rounded-full border">
+                                Project: {reportCustomization.projectName}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
                       <p className="text-sm font-medium mb-3">Download Report As:</p>
                       <div className="flex flex-wrap gap-2">
                         <Button 
@@ -3429,6 +3529,15 @@ export default function SecurityAuditDashboard() {
                           onClick={() => downloadScanReport('csv')}
                         >
                           <BarChart3 className="h-4 w-4" /> CSV
+                        </Button>
+                        {/* Customized Download Button */}
+                        <Button 
+                          size="sm" 
+                          className="gap-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700"
+                          onClick={() => downloadCustomizedReport('html')}
+                          disabled={!selectedScanForReport}
+                        >
+                          <Download className="h-4 w-4" /> Custom Report
                         </Button>
                       </div>
                     </div>
@@ -3810,6 +3919,16 @@ export default function SecurityAuditDashboard() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* REPORT CUSTOMIZER DIALOG */}
+      <ReportCustomizer
+        open={reportCustomizerOpen}
+        onOpenChange={setReportCustomizerOpen}
+        customization={reportCustomization}
+        onCustomizationChange={setReportCustomization}
+        onApply={handleApplyCustomization}
+        targetUrl={reportPreviewData?.scan?.name || selectedScanForReport || ''}
+      />
     </div>
   );
 }
