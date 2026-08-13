@@ -1,0 +1,898 @@
+     1→'use client';
+     2→
+     3→/**
+     4→ * Service Manager Component
+     5→ * 
+     6→ * Provides a UI panel to start, stop, and monitor all 33 mini-security-scanner services
+     7→ * Features:
+     8→ * - Service status indicators (running/stopped)
+     9→ * - Start/Stop/Restart buttons for individual services
+    10→ * - Start All / Stop All bulk actions
+    11→ * - Category filtering
+    12→ * - Real-time status updates
+    13→ * - Windows startup command generation
+    14→ */
+    15→
+    16→import React, { useState, useEffect, useCallback, useMemo } from 'react';
+    17→import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+    18→import { Button } from '@/components/ui/button';
+    19→import { Badge } from '@/components/ui/badge';
+    20→import { Input } from '@/components/ui/input';
+    21→import { ScrollArea } from '@/components/ui/scroll-area';
+    22→import { Separator } from '@/components/ui/separator';
+    23→import {
+    24→  Select,
+    25→  SelectContent,
+    26→  SelectItem,
+    27→  SelectTrigger,
+    28→  SelectValue,
+    29→} from '@/components/ui/select';
+    30→import {
+    31→  Dialog,
+    32→  DialogContent,
+    33→  DialogDescription,
+    34→  DialogHeader,
+    35→  DialogTitle,
+    36→  DialogTrigger,
+    37→} from '@/components/ui/dialog';
+    38→import {
+    39→  Tabs,
+    40→  TabsContent,
+    41→  TabsList,
+    42→  TabsTrigger,
+    43→} from '@/components/ui/tabs';
+    44→import {
+    45→  Play,
+    46→  Square,
+    47→  RefreshCw,
+    48→  CheckCircle2,
+    49→  XCircle,
+    50→  Loader2,
+    51→  Server,
+    52→  Wifi,
+    53→  WifiOff,
+    54→  AlertTriangle,
+    55→  Terminal,
+    56→  Copy,
+    57→  ExternalLink,
+    58→  Filter,
+    59→  Grid3X3,
+    60→  List,
+    61→  Power,
+    62→  PowerOff,
+    63→  RotateCcw,
+    64→  Info,
+    65→  ChevronDown,
+    66→  ChevronRight,
+    67→  Shield,
+    68→  Globe,
+    69→  Bug,
+    70→  Lock,
+    71→  Database,
+    72→  Cloud,
+    73→  Container,
+    74→  Search,
+    75→  Radar,
+    76→  Crosshair,
+    77→  Fingerprint,
+    78→  Key,
+    79→  Sword,
+    80→  Activity,
+    81→  CircleDot,
+    82→} from 'lucide-react';
+    83→
+    84→// Import Network Discovery
+    85→import { NetworkDiscovery } from './network-discovery';
+    86→
+    87→// ============================================================================
+    88→// TYPES
+    89→// ============================================================================
+    90→
+    91→interface ServiceInfo {
+    92→  name: string;
+    93→  port: number;
+    94→  category: string;
+    95→  description: string;
+    96→  folderName: string;
+    97→  status: 'running' | 'stopped' | 'starting' | 'stopping' | 'error';
+    98→  pid?: number;
+    99→  startedAt?: Date;
+   100→  portInUse?: boolean;
+   101→}
+   102→
+   103→interface ServicesResponse {
+   104→  services: ServiceInfo[];
+   105→  summary: {
+   106→    total: number;
+   107→    running: number;
+   108→    stopped: number;
+   109→    categories: string[];
+   110→  };
+   111→}
+   112→
+   113→interface ActionResponse {
+   114→  success: boolean;
+   115→  message: string;
+   116→  command?: string;
+   117→  results?: Array<{ name: string; success: boolean; message: string }>;
+   118→  summary?: { total: number; succeeded: number; failed: number };
+   119→}
+   120→
+   121→// ============================================================================
+   122→// CATEGORY CONFIGURATION
+   123→// ============================================================================
+   124→
+   125→const CATEGORY_CONFIG: Record<string, { icon: React.ReactNode; color: string; label: string }> = {
+   126→  reconnaissance: { icon: <Radar className="w-4 h-4" />, color: 'bg-blue-500', label: 'Reconnaissance' },
+   127→  web: { icon: <Globe className="w-4 h-4" />, color: 'bg-orange-500', label: 'Web Security' },
+   128→  database: { icon: <Database className="w-4 h-4" />, color: 'bg-green-500', label: 'Database' },
+   129→  auth: { icon: <Lock className="w-4 h-4" />, color: 'bg-purple-500', label: 'Authentication' },
+   130→  api: { icon: <Terminal className="w-4 h-4" />, color: 'bg-cyan-500', label: 'API Security' },
+   131→  attack: { icon: <Crosshair className="w-4 h-4" />, color: 'bg-red-500', label: 'Attack Tools' },
+   132→  exploitation: { icon: <Sword className="w-4 h-4" />, color: 'bg-rose-600', label: 'Exploitation' },
+   133→  verification: { icon: <CheckCircle2 className="w-4 h-4" />, color: 'bg-teal-500', label: 'Verification' },
+   134→  analysis: { icon: <Search className="w-4 h-4" />, color: 'bg-indigo-500', label: 'Analysis' },
+   135→  testing: { icon: <Bug className="w-4 h-4" />, color: 'bg-yellow-500', label: 'Testing' },
+   136→  container: { icon: <Container className="w-4 h-4" />, color: 'bg-sky-500', label: 'Container' },
+   137→  cloud: { icon: <Cloud className="w-4 h-4" />, color: 'bg-violet-500', label: 'Cloud' },
+   138→  compliance: { icon: <Shield className="w-4 h-4" />, color: 'bg-emerald-500', label: 'Compliance' },
+   139→  network: { icon: <Wifi className="w-4 h-4" />, color: 'bg-lime-500', label: 'Network' },
+   140→  'active-directory': { icon: <Key className="w-4 h-4" />, color: 'bg-amber-700', label: 'Active Directory' },
+   141→};
+   142→
+   143→// ============================================================================
+   144→// MAIN COMPONENT
+   145→// ============================================================================
+   146→
+   147→export function ServiceManager() {
+   148→  // State
+   149→  const [services, setServices] = useState<ServiceInfo[]>([]);
+   150→  const [summary, setSummary] = useState<{ total: number; running: number; stopped: number; categories: string[] }>({
+   151→    total: 0,
+   152→    running: 0,
+   153→    stopped: 0,
+   154→    categories: [],
+   155→  });
+   156→  const [loading, setLoading] = useState(true);
+   157→  const [actionLoading, setActionLoading] = useState<string | null>(null);
+   158→  const [selectedCategory, setSelectedCategory] = useState<string>('all');
+   159→  const [searchQuery, setSearchQuery] = useState('');
+   160→  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
+   161→  const [expandedService, setExpandedService] = useState<string | null>(null);
+   162→  const [showCommandDialog, setShowCommandDialog] = useState(false);
+   163→  const [commandToCopy, setCommandToCopy] = useState('');
+   164→  const [lastAction, setLastAction] = useState<ActionResponse | null>(null);
+   165→  const [autoRefresh, setAutoRefresh] = useState(false);
+   166→
+   167→  // Fetch services status
+   168→  const fetchServices = useCallback(async () => {
+   169→    try {
+   170→      const response = await fetch('/api/services');
+   171→      if (response.ok) {
+   172→        const data: ServicesResponse = await response.json();
+   173→        setServices(data.services);
+   174→        setSummary(data.summary);
+   175→      }
+   176→    } catch (error) {
+   177→      console.error('Failed to fetch services:', error);
+   178→    } finally {
+   179→      setLoading(false);
+   180→    }
+   181→  }, []);
+   182→
+   183→  // Initial fetch and auto-refresh
+   184→  useEffect(() => {
+   185→    fetchServices();
+   186→  }, [fetchServices]);
+   187→
+   188→  useEffect(() => {
+   189→    if (!autoRefresh) return;
+   190→    const interval = setInterval(fetchServices, 5000);
+   191→    return () => clearInterval(interval);
+   192→  }, [autoRefresh, fetchServices]);
+   193→
+   194→  // Perform action on service(s)
+   195→  const performAction = async (action: 'start' | 'stop' | 'restart', serviceName?: string) => {
+   196→    setActionLoading(serviceName || 'all');
+   197→    
+   198→    try {
+   199→      const response = await fetch('/api/services', {
+   200→        method: 'POST',
+   201→        headers: { 'Content-Type': 'application/json' },
+   202→        body: JSON.stringify({ action, service: serviceName || 'all' }),
+   203→      });
+   204→      
+   205→      if (response.ok) {
+   206→        const result: ActionResponse = await response.json();
+   207→        setLastAction(result);
+   208→        
+   209→        // Refresh status after a delay for services to start/stop
+   210→        setTimeout(fetchServices, serviceName ? 2000 : 4000);
+   211→      }
+   212→    } catch (error) {
+   213→      console.error('Action failed:', error);
+   214→    } finally {
+   215→      setActionLoading(null);
+   216→    }
+   217→  };
+   218→
+   219→  // Generate startup command for manual execution
+   220→  const generateCommand = (serviceName: string) => {
+   221→    return `cd mini-services\\${serviceName} && bun run index.ts`;
+   222→  };
+   223→
+   224→  const copyToClipboard = (text: string) => {
+   225→    navigator.clipboard.writeText(text);
+   226→  };
+   227→
+   228→  // Filtered services
+   229→  const filteredServices = useMemo(() => {
+   230→    let filtered = services;
+   231→    
+   232→    if (selectedCategory !== 'all') {
+   233→      filtered = filtered.filter(s => s.category === selectedCategory);
+   234→    }
+   235→    
+   236→    if (searchQuery) {
+   237→      const query = searchQuery.toLowerCase();
+   238→      filtered = filtered.filter(s =>
+   239→        s.name.toLowerCase().includes(query) ||
+   240→        s.description.toLowerCase().includes(query) ||
+   241→        s.port.toString().includes(query)
+   242→      );
+   243→    }
+   244→    
+   245→    return filtered;
+   246→  }, [services, selectedCategory, searchQuery]);
+   247→
+   248→  // Group services by category
+   249→  const groupedServices = useMemo(() => {
+   250→    const groups: Record<string, ServiceInfo[]> = {};
+   251→    filteredServices.forEach(service => {
+   252→      if (!groups[service.category]) {
+   253→        groups[service.category] = [];
+   254→      }
+   255→      groups[service.category].push(service);
+   256→    });
+   257→    return groups;
+   258→  }, [filteredServices]);
+   259→
+   260→  // Status badge component
+   261→  const StatusBadge = ({ status }: { status: string }) => {
+   262→    switch (status) {
+   263→      case 'running':
+   264→        return (
+   265→          <Badge variant="default" className="bg-green-500 hover:bg-green-600">
+   266→            <CheckCircle2 className="w-3 h-3 mr-1" />
+   267→            Running
+   268→          </Badge>
+   269→        );
+   270→      case 'starting':
+   271→        return (
+   272→          <Badge variant="secondary" className="bg-blue-500 text-white">
+   273→            <Loader2 className="w-3 h-3 mr-1 animate-spin" />
+   274→            Starting
+   275→          </Badge>
+   276→        );
+   277→      case 'stopping':
+   278→        return (
+   279→          <Badge variant="secondary" className="bg-yellow-500 text-white">
+   280→            <Loader2 className="w-3 h-3 mr-1 animate-spin" />
+   281→            Stopping
+   282→          </Badge>
+   283→        );
+   284→      case 'error':
+   285→        return (
+   286→          <Badge variant="destructive">
+   287→            <AlertTriangle className="w-3 h-3 mr-1" />
+   288→            Error
+   289→          </Badge>
+   290→        );
+   291→      default:
+   292→        return (
+   293→          <Badge variant="outline" className="text-gray-500">
+   294→            <XCircle className="w-3 h-3 mr-1" />
+   295→            Stopped
+   296→          </Badge>
+   297→        );
+   298→    }
+   299→  };
+   300→
+   301→  // Service card component
+   302→  const ServiceCard = ({ service }: { service: ServiceInfo }) => {
+   303→    const isExpanded = expandedService === service.name;
+   304→    const categoryConfig = CATEGORY_CONFIG[service.category] || { icon: <Server />, color: 'bg-gray-500', label: service.category };
+   305→    const isLoading = actionLoading === service.name;
+   306→
+   307→    return (
+   308→      <Card className={`transition-all duration-200 hover:shadow-md ${
+   309→        service.status === 'running' ? 'border-green-200 bg-green-50/50 dark:border-green-900 dark:bg-green-950/20' : ''
+   310→      }`}>
+   311→        <CardHeader className="pb-3 pt-4 px-4">
+   312→          <div className="flex items-center justify-between">
+   313→            <div className="flex items-center gap-2 min-w-0">
+   314→              <div className={`p-1.5 rounded-md text-white ${categoryConfig.color}`}>
+   315→                {categoryConfig.icon}
+   316→              </div>
+   317→              <div className="min-w-0">
+   318→                <CardTitle className="text-sm font-semibold truncate">{service.name}</CardTitle>
+   319→                <CardDescription className="text-xs truncate">{service.description}</CardDescription>
+   320→              </div>
+   321→            </div>
+   322→            <StatusBadge status={service.status} />
+   323→          </div>
+   324→        </CardHeader>
+   325→        
+   326→        <CardContent className="px-4 pb-4">
+   327→          {/* Port info */}
+   328→          <div className="flex items-center justify-between mb-3">
+   329→            <span className="text-xs text-muted-foreground flex items-center gap-1">
+   330→              <Server className="w-3 h-3" />
+   331→              Port: {service.port}
+   332→            </span>
+   333→            <span className="text-xs text-muted-foreground">
+   334→              {categoryConfig.label}
+   335→            </span>
+   336→          </div>
+   337→
+   338→          {/* Action buttons */}
+   339→          <div className="flex items-center gap-2">
+   340→            {service.status === 'running' || service.status === 'starting' ? (
+   341→              <>
+   342→                <Button
+   343→                  size="sm"
+   344→                  variant="outline"
+   345→                  className="flex-1 text-xs h-8"
+   346→                  onClick={() => performAction('restart', service.name)}
+   347→                  disabled={isLoading}
+   348→                >
+   349→                  {isLoading ? (
+   350→                    <Loader2 className="w-3 h-3 mr-1 animate-spin" />
+   351→                  ) : (
+   352→                    <RotateCcw className="w-3 h-3 mr-1" />
+   353→                  )}
+   354→                  Restart
+   355→                </Button>
+   356→                <Button
+   357→                  size="sm"
+   358→                  variant="destructive"
+   359→                  className="flex-1 text-xs h-8"
+   360→                  onClick={() => performAction('stop', service.name)}
+   361→                  disabled={isLoading}
+   362→                >
+   363→                  {isLoading ? (
+   364→                    <Loader2 className="w-3 h-3 mr-1 animate-spin" />
+   365→                  ) : (
+   366→                    <Square className="w-3 h-3 mr-1" />
+   367→                  )}
+   368→                  Stop
+   369→                </Button>
+   370→              </>
+   371→            ) : (
+   372→              <>
+   373→                <Button
+   374→                  size="sm"
+   375→                  className="flex-1 text-xs h-8 bg-green-600 hover:bg-green-700"
+   376→                  onClick={() => performAction('start', service.name)}
+   377→                  disabled={isLoading}
+   378→                >
+   379→                  {isLoading ? (
+   380→                    <Loader2 className="w-3 h-3 mr-1 animate-spin" />
+   381→                  ) : (
+   382→                    <Play className="w-3 h-3 mr-1" />
+   383→                  )}
+   384→                  Start
+   385→                </Button>
+   386→                <Button
+   387→                  size="sm"
+   388→                  variant="outline"
+   389→                  className="text-xs h-8 px-3"
+   390→                  onClick={() => {
+   391→                    setCommandToCopy(generateCommand(service.folderName));
+   392→                    setShowCommandDialog(true);
+   393→                  }}
+   394→                >
+   395→                  <Terminal className="w-3 h-3" />
+   396→                </Button>
+   397→              </>
+   398→            )}
+   399→            
+   400→            {/* Expand/collapse */}
+   401→            <Button
+   402→              size="sm"
+   403→              variant="ghost"
+   404→              className="text-xs h-8 w-8 p-0"
+   405→              onClick={() => setExpandedService(isExpanded ? null : service.name)}
+   406→            >
+   407→              {isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+   408→            </Button>
+   409→          </div>
+   410→
+   411→          {/* Expanded info */}
+   412→          {isExpanded && (
+   413→            <div className="mt-3 pt-3 border-t text-xs space-y-1">
+   414→              <div className="flex justify-between">
+   415→                <span className="text-muted-foreground">Folder:</span>
+   416→                <code className="bg-muted px-1 rounded">{service.folderName}</code>
+   417→              </div>
+   418→              <div className="flex justify-between">
+   419→                <span className="text-muted-foreground">PID:</span>
+   420→                <span>{service.pid || 'N/A'}</span>
+   421→              </div>
+   422→              <div className="flex justify-between">
+   423→                <span className="text-muted-foreground">Started:</span>
+   424→                <span>{service.startedAt ? new Date(service.startedAt).toLocaleTimeString() : 'N/A'}</span>
+   425→              </div>
+   426→              <div className="mt-2">
+   427→                <span className="text-muted-foreground block mb-1">Manual command:</span>
+   428→                <code className="block bg-muted p-2 rounded text-[10px] break-all">
+   429→                  cd mini-services\{service.folderName} && bun run index.ts
+   430→                </code>
+   431→              </div>
+   432→            </div>
+   433→          )}
+   434→        </CardContent>
+   435→      </Card>
+   436→    );
+   437→  };
+   438→
+   439→  // Main render
+   440→  const allServicesRunning = summary.total > 0 && summary.running === summary.total;
+   441→  const serviceHealthPercent = summary.total > 0 ? Math.round((summary.running / summary.total) * 100) : 0;
+   442→  
+   443→  return (
+   444→    <div className="space-y-6">
+   445→      {/* GREEN LIGHT STATUS INDICATOR */}
+   446→      <Card className={`overflow-hidden transition-all duration-500 ${
+   447→        allServicesRunning 
+   448→          ? 'bg-gradient-to-r from-green-50 to-emerald-50 dark:from-green-950/40 dark:to-emerald-940/40 border-2 border-green-300 dark:border-green-700' 
+   449→          : serviceHealthPercent > 50
+   450→            ? 'bg-gradient-to-r from-yellow-50 to-orange-50 dark:from-yellow-950/30 dark:to-orange-950/30 border border-yellow-300 dark:border-yellow-700'
+   451→            : 'bg-gradient-to-r from-red-50 to-rose-50 dark:from-red-950/30 dark:to-rose-950/30 border border-red-200 dark:border-red-800'
+   452→      }`}>
+   453→        <CardContent className="p-4 sm:p-6">
+   454→          <div className="flex flex-col sm:flex-row items-center gap-4">
+   455→            {/* Green Light / Status Light */}
+   456→            <div className="relative shrink-0">
+   457→              {/* Glow effect when all running */}
+   458→              {allServicesRunning && (
+   459→                <div className="absolute inset-0 rounded-full bg-green-400 blur-xl opacity-50 animate-pulse" />
+   460→              )}
+   461→              <div className={`relative w-16 h-16 sm:w-20 sm:h-20 rounded-full flex items-center justify-center ${
+   462→                allServicesRunning
+   463→                  ? 'bg-gradient-to-br from-green-400 to-emerald-500 shadow-lg shadow-green-500/50'
+   464→                  : serviceHealthPercent > 50
+   465→                    ? 'bg-gradient-to-br from-yellow-400 to-orange-500 shadow-lg shadow-yellow-500/30'
+   466→                    : 'bg-gradient-to-br from-gray-300 to-gray-400 dark:from-gray-600 dark:to-gray-700'
+   467→              }`}>
+   468→                {allServicesRunning ? (
+   469→                  <CheckCircle2 className="w-8 h-8 sm:w-10 sm:h-10 text-white" strokeWidth={2.5} />
+   470→                ) : loading ? (
+   471→                  <Loader2 className="w-8 h-8 sm:w-10 sm:h-10 text-white animate-spin" />
+   472→                ) : (
+   473→                  <AlertTriangle className="w-8 h-8 sm:w-10 sm:h-10 text-white" />
+   474→                )}
+   475→              </div>
+   476→            </div>
+   477→            
+   478→            {/* Status Text */}
+   479→            <div className="flex-1 text-center sm:text-left">
+   480→              <h2 className={`text-xl sm:text-2xl font-bold ${
+   481→                allServicesRunning ? 'text-green-700 dark:text-green-300' : 'text-gray-700 dark:text-gray-300'
+   482→              }`}>
+   483→                {allServicesRunning ? '✓ All Systems Operational' : 
+   484→                  loading ? 'Checking Services...' :
+   485→                  `${summary.running}/${summary.total} Services Running`}
+   486→              </h2>
+   487→              <p className={`text-sm mt-1 ${
+   488→                allServicesRunning ? 'text-green-600 dark:text-green-400' : 'text-muted-foreground'
+   489→              }`}>
+   490→                {allServicesRunning 
+   491→                  ? 'All security scanner services are online and ready'
+   492→                  : `Platform operating at ${serviceHealthPercent}% capacity`
+   493→                }
+   494→              </p>
+   495→              
+   496→              {/* Progress bar for partial status */}
+   497→              {!allServicesRunning && (
+   498→                <div className="mt-3 max-w-md mx-auto sm:mx-0">
+   499→                  <div className="h-2.5 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
+   500→                    <div 
+   501→                      className={`h-full transition-all duration-500 rounded-full ${
+   502→                        serviceHealthPercent > 75 ? 'bg-green-500' :
+   503→                        serviceHealthPercent > 50 ? 'bg-yellow-500' :
+   504→                        serviceHealthPercent > 25 ? 'bg-orange-500' : 'bg-red-500'
+   505→                      }`}
+   506→                      style={{ width: `${serviceHealthPercent}%` }}
+   507→                    />
+   508→                  </div>
+   509→                </div>
+   510→              )}
+   511→            </div>
+   512→            
+   513→            {/* Quick Actions */}
+   514→            <div className="flex flex-col sm:flex-row items-center gap-2 w-full sm:w-auto">
+   515→              {!allServicesRunning && (
+   516→                <Button
+   517→                  onClick={() => performAction('start')}
+   518→                  disabled={actionLoading === 'all'}
+   519→                  className="gap-2 bg-green-600 hover:bg-green-700 w-full sm:w-auto"
+   520→                >
+   521→                  {actionLoading === 'all' ? (
+   522→                    <Loader2 className="w-4 h-4 animate-spin" />
+   523→                  ) : (
+   524→                    <Power className="w-4 h-4" />
+   525→                  )}
+   526→                  Start All
+   527→                </Button>
+   528→              )}
+   529→              <Button
+   530→                onClick={fetchServices}
+   531→                variant="outline"
+   532→                className="gap-2 w-full sm:w-auto"
+   533→              >
+   534→                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+   535→                Refresh
+   536→              </Button>
+   537→            </div>
+   538→          </div>
+   539→        </CardContent>
+   540→      </Card>
+   541→
+   542→      {/* Services Header with stats and actions */}
+   543→      <Card>
+   544→        <CardHeader className="pb-4">
+   545→          <div className="flex items-center justify-between">
+   546→            <div>
+   547→              <CardTitle className="flex items-center gap-2 text-lg">
+   548→                <Server className="w-5 h-5 text-primary" />
+   549→                Security Scanner Services
+   550→              </CardTitle>
+   551→              <CardDescription className="mt-1">
+   552→                Manage the 33 mini-security-scanner services
+   553→              </CardDescription>
+   554→            </div>
+   555→            
+   556→            {/* Auto-refresh toggle */}
+   557→            <Button
+   558→              variant={autoRefresh ? "default" : "outline"}
+   559→              size="sm"
+   560→              onClick={() => setAutoRefresh(!autoRefresh)}
+   561→              className="gap-2"
+   562→            >
+   563→              <RefreshCw className={`w-4 h-4 ${autoRefresh ? 'animate-spin' : ''}`} />
+   564→              Auto-refresh
+   565→            </Button>
+   566→          </div>
+   567→        </CardHeader>
+   568→        
+   569→        <CardContent>
+   570→          {/* Summary stats */}
+   571→          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-4">
+   572→            <div className="flex items-center gap-2 p-3 bg-muted rounded-lg">
+   573→              <Server className="w-5 h-5 text-muted-foreground" />
+   574→              <div>
+   575→                <div className="text-2xl font-bold">{summary.total}</div>
+   576→                <div className="text-xs text-muted-foreground">Total</div>
+   577→              </div>
+   578→            </div>
+   579→            <div className="flex items-center gap-2 p-3 bg-green-50 dark:bg-green-950 rounded-lg border border-green-200 dark:border-green-800">
+   580→              <Wifi className="w-5 h-5 text-green-600" />
+   581→              <div>
+   582→                <div className="text-2xl font-bold text-green-600">{summary.running}</div>
+   583→                <div className="text-xs text-green-600">Running</div>
+   584→              </div>
+   585→            </div>
+   586→            <div className="flex items-center gap-2 p-3 bg-gray-50 dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700">
+   587→              <WifiOff className="w-5 h-5 text-gray-500" />
+   588→              <div>
+   589→                <div className="text-2xl font-bold text-gray-500">{summary.stopped}</div>
+   590→                <div className="text-xs text-gray-500">Stopped</div>
+   591→              </div>
+   592→            </div>
+   593→            <div className="flex items-center gap-2 p-3 bg-primary/10 rounded-lg">
+   594→              <Power className="w-5 h-5 text-primary" />
+   595→              <div>
+   596→                <div className="text-sm font-bold">{serviceHealthPercent}%</div>
+   597→                <div className="text-xs text-muted-foreground">Uptime</div>
+   598→              </div>
+   599→            </div>
+   600→          </div>
+   601→
+   602→          {/* Bulk actions */}
+   603→          <div className="flex flex-wrap items-center gap-2">
+   604→            <Button
+   605→              variant="outline"
+   606→              className="gap-2"
+   607→              onClick={() => performAction('stop')}
+   608→              disabled={actionLoading === 'all'}
+   609→            >
+   610→              {actionLoading === 'all' ? (
+   611→                <Loader2 className="w-4 h-4 animate-spin" />
+   612→              ) : (
+   613→                <PowerOff className="w-4 h-4" />
+   614→              )}
+   615→              Stop All
+   616→            </Button>
+   617→            <Button
+   618→              variant="outline"
+   619→              className="gap-2"
+   620→              onClick={() => performAction('restart')}
+   621→              disabled={actionLoading === 'all'}
+   622→            >
+   623→              {actionLoading === 'all' ? (
+   624→                <Loader2 className="w-4 h-4 animate-spin" />
+   625→              ) : (
+   626→                <RotateCcw className="w-4 h-4" />
+   627→              )}
+   628→              Restart All
+   629→            </Button>
+   630→            <Separator orientation="vertical" className="h-8" />
+   631→            <Button
+   632→              variant="ghost"
+   633→              size="sm"
+   634→              onClick={fetchServices}
+   635→              className="gap-2"
+   636→            >
+   637→              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+   638→              Refresh
+   639→            </Button>
+   640→          </div>
+   641→
+   642→          {/* Last action result */}
+   643→          {lastAction && (
+   644→            <div className={`mt-3 p-3 rounded-lg text-sm ${
+   645→              lastAction.summary?.failed === 0 ? 'bg-green-50 text-green-800 dark:bg-green-950 dark:text-green-200' : 'bg-yellow-50 text-yellow-800 dark:bg-yellow-950 dark:text-yellow-200'
+   646→            }`}>
+   647→              <strong>{lastAction.message}</strong>
+   648→              {lastAction.summary && (
+   649→                <span className="ml-2">
+   650→                  ({lastAction.summary.succeeded} succeeded, {lastAction.summary.failed} failed)
+   651→                </span>
+   652→              )}
+   653→            </div>
+   654→          )}
+   655→        </CardContent>
+   656→      </Card>
+   657→
+   658→      {/* Filters */}
+   659→      <Card>
+   660→        <CardContent className="pt-4">
+   661→          <div className="flex flex-col sm:flex-row gap-4">
+   662→            {/* Search */}
+   663→            <div className="relative flex-1">
+   664→              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+   665→              <Input
+   666→                placeholder="Search services..."
+   667→                value={searchQuery}
+   668→                onChange={(e) => setSearchQuery(e.target.value)}
+   669→                className="pl-9"
+   670→              />
+   671→            </div>
+   672→
+   673→            {/* Category filter */}
+   674→            <Select value={selectedCategory} onValueChange={setSelectedCategory}>
+   675→              <SelectTrigger className="w-full sm:w-[180px]">
+   676→                <Filter className="w-4 h-4 mr-2" />
+   677→                <SelectValue placeholder="Category" />
+   678→              </SelectTrigger>
+   679→              <SelectContent>
+   680→                <SelectItem value="all">All Categories</SelectItem>
+   681→                {summary.categories.map(cat => (
+   682→                  <SelectItem key={cat} value={cat}>
+   683→                    {CATEGORY_CONFIG[cat]?.label || cat}
+   684→                  </SelectItem>
+   685→                ))}
+   686→              </SelectContent>
+   687→            </Select>
+   688→
+   689→            {/* View mode toggle */}
+   690→            <div className="flex border rounded-md">
+   691→              <Button
+   692→                variant={viewMode === 'grid' ? 'default' : 'ghost'}
+   693→                size="sm"
+   694→                className="rounded-r-none gap-1"
+   695→                onClick={() => setViewMode('grid')}
+   696→              >
+   697→                <Grid3X3 className="w-4 h-4" />
+   698→                Grid
+   699→              </Button>
+   700→              <Button
+   701→                variant={viewMode === 'list' ? 'default' : 'ghost'}
+   702→                size="sm"
+   703→                className="rounded-l-none gap-1"
+   704→                onClick={() => setViewMode('list')}
+   705→              >
+   706→                <List className="w-4 h-4" />
+   707→                List
+   708→              </Button>
+   709→            </div>
+   710→          </div>
+   711→        </CardContent>
+   712→      </Card>
+   713→
+   714→      {/* Loading state */}
+   715→      {loading && (
+   716→        <div className="flex items-center justify-center py-12">
+   717→          <Loader2 className="w-8 h-8 animate-spin text-primary" />
+   718→          <span className="ml-3 text-muted-foreground">Loading services...</span>
+   719→        </div>
+   720→      )}
+   721→
+   722→      {/* Services grid/list */}
+   723→      {!loading && viewMode === 'grid' && (
+   724→        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+   725→          {filteredServices.map(service => (
+   726→            <ServiceCard key={service.name} service={service} />
+   727→          ))}
+   728→        </div>
+   729→      )}
+   730→
+   731→      {!loading && viewMode === 'list' && (
+   732→        <Card>
+   733→          <CardContent className="p-0">
+   734→            <ScrollArea className="h-[600px]">
+   735→              <table className="w-full">
+   736→                <thead className="sticky top-0 bg-background border-b">
+   737→                  <tr>
+   738→                    <th className="text-left p-4 text-sm font-medium">Service</th>
+   739→                    <th className="text-left p-4 text-sm font-medium hidden sm:table-cell">Port</th>
+   740→                    <th className="text-left p-4 text-sm font-medium hidden md:table-cell">Category</th>
+   741→                    <th className="text-left p-4 text-sm font-medium">Status</th>
+   742→                    <th className="text-right p-4 text-sm font-medium">Actions</th>
+   743→                  </tr>
+   744→                </thead>
+   745→                <tbody>
+   746→                  {filteredServices.map(service => {
+   747→                    const categoryConfig = CATEGORY_CONFIG[service.category];
+   748→                    const isLoading = actionLoading === service.name;
+   749→                    
+   750→                    return (
+   751→                      <tr key={service.name} className="border-b last:border-0 hover:bg-muted/50 transition-colors">
+   752→                        <td className="p-4">
+   753→                          <div className="flex items-center gap-2">
+   754→                            <div className={`p-1 rounded text-white ${categoryConfig?.color || 'bg-gray-500'}`}>
+   755→                              {categoryConfig?.icon || <Server className="w-3 h-3" />}
+   756→                            </div>
+   757→                            <div>
+   758→                              <div className="font-medium text-sm">{service.name}</div>
+   759→                              <div className="text-xs text-muted-foreground hidden sm:block">{service.description}</div>
+   760→                            </div>
+   761→                          </div>
+   762→                        </td>
+   763→                        <td className="p-4 hidden sm:table-cell">
+   764→                          <code className="text-sm bg-muted px-2 py-1 rounded">{service.port}</code>
+   765→                        </td>
+   766→                        <td className="p-4 hidden md:table-cell">
+   767→                          <Badge variant="outline" className="text-xs">
+   768→                            {categoryConfig?.label || service.category}
+   769→                          </Badge>
+   770→                        </td>
+   771→                        <td className="p-4">
+   772→                          <StatusBadge status={service.status} />
+   773→                        </td>
+   774→                        <td className="p-4 text-right">
+   775→                          <div className="flex items-center justify-end gap-1">
+   776→                            {service.status === 'running' ? (
+   777→                              <>
+   778→                                <Button
+   779→                                  size="icon"
+   780→                                  variant="ghost"
+   781→                                  className="h-8 w-8"
+   782→                                  onClick={() => performAction('restart', service.name)}
+   783→                                  disabled={isLoading}
+   784→                                >
+   785→                                  {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4" />}
+   786→                                </Button>
+   787→                                <Button
+   788→                                  size="icon"
+   789→                                  variant="ghost"
+   790→                                  className="h-8 w-8 text-destructive hover:text-destructive"
+   791→                                  onClick={() => performAction('stop', service.name)}
+   792→                                  disabled={isLoading}
+   793→                                >
+   794→                                  <Square className="w-4 h-4" />
+   795→                                </Button>
+   796→                              </>
+   797→                            ) : (
+   798→                              <Button
+   799→                                size="icon"
+   800→                                className="h-8 w-8 bg-green-600 hover:bg-green-700"
+   801→                                onClick={() => performAction('start', service.name)}
+   802→                                disabled={isLoading}
+   803→                              >
+   804→                                {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
+   805→                              </Button>
+   806→                            )}
+   807→                          </div>
+   808→                        </td>
+   809→                      </tr>
+   810→                    );
+   811→                  })}
+   812→                </tbody>
+   813→              </table>
+   814→              
+   815→              {filteredServices.length === 0 && (
+   816→                <div className="flex flex-col items-center justify-center py-12 text-muted-foreground">
+   817→                  <Search className="w-12 h-12 mb-3 opacity-50" />
+   818→                  <p>No services found matching your criteria</p>
+   819→                </div>
+   820→              )}
+   821→            </ScrollArea>
+   822→          </CardContent>
+   823→        </Card>
+   824→      )}
+   825→
+   826→      {/* Command copy dialog */}
+   827→      <Dialog open={showCommandDialog} onOpenChange={setShowCommandDialog}>
+   828→        <DialogContent>
+   829→          <DialogHeader>
+   830→            <DialogTitle>Manual Startup Command</DialogTitle>
+   831→            <DialogDescription>
+   832→              If automatic startup doesn&apos;t work, you can run this command manually in your terminal.
+   833→            </DialogDescription>
+   834→          </DialogHeader>
+   835→          
+   836→          <div className="space-y-4">
+   837→            <div className="p-4 bg-muted rounded-lg">
+   838→              <code className="block text-sm break-all">{commandToCopy}</code>
+   839→            </div>
+   840→            
+   841→            <div className="flex gap-2">
+   842→              <Button
+   843→                className="flex-1 gap-2"
+   844→                onClick={() => {
+   845→                  copyToClipboard(commandToCopy);
+   846→                }}
+   847→              >
+   848→                <Copy className="w-4 h-4" />
+   849→                Copy to Clipboard
+   850→              </Button>
+   851→              <Button
+   852→                variant="outline"
+   853→                onClick={() => setShowCommandDialog(false)}
+   854→              >
+   855→                Close
+   856→              </Button>
+   857→            </div>
+   858→            
+   859→            <div className="text-sm text-muted-foreground bg-blue-50 dark:bg-blue-950 p-3 rounded-lg">
+   860→              <p className="flex items-start gap-2">
+   861→                <Info className="w-4 h-4 mt-0.5 shrink-0" />
+   862→                <span>Make sure you have <strong>Bun</strong> installed. Run <code>npm install -g bun</code> if needed.</span>
+   863→              </p>
+   864→            </div>
+   865→          </div>
+   866→        </DialogContent>
+   867→      </Dialog>
+   868→
+   869→      {/* NETWORK DISCOVERY SECTION */}
+   870→      <Card className="border-dashed border-2 border-blue-200 dark:border-blue-800">
+   871→        <CardHeader className="pb-4">
+   872→          <div className="flex items-center justify-between">
+   873→            <div>
+   874→              <CardTitle className="flex items-center gap-2 text-lg">
+   875→                <Radar className="w-5 h-5 text-blue-500" />
+   876→                Network Discovery
+   877→              </CardTitle>
+   878→              <CardDescription className="mt-1">
+   879→                One-click network infrastructure discovery and mapping
+   880→              </CardDescription>
+   881→            </div>
+   882→            <Badge variant="outline" className="gap-1.5 px-3 py-1.5 border-blue-300 dark:border-blue-700">
+   883→              <Activity className="h-3.5 w-3.5" />
+   884→              Auto-Scan
+   885→            </Badge>
+   886→          </div>
+   887→        </CardHeader>
+   888→        <CardContent>
+   889→          <NetworkDiscovery />
+   890→        </CardContent>
+   891→      </Card>
+   892→    </div>
+   893→  );
+   894→}
+   895→
+   896→// Export default
+   897→export default ServiceManager;
+   898→

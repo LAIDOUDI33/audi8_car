@@ -92,6 +92,12 @@ import {
 // Import Service Manager
 import { ServiceManager } from '@/components/services/service-manager';
 
+// Import System Health Indicator
+import { SystemHealthIndicator } from '@/components/system-health-indicator';
+
+// Import Network Discovery
+import { NetworkDiscovery } from '@/components/services/network-discovery';
+
 // ============================================================================
 // TYPE DEFINITIONS
 // ============================================================================
@@ -881,6 +887,7 @@ function Sidebar({
 
   const navItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { id: 'discovery', label: 'Discovery', icon: Radar },
     { id: 'scans', label: 'Scan Management', icon: Radar },
     { id: 'vulnerabilities', label: 'Vulnerabilities', icon: Bug },
     { id: 'tools', label: 'All Tools', icon: Settings },
@@ -1102,6 +1109,11 @@ function Header({
 
         {/* Right section */}
         <div className="flex items-center gap-2">
+          {/* System Health Indicator (Compact) */}
+          <div className="hidden lg:block">
+            <SystemHealthIndicator variant="compact" />
+          </div>
+
           {/* Active scans indicator */}
           {runningScans > 0 && (
             <Badge 
@@ -2379,6 +2391,68 @@ export default function SecurityAuditDashboard() {
                     Last updated: {new Date().toLocaleTimeString()}
                   </Badge>
                 </div>
+              </div>
+
+              {/* System Health Indicator - Dashboard View */}
+              <SystemHealthIndicator variant="expanded" />
+
+              {/* Quick Actions Row */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <Card 
+                  className="bg-gradient-to-br from-emerald-500/10 to-teal-500/10 border-emerald-500/20 hover:shadow-lg transition-all cursor-pointer group"
+                  onClick={() => setActiveView('discovery')}
+                >
+                  <CardContent className="p-4 flex items-center gap-4">
+                    <div className="p-3 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-lg group-hover:scale-110 transition-transform">
+                      <Radar className="h-5 w-5" />
+                    </div>
+                    <div className="flex-1">
+                      <h3 className="font-semibold text-sm">Network Discovery</h3>
+                      <p className="text-xs text-muted-foreground">Scan & discover infrastructure</p>
+                    </div>
+                    <ArrowUpRight className="h-4 w-4 text-muted-foreground group-hover:text-emerald-500" />
+                  </CardContent>
+                </Card>
+
+                <Card 
+                  className="bg-gradient-to-br from-blue-500/10 to-indigo-500/10 border-blue-500/20 hover:shadow-lg transition-all cursor-pointer group"
+                  onClick={() => setActiveView('services')}
+                >
+                  <CardContent className="p-4 flex items-center gap-4">
+                    <div className="p-3 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 text-white shadow-lg group-hover:scale-110 transition-transform">
+                      <Server className="h-5 w-5" />
+                    </div>
+                    <div className="flex-1">
+                      <h3 className="font-semibold text-sm">Service Manager</h3>
+                      <p className="text-xs text-muted-foreground">Start/stop security services</p>
+                    </div>
+                    <ArrowUpRight className="h-4 w-4 text-muted-foreground group-hover:text-blue-500" />
+                  </CardContent>
+                </Card>
+
+                <Card 
+                  className="bg-gradient-to-br from-purple-500/10 to-pink-500/10 border-purple-500/20 hover:shadow-lg transition-all cursor-pointer group"
+                  onClick={() => {
+                    // Find and click the New Scan button in header, or trigger the scan modal
+                    const scanNameInput = document.querySelector('input[placeholder*="scan name"]');
+                    if (scanNameInput) {
+                      setActiveView('scans');
+                    } else {
+                      setActiveView('scans');
+                    }
+                  }}
+                >
+                  <CardContent className="p-4 flex items-center gap-4">
+                    <div className="p-3 rounded-xl bg-gradient-to-br from-purple-500 to-pink-600 text-white shadow-lg group-hover:scale-110 transition-transform">
+                      <Plus className="h-5 w-5" />
+                    </div>
+                    <div className="flex-1">
+                      <h3 className="font-semibold text-sm">New Scan</h3>
+                      <p className="text-xs text-muted-foreground">Launch security assessment</p>
+                    </div>
+                    <ArrowUpRight className="h-4 w-4 text-muted-foreground group-hover:text-purple-500" />
+                  </CardContent>
+                </Card>
               </div>
 
               {/* Stats Cards Row */}
@@ -3702,6 +3776,31 @@ export default function SecurityAuditDashboard() {
                   </div>
                 </CardContent>
               </Card>
+            </div>
+          )}
+
+          {/* ===== DISCOVERY VIEW ===== */}
+          {activeView === 'discovery' && (
+            <div className="space-y-6 max-w-7xl mx-auto">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div>
+                  <h1 className="text-2xl font-bold tracking-tight">Network Discovery</h1>
+                  <p className="text-sm text-muted-foreground mt-1">
+                    Discover devices, services, and infrastructure on your network
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Badge variant="outline" className="gap-1.5 px-3 py-1.5">
+                    <Radar className="h-3.5 w-3.5" />
+                    One-Click Scan
+                  </Badge>
+                </div>
+              </div>
+              
+              {/* System Health Indicator (Expanded) on Discovery page */}
+              <SystemHealthIndicator variant="expanded" />
+              
+              <NetworkDiscovery />
             </div>
           )}
 
