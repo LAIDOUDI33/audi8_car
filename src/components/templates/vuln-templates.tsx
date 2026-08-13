@@ -173,8 +173,15 @@ const DEFAULT_TEMPLATES: Omit<VulnTemplate, 'id' | 'createdAt'>[] = [
 ];
 
 export function CustomVulnTemplates() {
-  const [templates, setTemplates] = useState<VulnTemplate[]>([]);
-  const [loading, setLoading] = useState(true);
+  // Initialize with default templates using lazy initializer
+  const [templates, setTemplates] = useState<VulnTemplate[]>(() => 
+    [...DEFAULT_TEMPLATES].map((t, i) => ({
+      ...t,
+      id: t.name || `template-${i}`,
+      createdAt: new Date().toISOString(),
+    }))
+  );
+  const [loading, setLoading] = useState(false); // No need to load since we have initial data
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [severityFilter, setSeverityFilter] = useState('all');
@@ -194,19 +201,8 @@ export function CustomVulnTemplates() {
   const [formRemediation, setFormRemediation] = useState('');
   const [formPayload, setFormPayload] = useState('');
 
-  // Fetch templates
-  useEffect(() => {
-    // Initialize with default templates + any custom ones
-    const customTemplates: VulnTemplate[] = []; // Could fetch from API
-    const allTemplates = [...DEFAULT_TEMPLATES, ...customTemplates].map((t, i) => ({
-      ...t,
-      id: t.name || `template-${i}`,
-      createdAt: new Date().toISOString(),
-    }));
-    
-    setTemplates(allTemplates);
-    setLoading(false);
-  }, []);
+  // Note: Templates are now initialized via useState lazy initializer
+  // This avoids calling setState in useEffect
 
   // Reset form
   const resetForm = () => {
@@ -477,11 +473,11 @@ export function CustomVulnTemplates() {
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="CRITICAL">🔴 Critical</SelectItem>
-                          <SelectItem value="HIGH">🟠 High</SelectItem>
-                          <SelectItem value="MEDIUM">🟡 Medium</SelectItem>
-                          <SelectItem value="LOW">🔵 Low</SelectItem>
-                          <SelectItem value="⚪ Info</SelectItem>
+                          <SelectItem value="CRITICAL">Critical</SelectItem>
+                          <SelectItem value="HIGH">High</SelectItem>
+                          <SelectItem value="MEDIUM">Medium</SelectItem>
+                          <SelectItem value="LOW">Low</SelectItem>
+                          <SelectItem value="INFO">Info</SelectItem>
                         </SelectContent>
                       </Select>
                     </div>

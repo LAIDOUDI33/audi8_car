@@ -48,9 +48,21 @@ function getStoredTheme(): Theme {
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [theme, setThemeState] = useState<Theme>('system');
-  const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>('dark');
-  const [mounted, setMounted] = useState(false);
+  // Initialize theme from localStorage or system preference (lazy initializer)
+  const [theme, setThemeState] = useState<Theme>(() => {
+    if (typeof window === 'undefined') return 'system';
+    return (localStorage.getItem('securiti-theme') as Theme) || 'system';
+  });
+  // Initialize resolved theme based on initial theme value
+  const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>(() => {
+    if (typeof window === 'undefined') return 'dark';
+    const initialTheme = (localStorage.getItem('securiti-theme') as Theme) || 'system';
+    return initialTheme === 'system' 
+      ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+      : initialTheme;
+  });
+  // Start as mounted since we initialize everything upfront
+  const [mounted, setMounted] = useState(true);
 
   // Apply theme to document
   const applyTheme = (newTheme: 'light' | 'dark') => {
@@ -85,16 +97,26 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     applyTheme(resolved);
   };
 
-  // Initialize on mount
+  // Apply theme class to DOM only (without state update)
+  const applyThemeToDOM = (newTheme: 'light' | 'dark') => {
+    if (typeof window === 'undefined') return;
+    
+    const root = document.documentElement;
+    root.classList.remove('light', 'dark');
+    root.classList.add(newTheme);
+    
+    // Update meta theme-color for mobile browsers
+    const metaThemeColor = document.querySelector('meta[name="theme-color"]');
+    if (metaThemeColor) {
+      metaThemeColor.setAttribute('content', newTheme === 'dark' ? '#0a0a0a' : '#ffffff');
+    }
+  };
+
+  // Apply theme to DOM on mount (no setState - just DOM manipulation)
   useEffect(() => {
-    const storedTheme = getStoredTheme();
-    setThemeState(storedTheme);
-    
-    const resolved = storedTheme === 'system' ? getSystemTheme() : storedTheme;
-    applyTheme(resolved);
-    
-    setMounted(true);
-  }, []);
+    const resolved = theme === 'system' ? getSystemTheme() : theme;
+    applyThemeToDOM(resolved);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Listen for system theme changes
   useEffect(() => {

@@ -1,0 +1,602 @@
+  2001→        if (result && result.success) {
+  2002→          const { scan, vulnerabilities, statistics } = result.data;
+  2003→          setReportPreviewData(result.data);
+  2004→          const content = generateHtmlReportFromData(scan, vulnerabilities, statistics, format);
+  2005→          const filename = `security-report-${scan.name}-${new Date().toISOString().split('T')[0]}.html`;
+  2006→          downloadFile(content, filename, 'text/html');
+  2007→          setIsExporting(false);
+  2008→          return;
+  2009→        }
+  2010→      }
+  2011→      
+  2012→      // Fallback: Use dashboard data (for backward compatibility)
+  2013→      const vulns = data?.recentVulns || [];
+  2014→      const scans = data?.recentScans || [];
+  2015→      
+  2016→      if (vulns.length === 0 && scans.length === 0) {
+  2017→        alert('No scan data available. Please run a scan first before generating reports.');
+  2018→        setIsExporting(false);
+  2019→        return;
+  2020→      }
+  2021→
+  2022→      // Calculate statistics
+  2023→      const severityCounts = {
+  2024→        CRITICAL: vulns.filter(v => v.severity === 'CRITICAL').length,
+  2025→        HIGH: vulns.filter(v => v.severity === 'HIGH').length,
+  2026→        MEDIUM: vulns.filter(v => v.severity === 'MEDIUM').length,
+  2027→        LOW: vulns.filter(v => v.severity === 'LOW').length,
+  2028→        INFO: vulns.filter(v => v.severity === 'INFO').length,
+  2029→      };
+  2030→      
+  2031→      const totalVulns = vulns.length;
+  2032→      const riskScore = data?.riskScore || 0;
+  2033→      const generatedAt = new Date().toISOString();
+  2034→      
+  2035→      // Determine target URL dynamically from available data
+  2036→      let targetUrl: string;
+  2037→      if (reportPreviewData?.targets && reportPreviewData.targets.length > 0) {
+  2038→        // Get targets from selected scan's preview data
+  2039→        targetUrl = reportPreviewData.targets.map((t: any) => t.targetValue).filter(Boolean).join(', ') || 'Unknown Target';
+  2040→      } else if (selectedScanForReport) {
+  2041→        // Try to get target from recentScans data
+  2042→        const selectedScan = data?.recentScans?.find((s: ScanItem) => s.id === selectedScanForReport);
+  2043→        targetUrl = selectedScan?.target || scanTargets || 'Unknown Target';
+  2044→      } else {
+  2045→        // Use current input or scan targets
+  2046→        targetUrl = scanTargets || 'Unknown Target';
+  2047→      }
+  2048→
+  2049→      let content: string;
+  2050→      let filename: string;
+  2051→      let mimeType: string;
+  2052→
+  2053→      switch (format.toLowerCase()) {
+  2054→        case 'pdf':
+  2055→          // Generate HTML content then convert to PDF via print or API
+  2056→          content = generateHtmlReport(reportType, { vulns, scans, severityCounts, totalVulns, riskScore, generatedAt, targetUrl });
+  2057→          filename = `security-report-${reportType}-${new Date().toISOString().split('T')[0]}.html`;
+  2058→          mimeType = 'text/html';
+  2059→          downloadFile(content, filename, mimeType);
+  2060→          
+  2061→          // Also try to generate PDF via API
+  2062→          try {
+  2063→            const pdfResponse = await fetch('/api/reports/generate-pdf', {
+  2064→              method: 'POST',
+  2065→              headers: { 'Content-Type': 'application/json' },
+  2066→              body: JSON.stringify({ reportType, vulns, scans, severityCounts, totalVulns, riskScore, targetUrl })
+  2067→            });
+  2068→            if (pdfResponse.ok) {
+  2069→              const blob = await pdfResponse.blob();
+  2070→              const pdfUrl = URL.createObjectURL(blob);
+  2071→              const a = document.createElement('a');
+  2072→              a.href = pdfUrl;
+  2073→              a.download = `security-report-${reportType}-${new Date().toISOString().split('T')[0]}.pdf`;
+  2074→              document.body.appendChild(a);
+  2075→              a.click();
+  2076→              document.body.removeChild(a);
+  2077→              URL.revokeObjectURL(pdfUrl);
+  2078→            }
+  2079→          } catch (pdfError) {
+  2080→            console.log('PDF generation fallback to HTML');
+  2081→          }
+  2082→          break;
+  2083→
+  2084→        case 'html':
+  2085→          content = generateHtmlReport(reportType, { vulns, scans, severityCounts, totalVulns, riskScore, generatedAt, targetUrl });
+  2086→          filename = `security-report-${reportType}-${new Date().toISOString().split('T')[0]}.html`;
+  2087→          mimeType = 'text/html';
+  2088→          downloadFile(content, filename, mimeType);
+  2089→          break;
+  2090→
+  2091→        case 'json':
+  2092→          content = generateJsonReport(reportType, { vulns, scans, severityCounts, totalVulns, riskScore, generatedAt, targetUrl });
+  2093→          filename = `security-report-${reportType}-${new Date().toISOString().split('T')[0]}.json`;
+  2094→          mimeType = 'application/json';
+  2095→          downloadFile(content, filename, mimeType);
+  2096→          break;
+  2097→
+  2098→        case 'csv':
+  2099→          content = generateCsvReport(reportType, { vulns, scans, severityCounts, totalVulns, riskScore, generatedAt, targetUrl });
+  2100→          filename = `security-report-${reportType}-${new Date().toISOString().split('T')[0]}.csv`;
+  2101→          mimeType = 'text/csv';
+  2102→          downloadFile(content, filename, mimeType);
+  2103→          break;
+  2104→
+  2105→        case 'xml':
+  2106→          content = generateXmlReport(reportType, { vulns, scans, severityCounts, totalVulns, riskScore, generatedAt, targetUrl });
+  2107→          filename = `security-report-${reportType}-${new Date().toISOString().split('T')[0]}.xml`;
+  2108→          mimeType = 'application/xml';
+  2109→          downloadFile(content, filename, mimeType);
+  2110→          break;
+  2111→
+  2112→        case 'markdown':
+  2113→        default:
+  2114→          content = generateMarkdownReport(reportType, { vulns, scans, severityCounts, totalVulns, riskScore, generatedAt, targetUrl });
+  2115→          filename = `security-report-${reportType}-${new Date().toISOString().split('T')[0]}.md`;
+  2116→          mimeType = 'text/markdown';
+  2117→          downloadFile(content, filename, mimeType);
+  2118→          break;
+  2119→      }
+  2120→    } catch (error) {
+  2121→      console.error('Export failed:', error);
+  2122→      alert('Failed to generate report. Please try again.');
+  2123→    } finally {
+  2124→      setIsExporting(false);
+  2125→    }
+  2126→  };
+  2127→
+  2128→  // Helper function to download files
+  2129→  const downloadFile = (content: string, filename: string, mimeType: string) => {
+  2130→    const blob = new Blob([content], { type: mimeType });
+  2131→    const url = URL.createObjectURL(blob);
+  2132→    const a = document.createElement('a');
+  2133→    a.href = url;
+  2134→    a.download = filename;
+  2135→    document.body.appendChild(a);
+  2136→    a.click();
+  2137→    document.body.removeChild(a);
+  2138→    URL.revokeObjectURL(url);
+  2139→  };
+  2140→
+  2141→  // Generate report for a specific scan from history
+  2142→  const handleExportScanReport = async (scanId: string, scanName?: string) => {
+  2143→    setIsExporting(true);
+  2144→    
+  2145→    try {
+  2146→      // Fetch scan details with vulnerabilities
+  2147→      const response = await fetch(`/api/scans/${scanId}?includeDetails=true`);
+  2148→      const result = await safeJsonParse(response);
+  2149→      
+  2150→      if (!result || !result.success) {
+  2151→        // Fallback: generate report from dashboard data
+  2152→        const scan = data?.recentScans?.find(s => s.id === scanId);
+  2153→        if (scan) {
+  2154→          generateReportFromDashboardData(scanId, scanName || scan.name);
+  2155→        } else {
+  2156→          alert('Scan not found. Please try again.');
+  2157→        }
+  2158→        return;
+  2159→      }
+  2160→
+  2161→      const scan = result.data;
+  2162→      const vulns = scan.vulnerabilities || scan.targets?.flatMap((t: any) => t.asset?.vulnerabilities || []) || [];
+  2163→      
+  2164→      if (vulns.length === 0) {
+  2165→        // Use dashboard vulns as fallback
+  2166→        generateReportFromDashboardData(scanId, scanName || scan.name);
+  2167→        return;
+  2168→      }
+  2169→
+  2170→      // Generate report with actual scan data
+  2171→      const severityCounts = {
+  2172→        CRITICAL: vulns.filter((v: any) => v.severity === 'CRITICAL').length,
+  2173→        HIGH: vulns.filter((v: any) => v.severity === 'HIGH').length,
+  2174→        MEDIUM: vulns.filter((v: any) => v.severity === 'MEDIUM').length,
+  2175→        LOW: vulns.filter((v: any) => v.severity === 'LOW').length,
+  2176→        INFO: vulns.filter((v: any) => v.severity === 'INFO').length,
+  2177→      };
+  2178→
+  2179→      const reportContent = generateHtmlReport('full', {
+  2180→        vulns,
+  2181→        scans: [scan],
+  2182→        severityCounts,
+  2183→        totalVulns: vulns.length,
+  2184→        riskScore: scan.riskScore || data?.riskScore || 0,
+  2185→        generatedAt: new Date().toISOString(),
+  2186→        targetUrl: scan.targets?.[0]?.targetValue || 'Multiple Targets'
+  2187→      });
+  2188→
+  2189→      downloadFile(reportContent, `security-scan-${scanId}-${new Date().toISOString().split('T')[0]}.html`, 'text/html');
+  2190→      
+  2191→    } catch (error) {
+  2192→      console.error('Failed to export scan report:', error);
+  2193→      // Fallback to dashboard data
+  2194→      const scan = data?.recentScans?.find(s => s.id === scanId);
+  2195→      if (scan) {
+  2196→        generateReportFromDashboardData(scanId, scanName || scan.name);
+  2197→      }
+  2198→    } finally {
+  2199→      setIsExporting(false);
+  2200→    }
+  2201→  };
+  2202→
+  2203→  // Fallback: Generate report from dashboard data
+  2204→  const generateReportFromDashboardData = (scanId: string, scanName: string) => {
+  2205→    const vulns = data?.recentVulns || [];
+  2206→    const severityCounts = {
+  2207→      CRITICAL: vulns.filter(v => v.severity === 'CRITICAL').length,
+  2208→      HIGH: vulns.filter(v => v.severity === 'HIGH').length,
+  2209→      MEDIUM: vulns.filter(v => v.severity === 'MEDIUM').length,
+  2210→      LOW: vulns.filter(v => v.severity === 'LOW').length,
+  2211→      INFO: vulns.filter(v => v.severity === 'INFO').length,
+  2212→    };
+  2213→
+  2214→    const reportContent = generateHtmlReport('full', {
+  2215→      vulns,
+  2216→      scans: data?.recentScans || [],
+  2217→      severityCounts,
+  2218→      totalVulns: vulns.length,
+  2219→      riskScore: data?.riskScore || 0,
+  2220→      generatedAt: new Date().toISOString(),
+  2221→      targetUrl: scanTargets || target || 'Unknown Target'
+  2222→    });
+  2223→
+  2224→    downloadFile(reportContent, `security-scan-${scanName}-${new Date().toISOString().split('T')[0]}.html`, 'text/html');
+  2225→  };
+  2226→
+  2227→  // Generate DETAILED TECHNICAL REPORT with all findings, evidence, and remediation
+  2228→  const handleGenerateDetailedTechnicalReport = async () => {
+  2229→    if (!selectedScanForReport) {
+  2230→      alert('Please select a scan first.');
+  2231→      return;
+  2232→    }
+  2233→    
+  2234→    setIsExporting(true);
+  2235→    
+  2236→    try {
+  2237→      // Fetch the comprehensive technical report from the API
+  2238→      const response = await fetch(`/api/reports/scan/${selectedScanForReport}/technical`);
+  2239→      
+  2240→      if (!response.ok) {
+  2241→        throw new Error(`Failed to generate report: ${response.statusText}`);
+  2242→      }
+  2243→      
+  2244→      // Get the HTML content
+  2245→      const htmlContent = await response.text();
+  2246→      
+  2247→      // Create and download the file
+  2248→      const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
+  2249→      const url = URL.createObjectURL(blob);
+  2250→      const a = document.createElement('a');
+  2251→      a.href = url;
+  2252→      a.download = `detailed-technical-report-${selectedScanForReport}-${new Date().toISOString().split('T')[0]}.html`;
+  2253→      document.body.appendChild(a);
+  2254→      a.click();
+  2255→      document.body.removeChild(a);
+  2256→      URL.revokeObjectURL(url);
+  2257→      
+  2258→    } catch (error) {
+  2259→      console.error('Failed to generate detailed technical report:', error);
+  2260→      alert('Failed to generate detailed technical report. Please try again.');
+  2261→    } finally {
+  2262→      setIsExporting(false);
+  2263→    }
+  2264→  };
+  2265→
+  2266→  // Generate report for individual tool execution
+  2267→  const handleGenerateToolReport = async (toolId: string, toolName: string, resultData: any) => {
+  2268→    setIsExporting(true);
+  2269→    
+  2270→    try {
+  2271→      // Extract vulnerabilities from tool result
+  2272→      const vulns = resultData?.vulnerabilities || resultData?.findings?.map((f: any, i: number) => ({
+  2273→        id: `${toolId}-${i}`,
+  2274→        title: f.title || f.name || f.type || 'Finding',
+  2275→        severity: f.severity || f.risk || 'MEDIUM',
+  2276→        category: f.category || toolId.toUpperCase(),
+  2277→        cvssScore: f.cvssScore || f.score,
+  2278→        location: f.location || f.url || f.parameter || target,
+  2279→        verificationStatus: 'VERIFIED_TRUE_POSITIVE',
+  2280→        description: f.description || f.evidence || f.detail || '',
+  2281→        discoveredAt: new Date().toISOString()
+  2282→      })) || [];
+  2283→
+  2284→      // If no vulns found, create a summary report
+  2285→      if (vulns.length === 0) {
+  2286→        vulns.push({
+  2287→          id: `${toolId}-summary`,
+  2288→          title: `${toolName} Execution Summary`,
+  2289→          severity: 'INFO',
+  2290→          category: 'TOOL_EXECUTION',
+  2291→          cvssScore: 0,
+  2292→          location: resultData?.target || 'N/A',
+  2293→          verificationStatus: 'VERIFIED_TRUE_POSITIVE',
+  2294→          description: `Tool executed successfully. ${resultData?.summary || resultData?.message || 'No vulnerabilities found.'}`,
+  2295→          discoveredAt: new Date().toISOString()
+  2296→        });
+  2297→      }
+  2298→
+  2299→      const severityCounts = {
+  2300→        CRITICAL: vulns.filter((v: any) => v.severity === 'CRITICAL').length,
+  2301→        HIGH: vulns.filter((v: any) => v.severity === 'HIGH').length,
+  2302→        MEDIUM: vulns.filter((v: any) => v.severity === 'MEDIUM').length,
+  2303→        LOW: vulns.filter((v: any) => v.severity === 'LOW').length,
+  2304→        INFO: vulns.filter((v: any) => v.severity === 'INFO').length,
+  2305→      };
+  2306→
+  2307→      const reportContent = generateHtmlReport('technical', {
+  2308→        vulns,
+  2309→        scans: [],
+  2310→        severityCounts,
+  2311→        totalVulns: vulns.length,
+  2312→        riskScore: Math.min(100, (severityCounts.CRITICAL * 25 + severityCounts.HIGH * 15 + severityCounts.MEDIUM * 8)),
+  2313→        generatedAt: new Date().toISOString(),
+  2314→        targetUrl: resultData?.target || target || 'Unknown Target'
+  2315→      });
+  2316→
+  2317→      downloadFile(reportContent, `tool-report-${toolId}-${new Date().toISOString().split('T')[0]}.html`, 'text/html');
+  2318→      
+  2319→    } catch (error) {
+  2320→      console.error('Failed to generate tool report:', error);
+  2321→      alert('Failed to generate tool report.');
+  2322→    } finally {
+  2323→      setIsExporting(false);
+  2324→    }
+  2325→  };
+  2326→
+  2327→  // Filtered vulnerabilities
+  2328→  const filteredVulnerabilities = useMemo(() => {
+  2329→    if (!dashboardData?.recentVulns) return [];
+  2330→    
+  2331→    return dashboardData.recentVulns.filter(vuln => {
+  2332→      if (severityFilter !== 'all' && vuln.severity !== severityFilter.toUpperCase()) return false;
+  2333→      if (categoryFilter !== 'all' && vuln.category !== categoryFilter.toUpperCase()) return false;
+  2334→      if (searchFilter && !vuln.title.toLowerCase().includes(searchFilter.toLowerCase())) return false;
+  2335→      return true;
+  2336→    });
+  2337→  }, [dashboardData?.recentVulns, severityFilter, categoryFilter, searchFilter]);
+  2338→
+  2339→  // Loading state
+  2340→  if (loading) {
+  2341→    return (
+  2342→      <div className="min-h-screen bg-background flex items-center justify-center">
+  2343→        <div className="flex flex-col items-center gap-6">
+  2344→          <div className="relative">
+  2345→            <Shield className="h-16 w-16 text-primary animate-pulse" />
+  2346→            <div className="absolute inset-0 bg-primary/20 blur-xl rounded-full animate-ping" />
+  2347→          </div>
+  2348→          <div className="space-y-2 text-center">
+  2349→            <p className="text-lg font-semibold">Initializing Security Platform</p>
+  2350→            <p className="text-sm text-muted-foreground">Loading scanning engines...</p>
+  2351→          </div>
+  2352→          <Progress value={45} className="w-48 h-2" />
+  2353→        </div>
+  2354→      </div>
+  2355→    );
+  2356→  }
+  2357→
+  2358→  const data = dashboardData;
+  2359→
+  2360→  return (
+  2361→    <div className={`min-h-screen bg-background flex ${theme === 'dark' ? 'dark' : ''}`}>
+  2362→      {/* Sidebar */}
+  2363→      <Sidebar
+  2364→        isOpen={sidebarOpen}
+  2365→        onClose={() => setSidebarOpen(false)}
+  2366→        activeView={activeView}
+  2367→        onViewChange={setActiveView}
+  2368→        collapsed={sidebarCollapsed}
+  2369→        onToggleCollapse={() => setSidebarCollapsed(!sidebarCollapsed)}
+  2370→      />
+  2371→
+  2372→      {/* Main content area */}
+  2373→      <div className="flex-1 flex flex-col min-w-0">
+  2374→        {/* Header */}
+  2375→        <Header
+  2376→          onMenuClick={() => setSidebarOpen(true)}
+  2377→          onToggleTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+  2378→          theme={theme}
+  2379→          runningScans={data?.activeScans || 0}
+  2380→          onRefresh={() => {
+  2381→            setIsRefreshing(true);
+  2382→            fetchDashboardData();
+  2383→          }}
+  2384→          onNewScan={() => setActiveView('scans')}
+  2385→          isRefreshing={isRefreshing}
+  2386→        />
+  2387→
+  2388→        {/* Main Content */}
+  2389→        <main className="flex-1 overflow-auto p-4 lg:p-6">
+  2390→          {/* ===== DASHBOARD VIEW ===== */}
+  2391→          {activeView === 'dashboard' && (
+  2392→            <div className="space-y-6 max-w-7xl mx-auto">
+  2393→              {/* Page Title */}
+  2394→              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+  2395→                <div>
+  2396→                  <h1 className="text-2xl font-bold tracking-tight">Security Dashboard</h1>
+  2397→                  <p className="text-sm text-muted-foreground mt-1">
+  2398→                    Real-time overview of your security posture
+  2399→                  </p>
+  2400→                </div>
+  2401→                <div className="flex items-center gap-2">
+  2402→                  <Badge variant="outline" className="gap-1.5 px-3 py-1.5">
+  2403→                    <Clock className="h-3.5 w-3.5" />
+  2404→                    Last updated: {new Date().toLocaleTimeString()}
+  2405→                  </Badge>
+  2406→                </div>
+  2407→              </div>
+  2408→
+  2409→              {/* System Health Indicator - Dashboard View */}
+  2410→              <SystemHealthIndicator variant="expanded" />
+  2411→
+  2412→              {/* Quick Actions Row */}
+  2413→              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+  2414→                <Card 
+  2415→                  className="bg-gradient-to-br from-emerald-500/10 to-teal-500/10 border-emerald-500/20 hover:shadow-lg transition-all cursor-pointer group"
+  2416→                  onClick={() => setActiveView('discovery')}
+  2417→                >
+  2418→                  <CardContent className="p-4 flex items-center gap-4">
+  2419→                    <div className="p-3 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-lg group-hover:scale-110 transition-transform">
+  2420→                      <Radar className="h-5 w-5" />
+  2421→                    </div>
+  2422→                    <div className="flex-1">
+  2423→                      <h3 className="font-semibold text-sm">Network Discovery</h3>
+  2424→                      <p className="text-xs text-muted-foreground">Scan & discover infrastructure</p>
+  2425→                    </div>
+  2426→                    <ArrowUpRight className="h-4 w-4 text-muted-foreground group-hover:text-emerald-500" />
+  2427→                  </CardContent>
+  2428→                </Card>
+  2429→
+  2430→                <Card 
+  2431→                  className="bg-gradient-to-br from-blue-500/10 to-indigo-500/10 border-blue-500/20 hover:shadow-lg transition-all cursor-pointer group"
+  2432→                  onClick={() => setActiveView('services')}
+  2433→                >
+  2434→                  <CardContent className="p-4 flex items-center gap-4">
+  2435→                    <div className="p-3 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 text-white shadow-lg group-hover:scale-110 transition-transform">
+  2436→                      <Server className="h-5 w-5" />
+  2437→                    </div>
+  2438→                    <div className="flex-1">
+  2439→                      <h3 className="font-semibold text-sm">Service Manager</h3>
+  2440→                      <p className="text-xs text-muted-foreground">Start/stop security services</p>
+  2441→                    </div>
+  2442→                    <ArrowUpRight className="h-4 w-4 text-muted-foreground group-hover:text-blue-500" />
+  2443→                  </CardContent>
+  2444→                </Card>
+  2445→
+  2446→                <Card 
+  2447→                  className="bg-gradient-to-br from-purple-500/10 to-pink-500/10 border-purple-500/20 hover:shadow-lg transition-all cursor-pointer group"
+  2448→                  onClick={() => {
+  2449→                    // Find and click the New Scan button in header, or trigger the scan modal
+  2450→                    const scanNameInput = document.querySelector('input[placeholder*="scan name"]');
+  2451→                    if (scanNameInput) {
+  2452→                      setActiveView('scans');
+  2453→                    } else {
+  2454→                      setActiveView('scans');
+  2455→                    }
+  2456→                  }}
+  2457→                >
+  2458→                  <CardContent className="p-4 flex items-center gap-4">
+  2459→                    <div className="p-3 rounded-xl bg-gradient-to-br from-purple-500 to-pink-600 text-white shadow-lg group-hover:scale-110 transition-transform">
+  2460→                      <Plus className="h-5 w-5" />
+  2461→                    </div>
+  2462→                    <div className="flex-1">
+  2463→                      <h3 className="font-semibold text-sm">New Scan</h3>
+  2464→                      <p className="text-xs text-muted-foreground">Launch security assessment</p>
+  2465→                    </div>
+  2466→                    <ArrowUpRight className="h-4 w-4 text-muted-foreground group-hover:text-purple-500" />
+  2467→                  </CardContent>
+  2468→                </Card>
+  2469→              </div>
+  2470→
+  2471→              {/* Stats Cards Row */}
+  2472→              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
+  2473→                <StatCard
+  2474→                  title="Total Vulns"
+  2475→                  value={data?.totalVulnerabilities || 0}
+  2476→                  icon={Bug}
+  2477→                  subtitle={`${data?.severityBreakdown.critical || 0} critical`}
+  2478→                  trend="up"
+  2479→                  color="danger"
+  2480→                />
+  2481→                <StatCard
+  2482→                  title="Risk Score"
+  2483→                  value={data?.riskScore || 0}
+  2484→                  icon={AlertTriangle}
+  2485→                  subtitle="Overall risk level"
+  2486→                  color={data?.riskScore && data.riskScore >= 60 ? 'danger' : data?.riskScore && data.riskScore >= 40 ? 'warning' : 'success'}
+  2487→                />
+  2488→                <StatCard
+  2489→                  title="Active Scans"
+  2490→                  value={data?.activeScans || 0}
+  2491→                  icon={Radar}
+  2492→                  subtitle={`${data?.completedScans || 0} completed`}
+  2493→                  color="info"
+  2494→                />
+  2495→                <StatCard
+  2496→                  title="Assets"
+  2497→                  value={data?.totalAssets || 0}
+  2498→                  icon={Server}
+  2499→                  subtitle="In scope"
+  2500→                  color="primary"
+  2501→                />
+  2502→                <StatCard
+  2503→                  title="Services"
+  2504→                  value={data?.totalServices || 0}
+  2505→                  icon={Layers}
+  2506→                  subtitle="Discovered"
+  2507→                  color="warning"
+  2508→                />
+  2509→                <StatCard
+  2510→                  title="Total Scans"
+  2511→                  value={data?.totalScans || 0}
+  2512→                  icon={BarChart3}
+  2513→                  subtitle="All time"
+  2514→                  color="success"
+  2515→                />
+  2516→              </div>
+  2517→
+  2518→              {/* Severity Breakdown + Risk Gauge */}
+  2519→              <div className="grid lg:grid-cols-3 gap-6">
+  2520→                {/* Severity Distribution */}
+  2521→                <Card className="lg:col-span-2 border-border/50">
+  2522→                  <CardHeader className="pb-3">
+  2523→                    <CardTitle className="text-base font-semibold flex items-center gap-2">
+  2524→                      <PieChart className="h-5 w-5 text-primary" />
+  2525→                      Severity Distribution
+  2526→                    </CardTitle>
+  2527→                  </CardHeader>
+  2528→                  <CardContent>
+  2529→                    <div className="space-y-4">
+  2530→                      {[
+  2531→                        { severity: 'CRITICAL', count: data?.severityBreakdown.critical || 0, max: Math.max(data?.severityBreakdown.critical || 1, data?.severityBreakdown.high || 1, data?.severityBreakdown.medium || 1), color: 'bg-red-500', textColor: 'text-red-500' },
+  2532→                        { severity: 'HIGH', count: data?.severityBreakdown.high || 0, max: Math.max(data?.severityBreakdown.critical || 1, data?.severityBreakdown.high || 1, data?.severityBreakdown.medium || 1), color: 'bg-orange-500', textColor: 'text-orange-500' },
+  2533→                        { severity: 'MEDIUM', count: data?.severityBreakdown.medium || 0, max: Math.max(data?.severityBreakdown.critical || 1, data?.severityBreakdown.high || 1, data?.severityBreakdown.medium || 1), color: 'bg-yellow-500', textColor: 'text-yellow-500' },
+  2534→                        { severity: 'LOW', count: data?.severityBreakdown.low || 0, max: Math.max(data?.severityBreakdown.critical || 1, data?.severityBreakdown.high || 1, data?.severityBreakdown.medium || 1), color: 'bg-blue-500', textColor: 'text-blue-500' },
+  2535→                        { severity: 'INFO', count: data?.severityBreakdown.info || 0, max: Math.max(data?.severityBreakdown.critical || 1, data?.severityBreakdown.high || 1, data?.severityBreakdown.medium || 1), color: 'bg-gray-500', textColor: 'text-gray-500' },
+  2536→                      ].map((item) => (
+  2537→                        <div key={item.severity} className="space-y-1.5">
+  2538→                          <div className="flex items-center justify-between text-sm">
+  2539→                            <span className="font-medium">{item.severity}</span>
+  2540→                            <span className={`font-mono tabular-nums ${item.textColor}`}>{item.count}</span>
+  2541→                          </div>
+  2542→                          <div className="h-2.5 bg-muted rounded-full overflow-hidden">
+  2543→                            <div
+  2544→                              className={`h-full ${item.color} rounded-full transition-all duration-500`}
+  2545→                              style={{ width: `${Math.min(100, (item.count / item.max) * 100)}%` }}
+  2546→                            />
+  2547→                          </div>
+  2548→                        </div>
+  2549→                      ))}
+  2550→                    </div>
+  2551→                  </CardContent>
+  2552→                </Card>
+  2553→
+  2554→                {/* Risk Gauge */}
+  2555→                <Card className="border-border/50">
+  2556→                  <CardHeader className="pb-3">
+  2557→                    <CardTitle className="text-base font-semibold flex items-center gap-2">
+  2558→                      <TrendingUp className="h-5 w-5 text-primary" />
+  2559→                      Risk Assessment
+  2560→                    </CardTitle>
+  2561→                  </CardHeader>
+  2562→                  <CardContent className="flex items-center justify-center">
+  2563→                    <RiskGauge score={data?.riskScore || 0} />
+  2564→                  </CardContent>
+  2565→                </Card>
+  2566→              </div>
+  2567→
+  2568→              {/* Quick Actions Grid */}
+  2569→              <div>
+  2570→                <h2 className="text-lg font-semibold mb-4 flex items-center gap-2">
+  2571→                  <Zap className="h-5 w-5 text-primary" />
+  2572→                  Quick Launch Tools
+  2573→                </h2>
+  2574→                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
+  2575→                  {SECURITY_TOOLS.slice(0, 12).map(tool => (
+  2576→                    <ToolCard key={tool.id} tool={tool} onLaunch={handleLaunchTool} />
+  2577→                  ))}
+  2578→                </div>
+  2579→                <Button
+  2580→                  variant="outline"
+  2581→                  className="w-full mt-4"
+  2582→                  onClick={() => setActiveView('tools')}
+  2583→                >
+  2584→                  View All {SECURITY_TOOLS.length} Tools →
+  2585→                </Button>
+  2586→              </div>
+  2587→
+  2588→              {/* Recent Activity Feed */}
+  2589→              <div className="grid lg:grid-cols-2 gap-6">
+  2590→                {/* Recent Scans */}
+  2591→                <Card className="border-border/50">
+  2592→                  <CardHeader className="pb-3">
+  2593→                    <div className="flex items-center justify-between">
+  2594→                      <CardTitle className="text-base font-semibold flex items-center gap-2">
+  2595→                        <Radar className="h-5 w-5 text-primary" />
+  2596→                        Recent Scans
+  2597→                      </CardTitle>
+  2598→                      <Button variant="ghost" size="sm" onClick={() => setActiveView('scans')}>
+  2599→                        View All
+  2600→                      </Button>
+
+[showing lines 2001-2600 of 4805; use offset=2601 with limit to continue reading]

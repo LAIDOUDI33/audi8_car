@@ -275,6 +275,10 @@ model Scan {
   scanType        ScanType      @default(COMPREHENSIVE)
   status          ScanStatus    @default(QUEUED)
   
+  // Template reference (optional - for scans created from templates)
+  templateId      String?
+  template        ScanTemplate? @relation("ScanFromTemplate", fields: [templateId], references: [id], onDelete: SetNull)
+  
   // Scope definition
   targets         ScanTarget[]  // Assets being scanned
   
@@ -307,6 +311,7 @@ model Scan {
   
   @@index([status])
   @@index([scanType])
+  @@index([templateId])
   @@index([createdAt])
 }
 
@@ -1084,4 +1089,199 @@ model AssetGroup {
   @@index([assetId])
   @@index([groupId])
   @@map("asset_groups")
+}
+
+// ============================================================================
+// CI/CD PIPELINE INTEGRATION (Phase 2 - Feature 9)
+// ============================================================================
+
+/// CI/CD pipeline integration configuration
+model CicdIntegration {
+  id                String        @id @default(cuid())
+  name              String        // e.g., "GitHub Actions - Main Branch"
+  provider          CicdProvider  @default(GITHUB_ACTIONS) // CI/CD provider type
+  
+  // External identifiers
+  projectId         String?       // External project identifier (repo name, job ID, etc.)
+  
+  // Security configuration
+  webhookSecret     String?       // Secret for verifying webhook signatures
+  config            String        // JSON string of full configuration
+  
+  // Scan behavior settings
+  failThreshold     Severity      @default(HIGH) // Fail build threshold
+  sarifOutput       Boolean       @default(false) // Generate SARIF output format
+  uploadToDashboard Boolean       @default(true) // Upload results to dashboard
+  badgeEnabled      Boolean       @default(true) // Enable status badge generation
+  
+  // Status tracking
+  isActive          Boolean       @default(true)
+  lastRunAt         DateTime?
+  lastRunStatus     String?       // Status of last run (completed, failed, etc.)
+  
+  // Timestamps
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+  
+  // Relationships
+  runs              CicdRun[]
+  
+  @@index([provider])
+  @@index([isActive])
+  @@index([projectId])
+}
+
+enum CicdProvider {
+  GITHUB_ACTIONS   // GitHub Actions workflows
+  GITLAB_CI        // GitLab CI/CD pipelines
+  JENKINS          // Jenkins pipelines
+  AZURE_DEVOPS     // Azure DevOps pipelines
+  GENERIC          // Generic webhook-based integration
+}
+
+/// Individual CI/CD triggered scan run
+model CicdRun {
+  id              String        @id @default(cuid())
+  integrationId   String
+  integration     CicdIntegration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+  
+  // Trigger information
+  triggerType     String        // push, pull_request, manual, schedule, webhook
+  branch          String?       // Git branch name
+  commitSha       String?       // Full commit SHA
+  commitMessage   String?       // Commit message
+  actor           String?       // Who triggered the run (user or bot)
+  
+  // Run status and results
+  status          String        // pending, running, completed, failed, cancelled, timeout
+  scanId          String?       // Linked scan result ID
+  resultSummary   String?       // JSON summary of results
+  
+  // Timing information
+  startedAt       DateTime      @default(now())
+  completedAt     DateTime?
+  duration        Int?          // Duration in seconds
+  
+  // Timestamps
+  createdAt       DateTime      @default(now())
+  
+  @@index([integrationId])
+  @@index([status])
+  @@index([triggerType])
+  @@index([startedAt])
+}
+
+// ============================================================================
+// SCAN TEMPLATES (for Scan Templates Library - Phase 2 Feature 13)
+// ============================================================================
+
+/// Pre-configured scan templates for quick scan setup
+model ScanTemplate {
+  id              String   @id @default(cuid())
+  name            String
+  description     String?
+  category        String   @default("CUSTOM") // QUICK, COMPREHENSIVE, COMPLIANCE, OWASP, CUSTOM, API, CLOUD, PENTEST
+  icon            String?  // Icon name or emoji
+  isBuiltIn       Boolean  @default(false) // Built-in templates cannot be deleted
+  isActive        Boolean  @default(true)
+  
+  // Configuration stored as JSON
+  tools           String   // JSON array of tool configurations
+  executionOrder  String?  // JSON array of tool IDs in order
+  globalSettings  String?  // JSON object with global settings
+  
+  // Metadata
+  estimatedDuration Int?   // In minutes
+  severityFocus    String? // CRITICAL, HIGH, MEDIUM, LOW, ALL
+  tags             String? // JSON array of tags
+  usageCount       Int     @default(0)
+  
+  // Relations
+  createdBy        String? // User ID (null for built-in)
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  scans           Scan[]   @relation("ScanFromTemplate")
+  
+  @@index([category])
+  @@index([isBuiltIn])
+  @@index([isActive])
+  @@map("scan_templates")
+}
+
+// ============================================================================
+// INTEGRATION SYSTEM (Jira, ServiceNow, Webhooks, etc.)
+// ============================================================================
+
+/// External integration provider configuration (e.g., Jira, ServiceNow)
+model Integration {
+  id              String             @id @default(cuid())
+  provider        IntegrationProvider // JIRA, SERVICENOW, GENERIC_WEBHOOK, SLACK, TEAMS, DISCORD
+  name            String              // User-given name for this integration
+  isActive        Boolean             @default(true)
+  
+  // Configuration (encrypted in production, JSON here)
+  config          String              // JSON configuration specific to provider
+  
+  // Sync settings
+  syncEnabled     Boolean             @default(false)
+  lastSyncAt      DateTime?
+  syncError       String?
+  
+  // Metadata
+  ticketsCreated  Int                 @default(0)
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+  
+  // Relationships
+  tickets         Ticket[]
+  
+  @@index([provider])
+  @@index([isActive])
+  @@map("integrations")
+}
+
+/// External ticket created via integration (Jira issue, ServiceNow incident, etc.)
+model Ticket {
+  id              String   @id @default(cuid())
+  integrationId   String
+  integration     Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+  
+  // External reference
+  externalId      String   // Jira key or ServiceNow sys_id
+  externalUrl     String?  // Link to external ticket
+  
+  // Source
+  vulnerabilityId String?  // Source vulnerability
+  scanId          String?  // Source scan
+  
+  // Ticket data
+  title           String
+  description     String
+  status          String   // Open, In Progress, Closed, Resolved, etc.
+  priority        String
+  severity        String?
+  
+  // Sync data
+  lastSyncedAt    DateTime?
+  syncStatus      String   // synced, error, pending
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@index([integrationId])
+  @@index([externalId])
+  @@index([vulnerabilityId])
+  @@index([status])
+  @@map("tickets")
+}
+
+/// Supported integration providers
+enum IntegrationProvider {
+  JIRA                // Atlassian Jira
+  SERVICENOW          // ServiceNow ITSM
+  GENERIC_WEBHOOK     // Custom webhook endpoint
+  SLACK               // Slack notifications
+  TEAMS               // Microsoft Teams
+  DISCORD             // Discord webhooks
 }

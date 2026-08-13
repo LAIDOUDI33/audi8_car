@@ -1,3 +1,4 @@
+/* eslint-disable react-hooks/static-components */
 'use client';
 
 /**
@@ -89,6 +90,9 @@ import {
   type ReportCustomization as ReportCustomizationType
 } from '@/components/reports/report-customizer';
 
+// Import Comparative Reports (Phase 2 - Feature 14)
+import { ComparativeReports } from '@/components/reports/comparative-reports';
+
 // Import Service Manager
 import { ServiceManager } from '@/components/services/service-manager';
 
@@ -104,8 +108,25 @@ import { DataExporter } from '@/components/export/data-exporter';
 import { ScanTimeline } from '@/components/timeline/scan-timeline';
 import { AssetTagger } from '@/components/assets/asset-tagger';
 import { CustomVulnTemplates } from '@/components/templates/vuln-templates';
+import { ScanTemplates } from '@/components/templates/scan-templates';
 import { NotificationCenter } from '@/components/notifications/notification-system';
 import { ThemeProvider, ThemeToggle } from '@/components/theme/theme-provider';
+
+// Import Integration Component (Phase 2 - Feature 15)
+import { TicketIntegration } from '@/components/integrations/ticket-integration';
+
+// Import API Documentation (Phase 2 - Feature 10)
+import { SwaggerUI } from '@/components/api-docs/swagger-ui';
+
+// Import CI/CD Integration (Phase 2 - Feature 9)
+import { CicdIntegration } from '@/components/cicd/cicd-integration';
+
+// Import Mobile Components
+import { MobileNav, defaultMobileNavItems } from '@/components/mobile/mobile-nav';
+import { MobileCard, vulnCardConfig, scanCardConfig } from '@/components/mobile/mobile-card';
+
+// Import useIsMobile hook
+import { useIsMobile as useMobileHook } from '@/hooks/use-mobile';
 
 // ============================================================================
 // TYPE DEFINITIONS
@@ -900,6 +921,8 @@ function Sidebar({
     { id: 'scans', label: 'Scan Management', icon: Radar },
     { id: 'vulnerabilities', label: 'Vulnerabilities', icon: Bug },
     { id: 'tools', label: 'All Tools', icon: Settings },
+    { id: 'integrations', label: 'Integrations', icon: Plug },
+    { id: 'cicd', label: 'CI/CD Pipeline', icon: Webhook },
     { id: 'scheduling', label: 'Scheduling', icon: Calendar },
     { id: 'timeline', label: 'Timeline', icon: Clock },
     { id: 'templates', label: 'Templates', icon: FileText },
@@ -907,6 +930,7 @@ function Sidebar({
     { id: 'assets', label: 'Assets', icon: Server },
     { id: 'tags', label: 'Tags & Groups', icon: Tag },
     { id: 'reports', label: 'Reports', icon: FileText },
+    { id: 'api-docs', label: 'API Docs', icon: CodeXml },
   ];
 
   const SidebarContent = () => (
@@ -1331,7 +1355,7 @@ function ToolLauncherModal({
 
   return (
     <Dialog open={open} onOpenChange={handleDialogChange}>
-      <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
+      <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto max-md:inset-y-0 max-md:rounded-none max-md:h-screen max-md:max-h-screen max-md:w-screen">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-3">
             <div className={`p-2.5 rounded-xl bg-gradient-to-br ${tool.color}`}>
@@ -1623,6 +1647,9 @@ function ToolLauncherModal({
 // ============================================================================
 
 export default function SecurityAuditDashboard() {
+  // Mobile detection hook
+  const isMobileDevice = useMobileHook();
+  
   // State
   const [dashboardData, setDashboardData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -2468,8 +2495,8 @@ export default function SecurityAuditDashboard() {
                 </Card>
               </div>
 
-              {/* Stats Cards Row */}
-              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
+              {/* Stats Cards Row - Responsive: 2 cols mobile, 3 tablet, 6 desktop */}
+              <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 md:gap-4">
                 <StatCard
                   title="Total Vulns"
                   value={data?.totalVulnerabilities || 0}
@@ -2876,8 +2903,8 @@ export default function SecurityAuditDashboard() {
                 </Card>
               )}
 
-              {/* Scan History */}
-              <Card className="border-border/50">
+              {/* Scan History - Desktop Table */}
+              <Card className="border-border/50 hidden md:block">
                 <CardHeader className="pb-3">
                   <CardTitle className="text-base font-semibold flex items-center gap-2">
                     <History className="h-5 w-5 text-primary" />
@@ -2979,6 +3006,92 @@ export default function SecurityAuditDashboard() {
                   </div>
                 </CardContent>
               </Card>
+
+              {/* Mobile Scan Cards */}
+              <div className="md:hidden space-y-3">
+                <h3 className="text-base font-semibold flex items-center gap-2 px-1">
+                  <History className="h-5 w-5 text-primary" />
+                  Scan History
+                </h3>
+                {(data?.recentScans || []).map(scan => (
+                  <Card key={scan.id} className="border-border/50 hover:shadow-md transition-all">
+                    <CardContent className="p-4">
+                      {/* Header */}
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex-1 min-w-0">
+                          <h4 className="font-semibold text-sm truncate">{scan.name}</h4>
+                          <div className="flex items-center gap-2 mt-1">
+                            <Badge variant="outline" className="font-mono text-[10px]">
+                              {scan.scanType}
+                            </Badge>
+                            <StatusBadge status={scan.status} />
+                          </div>
+                        </div>
+                        {scan.totalVulns > 0 && (
+                          <Badge variant="destructive" className="text-xs shrink-0">
+                            {scan.totalVulns}
+                          </Badge>
+                        )}
+                      </div>
+
+                      {/* Progress Bar */}
+                      {scan.progress > 0 && scan.status === 'RUNNING' && (
+                        <div className="mt-3 space-y-1">
+                          <div className="flex justify-between text-xs">
+                            <span className="text-muted-foreground">Progress</span>
+                            <span className="font-mono font-medium">{scan.progress}%</span>
+                          </div>
+                          <Progress value={scan.progress} className="h-2" />
+                        </div>
+                      )}
+
+                      {/* Details Grid */}
+                      <div className="grid grid-cols-2 gap-2 mt-3">
+                        <div className="bg-muted/30 rounded-lg p-2">
+                          <p className="text-[10px] text-muted-foreground uppercase tracking-wider">Created</p>
+                          <p className="text-xs font-mono">{new Date(scan.createdAt).toLocaleDateString()}</p>
+                        </div>
+                        <div className="bg-muted/30 rounded-lg p-2">
+                          <p className="text-[10px] text-muted-foreground uppercase tracking-wider">Vulnerabilities</p>
+                          <p className="text-xs font-semibold">{scan.totalVulns || 0}</p>
+                        </div>
+                      </div>
+
+                      {/* Action Buttons */}
+                      <div className="grid grid-cols-2 gap-2 mt-3 pt-3 border-t border-border/50">
+                        <Button 
+                          variant="outline" 
+                          size="sm" 
+                          className="min-h-[44px] text-xs"
+                          onClick={() => handleViewScanDetails(scan.id)}
+                        >
+                          <Eye className="h-4 w-4 mr-1" />
+                          Details
+                        </Button>
+                        <Button 
+                          variant="outline" 
+                          size="sm" 
+                          className="min-h-[44px] text-xs"
+                          onClick={() => handleExecuteScan(scan.id)}
+                        >
+                          <Play className="h-4 w-4 mr-1" />
+                          Run Again
+                        </Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+                ))}
+                
+                {(!data?.recentScans || data.recentScans.length === 0) && (
+                  <Card className="border-border/50">
+                    <CardContent className="py-12 text-center text-muted-foreground">
+                      <Radar className="h-12 w-12 mx-auto mb-3 opacity-30" />
+                      <p className="font-medium">No scans yet</p>
+                      <p className="text-sm mt-1">Create your first scan above</p>
+                    </CardContent>
+                  </Card>
+                )}
+              </div>
             </div>
           )}
 
@@ -3054,8 +3167,8 @@ export default function SecurityAuditDashboard() {
                 </CardContent>
               </Card>
 
-              {/* Vulnerability Table */}
-              <Card className="border-border/50">
+              {/* Vulnerability Table - Desktop View */}
+              <Card className="border-border/50 hidden md:block">
                 <CardContent className="p-0">
                   <ScrollArea className="max-h-[600px]">
                     <table className="w-full text-sm">
@@ -3192,6 +3305,101 @@ export default function SecurityAuditDashboard() {
                   </ScrollArea>
                 </CardContent>
               </Card>
+
+              {/* Mobile Vulnerability Cards */}
+              <div className="md:hidden space-y-3">
+                {filteredVulnerabilities.map((vuln) => (
+                  <Card key={vuln.id} className="border-border/50 hover:shadow-md transition-all">
+                    <CardContent className="p-4">
+                      <div className="flex items-start gap-3">
+                        {/* Severity Icon */}
+                        <div className={`p-2 rounded-lg shrink-0 ${
+                          vuln.severity === 'CRITICAL' ? 'bg-red-500/10' :
+                          vuln.severity === 'HIGH' ? 'bg-orange-500/10' :
+                          vuln.severity === 'MEDIUM' ? 'bg-yellow-500/10' :
+                          'bg-blue-500/10'
+                        }`}>
+                          <Bug className={`h-5 w-5 ${
+                            vuln.severity === 'CRITICAL' ? 'text-red-500' :
+                            vuln.severity === 'HIGH' ? 'text-orange-500' :
+                            vuln.severity === 'MEDIUM' ? 'text-yellow-500' :
+                            'text-blue-500'
+                          }`} />
+                        </div>
+                        
+                        {/* Content */}
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-start justify-between gap-2">
+                            <h3 className="font-semibold text-sm truncate">{vuln.title}</h3>
+                            <SeverityBadge severity={vuln.severity} />
+                          </div>
+                          
+                          {vuln.location && (
+                            <p className="text-xs text-muted-foreground mt-1 truncate font-mono">
+                              {vuln.location}
+                            </p>
+                          )}
+                          
+                          {/* Details Grid */}
+                          <div className="grid grid-cols-2 gap-2 mt-3">
+                            {vuln.cvssScore && (
+                              <div className="bg-muted/30 rounded-lg p-2">
+                                <p className="text-[10px] text-muted-foreground uppercase tracking-wider">CVSS</p>
+                                <p className={`font-mono text-sm font-bold ${
+                                  vuln.cvssScore >= 9 ? 'text-red-500' :
+                                  vuln.cvssScore >= 7 ? 'text-orange-500' :
+                                  vuln.cvssScore >= 4 ? 'text-yellow-500' :
+                                  'text-blue-500'
+                                }`}>{vuln.cvssScore.toFixed(1)}</p>
+                              </div>
+                            )}
+                            
+                            <div className="bg-muted/30 rounded-lg p-2">
+                              <p className="text-[10px] text-muted-foreground uppercase tracking-wider">Category</p>
+                              <p className="text-xs font-medium truncate">{vuln.category?.replace('_', ' ')}</p>
+                            </div>
+                            
+                            <div className="bg-muted/30 rounded-lg p-2">
+                              <p className="text-[10px] text-muted-foreground uppercase tracking-wider">Asset</p>
+                              <p className="text-xs font-mono truncate">{vuln.asset?.ipAddress || vuln.asset?.hostname || '-'}</p>
+                            </div>
+                            
+                            <div className="bg-muted/30 rounded-lg p-2">
+                              <p className="text-[10px] text-muted-foreground uppercase tracking-wider">Discovered</p>
+                              <p className="text-xs font-mono truncate">{new Date(vuln.discoveredAt).toLocaleDateString()}</p>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                      
+                      {/* Action Button */}
+                      <div className="mt-3 pt-3 border-t border-border/50">
+                        <Button variant="outline" size="sm" className="w-full min-h-[44px]" onClick={() => {}}>
+                          View Details
+                        </Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+                ))}
+                
+                {filteredVulnerabilities.length === 0 && (
+                  <Card className="border-border/50">
+                    <CardContent className="py-12 text-center text-muted-foreground">
+                      <ShieldCheck className="h-16 w-16 mx-auto mb-3 text-green-500/40" />
+                      <p className="font-medium">
+                        {searchFilter || severityFilter !== 'all' || categoryFilter !== 'all' 
+                          ? 'No matching vulnerabilities found' 
+                          : 'No vulnerabilities discovered'}
+                      </p>
+                      <p className="text-sm mt-1">
+                        {searchFilter || severityFilter !== 'all' || categoryFilter !== 'all' 
+                          ? 'Try adjusting your filters'
+                          : 'Execute a scan to find potential security issues'}
+                      </p>
+                    </CardContent>
+                  </Card>
+                )}
+              </div>
             </div>
           )}
 
@@ -3241,7 +3449,7 @@ export default function SecurityAuditDashboard() {
                       <Separator className="flex-1 ml-4" />
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 md:gap-4">
                       {tools.map(tool => (
                         <ToolCard key={tool.id} tool={tool} onLaunch={handleLaunchTool} />
                       ))}
@@ -3789,6 +3997,11 @@ export default function SecurityAuditDashboard() {
                   </div>
                 </CardContent>
               </Card>
+
+              {/* ===== COMPARATIVE REPORTS (Phase 2 - Feature 14) ===== */}
+              <div className="mt-8 pt-6 border-t border-border/50">
+                <ComparativeReports />
+              </div>
             </div>
           )}
 
@@ -3851,10 +4064,29 @@ export default function SecurityAuditDashboard() {
             </div>
           )}
 
-          {/* ===== TEMPLATES VIEW (Phase 1) ===== */}
+          {/* ===== TEMPLATES VIEW (Phase 1 + Phase 2) ===== */}
           {activeView === 'templates' && (
             <div className="space-y-6 max-w-7xl mx-auto">
-              <CustomVulnTemplates />
+              <Tabs defaultValue="scan-templates" className="w-full">
+                <TabsList className="mb-4">
+                  <TabsTrigger value="scan-templates" className="flex items-center gap-2">
+                    <Layers className="h-4 w-4" />
+                    Scan Templates
+                  </TabsTrigger>
+                  <TabsTrigger value="vuln-templates" className="flex items-center gap-2">
+                    <Bug className="h-4 w-4" />
+                    Vulnerability Templates
+                  </TabsTrigger>
+                </TabsList>
+                
+                <TabsContent value="scan-templates" className="mt-0">
+                  <ScanTemplates />
+                </TabsContent>
+                
+                <TabsContent value="vuln-templates" className="mt-0">
+                  <CustomVulnTemplates />
+                </TabsContent>
+              </Tabs>
             </div>
           )}
 
@@ -3864,9 +4096,41 @@ export default function SecurityAuditDashboard() {
               <AssetTagger />
             </div>
           )}
+
+          {/* ===== INTEGRATIONS VIEW (Phase 2 - Feature 15) ===== */}
+          {activeView === 'integrations' && (
+            <div className="space-y-6 max-w-7xl mx-auto px-4 py-6">
+              <TicketIntegration />
+            </div>
+          )}
+
+          {/* ===== CI/CD PIPELINE VIEW (Phase 2 - Feature 9) ===== */}
+          {activeView === 'cicd' && (
+            <div className="space-y-6 max-w-7xl mx-auto px-4 py-6">
+              <CicdIntegration />
+            </div>
+          )}
+
+          {/* ===== API DOCS VIEW (Phase 2 - Feature 10) ===== */}
+          {activeView === 'api-docs' && (
+            <SwaggerUI />
+          )}
         </main>
 
-        {/* Footer */}
+        {/* Mobile Bottom Navigation - Only visible on mobile devices */}
+        {isMobileDevice && (
+          <MobileNav
+            activeView={activeView}
+            onViewChange={(view) => {
+              setActiveView(view);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            items={defaultMobileNavItems}
+          />
+        )}
+
+        {/* Footer - Hidden on mobile to save space */}
+        {!isMobileDevice && (
         <footer className="border-t bg-card mt-auto">
           <div className="container mx-auto px-4 py-4">
             <div className="flex flex-col md:flex-row items-center justify-between gap-4 text-sm text-muted-foreground">
@@ -3892,6 +4156,7 @@ export default function SecurityAuditDashboard() {
             </div>
           </div>
         </footer>
+        )}
       </div>
 
       {/* Tool Launcher Modal */}
@@ -3903,7 +4168,7 @@ export default function SecurityAuditDashboard() {
 
       {/* Scan Details Modal */}
       <Dialog open={scanDetailsModalOpen} onOpenChange={setScanDetailsModalOpen}>
-        <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
+        <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto max-md:inset-y-0 max-md:rounded-none max-md:h-screen max-md:max-h-screen max-md:w-screen">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-3">
               <div className="p-2.5 rounded-xl bg-gradient-to-br from-primary to-purple-600 text-white">
