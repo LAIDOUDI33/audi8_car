@@ -77,7 +77,12 @@ import {
   Fingerprint,
   Key,
   Sword,
+  Activity,
+  CircleDot,
 } from 'lucide-react';
+
+// Import Network Discovery
+import { NetworkDiscovery } from './network-discovery';
 
 // ============================================================================
 // TYPES
@@ -432,9 +437,109 @@ export function ServiceManager() {
   };
 
   // Main render
+  const allServicesRunning = summary.total > 0 && summary.running === summary.total;
+  const serviceHealthPercent = summary.total > 0 ? Math.round((summary.running / summary.total) * 100) : 0;
+  
   return (
-    <div className="space-y-4">
-      {/* Header with summary stats */}
+    <div className="space-y-6">
+      {/* GREEN LIGHT STATUS INDICATOR */}
+      <Card className={`overflow-hidden transition-all duration-500 ${
+        allServicesRunning 
+          ? 'bg-gradient-to-r from-green-50 to-emerald-50 dark:from-green-950/40 dark:to-emerald-940/40 border-2 border-green-300 dark:border-green-700' 
+          : serviceHealthPercent > 50
+            ? 'bg-gradient-to-r from-yellow-50 to-orange-50 dark:from-yellow-950/30 dark:to-orange-950/30 border border-yellow-300 dark:border-yellow-700'
+            : 'bg-gradient-to-r from-red-50 to-rose-50 dark:from-red-950/30 dark:to-rose-950/30 border border-red-200 dark:border-red-800'
+      }`}>
+        <CardContent className="p-4 sm:p-6">
+          <div className="flex flex-col sm:flex-row items-center gap-4">
+            {/* Green Light / Status Light */}
+            <div className="relative shrink-0">
+              {/* Glow effect when all running */}
+              {allServicesRunning && (
+                <div className="absolute inset-0 rounded-full bg-green-400 blur-xl opacity-50 animate-pulse" />
+              )}
+              <div className={`relative w-16 h-16 sm:w-20 sm:h-20 rounded-full flex items-center justify-center ${
+                allServicesRunning
+                  ? 'bg-gradient-to-br from-green-400 to-emerald-500 shadow-lg shadow-green-500/50'
+                  : serviceHealthPercent > 50
+                    ? 'bg-gradient-to-br from-yellow-400 to-orange-500 shadow-lg shadow-yellow-500/30'
+                    : 'bg-gradient-to-br from-gray-300 to-gray-400 dark:from-gray-600 dark:to-gray-700'
+              }`}>
+                {allServicesRunning ? (
+                  <CheckCircle2 className="w-8 h-8 sm:w-10 sm:h-10 text-white" strokeWidth={2.5} />
+                ) : loading ? (
+                  <Loader2 className="w-8 h-8 sm:w-10 sm:h-10 text-white animate-spin" />
+                ) : (
+                  <AlertTriangle className="w-8 h-8 sm:w-10 sm:h-10 text-white" />
+                )}
+              </div>
+            </div>
+            
+            {/* Status Text */}
+            <div className="flex-1 text-center sm:text-left">
+              <h2 className={`text-xl sm:text-2xl font-bold ${
+                allServicesRunning ? 'text-green-700 dark:text-green-300' : 'text-gray-700 dark:text-gray-300'
+              }`}>
+                {allServicesRunning ? '✓ All Systems Operational' : 
+                  loading ? 'Checking Services...' :
+                  `${summary.running}/${summary.total} Services Running`}
+              </h2>
+              <p className={`text-sm mt-1 ${
+                allServicesRunning ? 'text-green-600 dark:text-green-400' : 'text-muted-foreground'
+              }`}>
+                {allServicesRunning 
+                  ? 'All security scanner services are online and ready'
+                  : `Platform operating at ${serviceHealthPercent}% capacity`
+                }
+              </p>
+              
+              {/* Progress bar for partial status */}
+              {!allServicesRunning && (
+                <div className="mt-3 max-w-md mx-auto sm:mx-0">
+                  <div className="h-2.5 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
+                    <div 
+                      className={`h-full transition-all duration-500 rounded-full ${
+                        serviceHealthPercent > 75 ? 'bg-green-500' :
+                        serviceHealthPercent > 50 ? 'bg-yellow-500' :
+                        serviceHealthPercent > 25 ? 'bg-orange-500' : 'bg-red-500'
+                      }`}
+                      style={{ width: `${serviceHealthPercent}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+            
+            {/* Quick Actions */}
+            <div className="flex flex-col sm:flex-row items-center gap-2 w-full sm:w-auto">
+              {!allServicesRunning && (
+                <Button
+                  onClick={() => performAction('start')}
+                  disabled={actionLoading === 'all'}
+                  className="gap-2 bg-green-600 hover:bg-green-700 w-full sm:w-auto"
+                >
+                  {actionLoading === 'all' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Power className="w-4 h-4" />
+                  )}
+                  Start All
+                </Button>
+              )}
+              <Button
+                onClick={fetchServices}
+                variant="outline"
+                className="gap-2 w-full sm:w-auto"
+              >
+                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+                Refresh
+              </Button>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Services Header with stats and actions */}
       <Card>
         <CardHeader className="pb-4">
           <div className="flex items-center justify-between">
@@ -488,7 +593,7 @@ export function ServiceManager() {
             <div className="flex items-center gap-2 p-3 bg-primary/10 rounded-lg">
               <Power className="w-5 h-5 text-primary" />
               <div>
-                <div className="text-sm font-bold">{Math.round((summary.running / Math.max(summary.total, 1)) * 100)}%</div>
+                <div className="text-sm font-bold">{serviceHealthPercent}%</div>
                 <div className="text-xs text-muted-foreground">Uptime</div>
               </div>
             </div>
@@ -496,18 +601,6 @@ export function ServiceManager() {
 
           {/* Bulk actions */}
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              className="gap-2 bg-green-600 hover:bg-green-700"
-              onClick={() => performAction('start')}
-              disabled={actionLoading === 'all'}
-            >
-              {actionLoading === 'all' ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Power className="w-4 h-4" />
-              )}
-              Start All
-            </Button>
             <Button
               variant="outline"
               className="gap-2"
@@ -772,6 +865,30 @@ export function ServiceManager() {
           </div>
         </DialogContent>
       </Dialog>
+
+      {/* NETWORK DISCOVERY SECTION */}
+      <Card className="border-dashed border-2 border-blue-200 dark:border-blue-800">
+        <CardHeader className="pb-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-lg">
+                <Radar className="w-5 h-5 text-blue-500" />
+                Network Discovery
+              </CardTitle>
+              <CardDescription className="mt-1">
+                One-click network infrastructure discovery and mapping
+              </CardDescription>
+            </div>
+            <Badge variant="outline" className="gap-1.5 px-3 py-1.5 border-blue-300 dark:border-blue-700">
+              <Activity className="h-3.5 w-3.5" />
+              Auto-Scan
+            </Badge>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <NetworkDiscovery />
+        </CardContent>
+      </Card>
     </div>
   );
 }
