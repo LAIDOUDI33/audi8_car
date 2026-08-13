@@ -89,6 +89,9 @@ import {
   type ReportCustomization as ReportCustomizationType
 } from '@/components/reports/report-customizer';
 
+// Import Service Manager
+import { ServiceManager } from '@/components/services/service-manager';
+
 // ============================================================================
 // TYPE DEFINITIONS
 // ============================================================================
@@ -881,6 +884,7 @@ function Sidebar({
     { id: 'scans', label: 'Scan Management', icon: Radar },
     { id: 'vulnerabilities', label: 'Vulnerabilities', icon: Bug },
     { id: 'tools', label: 'All Tools', icon: Settings },
+    { id: 'services', label: 'Services', icon: Server },
     { id: 'assets', label: 'Assets', icon: Server },
     { id: 'reports', label: 'Reports', icon: FileText },
   ];
@@ -3698,6 +3702,26 @@ export default function SecurityAuditDashboard() {
                   </div>
                 </CardContent>
               </Card>
+            </div>
+          )}
+
+          {/* ===== SERVICES VIEW ===== */}
+          {activeView === 'services' && (
+            <div className="space-y-6 max-w-7xl mx-auto">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div>
+                  <h1 className="text-2xl font-bold tracking-tight">Service Manager</h1>
+                  <p className="text-sm text-muted-foreground mt-1">
+                    Start, stop and monitor all 33 security scanner services
+                  </p>
+                </div>
+                <Badge variant="outline" className="gap-1.5 px-3 py-1.5">
+                  <Server className="h-3.5 w-3.5" />
+                  33 Services Available
+                </Badge>
+              </div>
+              
+              <ServiceManager />
             </div>
           )}
         </main>
