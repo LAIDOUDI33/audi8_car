@@ -98,6 +98,15 @@ import { SystemHealthIndicator } from '@/components/system-health-indicator';
 // Import Network Discovery
 import { NetworkDiscovery } from '@/components/services/network-discovery';
 
+// Import Phase 1 Components
+import { ScanScheduler } from '@/components/scheduling/scan-scheduler';
+import { DataExporter } from '@/components/export/data-exporter';
+import { ScanTimeline } from '@/components/timeline/scan-timeline';
+import { AssetTagger } from '@/components/assets/asset-tagger';
+import { CustomVulnTemplates } from '@/components/templates/vuln-templates';
+import { NotificationCenter } from '@/components/notifications/notification-system';
+import { ThemeProvider, ThemeToggle } from '@/components/theme/theme-provider';
+
 // ============================================================================
 // TYPE DEFINITIONS
 // ============================================================================
@@ -891,8 +900,12 @@ function Sidebar({
     { id: 'scans', label: 'Scan Management', icon: Radar },
     { id: 'vulnerabilities', label: 'Vulnerabilities', icon: Bug },
     { id: 'tools', label: 'All Tools', icon: Settings },
+    { id: 'scheduling', label: 'Scheduling', icon: Calendar },
+    { id: 'timeline', label: 'Timeline', icon: Clock },
+    { id: 'templates', label: 'Templates', icon: FileText },
     { id: 'services', label: 'Services', icon: Server },
     { id: 'assets', label: 'Assets', icon: Server },
+    { id: 'tags', label: 'Tags & Groups', icon: Tag },
     { id: 'reports', label: 'Reports', icon: FileText },
   ];
 
@@ -3821,6 +3834,34 @@ export default function SecurityAuditDashboard() {
               </div>
               
               <ServiceManager />
+            </div>
+          )}
+
+          {/* ===== SCHEDULING VIEW (Phase 1) ===== */}
+          {activeView === 'scheduling' && (
+            <div className="space-y-6 max-w-7xl mx-auto">
+              <ScanScheduler />
+            </div>
+          )}
+
+          {/* ===== TIMELINE VIEW (Phase 1) ===== */}
+          {activeView === 'timeline' && (
+            <div className="space-y-6 max-w-7xl mx-auto">
+              <ScanTimeline />
+            </div>
+          )}
+
+          {/* ===== TEMPLATES VIEW (Phase 1) ===== */}
+          {activeView === 'templates' && (
+            <div className="space-y-6 max-w-7xl mx-auto">
+              <CustomVulnTemplates />
+            </div>
+          )}
+
+          {/* ===== TAGS & GROUPS VIEW (Phase 1) ===== */}
+          {activeView === 'tags' && (
+            <div className="space-y-6 max-w-7xl mx-auto">
+              <AssetTagger />
             </div>
           )}
         </main>
