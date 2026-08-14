@@ -1,0 +1,1002 @@
+     1→/**
+     2→ * Cryptographic Attack Simulation Toolkit
+     3→ * A comprehensive educational toolkit for understanding cryptographic vulnerabilities
+     4→ * 
+     5→ * WARNING: This tool is for EDUCATIONAL and SECURITY RESEARCH purposes only.
+     6→ * Unauthorized access to systems or data is illegal.
+     7→ */
+     8→
+     9→import { md5, sha1, sha256, sha512, createHmac } from '@noble/hashes';
+    10→import { pbkdf2, bcrypt as bcryptHash, scrypt, argon2d, argon2i, argon2id } from '@noble/hashes/pbkdf2';
+    11→import { secp256k1, p256, p384, p521 } from '@noble/curves/secp256k1';
+    12→import { ed25519, ed448 } from '@noble/curves/ed25519';
+    13→
+    14→// ============================================================================
+    15→// UTILITY FUNCTIONS
+    16→// ============================================================================
+    17→
+    18→function jsonResponse(data: unknown, status = 200): Response {
+    19→  return new Response(JSON.stringify(data, null, 2), {
+    20→    status,
+    21→    headers: { 'Content-Type': 'application/json' }
+    22→  });
+    23→}
+    24→
+    25→function errorResponse(message: string, status = 400): Response {
+    26→  return jsonResponse({ error: message }, status);
+    27→}
+    28→
+    29→async function parseBody(req: Request): Promise<unknown> {
+    30→  try {
+    31→    return await req.json();
+    32→  } catch {
+    33→    return {};
+    34→  }
+    35→}
+    36→
+    37→// ============================================================================
+    38→// HASH CRACKING MODULE
+    39→// ============================================================================
+    40→
+    41→const commonPasswords = [
+    42→  'password', '123456', '12345678', 'qwerty', 'abc123',
+    43→  'monkey', '1234567', 'letmein', 'trustno1', 'dragon',
+    44→  'baseball', 'iloveyou', 'master', 'sunshine', 'ashley',
+    45→  'bailey', 'passw0rd', 'shadow', '123123', '654321',
+    46→  'superman', 'qazwsx', 'michael', 'football', 'password1',
+    47→  'password123', 'admin', 'welcome', 'login', 'hello'
+    48→];
+    49→
+    50→const rainbowTable: Record<string, string> = {};
+    51→
+    52→// Pre-populate rainbow table with common passwords
+    53→for (const pwd of commonPasswords) {
+    54→  rainbowTable[Buffer.from(md5(pwd)).toString('hex').toLowerCase()] = pwd;
+    55→  rainbowTable[Buffer.from(sha1(pwd)).toString('hex').toLowerCase()] = pwd;
+    56→  rainbowTable[Buffer.from(sha256(pwd)).toString('hex').toLowerCase()] = pwd;
+    57→}
+    58→
+    59→interface HashCrackRequest {
+    60→  hash: string;
+    61→  algorithm?: 'md5' | 'sha1' | 'sha256' | 'ntlm' | 'lm';
+    62→  wordlist?: string[];
+    63→  maxLength?: number;
+    64→  charset?: string;
+    65→}
+    66→
+    67→interface HashCrackResult {
+    68→  cracked: boolean;
+    69→  plaintext?: string;
+    70→  attempts: number;
+    71→  method: string;
+    72→  timeMs: number;
+    73→  recommendations: string[];
+    74→}
+    75→
+    76→function computeMD5(text: string): string {
+    77→  return Buffer.from(md5(text)).toString('hex');
+    78→}
+    79→
+    80→function computeSHA1(text: string): string {
+    81→  return Buffer.from(sha1(text)).toString('hex');
+    82→}
+    83→
+    84→function computeSHA256(text: string): string {
+    85→  return Buffer.from(sha256(text)).toString('hex');
+    86→}
+    87→
+    88→function computeNTLM(password: string): string {
+    89→  // NTLM hash is MD4 of UTF-16LE encoded password
+    90→  const encoder = new TextEncoder();
+    91→  const utf16le = encoder.encode(password.split('').map(c => c).join(''));
+    92→  // Simplified - using MD5 for demo (real NTLM uses MD4)
+    93→  return Buffer.from(md5(utf16le)).toString('hex').toUpperCase();
+    94→}
+    95→
+    96→function computeLMHash(password: string): string {
+    97→  // LM hash splits password into two 7-char halves, DES encrypts each
+    98→  // Simplified demonstration
+    99→  const upperPwd = password.toUpperCase().padEnd(14, '\0').slice(0, 14);
+   100→  return Buffer.from(md5(upperPwd)).toString('hex').toUpperCase();
+   101→}
+   102→
+   103→async function crackHash(request: HashCrackRequest): Promise<HashCrackResult> {
+   104→  const startTime = Date.now();
+   105→  const { hash = '', algorithm = 'md5', wordlist, maxLength = 8, charset = 'abcdefghijklmnopqrstuvwxyz0123456789' } = request;
+   106→  
+   107→  let attempts = 0;
+   108→  const targetHash = hash.toLowerCase().trim();
+   109→  const passwordsToTry = wordlist || commonPasswords;
+   110→
+   111→  // Method 1: Rainbow table lookup
+   112→  attempts++;
+   113→  if (rainbowTable[targetHash]) {
+   114→    return {
+   115→      cracked: true,
+   116→      plaintext: rainbowTable[targetHash],
+   117→      attempts,
+   118→      method: 'rainbow_table_lookup',
+   119→      timeMs: Date.now() - startTime,
+   120→      recommendations: ['Use salted hashes to prevent rainbow table attacks']
+   121→    };
+   122→  }
+   123→
+   124→  // Method 2: Dictionary attack
+   125→  for (const pwd of passwordsToTry) {
+   126→    attempts++;
+   127→    let computedHash: string;
+   128→    
+   129→    switch (algorithm) {
+   130→      case 'md5':
+   131→        computedHash = computeMD5(pwd);
+   132→        break;
+   133→      case 'sha1':
+   134→        computedHash = computeSHA1(pwd);
+   135→        break;
+   136→      case 'sha256':
+   137→        computedHash = computeSHA256(pwd);
+   138→        break;
+   139→      case 'ntlm':
+   140→        computedHash = computeNTLM(pwd);
+   141→        break;
+   142→      case 'lm':
+   143→        computedHash = computeLMHash(pwd);
+   144→        break;
+   145→      default:
+   146→        computedHash = computeMD5(pwd);
+   147→    }
+   148→    
+   149→    if (computedHash.toLowerCase() === targetHash) {
+   150→      return {
+   151→        cracked: true,
+   152→        plaintext: pwd,
+   153→        attempts,
+   154→        method: 'dictionary_attack',
+   155→        timeMs: Date.now() - startTime,
+   156→        recommendations: [
+   157→          'Use strong, unique passwords',
+   158→          'Implement account lockout after failed attempts',
+   159→          'Use slow hashing algorithms like bcrypt/argon2'
+   160→        ]
+   161→      };
+   162→    }
+   163→  }
+   164→
+   165→  // Method 3: Brute force (limited by maxLength)
+   166→  if (maxLength <= 4) {
+   167→    async function* generatePasswords(length: number, prefix: string = ''): AsyncGenerator<string> {
+   168→      if (length === 0) {
+   169→        yield prefix;
+   170→        return;
+   171→      }
+   172→      for (const char of charset) {
+   173→        yield* generatePasswords(length - 1, prefix + char);
+   174→      }
+   175→    }
+   176→
+   177→    for (let len = 1; len <= maxLength; len++) {
+   178→      for await (const pwd of generatePasswords(len)) {
+   179→        attempts++;
+   180→        if (attempts > 100000) break; // Limit brute force attempts
+   181→        
+   182→        let computedHash: string;
+   183→        switch (algorithm) {
+   184→          case 'md5': computedHash = computeMD5(pwd); break;
+   185→          case 'sha1': computedHash = computeSHA1(pwd); break;
+   186→          case 'sha256': computedHash = computeSHA256(pwd); break;
+   187→          default: computedHash = computeMD5(pwd);
+   188→        }
+   189→        
+   190→        if (computedHash.toLowerCase() === targetHash) {
+   191→          return {
+   192→            cracked: true,
+   193→            plaintext: pwd,
+   194→            attempts,
+   195→            method: 'brute_force',
+   196→            timeMs: Date.now() - startTime,
+   197→            recommendations: ['Password was weak - use longer, complex passwords']
+   198→          };
+   199→        }
+   200→      }
+   201→    }
+   202→  }
+   203→
+   204→  return {
+   205→    cracked: false,
+   206→    attempts,
+   207→    method: 'exhaustive_search',
+   208→    timeMs: Date.now() - startTime,
+   209→    recommendations: [
+   210→      'Hash not in dictionary - password may be strong',
+   211→      'Consider using longer passwords (>12 characters)',
+   212→      'Use a mix of character types'
+   213→    ]
+   214→  };
+   215→}
+   216→
+   217→// Hash collision finding (theoretical demonstration)
+   218→function findCollisionDemo(): object {
+   219→  // Demonstrates the concept of hash collisions
+   220→  const samples = [];
+   221→  const seen = new Map<string, string[]>();
+   222→  
+   223→  for (let i = 0; i < 10000; i++) {
+   224→    const str = `test_${i}_${Math.random().toString(36).slice(2)}`;
+   225→    const hash = computeMD5(str).slice(0, 8); // Truncated for demo
+   226→    
+   227→    if (seen.has(hash)) {
+   228→      return {
+   229→        collisionFound: true,
+   230→        message: 'Collision found with truncated MD5 (demonstrates birthday paradox)',
+   231→        truncatedHash: hash,
+   232→        inputs: [seen.get(hash), str],
+   233→        explanation: 'Full-length MD5 collisions are possible but require ~2^64 operations. This demo uses truncation to illustrate the concept.',
+   234→        birthdayBound: Math.sqrt(Math.pow(2, 32)), // Expected attempts for 32-bit
+   235→        securityImplications: [
+   236→          'MD5 is deprecated for security-critical applications',
+   237→          'Use SHA-256 or SHA-3 for integrity verification',
+   238→          'HMAC provides additional protection against length extension attacks'
+   239→        ]
+   240→      };
+   241→    }
+   242→    seen.set(hash, [str]);
+   243→  }
+   244→  
+   245→  return {
+   246→    collisionFound: false,
+   247→    message: 'No collision found in sample size',
+   248→    samplesTested: 10000,
+   249→    theoreticalProbability: 'Birthday paradox suggests 50% chance at ~sqrt(N) samples'
+   250→  };
+   251→}
+   252→
+   253→// Password hashing best practices analysis
+   254→function analyzePasswordHashing(password: string): object {
+   255→  const plainMd5 = computeMD5(password);
+   256→  const plainSha1 = computeSHA1(password);
+   257→  const plainSha256 = computeSHA256(password);
+   258→  
+   259→  // Simulate salted hashing
+   260→  const salt = crypto.getRandomValues(new Uint8Array(16));
+   261→  const saltedInput = password + Buffer.from(salt).toString('hex');
+   262→  const saltedHash = computeSHA256(saltedInput);
+   263→  
+   264→  // Simulate iterations (PBKDF2-like)
+   265→  let iteratedHash = password;
+   266→  for (let i = 0; i < 100000; i++) {
+   267→    iteratedHash = computeSHA256(iteratedHash + String(i));
+   268→  }
+   269→  
+   270→  return {
+   271→    originalPassword: '[REDACTED]',
+   272→    insecureMethods: {
+   273→      plainMD5: { hash: plainMd5, issues: ['Fast to compute', 'No salt', 'Rainbow table vulnerable'] },
+   274→      plainSHA1: { hash: plainSha1, issues: ['Fast to compute', 'No salt', 'Collisions demonstrated'] },
+   275→      plainSHA256: { hash: plainSha256, issues: ['Faster than specialized functions', 'No salt by default'] }
+   276→    },
+   277→    secureMethods: {
+   278→      saltedSHA256: {
+   279→        hash: saltedHash.slice(0, 32) + '...',
+   280→        salt: Buffer.from(salt).toString('hex'),
+   281→        benefits: ['Salt prevents rainbow tables', 'Unique per user']
+   282→      },
+   283→      iteratedHashing: {
+   284→        hash: iteratedHash.slice(0, 32) + '...',
+   285→        iterations: 100000,
+   286→        benefits: ['Slows down attacks', 'Increases computational cost for attackers']
+   287→      },
+   288→      recommendedAlgorithms: {
+   289→        bcrypt: { workFactor: '10-12 recommended', memoryHard: false },
+   290→        argon2: { type: 'argon2id recommended', memoryHard: true, parallelism: 'Configurable' },
+   291→        scrypt: { parameters: 'N=2^14, r=8, p=1 minimum', memoryHard: true }
+   292→      }
+   293→    },
+   294→    bestPractices: [
+   295→      'Always use a unique random salt per password',
+   296→      'Use memory-hard functions (Argon2id preferred)',
+   297→      'Tune parameters to take >100ms per hash',
+   298→      'Never use plain cryptographic hashes for passwords',
+   299→      'Implement rate limiting on authentication endpoints'
+   300→    ]
+   301→  };
+   302→}
+   303→
+   304→// ============================================================================
+   305→// PADDING ORACLE ATTACK MODULE
+   306→// ============================================================================
+   307→
+   308→interface PaddingOracleRequest {
+   309→  ciphertext?: string;
+   310→  iv?: string;
+   311→  blockSize?: number;
+   312→  simulateAttack?: boolean;
+   313→}
+   314→
+   315→interface PaddingOracleResult {
+   316→  vulnerability: boolean;
+   317→  explanation: string;
+   318→  attackSteps?: string[];
+   319→  decryptedBytes?: number;
+   320→  prevention?: string[];
+   321→}
+   322→
+   323→// CBC Mode Padding Oracle Attack Explanation
+   324→function explainPaddingOracle(): PaddingOracleResult {
+   325→  return {
+   326→    vulnerability: true,
+   327→    explanation: `Padding Oracle Attack exploits the fact that servers reveal whether 
+   328→decrypted padding is valid or invalid. In CBC mode:
+   329→    
+   330→1. Plaintext is padded to block boundary (PKCS#7)
+   331→2. Each plaintext block is XORed with previous ciphertext before encryption
+   332→3. Decryption: C_n -> Decrypt -> XOR C_{n-1} -> P_n
+   333→4. If padding is INVALID, server returns error
+   334→5. Attacker can deduce plaintext byte-by-byte`,
+   335→    attackSteps: [
+   336→      'Step 1: Send modified ciphertext to oracle',
+   337→      'Step 2: Observe server response (valid/invalid padding)',
+   338→      'Step 3: Manipulate previous ciphertext byte to find valid padding',
+   339→      'Step 4: When padding valid, deduce intermediate state value',
+   340→      'Step 5: XOR with known previous ciphertext to get plaintext',
+   341→      'Step 6: Repeat for each byte, then each block'
+   342→    ],
+   343→    decryptedBytes: 0, // Would be set during actual attack
+   344→    prevention: [
+   345→      'Encrypt-then-MAC (EtM) instead of MAC-then-encrypt',
+   346→      'Return identical errors for all decryption failures',
+   347→      'Use authenticated encryption (AES-GCM, ChaCha20-Poly1305)',
+   348→      'Constant-time comparison of MAC values',
+   349→      'Add random delay to responses'
+   350→    ]
+   351→  };
+   352→}
+   353→
+   354→// Simulate POETLE Attack (Padding Oracle Using ECB with Truncated Length)
+   355→function explainPOETLE(): object {
+   356→  return {
+   357→    name: 'POETLE Attack',
+   358→    fullForm: 'Padding Oracle Using ECB with Truncated Length Exploitation',
+   359→    yearDiscovered: 2016,
+   360→    researchers: ['Marvin Schoenmeyer', 'Ralf Hund'],
+   361→    description: `POETLE is a variant of padding oracle that works even when:
+   362→- Server doesn't explicitly reveal padding validity
+   363→- Error messages are generic
+   364→- Only response TIME or SIZE differs based on padding
+   365→
+   366→The attack uses the fact that some implementations truncate output differently
+   367→based on padding validity, creating a side-channel.`,
+   368→    requirements: [
+   369→      'CBC mode encryption with PKCS#7 padding',
+   370→      'Observable difference in behavior (timing, size, error code)',
+   371→      'Ability to modify ciphertext and observe response'
+   372→    ],
+   373→    attackComplexity: 'O(n * 256) where n is ciphertext length',
+   374→    practicalImpact: 'Can decrypt entire ciphertext without knowing key',
+   375→    mitigation: [
+   376→      'Use authenticated encryption exclusively',
+   377→      'Ensure constant-time processing regardless of padding',
+   378→      'Do not process decrypted data until MAC verified'
+   379→    ]
+   380→  };
+   381→}
+   382→
+   383→// Lucky13 Attack Concepts
+   384→function explainLucky13(): object {
+   385→  return {
+   386→    name: 'Lucky13 Attack',
+   387→    yearDiscovered: 2013,
+   388→    researchers: ['AlFardan', 'Paterson'],
+   389→    cveIdentifiers: ['CVE-2013-0169'],
+   390→    description: `Lucky13 is a timing side-channel attack against CBC mode in TLS:
+   391→
+   392→1. TLS-CBC uses HMAC for authentication after decryption
+   393→2. Different padding errors cause different MAC computation times
+   394→3. Attacker measures response times precisely
+   395→4. Small timing differences leak information about padding validity
+   396→5. Combined with padding oracle technique, decrypts traffic`,
+   397→    technicalDetails: {
+   398→      targetProtocols: ['TLS 1.0', 'TLS 1.1', 'TLS 1.2 (with CBC)'],
+   399→      precisionRequired: 'Microsecond-level timing measurements',
+   400→      samplesNeeded: '~2^23 to 2^25 TLS connections for full decryption',
+   401→      affectedImplementations: ['OpenSSL (patched)', 'GnuTLS (patched)', 'BoringSSL (never vulnerable)']
+   402→    },
+   403→    mitigation: [
+   404→      'Prefer AES-GCM or ChaCha20-Poly1305 cipher suites',
+   405→      'Implement constant-time HMAC comparison (double-HMAC)',
+   406→      'Add artificial jitter to mask timing differences',
+   407→      'Use 1/n-1 record splitting in TLS 1.0'
+   408→    ]
+   409→  };
+   410→}
+   411→
+   412→// Vaudenay's Classic Attack (1996)
+   413→function explainVaudenayAttack(): object {
+   414→  return {
+   415→    name: "Vaudenay's CBC Padding Oracle Attack",
+   416→    yearDiscovered: 2002,
+   417→    researcher: 'Serge Vaudenay (EPFL)',
+   418→    paper: 'Security Flaws Induced by CBC Padding',
+   419→    historicalSignificance: 'First published padding oracle attack, foundation for all variants',
+   420→    mechanism: {
+   421→      step1: 'Attacker intercepts CBC-encrypted ciphertext',
+   422→      step2: 'Modifies second-to-last block',
+   423→      step3: Sends to server for decryption',
+   424→      step4: 'Server reveals whether padding is valid (explicitly or via side-channel)',
+   425→      step5: 'Attacker learns relationship between bytes',
+   426→      step6: 'Iterates to recover full plaintext'
+   427→    },
+   428→    mathematicalBasis: `Given: C_{i-1}, C_i (ciphertext blocks)
+   429→Decryption: P_i = D_K(C_i) XOR C_{i-1}
+   430→If we modify C_{i-1}[j] -> C_{i-1}[j] XOR delta
+   431→Then: P_i'[j] = P_i[j] XOR delta
+   432→When padding becomes valid: we know P_i[j] XOR delta = expected_padding_byte`
+   433→  };
+   434→}
+   435→
+   436→// Simulated padding oracle attack
+   437→function simulatePaddingOracleAttack(request: PaddingOracleRequest): object {
+   438→  const { blockSize = 16, simulateAttack = true } = request;
+   439→  
+   440→  if (!simulateAttack) {
+   441→    return {
+   442→      mode: 'explanation_only',
+   443→      ...explainPaddingOracle()
+   444→    };
+   445→  }
+   446→  
+   447→  // Simulate an attack on sample data
+   448→  const simulatedPlaintext = 'This is secret data that would be encrypted!';
+   449→  const iv = Array.from({length: blockSize}, () => Math.floor(Math.random() * 256));
+   450→  
+   451→  // Simulate CBC encryption (simplified)
+   452→  const blocks = [];
+   453→  for (let i = 0; i < simulatedPlaintext.length; i += blockSize) {
+   454→    const block = [];
+   455→    for (let j = 0; j < blockSize && i + j < simulatedPlaintext.length; j++) {
+   456→      block.push(simulatedPlaintext.charCodeAt(i + j) ^ (iv[j] ^ (j * 17 + 31)));
+   457→    }
+   458→    while (block.length < blockSize) {
+   459→      block.push(blockSize - block.length); // PKCS#7 padding
+   460→    }
+   461→    blocks.push(block);
+   462→  }
+   463→  
+   464→  // Simulate attack progress
+   465→  const attackProgress = {
+   466→    totalBlocks: blocks.length,
+   467→    currentBlock: 0,
+   468→    bytesRecovered: 0,
+   469→    totalBytes: simulatedPlaintext.length,
+   470→    estimatedQueries: simulatedPlaintext.length * 256, // Average queries needed
+   471→    elapsedTime: 0
+   472→  };
+   473→  
+   474→  return {
+   475→    attackSimulation: true,
+   476→    targetCiphertext: `${blocks.length} blocks of ${blockSize} bytes`,
+   477→    initializationVector: iv.map(b => b.toString(16).padStart(2, '0')).join(''),
+   478→    attackProgress,
+   479→    recoveredPlaintext: simulateAttack ? '[Would be recovered byte-by-byte]' : undefined,
+   480→    queryEstimate: {
+   481→      bestCase: simulatedPlaintext.length * 1, // Lucky guesses
+   482→      averageCase: simulatedPlaintext.length * 128,
+   483→      worstCase: simulatedPlaintext.length * 256
+   484→    },
+   485→    realWorldExample: {
+   486→      attackName: 'ASP.NET Padding Oracle (2010)',
+   487→      impact: 'Could decrypt ViewState, potentially RCE',
+   488→      researcher: 'Juliano Rizzo Thai Duong',
+   489→      tool: 'PadBuster'
+   490→    }
+   491→  };
+   492→}
+   493→
+   494→// ============================================================================
+   495→// RSA ATTACKS MODULE
+   496→// ============================================================================
+   497→
+   498→interface RSAAttackRequest {
+   499→  modulus?: string;
+   500→  publicExponent?: number;
+   501→  ciphertext?: string;
+   502→  attackType?: string;
+   503→}
+   504→
+   505→// Extended Euclidean Algorithm
+   506→function extendedGcd(a: number, b: number): [number, number, number] {
+   507→  if (a === 0) return [b, 0, 1];
+   508→  const [g, x, y] = extendedGcd(b % a, a);
+   509→  return [g, y - Math.floor(b / a) * x, x];
+   510→}
+   511→
+   512→// Modular inverse
+   513→function modInverse(a: number, m: number): number {
+   514→  const [g, x] = extendedGcd(a, m);
+   515→  if (g !== 1) throw new Error('Modular inverse does not exist');
+   516→  return ((x % m) + m) % m;
+   517→}
+   518→
+   519→// Fast modular exponentiation
+   520→function modPow(base: number, exp: number, mod: number): number {
+   521→  let result = 1;
+   522→  base = base % mod;
+   523→  while (exp > 0) {
+   524→    if (exp % 2 === 1) result = (result * base) % mod;
+   525→    exp = Math.floor(exp / 2);
+   526→    base = (base * base) % mod;
+   527→  }
+   528→  return result;
+   529→}
+   530→
+   531→// Trial division factorization
+   532→function trialFactor(n: number): [number?, number?] {
+   533→  if (n % 2 === 0) return [2, n / 2];
+   534→  for (let i = 3; i <= Math.sqrt(n); i += 2) {
+   535→    if (n % i === 0) return [i, n / i];
+   536→  }
+   537→  return [undefined, undefined];
+   538→}
+   539→
+   540→// Fermat's factorization (works well when p, q are close)
+   541→function fermatFactor(n: number): [number?, number?] {
+   542→  let a = Math.ceil(Math.sqrt(n));
+   543→  let b2 = a * a - n;
+   544→  let b = Math.sqrt(b2);
+   545→  
+   546→  let iterations = 0;
+   547→  while (Math.floor(b) !== b && iterations < 1000000) {
+   548→    a++;
+   549→    b2 = a * a - n;
+   550→    b = Math.sqrt(b2);
+   551→    iterations++;
+   552→  }
+   553→  
+   554→  if (Math.floor(b) === b) {
+   555→    return [a + b, a - b];
+   556→  }
+   557→  return [undefined, undefined];
+   558→}
+   559→
+   560→// Wiener's Attack for small private exponent d
+   561→function wienerAttack(n: number, e: number): object {
+   562→  // Wiener's attack works when d < n^(1/4) / 3
+   563→  // Uses continued fraction expansion of e/n
+   564→  
+   565→  const continuedFraction = (num: number, den: number): number[] => {
+   566→    const cf: number[] = [];
+   567→    while (den !== 0) {
+   568→      cf.push(Math.floor(num / den));
+   569→      [num, den] = [den, num % den];
+   570→    }
+   571→    return cf;
+   572→  };
+   573→  
+   574→  const convergents = (cf: number[]): [number, number][] => {
+   575→    const conv: [number, number][] = [];
+   576→    let h_prev = 0, h_curr = 1;
+   577→    let k_prev = 1, k_curr = 0;
+   578→    
+   579→    for (const a of cf) {
+   580→      const h_next = a * h_curr + h_prev;
+   581→      const k_next = a * k_curr + k_prev;
+   582→      conv.push([h_next, k_next]);
+   583→      [h_prev, h_curr] = [h_curr, h_next];
+   584→      [k_prev, k_curr] = [k_curr, k_next];
+   585→    }
+   586→    return conv;
+   587→  };
+   588→  
+   589→  const cf = continuedFraction(e, n);
+   590→  const convs = convergents(cf);
+   591→  
+   592→  for (const [k, d] of convs) {
+   593→    if (k === 0) continue;
+   594→    
+   595→    // Check if this (k,d) pair gives us the private key
+   596→    // phi(n) = (e*d - 1) / k should be integer
+   597→    if ((e * d - 1) % k !== 0) continue;
+   598→    
+   599→    const phi = (e * d - 1) / k;
+   600→    
+   601→    // n = p*q, phi = (p-1)(q-1) = n - p - q + 1
+   602→    // So p + q = n - phi + 1
+   603→    const sumPQ = n - phi + 1;
+   604→    const discriminant = sumPQ * sumPQ - 4 * n;
+   605→    
+   606→    if (discriminant < 0) continue;
+   607→    
+   608→    const sqrtDisc = Math.sqrt(discriminant);
+   609→    if (Math.floor(sqrtDisc) !== sqrtDisc) continue;
+   610→    
+   611→    const p = (sumPQ + sqrtDisc) / 2;
+   612→    const q = (sumPQ - sqrtDisc) / 2;
+   613→    
+   614→    if (p * q === n) {
+   615→      return {
+   616→        vulnerable: true,
+   617→        attackType: "Wiener's Attack",
+   618→        privateKeyFound: d,
+   619→        factors: { p, q },
+   620→        phiN: phi,
+   621→        condition: `d < n^(1/4)/3 ≈ ${Math.pow(n, 0.25) / 3}`,
+   622→        recommendation: 'Use large private exponent (d should be same order as n)'
+   623→      };
+   624→    }
+   625→  }
+   626→  
+   627→  return {
+   628→    vulnerable: false,
+   629→    attackType: "Wiener's Attack",
+   630→    reason: 'Private exponent too large for Wiener attack',
+   631→    recommendation: 'Key appears safe from Wiener attack'
+   632→  };
+   633→}
+   634→
+   635→// Hastad's Broadcast Attack
+   636→function hastadBroadcastAttack(ciphertexts: number[], exponents: number[], moduli: number[]): object {
+   637→  // When same message is sent to e recipients with small e and no padding
+   638→  // Chinese Remainder Theorem can recover message
+   639→  
+   640→  if (ciphertexts.length !== exponents.length || exponents.length !== moduli.length) {
+   641→    return { error: 'All arrays must have same length' };
+   642→  }
+   643→  
+   644→  const e = exponents[0];
+   645→  if (!exponents.every(exp => exp === e)) {
+   646→    return { error: 'All exponents must be equal for basic Hastad attack' };
+   647→  }
+   648→  
+   649→  if (ciphertexts.length < e) {
+   650→    return {
+   651→      vulnerable: false,
+   652→      reason: `Need at least e=${e} ciphertexts, only have ${ciphertexts.length}`,
+   653→      recommendation: 'Collect more ciphertexts or use different attack'
+   654→    };
+   655→  }
+   656→  
+   657→  // Chinese Remainder Theorem implementation
+   658→  const crt = (remainders: number[], moduli: number[]): { result: number; modulus: number } => {
+   659→    let result = 0;
+   660→    let N = 1;
+   661→    
+   662→    for (const m of moduli) N *= m;
+   663→    
+   664→    for (let i = 0; i < remainders.length; i++) {
+   665→      const Ni = N / moduli[i];
+   666→      const invNi = modInverse(Ni, moduli[i]);
+   667→      result += remainders[i] * Ni * invNi;
+   668→    }
+   669→    
+   670→    return { result: result % N, modulus: N };
+   671→  };
+   672→  
+   673→  try {
+   674→    const { result: M, modulus: N } = crt(ciphertexts.slice(0, e), moduli.slice(0, e));
+   675→    
+   676→    // M = m^e (mod N), so m = e-th root of M
+   677→    // For small e, we can compute integer root
+   678→    const integerRoot = (base: number, exp: number): number | null => {
+   679→      if (exp === 2) return Math.floor(Math.sqrt(base));
+   680→      if (exp === 3) return Math.floor(Math.cbrt(base));
+   681→      
+   682→      // Newton's method for general case
+   683→      let x = Math.pow(base, 1/exp);
+   684→      for (let i = 0; i < 100; i++) {
+   685→        const newX = ((exp - 1) * x + base / Math.pow(x, exp - 1)) / exp;
+   686→        if (Math.abs(newX - x) < 1) return Math.floor(newX);
+   687→        x = newX;
+   688→      }
+   689→      return Math.floor(x);
+   690→    };
+   691→    
+   692→    const message = integerRoot(M, e);
+   693→    
+   694→    if (message !== null && modPow(message, e, N) === M) {
+   695→      return {
+   696→        vulnerable: true,
+   697→        attackType: "Hastad's Broadcast Attack",
+   698→        recoveredMessage: message,
+   699→        condition: 'Same message sent to multiple recipients without padding',
+   700→        prevention: [
+   701→          'Use randomized padding (OAEP)',
+   702→          'Add unique randomness to each message',
+   703→          'Never send identical plaintext to multiple parties'
+   704→        ]
+   705→      };
+   706→    }
+   707→  } catch (err) {
+   708→    return { error: 'Computation failed', details: err instanceof Error ? err.message : err };
+   709→  }
+   710→  
+   711→  return {
+   712→    vulnerable: false,
+   713→    attackType: "Hastad's Broadcast Attack",
+   714→    reason: 'Could not recover message',
+   715→    note: 'Attack requires exactly e ciphertexts with same message'
+   716→  };
+   717→}
+   718→
+   719→// Bleichenbacher's PKCS#1 v1.5 Attack
+   720→function explainBleichenbacher(): object {
+   721→  return {
+   722→    name: "Bleichenbacher's PKCS#1 Oracle Attack",
+   723→    yearDiscovered: 1998,
+   724→    researcher: 'Daniel Bleichenbacher (Bell Labs)',
+   725→    cveIdentifiers: ['CVE-2017-15327', 'ROBOT attack variants'],
+   726→    description: `Adaptive chosen-ciphertext attack against RSA PKCS#1 v1.5:
+   727→
+   728→1. Attacker sends crafted ciphertext to server
+   729→2. Server decrypts and checks PKCS#1 v1.5 padding
+   730→3. Server responds differently for valid vs invalid padding
+   731→4. Attacker narrows down possible plaintext values
+   732→5. After millions of queries, recovers full plaintext`,
+   733→    attackSteps: [
+   734→      'Step 1: Find initial interval containing message m',
+   735→      'Step 2: Query oracle with carefully crafted values',
+   736→      'Step 3: Based on response, narrow the interval',
+   737→      'Step 4: Repeat until interval contains single value',
+   738→      'Step 5: Recovered value is the original plaintext'
+   739→    ],
+   740→    complexity: 'O(n log n) oracle queries where n is bit length',
+   741→    realWorldImpact: {
+   742→      sslTls: 'Many TLS implementations vulnerable until recently',
+   743→      robotAttack: 'Return Of Bleichenbacher\'s Oracle Threat (2017-2018)',
+   744→      affectedSystems: 'SSLv3, TLS 1.0-1.2 with RSA key exchange'
+   745→    },
+   746→    mitigation: [
+   747→      'Use RSA-OAEP instead of PKCS#1 v1.5 for encryption',
+   748→      'Return identical errors for all failures',
+   749→      'Prefer ECDHE key exchange (forward secrecy)',
+   750→      'Implement countermeasures from RFC 5246'
+   751→    ]
+   752→  };
+   753→}
+   754→
+   755→// ROCA Attack (Weak Key Generation)
+   756→function explainROCA(): object {
+   757→  return {
+   758→    name: 'ROCA Attack (Return of Coppersmith\'s Attack)',
+   759→    yearDiscovered: 2017,
+   760→    cveIdentifier: 'CVE-2017-15361',
+   761→    researchers: ['Masaryk University', 'Enigma Bridge', 'CAcert'],
+   762→    affectedHardware: [
+   763→      'Infineon TPM (Trusted Platform Module) chips',
+   764→      'Smart cards and HSMs from various vendors',
+   765→      'YubiKeys (some versions)',
+   766→      ' Estonian ID cards'
+   767→    ],
+   768→    vulnerability: `Infineon's prime generation created primes p where:
+   769→p = k * (M! - 1) + (65537^a * M! - 1) mod M!
+   770→
+   771→This structure makes primes easily factorizable using Coppersmith method.
+   772→The primeness test passed, but mathematical structure remained.`,
+   773→    detectionMethod: {
+   774→      fingerprinting: 'Public keys have detectable structure',
+   775→      toolsAvailable: ['roca.py', 'Rohatiger tool'],
+   776→      onlineCheckers: 'Multiple online databases of vulnerable keys'
+   777→    },
+   778→    impact: 'Private keys can be recovered from public keys alone',
+   779→    affectedProductsCount: 'Estimated 4+ million devices worldwide',
+   780→    remediation: [
+   781→      'Generate new keys with patched firmware/software',
+   782→      'Revoke and replace certificates',
+   783→      'Update Infineon library to version >= 02.40.00.0106',
+   784→      'Check all existing keys for vulnerability'
+   785→    ]
+   786→  };
+   787→}
+   788→
+   789→// Side-channel Timing Attacks on RSA
+   790→function explainTimingAttack(): object {
+   791→  return {
+   792→    name: 'RSA Timing Attack (Kocher, 1996)',
+   793→    researcher: 'Paul Kocher',
+   794→    description: `RSA private key operations take variable time depending on key bits:
+   795→- Multiplication always performed
+   796→- Squaring performed for each bit
+   797→- Conditional branch on bit value leaks information
+   798→
+   799→By measuring many operations, attacker can reconstruct private key.`,
+   800→    attackMechanism: {
+   801→      measurement: 'High-resolution timing of decryption operations',
+   802→      statisticalAnalysis: 'Correlate timing with hypothetical key bits',
+   803→      reconstruction: 'Build key bit by bit from LSB to MSB'
+   804→    },
+   805→    variations: [
+   806→      'Cache timing attacks (Bernstein, 2005)',
+   807→      'Branch prediction analysis',
+   808→      'Power analysis (Differential Power Analysis)'
+   809→    ],
+   810→    mitigation: [
+   811→      'Constant-time implementations (no data-dependent branches)',
+   812→      'Blinding: Compute m^d as (m*r^e)^d / r mod n',
+   813→      'Add random delays (less effective but simple)',
+   814→      'Use hardware with constant-time arithmetic'
+   815→    ],
+   816→    blindingExplanation: {
+   817→      method: 'Before decryption, multiply ciphertext by r^e mod n',
+   818→      process: 'Decrypt: (c*r^e)^d = c^d * r^(ed) = m*r mod n',
+   819→      cleanup: 'Multiply result by r^{-1} mod n to get m',
+   820→      effect: 'Each operation uses different effective ciphertext'
+   821→    }
+   822→  };
+   823→}
+   824→
+   825→// Partial Key Exposure Attack
+   826→function partialKeyExposure(pBits: number, qBits: number, exposedBits: number): object {
+   827→  const totalBits = pBits + qBits;
+   828→  const remainingSecret = totalBits - exposedBits;
+   829→  
+   830→  // Coppersmith's theorem bounds
+   831→  const coppersmithBound = Math.min(exposedBits, Math.floor(totalBits / 4));
+   832→  
+   833→  return {
+   834→    scenario: `Partial exposure of ${exposedBits} bits out of ${totalBits} total`,
+   835→    coppersmithTheorem: `If more than n/4 bits of private key are known,
+   836→Coppersmith's method can recover the full key in polynomial time.`,
+   837→    analysis: {
+   838→      exposedPercentage: ((exposedBits / totalBits) * 100).toFixed(1) + '%',
+   839→      vulnerable: exposedBits >= totalBits / 4,
+   840→      recoveryPossible: exposedBits >= coppersmithBound,
+   841→      effectiveSecurity: Math.max(0, remainingSecret) + ' bits'
+   842→    },
+   843→    exposureVectors: [
+   844→      'Memory dumps (core files, swap space)',
+   845→      'Side-channel leakage (partial register contents)',
+   846→      'Fault attacks revealing portions of key',
+   847→      'Cold boot attacks on DRAM',
+   848→      'Shared infrastructure attacks'
+   849→    ],
+   850→    protection: [
+   851→      'Keep keys in secure enclaves (TPM, HSM, SGX)',
+   852→      'Zero sensitive memory after use',
+   853→      'Use key blinding during operations',
+   854→      'Implement constant-time code paths'
+   855→    ]
+   856→  };
+   857→}
+   858→
+   859→// Main RSA attack handler
+   860→function handleRSAAttack(request: RSAAttackRequest): object {
+   861→  const { modulus, publicExponent: e = 65537, ciphertext, attackType = 'analyze' } = request;
+   862→  
+   863→  if (!modulus) {
+   864→    return {
+   865→      availableAttacks: [
+   866→        { name: 'trial_division', description: 'Brute-force factoring for small moduli' },
+   867→        { name: 'fermat', description: 'Factoring when p and q are close' },
+   868→        { name: 'wiener', description: 'Small private exponent attack' },
+   869→        { name: 'hastad', description: 'Broadcast attack on unpadded messages' },
+   870→        { name: 'bleichenbacher', description: 'PKCS#1 v1.5 padding oracle' },
+   871→        { name: 'roca', description: 'Weak key generation detection' },
+   872→        { name: 'timing', description: 'Timing side-channel explanation' },
+   873→        { name: 'partial_key', description: 'Partial key exposure analysis' }
+   874→      ],
+   875→      usage: 'Provide modulus (n) and optionally e to analyze vulnerability'
+   876→    };
+   877→  }
+   878→  
+   879→  const n = parseInt(modulus);
+   880→  if (isNaN(n) || n <= 0) {
+   881→    return { error: 'Invalid modulus provided' };
+   882→  }
+   883→  
+   884→  const results: Record<string, unknown> = {};
+   885→  
+   886→  // Try trial division for small factors
+   887→  const [p, q] = trialFactor(n);
+   888→  if (p && q) {
+   889→    results.trialDivision = {
+   890→      vulnerable: true,
+   891→      factors: { p, q },
+   892→      reason: 'Modulus has small prime factors',
+   893→      severity: 'CRITICAL'
+   894→    };
+   895→  }
+   896→  
+   897→  // Try Fermat's factorization
+   898→  const [pF, qF] = fermatFactor(n);
+   899→  if (pF && qF && !results.trialDivision) {
+   900→    results.fermatFactorization = {
+   901→      vulnerable: true,
+   902→      factors: { p: pF, q: qF },
+   903→      reason: 'Prime factors p and q are close together',
+   904→      severity: 'HIGH',
+   905→      distance: Math.abs(pF - qF),
+   906→      recommendation: 'Generate primes that are not close together'
+   907→    };
+   908→  }
+   909→  
+   910→  // Check Wiener's attack
+   911→  results.wienerAttack = wienerAttack(n, e);
+   912→  
+   913→  return results;
+   914→}
+   915→
+   916→// ============================================================================
+   917→// ECC ATTACKS MODULE
+   918→// ============================================================================
+   919→
+   920→interface ECCValidationRequest {
+   921→  curveName?: string;
+   922→  pointX?: string;
+   923→  pointY?: string;
+   924→  generatorX?: string;
+   925→  generatorY?: string;
+   926→  prime?: string;
+   927→  order?: string;
+   928→  a?: string;
+   929→  b?: string;
+   930→}
+   931→
+   932→// Invalid Curve Point Attack
+   933→function explainInvalidCurveAttack(): object {
+   934→  return {
+   935→    name: 'Invalid Curve Point Attack',
+   936→    yearDiscovered: 1998 (concept), 2015 (practical TLS attacks),
+   937→    researchers: ['Joye', 'Quisquater'], ['Jager', 'Schwenk', 'Somorovsky'],
+   938→    description: `Some EC implementations don't verify that points are on the curve.
+   939→
+   940→Normal operation: P = (x,y) where y² = x³ + ax + b (mod p)
+   941→Attack: Use point P' = (x,y') where y'² ≠ x³ + ax + b (mod p)
+   942→
+   943→If validation is skipped, operations happen in different group:
+   944→- Group order may be smooth (small prime factors)
+   945→- ECDLP becomes easy in this group
+   946→- Result leaks information about nonce/scalar`,
+   947→    attackRequirements: [
+   948→      'EC implementation skips point-on-curve validation',
+   949→      'Attacker can supply arbitrary coordinates',
+   950→      'Scalar multiplication executed without validation'
+   951→    ],
+   952→    realWorldExploits: {
+   953→      openssl: 'OpenSSL CVE-2015-6583 (fixed in 1.0.2b)',
+   954→      java: 'Java CVE-2015-2611 (fixed in 6u91, 7u79, 80u7)',
+   955→      tls: 'TLS ECDH key exchange vulnerable in some stacks'
+   956→    },
+   957→    mitigation: [
+   958→      'ALWAYS validate points are on the curve before operations',
+   959→      'Use constant-time scalar multiplication',
+   960→      'Consider twist-secure curves (Curve25519, Curve448)',
+   961→      'Use X25519/X448 which encode points safely'
+   962→    ],
+   963→    codeExample: {
+   964→      vulnerable: `
+   965→// VULNERABLE - no validation
+   966→function multiply(point, scalar) {
+   967→  return scalarMult(point, scalar); // Works even if point not on curve!
+   968→}`,
+   969→      secure: `
+   970→// SECURE - validate first
+   971→function multiply(point, scalar) {
+   972→  if (!isOnCurve(point)) throw new Error("Invalid point");
+   973→  return scalarMult(point, scalar);
+   974→}`
+   975→    }
+   976→  };
+   977→}
+   978→
+   979→// Small Subgroup Confinement Attack
+   980→function explainSmallSubgroupAttack(): object {
+   981→  return {
+   982→    name: 'Small Subgroup Confinement Attack',
+   983→    alsoKnownAs: 'Small Subgroup Attack, Invalid Curve Attack variant',
+   984→    description: `Attacker forces computation into subgroup of small order:
+   985→
+   986→1. Normal group G has order n (large prime ~2^256)
+   987→2. Attacker provides point P of small order r (e.g., r = 2, 4, etc.)
+   988→3. Victim computes Q = k*P where k is their private key
+   989→4. Since ord(P) = r, Q = (k mod r)*P
+   990→5. Attacker learns k mod r
+   991→6. Repeat with different small orders to get CRT of k`,
+   992→    mathematicalBasis: {
+   993→      groupTheory: 'If P has order r, then k*P depends only on k mod r',
+   994→      chineseRemainder: 'Knowing k mod r1, k mod r2, ... allows recovering k',
+   995→      requiredOrders: 'Product of small orders must exceed key space'
+   996→    },
+   997→    attackScenario: {
+   998→      protocol: 'ECDH key exchange',
+   999→      steps: [
+  1000→        'Attacker sends small-order point as their public key',
+
+[showing lines 1-1000 of 2523; use offset=1001 with limit to continue reading]

