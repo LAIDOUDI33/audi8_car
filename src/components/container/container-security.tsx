@@ -55,79 +55,76 @@ import {
 
 // Icons - Kubernetes and container focused
 import {
-  Container,
-  Box,
-  Shield,
-  ShieldCheck,
-  ShieldAlert,
-  ShieldOff,
-  Lock,
-  Unlock,
-  Cpu,
-  Network,
-  Server,
-  Database,
-  GitBranch,
-  Eye,
-  EyeOff,
-  AlertTriangle,
-  AlertCircle,
-  CheckCircle2,
-  XCircle,
-  Clock,
-  Play,
-  RefreshCw,
-  Settings,
-  Plus,
-  Trash2,
-  Search,
-  Filter,
-  Download,
-  Upload,
-  Terminal,
-  Key,
-  Globe,
-  Info,
-  Loader2,
-  ChevronRight,
-  ChevronDown,
-  Layers,
-  Package,
-  HardDrive,
-  Activity,
-  Zap,
-  Radio,
-  Anchor,
-  Ship,
-  Hexagon,
-  Cube,
-  Boxes,
-  Workflow,
-  TreePine,
-  FolderTree,
-  UserCheck,
-  Users,
-  KeyRound,
-  FileCode,
-  Bug,
-  Virus,
-  ScanLine,
-  Radar,
-  Crosshair,
-  Target,
-  Ban,
-  CheckSquare,
-  Square,
-  MoreVertical,
-  ExternalLink,
-  Copy,
-  Maximize2,
-  Minimize2,
-  ArrowUpRight,
-  ArrowDownRight,
-  Minus,
-  LayoutGrid,
-} from 'lucide-react';
+  Container, 
+  Box, 
+  Shield, 
+  ShieldCheck, 
+  ShieldAlert, 
+  ShieldOff, 
+  Lock, 
+  Unlock, 
+  Cpu, 
+  Network, 
+  Server, 
+  Database, 
+  GitBranch, 
+  Eye, 
+  EyeOff, 
+  AlertTriangle, 
+  AlertCircle, 
+  CheckCircle2, 
+  XCircle, 
+  Clock, 
+  Play, 
+  RefreshCw, 
+  Settings, 
+  Plus, 
+  Trash2, 
+  Search, 
+  Filter, 
+  Download, 
+  Upload, 
+  Terminal, 
+  Key, 
+  Globe, 
+  Info, 
+  Loader2, 
+  ChevronRight, 
+  ChevronDown, 
+  Layers, 
+  Package, 
+  HardDrive, 
+  Activity, 
+  Zap, 
+  Radio, 
+  Anchor, 
+  Ship, 
+  Hexagon, 
+  Boxes, 
+  Workflow, 
+  TreePine, 
+  FolderTree, 
+  UserCheck, 
+  Users, 
+  KeyRound, 
+  FileCode, 
+  Bug, 
+  ScanLine, 
+  Radar, 
+  Crosshair, 
+  Target, 
+  Ban, 
+  CheckSquare, 
+  Square, 
+  MoreVertical, 
+  ExternalLink, 
+  Copy, 
+  Maximize2, 
+  Minimize2, 
+  ArrowUpRight, 
+  ArrowDownRight, 
+  Minus, 
+  LayoutGrid} from 'lucide-react';
 
 // ============================================================================
 // TYPE DEFINITIONS
@@ -940,7 +937,7 @@ const StatusIndicator: React.FC<{ status: string }> = ({ status }) => {
     failed: { color: 'text-red-500', icon: XCircle, label: 'Failed' },
     clean: { color: 'text-green-500', icon: ShieldCheck, label: 'Clean' },
     suspicious: { color: 'text-yellow-500', icon: AlertTriangle, label: 'Suspicious' },
-    infected: { color: 'text-red-500', icon: Virus, label: 'Infected' },
+    infected: { color: 'text-red-500', icon: ShieldAlert, label: 'Infected' },
     open: { color: 'text-red-500', icon: AlertCircle, label: 'Open' },
     acknowledged: { color: 'text-yellow-500', icon: Eye, label: 'Acknowledged' },
     resolved: { color: 'text-green-500', icon: CheckCircle2, label: 'Resolved' },
@@ -1257,7 +1254,7 @@ export default function ContainerSecurityDashboard() {
 
               <Card className="bg-slate-800/50 border-slate-700 backdrop-blur">
                 <CardHeader className="pb-2">
-                  <CardTitle className="text-sm font-medium text-slate-400 flex items-center gap-2"><Cube className="h-4 w-4" /> Workloads</CardTitle>
+                  <CardTitle className="text-sm font-medium text-slate-400 flex items-center gap-2"><Box className="h-4 w-4" /> Workloads</CardTitle>
                 </CardHeader>
                 <CardContent>
                   <div className="grid grid-cols-3 gap-2 text-center">
@@ -1451,7 +1448,7 @@ export default function ContainerSecurityDashboard() {
                   <CardContent>
                     <div className="grid grid-cols-2 gap-3 text-sm">
                       <div className="flex items-center gap-2 text-slate-400"><Server className="h-4 w-4" /><span>{cluster.nodeCount} nodes</span></div>
-                      <div className="flex items-center gap-2 text-slate-400"><Cube className="h-4 w-4" /><span>{cluster.podCount} pods</span></div>
+                      <div className="flex items-center gap-2 text-slate-400"><Box className="h-4 w-4" /><span>{cluster.podCount} pods</span></div>
                       <div className="flex items-center gap-2 text-slate-400"><FolderTree className="h-4 w-4" /><span>{cluster.namespaceCount} namespaces</span></div>
                       <div className="flex items-center gap-2 text-slate-400"><Clock className="h-4 w-4" /><span>{cluster.lastScanAt ? formatTimeAgo(cluster.lastScanAt) : 'Never'}</span></div>
                     </div>
@@ -1535,7 +1532,7 @@ export default function ContainerSecurityDashboard() {
           <TabsContent value="workloads" className="space-y-6">
             <Tabs defaultValue="pods">
               <TabsList className="bg-slate-800 border border-slate-700">
-                <TabsTrigger value="pods" className="data-[state=active]:bg-slate-700"><Cube className="h-4 w-4 mr-1" /> Pods ({pods.length})</TabsTrigger>
+                <TabsTrigger value="pods" className="data-[state=active]:bg-slate-700"><Box className="h-4 w-4 mr-1" /> Pods ({pods.length})</TabsTrigger>
                 <TabsTrigger value="deployments" className="data-[state=active]:bg-slate-700"><Layers className="h-4 w-4 mr-1" /> Deployments ({deployments.length})</TabsTrigger>
                 <TabsTrigger value="serviceaccounts" className="data-[state=active]:bg-slate-700"><KeyRound className="h-4 w-4 mr-1" /> Service Accounts ({serviceAccounts.length})</TabsTrigger>
               </TabsList>
@@ -1544,7 +1541,7 @@ export default function ContainerSecurityDashboard() {
                 <Card className="bg-slate-800/50 border-slate-700 backdrop-blur">
                   <CardHeader>
                     <div className="flex items-center justify-between">
-                      <CardTitle className="flex items-center gap-2"><Cube className="h-5 w-5 text-blue-400" /> Running Pods</CardTitle>
+                      <CardTitle className="flex items-center gap-2"><Box className="h-5 w-5 text-blue-400" /> Running Pods</CardTitle>
                       <Input placeholder="Search pods..." value={searchQuery} onChange={e => setSearchQuery(e.target.value)} className="w-64 bg-slate-700 border-slate-600 text-white placeholder:text-slate-500" />
                     </div>
                   </CardHeader>
@@ -1694,7 +1691,7 @@ export default function ContainerSecurityDashboard() {
               </Card>
               <Card className="bg-slate-800/50 border-slate-700 backdrop-blur">
                 <CardContent className="pt-6 text-center">
-                  <Virus className="h-8 w-8 mx-auto text-purple-400 mb-2" />
+                  <ShieldAlert className="h-8 w-8 mx-auto text-purple-400 mb-2" />
                   <p className="text-2xl font-bold">{imageStats.infected}</p>
                   <p className="text-xs text-slate-400">Infected</p>
                 </CardContent>

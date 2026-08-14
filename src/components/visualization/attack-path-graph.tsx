@@ -1157,9 +1157,11 @@ export function AttackPathGraph({ className = '', compact = false }: AttackPathG
       canvas.height = 800;
       
       img.onload = () => {
-        ctx?.fillStyle = '#0f172a';
-        ctx?.fillRect(0, 0, canvas.width, canvas.height);
-        ctx?.drawImage(img, 0, 0);
+        if (ctx) {
+          ctx.fillStyle = '#0f172a';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0);
+        }
         
         const link = document.createElement('a');
         link.download = 'attack-path-graph.png';

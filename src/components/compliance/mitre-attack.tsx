@@ -47,7 +47,7 @@ import {
 import {
   Target,
   Shield,
-  Crosshairs,
+  Crosshair,
   Eye,
   Search,
   Filter,
@@ -837,7 +837,7 @@ export default function MitreAttackDashboard() {
               Matrix View
             </TabsTrigger>
             <TabsTrigger value="mapping" className="data-[state=active]:bg-background text-xs sm:text-sm py-2">
-              <Crosshairs className="h-4 w-4 mr-1 sm:mr-2 hidden sm:inline" />
+              <Crosshair className="h-4 w-4 mr-1 sm:mr-2 hidden sm:inline" />
               Vuln Mapping
             </TabsTrigger>
             <TabsTrigger value="adversaries" className="data-[state=active]:bg-background text-xs sm:text-sm py-2">
@@ -1071,7 +1071,7 @@ export default function MitreAttackDashboard() {
                       </>
                     ) : (
                       <>
-                        <Crosshairs className="h-4 w-4 mr-2" />
+                        <Crosshair className="h-4 w-4 mr-2" />
                         Map to ATT&CK Techniques
                       </>
                     )}

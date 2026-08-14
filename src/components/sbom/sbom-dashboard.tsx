@@ -124,7 +124,7 @@ import {
   PieChart,
   TreePine,
   ListChecks,
-  Warning,
+  AlertTriangle as WarningIcon,
   CheckSquare,
   Square,
   ChevronLeft,
@@ -152,7 +152,7 @@ import {
   Tag,
   Hash,
   Type,
-  Version,
+  Tag as Version,
   Settings,
   SlidersHorizontal,
   Maximize2,
@@ -2592,7 +2592,7 @@ export function SbomDashboard() {
                     <SelectItem value="critical">Critical Only</SelectItem>
                     <SelectItem value="high">High Only</SelectItem>
                     <SelectItem value="medium">Medium Only</SelectItem>
-SelectItem value="low">Low Only</SelectItem>
+                    <SelectItem value="low">Low Only</SelectItem>
                   </SelectContent>
                 </Select>
                 <div className="flex items-center gap-2">

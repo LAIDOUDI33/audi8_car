@@ -1353,4 +1353,8 @@ curl "http://target:8080/tomcatwar.jsp?cmd=id&pwd=j"`,
     name: "Chromium Site Isolation Incorrect Implementation",
     description: "Incorrect implementation in site isolation",
     affectedVersions: ["Chromium < 112.0.5615.137"],
-    remedi
+    remediation: "Update Chromium/Chrome to latest version",
+    severity: "medium",
+    year: 2023
+  }
+];

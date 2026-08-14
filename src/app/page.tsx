@@ -80,7 +80,7 @@ import {
   Pause, SkipForward, RotateCcw, MoreVertical,
   Maximize2, Minimize2, ZoomIn, ListFilter,
   ArrowUpDown, Star, Flag, Tag, Calendar,
-  Loader2, Sparkles,
+  Loader2, Sparkles, Plug,
 } from 'lucide-react';
 
 // Import Report Customizer
@@ -127,6 +127,23 @@ import { MobileCard, vulnCardConfig, scanCardConfig } from '@/components/mobile/
 
 // Import Advanced Hacking Tools Dashboard
 import { AdvancedToolsDashboard } from '@/components/hacking/advanced-tools-dashboard';
+
+// Import Phase 3 - Advanced Security Features
+import { AiAnalysis } from '@/components/ai/ai-analysis';
+import MitreAttackDashboard from '@/components/compliance/mitre-attack';
+import { PentestWorkflows } from '@/components/pentest/pentest-workflows';
+import { ThreatDashboard } from '@/components/threat-intel/threat-dashboard';
+import { ComplianceDashboard } from '@/components/compliance/compliance-dashboard';
+import { CloudSecurity } from '@/components/cloud/cloud-security';
+import ContainerSecurityDashboard from '@/components/container/container-security';
+import { AttackPathGraph } from '@/components/visualization/attack-path-graph';
+
+// Import Phase 4 - Next-Gen Features
+import { SecurityAssistant } from '@/components/ai/security-assistant';
+import { BasDashboard } from '@/components/bas/bas-dashboard';
+import DigitalTwin from '@/components/digital-twin/digital-twin';
+import { SbomDashboard } from '@/components/sbom/sbom-dashboard';
+import ZeroTrustDashboard from '@/components/zero-trust/zero-trust-dashboard';
 
 // Import useIsMobile hook
 import { useIsMobile as useMobileHook } from '@/hooks/use-mobile';
@@ -935,6 +952,23 @@ function Sidebar({
     { id: 'tags', label: 'Tags & Groups', icon: Tag },
     { id: 'reports', label: 'Reports', icon: FileText },
     { id: 'api-docs', label: 'API Docs', icon: CodeXml },
+    
+    // Phase 3 - Advanced Security Features
+    { id: 'ai-analysis', label: 'AI Analysis', icon: Sparkles },
+    { id: 'mitre-attack', label: 'MITRE ATT&CK', icon: Target },
+    { id: 'pentest', label: 'Pentest Automation', icon: Terminal },
+    { id: 'threat-intel', label: 'Threat Intelligence', icon: Radar },
+    { id: 'compliance-dashboard', label: 'Compliance Hub', icon: Scale },
+    { id: 'cloud-security', label: 'Cloud Security', icon: Cloud },
+    { id: 'container-security', label: 'K8s Scanner', icon: Container },
+    { id: 'attack-paths', label: 'Attack Paths', icon: Route },
+    
+    // Phase 4 - Next-Gen Features
+    { id: 'security-assistant', label: 'AI Assistant', icon: ShieldCheck },
+    { id: 'bas', label: 'BAS Simulator', icon: Crosshair },
+    { id: 'digital-twin', label: 'Digital Twin', icon: Globe2 },
+    { id: 'sbom', label: 'SBOM Supply Chain', icon: Package },
+    { id: 'zero-trust', label: 'Zero Trust', icon: Shield },
   ];
 
   const SidebarContent = () => (
@@ -4124,6 +4158,97 @@ export default function SecurityAuditDashboard() {
           {activeView === 'advanced-tools' && (
             <div className="h-[calc(100vh-8rem)]">
               <AdvancedToolsDashboard />
+            </div>
+          )}
+
+          {/* ===== PHASE 3: AI ANALYSIS DASHBOARD ===== */}
+          {activeView === 'ai-analysis' && (
+            <div className="h-[calc(100vh-8rem)]">
+              <AiAnalysis />
+            </div>
+          )}
+
+          {/* ===== PHASE 3: MITRE ATT&CK MATRIX ===== */}
+          {activeView === 'mitre-attack' && (
+            <div className="h-[calc(100vh-8rem)]">
+              <MitreAttackDashboard />
+            </div>
+          )}
+
+          {/* ===== PHASE 3: PENTEST AUTOMATION ===== */}
+          {activeView === 'pentest' && (
+            <div className="h-[calc(100vh-8rem)]">
+              <PentestWorkflows />
+            </div>
+          )}
+
+          {/* ===== PHASE 3: THREAT INTELLIGENCE ===== */}
+          {activeView === 'threat-intel' && (
+            <div className="h-[calc(100vh-8rem)]">
+              <ThreatDashboard />
+            </div>
+          )}
+
+          {/* ===== PHASE 3: COMPLIANCE HUB ===== */}
+          {activeView === 'compliance-dashboard' && (
+            <div className="h-[calc(100vh-8rem)]">
+              <ComplianceDashboard />
+            </div>
+          )}
+
+          {/* ===== PHASE 3: CLOUD SECURITY ===== */}
+          {activeView === 'cloud-security' && (
+            <div className="h-[calc(100vh-8rem)]">
+              <CloudSecurity />
+            </div>
+          )}
+
+          {/* ===== PHASE 3: K8s CONTAINER SCANNER ===== */}
+          {activeView === 'container-security' && (
+            <div className="h-[calc(100vh-8rem)]">
+              <ContainerSecurityDashboard />
+            </div>
+          )}
+
+          {/* ===== PHASE 3: ATTACK PATH GRAPH ===== */}
+          {activeView === 'attack-paths' && (
+            <div className="h-[calc(100vh-8rem)]">
+              <AttackPathGraph />
+            </div>
+          )}
+
+          {/* ===== PHASE 4: AI SECURITY ASSISTANT ===== */}
+          {activeView === 'security-assistant' && (
+            <div className="h-[calc(100vh-8rem)]">
+              <SecurityAssistant />
+            </div>
+          )}
+
+          {/* ===== PHASE 4: BAS SIMULATOR ===== */}
+          {activeView === 'bas' && (
+            <div className="h-[calc(100vh-8rem)]">
+              <BasDashboard />
+            </div>
+          )}
+
+          {/* ===== PHASE 4: DIGITAL TWIN ===== */}
+          {activeView === 'digital-twin' && (
+            <div className="h-[calc(100vh-8rem)]">
+              <DigitalTwin />
+            </div>
+          )}
+
+          {/* ===== PHASE 4: SBOM SUPPLY CHAIN ===== */}
+          {activeView === 'sbom' && (
+            <div className="h-[calc(100vh-8rem)]">
+              <SbomDashboard />
+            </div>
+          )}
+
+          {/* ===== PHASE 4: ZERO TRUST DASHBOARD ===== */}
+          {activeView === 'zero-trust' && (
+            <div className="h-[calc(100vh-8rem)]">
+              <ZeroTrustDashboard />
             </div>
           )}
         </main>

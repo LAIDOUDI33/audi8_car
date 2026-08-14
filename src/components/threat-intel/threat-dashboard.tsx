@@ -2229,63 +2229,6 @@ export function ThreatDashboard({ className = '' }: ThreatDashboardProps) {
   );
 }
 
-// Sword icon for campaigns
-function Sword({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5"></polyline>
-      <line x1="13" y1="19" x2="19" y2="13"></line>
-      <line x1="16" y1="16" x2="20" y2="20"></line>
-      <line x1="19" y1="21" x2="21" y2="19"></line>
-    </svg>
-  );
-}
-
-// Skull icon
-function Skull({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="9" cy="12" r="1"></circle>
-      <circle cx="15" cy="12" r="1"></circle>
-      <path d="M8 20v2h8v-2"></path>
-      <path d="M12.5 17l-.5-1-.5 1h1z"></path>
-      <path d="M16 20a2 2 0 0 0 1.56-3.25 8 8 0 1 0-11.12 0A2 2 0 0 0 8 20"></path>
-    </svg>
-  );
-}
-
-// Ghost icon
-function Ghost({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M9 10h.01"></path>
-      <path d="M15 10h.01"></path>
-      <path d="M12 2a8 8 0 0 0-8 8v12l3-3 2 2 3-3 3 3 2-2 3 3V10a8 8 0 0 0-8-8z"></path>
-    </svg>
-  );
-}
-
-// Crown icon
-function Crown({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M2 4l3 12h14l3-12-6 7-4-7-4 7-6-7zm3 16h14"></path>
-    </svg>
-  );
-}
-
-// UserX icon
-function UserX({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
-      <circle cx="9" cy="7" r="4"></circle>
-      <line x1="17" y1="8" x2="23" y2="14"></line>
-      <line x1="23" y1="8" x2="17" y2="14"></line>
-    </svg>
-  );
-}
-
 // Timeline events generator
 function generateTimelineEvents(): Array<{ date: string; title: string; description: string; severity: string }> {
   return [
