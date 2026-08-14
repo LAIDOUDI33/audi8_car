@@ -16,8 +16,10 @@ interface RouteParams {
 
 // GET /api/integrations/[provider] - Get integration by provider
 export async function GET(request: NextRequest, { params }: RouteParams) {
+  let provider: string = 'unknown';
   try {
-    const { provider } = await params;
+    const resolvedParams = await params;
+    provider = resolvedParams.provider;
     
     // Validate provider
     const validProviders = Object.values(IntegrationProvider);
@@ -64,9 +66,9 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       all: integrations.length > 1 ? integrations : undefined
     });
   } catch (error) {
-    console.error(`Error fetching ${provider} integration:`, error);
+    console.error(`Error fetching ${provider ?? 'unknown'} integration:`, error);
     return NextResponse.json(
-      { success: false, error: `Failed to fetch ${provider} integration` },
+      { success: false, error: `Failed to fetch ${provider ?? 'unknown'} integration` },
       { status: 500 }
     );
   }
@@ -74,8 +76,10 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
 
 // PUT /api/integrations/[provider] - Update integration config
 export async function PUT(request: NextRequest, { params }: RouteParams) {
+  let provider: string = 'unknown';
   try {
-    const { provider } = await params;
+    const resolvedParams = await params;
+    provider = resolvedParams.provider;
     const body = await request.json();
     const { id, name, config, isActive, syncEnabled } = body;
 
@@ -134,9 +138,9 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
       data: updatedIntegration
     });
   } catch (error) {
-    console.error(`Error updating ${provider} integration:`, error);
+    console.error(`Error updating ${provider ?? 'unknown'} integration:`, error);
     return NextResponse.json(
-      { success: false, error: `Failed to update ${provider} integration` },
+      { success: false, error: `Failed to update ${provider ?? 'unknown'} integration` },
       { status: 500 }
     );
   }
@@ -144,8 +148,10 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
 
 // DELETE /api/integrations/[provider] - Remove integration
 export async function DELETE(request: NextRequest, { params }: RouteParams) {
+  let provider: string = 'unknown';
   try {
-    const { provider } = await params;
+    const resolvedParams = await params;
+    provider = resolvedParams.provider;
     const { searchParams } = new URL(request.url);
     const id = searchParams.get('id');
 
@@ -192,9 +198,9 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
       message: `${provider} integration deleted successfully`
     });
   } catch (error) {
-    console.error(`Error deleting ${provider} integration:`, error);
+    console.error(`Error deleting ${provider ?? 'unknown'} integration:`, error);
     return NextResponse.json(
-      { success: false, error: `Failed to delete ${provider} integration` },
+      { success: false, error: `Failed to delete ${provider ?? 'unknown'} integration` },
       { status: 500 }
     );
   }

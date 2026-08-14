@@ -49,7 +49,7 @@ export async function GET(
     }
 
     // Generate the detailed technical report HTML
-    const htmlContent = generateDetailedTechnicalReport(scan);
+    const htmlContent = generateDetailedTechnicalReport(scan as any);
 
     return new NextResponse(htmlContent, {
       status: 200,
@@ -1724,7 +1724,7 @@ function generateAttackSurfaceSection(vulns: VulnerabilityData[], services: Serv
           <td><strong>${s.port}</strong></td>
           <td>${s.service}</td>
           <td>${s.product || '-'}</td>
-          <td>${getServiceConcern(s.service)}</td>
+          <td>${getServiceConcern(s.service ?? '')}</td>
         </tr>`).join('')}
       </tbody>
     </table>` : ''}
@@ -1878,7 +1878,7 @@ function generateAppendixSection(vulns: VulnerabilityData[]): string {
     <h3 style="margin-top:24px;margin-bottom:16px;font-size:16px;">CWE Categories Referenced</h3>
     <div style="display:flex;flex-wrap:wrap;gap:8px">
       ${cwes.map(cwe => `
-      <a href="https://cwe.mitre.org/data/definitions/${cwe.replace('CWE-', '')}.html" target="_blank" 
+      <a href="https://cwe.mitre.org/data/definitions/${(cwe ?? '').replace('CWE-', '')}.html" target="_blank" 
          style="padding:6px 12px;background:var(--bg-secondary);border-radius:6px;font-size:12px;text-decoration:none;color:var(--accent)">
         ${cwe} →
       </a>`).join('')}

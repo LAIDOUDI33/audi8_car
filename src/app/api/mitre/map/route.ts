@@ -52,7 +52,7 @@ interface MappingResult {
 }
 
 interface EvidenceItem {
-  type: 'pattern' | 'cwe' | 'vector' | 'historical';
+  type: 'pattern' | 'cwe' | 'vector' | 'historical' | 'category';
   description: string;
   weight: number;
 }
@@ -143,11 +143,8 @@ const CWE_TO_ATTACK_MAP: Record<string, { techniqueIds: string[]; confidence: nu
   'CWE-269': { techniqueIds: ['T1068', 'T1078'], confidence: 0.89 }, // Improper Privilege Management
   'CWE-29': { techniqueIds: ['T1110', 'T1110.003', 'T1110.004'], confidence: 0.75 }, // Array Index Out of Bounds
   'CWE-400': { techniqueIds: ['T1499', 'T1498'], confidence: 0.83 }, // Resource Exhaustion
-  'CWE-502': { techniqueIds: ['T1059', 'T1203', 'T1140'], confidence: 0.92 }, // Deserialization of Untrusted Data
-  'CWE-611': { techniqueIds: ['T1190', 'T1005', 'T1048.003'], confidence: 0.91 }, // Improper Restriction of XML External Entity
   'CWE-77': { techniqueIds: ['T1059', 'T1059.003', 'T1059.004'], confidence: 0.89 }, // Command Injection
   'CWE-90': { techniqueIds: ['T1190', 'T1005'], confidence: 0.87 }, // Improper Neutralization
-  'CWE-94': { techniqueIds: ['T1059', 'T1203'], confidence: 0.88 }, // Code Injection
   'CWE-95': { techniqueIds: ['T1059', 'T1059.001'], confidence: 0.86 }, // eval injection
 };
 
@@ -231,7 +228,7 @@ function mapVulnerabilityToTechniques(vuln: Vulnerability): MappingResult {
 
     additionalTechs.forEach(tech => {
       if (!mappedTechniques.find(t => t.id === tech.id)) {
-        mappedTechniques.push(tech);
+        mappedTechniques.push(tech as Technique);
         totalConfidence += 0.3 * SEVERITY_WEIGHTS[vuln.severity];
         weightSum += 0.3;
       }

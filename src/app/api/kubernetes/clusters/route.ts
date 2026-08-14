@@ -154,7 +154,7 @@ export async function GET(request: NextRequest) {
     clusters = clusters.map(c => ({
       ...c,
       config: c.config || null,
-    }));
+    })) as K8sCluster[];
   }
 
   return NextResponse.json({

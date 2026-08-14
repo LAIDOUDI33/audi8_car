@@ -521,7 +521,7 @@ function MarkdownRenderer({ content }: { content: string }) {
               key={idx}
               className="bg-muted p-3 rounded-md my-3 overflow-x-auto text-sm"
             >
-              <code className="font-mono">{segment.code}</code>
+              <code className="font-mono">{(segment as { type: string; content: string; language?: string; code?: string }).code || segment.content}</code>
             </pre>
           );
         }
@@ -535,7 +535,10 @@ function MarkdownRenderer({ content }: { content: string }) {
             <div key={idx}>
               {/* Filter out table rows from regular rendering */}
               {React.Children.map(renderedLines, (child) => {
-                if (React.isValidElement(child) && child.props.children?.some?.((c: string) => c?.includes('|'))) {
+                if (React.isValidElement(child) && Array.isArray((child.props as Record<string, unknown>).children) && ((child.props as Record<string, unknown>).children as Array<unknown>)?.some?.((c: unknown) => {
+                  const str = typeof c === 'string' ? c : JSON.stringify(c);
+                  return str.includes('|');
+                })) {
                   return (
                     <div className="overflow-x-auto my-3">
                       <table className="w-full border-collapse">

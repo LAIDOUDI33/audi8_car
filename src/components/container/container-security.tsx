@@ -641,7 +641,8 @@ const generateMockPods = (): K8sPod[] => [
       name: 'debug-container',
       image: 'nicolaka/netshoot:latest',
       imagePullPolicy: 'Always',
-      securityContext: { privileged: true, hostNetwork: true, hostPID: true, hostIPC: true },
+      ports: [],
+      securityContext: { privileged: true, hostNetwork: true, hostPID: true, hostIPC: true } as Record<string, boolean | string>,
     }],
     podSecurityStandard: 'privileged',
     vulnerabilities: 12,
@@ -708,7 +709,7 @@ const generateMockDeployments = (): Deployment[] => [
     labels: { app: 'worker', component: 'jobs' },
     selector: { app: 'worker-jobs' },
     podTemplate: {
-      containers: [{ name: 'worker', image: 'registry.corp.internal/worker:v1.2.0', imagePullPolicy: 'IfNotPresent', resources: { requests: { cpu: '250m', memory: '256Mi' }, limits: { cpu: '1000m', memory: '1Gi' } } }],
+      containers: [{ name: 'worker', image: 'registry.corp.internal/worker:v1.2.0', imagePullPolicy: 'IfNotPresent', ports: [], resources: { requests: { cpu: '250m', memory: '256Mi' }, limits: { cpu: '1000m', memory: '1Gi' } } }],
     },
   },
 ];

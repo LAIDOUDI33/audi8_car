@@ -179,7 +179,7 @@ export async function POST(
           if (controller.signal.aborted) break;
           
           try {
-            const serviceUrl = strategy.urlBuilder(toolConfig.port, endpoint);
+            const serviceUrl = strategy.urlBuilder(String(toolConfig.port), endpoint);
             attemptedUrls.push(serviceUrl);
             
             console.log(`[GATEWAY] Attempting ${strategy.name}: ${serviceUrl}`);

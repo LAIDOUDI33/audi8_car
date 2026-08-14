@@ -32,7 +32,7 @@ interface NavIcon {
 export interface MobileNavItem {
   id: string;
   label: string;
-  icon: NavIcon | React.ElementType;
+  icon: NavIcon | React.ElementType | string;
   badge?: number | string;
   disabled?: boolean;
 }

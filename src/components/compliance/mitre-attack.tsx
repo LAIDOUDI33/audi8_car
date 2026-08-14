@@ -1212,8 +1212,9 @@ export default function MitreAttackDashboard() {
                       // Find the technique from our data
                       let technique: Technique | null = null;
                       for (const tactic of ATTACK_TACTICS) {
-                        technique = tactic.techniques.find(t => t.id === techId) ||
+                        const found = tactic.techniques.find(t => t.id === techId) ||
                           tactic.techniques.flatMap(t => t.subTechniques || []).find(st => st.id === techId);
+                        if (found) technique = found;
                         if (technique) break;
                       }
 

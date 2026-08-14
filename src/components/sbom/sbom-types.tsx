@@ -94,6 +94,7 @@ export interface RiskItem {
   description: string;
   remediation: string;
   epssScore: number;
+  epssPercentile?: number;
   timeToFix?: string;
   businessImpact: 'critical' | 'high' | 'medium' | 'low';
 }

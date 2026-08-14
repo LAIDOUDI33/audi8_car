@@ -590,10 +590,10 @@ pipeline {
                 sh '''
                     docker run --rm \\
                         -e API_KEY="$SECURITI_API_KEY" \\
-                        -e TARGET="${env.GIT_URL}" \\
-                        -e COMMIT="${env.GIT_COMMIT}" \\
-                        -e BRANCH="${env.GIT_BRANCH}" \\
-                        -e ACTOR="${env.CHANGE_AUTHOR}" \\
+                        -e TARGET="\${env.GIT_URL}" \\
+                        -e COMMIT="\${env.GIT_COMMIT}" \\
+                        -e BRANCH="\${env.GIT_BRANCH}" \\
+                        -e ACTOR="\${env.CHANGE_AUTHOR}" \\
                         -e FAIL_THRESHOLD="$FAIL_THRESHOLD" \\
                         -e SCAN_TYPE="$SCAN_TYPE" \\
                         ${sarif ? '-e OUTPUT_FORMAT="sarif" \\' : ''}
@@ -1118,6 +1118,7 @@ echo "Scan triggered! Check your SECURITI dashboard for results."
                     testingConnection={testingConnection === integration.id}
                     connectionResult={testingConnection === integration.id ? connectionResult : null}
                     generateConfigYaml={generateConfigYaml}
+                    generateBadgeMarkdown={generateBadgeMarkdown}
                     StatusBadge={StatusBadge}
                     ProviderIcon={ProviderIcon}
                   />
@@ -1186,6 +1187,7 @@ function IntegrationCard({
   testingConnection,
   connectionResult,
   generateConfigYaml,
+  generateBadgeMarkdown,
   StatusBadge,
   ProviderIcon,
 }: {
@@ -1202,6 +1204,7 @@ function IntegrationCard({
   testingConnection: boolean;
   connectionResult: { success: boolean; message: string } | null;
   generateConfigYaml: (integration?: CicdIntegration) => string;
+  generateBadgeMarkdown: (integration: CicdIntegration) => string;
   StatusBadge: React.FC<{ status: string }>;
   ProviderIcon: React.FC<{ provider: string }>;
 }) {

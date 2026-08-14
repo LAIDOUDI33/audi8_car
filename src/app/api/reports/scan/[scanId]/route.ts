@@ -521,7 +521,7 @@ function generateExecutiveSummary(scan: any, vulns: any[], riskScore: number): s
 }
 
 function generateRecommendationsText(vulns: any[]): string {
-  const recs = [];
+  const recs: string[] = [];
   
   const criticalCount = vulns.filter(v => v.severity === 'CRITICAL').length;
   const highCount = vulns.filter(v => v.severity === 'HIGH').length;
@@ -557,7 +557,7 @@ function getRiskDescription(score: number): string {
 }
 
 function getSummaryBulletPoints(counts: Record<string, number>, score: number): string {
-  const points = [];
+  const points: string[] = [];
   if (counts.CRITICAL > 0) points.push(`<strong>${counts.CRITICAL} Critical</strong> issue(s) requiring immediate attention`);
   if (counts.HIGH > 0) points.push(`<strong>${counts.HIGH} High</strong> severity issue(s) should be addressed promptly`);
   if (counts.MEDIUM > 0) points.push(`<strong>${counts.MEDIUM} Medium</strong> severity issue(s) for scheduled remediation`);
@@ -570,7 +570,7 @@ function getSummaryBulletPoints(counts: Record<string, number>, score: number): 
 }
 
 function generateRecommendationsHtml(vulns: any[], score: number): string {
-  const items = [];
+  const items: { priority: string; title: string; desc: string }[] = [];
   
   const criticalHigh = vulns.filter(v => ['CRITICAL', 'HIGH'].includes(v.severity));
   if (criticalHigh.length > 0) {

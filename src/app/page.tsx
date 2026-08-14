@@ -204,6 +204,7 @@ interface ScanItem {
   startedAt: string;
   completedAt: string | null;
   createdAt: string;
+  target?: string;
   _count?: { targets: number };
 }
 
@@ -2283,7 +2284,7 @@ export default function SecurityAuditDashboard() {
       totalVulns: vulns.length,
       riskScore: data?.riskScore || 0,
       generatedAt: new Date().toISOString(),
-      targetUrl: scanTargets || target || 'Unknown Target'
+      targetUrl: scanTargets || 'Unknown Target'
     });
 
     downloadFile(reportContent, `security-scan-${scanName}-${new Date().toISOString().split('T')[0]}.html`, 'text/html');
@@ -2340,7 +2341,7 @@ export default function SecurityAuditDashboard() {
         severity: f.severity || f.risk || 'MEDIUM',
         category: f.category || toolId.toUpperCase(),
         cvssScore: f.cvssScore || f.score,
-        location: f.location || f.url || f.parameter || target,
+        location: f.location || f.url || f.parameter || scanTargets,
         verificationStatus: 'VERIFIED_TRUE_POSITIVE',
         description: f.description || f.evidence || f.detail || '',
         discoveredAt: new Date().toISOString()
@@ -2376,7 +2377,7 @@ export default function SecurityAuditDashboard() {
         totalVulns: vulns.length,
         riskScore: Math.min(100, (severityCounts.CRITICAL * 25 + severityCounts.HIGH * 15 + severityCounts.MEDIUM * 8)),
         generatedAt: new Date().toISOString(),
-        targetUrl: resultData?.target || target || 'Unknown Target'
+        targetUrl: resultData?.target || scanTargets || 'Unknown Target'
       });
 
       downloadFile(reportContent, `tool-report-${toolId}-${new Date().toISOString().split('T')[0]}.html`, 'text/html');
@@ -3640,7 +3641,7 @@ export default function SecurityAuditDashboard() {
                       </SelectTrigger>
                       <SelectContent>
                         {(data?.recentScans || []).length > 0 ? (
-                          data.recentScans.map((scan: ScanItem) => (
+                          (data?.recentScans || []).map((scan: ScanItem) => (
                             <SelectItem key={scan.id} value={scan.id}>
                               <div className="flex items-center gap-2">
                                 <span>{scan.name}</span>

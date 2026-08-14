@@ -899,7 +899,7 @@ export function ScanTemplates() {
                                     <Badge key={fw} variant="secondary" className="text-xs">{fw}</Badge>
                                   ))
                                 ) : (
-                                  ['MITRE ATT&CK', 'OWASP', NIST].map(fw => (
+                                  ['MITRE ATT&CK', 'OWASP', 'NIST'].map(fw => (
                                     <Badge key={fw} variant="secondary" className="text-xs">{fw}</Badge>
                                   ))
                                 )}

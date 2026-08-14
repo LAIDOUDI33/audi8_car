@@ -16,8 +16,10 @@ interface RouteParams {
 
 // POST /api/integrations/[provider]/tickets - Create tickets
 export async function POST(request: NextRequest, { params }: RouteParams) {
+  let provider = 'unknown';
   try {
-    const { provider } = await params;
+    const paramsData = await params;
+    provider = paramsData.provider;
     const body = await request.json();
     const { vulnerabilityIds, customFields = {}, integrationId } = body;
 
@@ -80,7 +82,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       include: {
         asset: true,
         scan: true
-      }
+      } as any
     });
 
     if (vulnerabilities.length === 0) {
@@ -94,7 +96,13 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     const results = await createTickets(upperProvider, config, vulnerabilities, customFields);
 
     // Save tickets to database and update integration stats
-    const savedTickets = [];
+    const savedTickets: Array<{
+      id: string;
+      externalId: string;
+      externalUrl: string | null;
+      title: string;
+      status: string;
+    }> = [];
     for (const result of results) {
       if (result.success && result.ticket) {
         const savedTicket = await db.ticket.create({
@@ -299,7 +307,21 @@ async function createJiraTickets(
   const baseUrl = String(url).replace(/\/+$/, '');
   const authHeader = `Basic ${Buffer.from(`${email}:${apiToken}`).toString('base64')}`;
 
-  const results = [];
+  const results: Array<{
+    success: boolean;
+    vulnerabilityId: string;
+    scanId?: string;
+    ticket?: {
+      externalId: string;
+      externalUrl?: string;
+      title: string;
+      description: string;
+      status: string;
+      priority: string;
+      severity?: string;
+    };
+    error?: string;
+  }> = [];
 
   for (const vuln of vulnerabilities) {
     try {
@@ -326,8 +348,8 @@ async function createJiraTickets(
           issuetype: { name: String(issueType) },
           priority: { name: priority },
           labels: [`${labelPrefix}${vuln.severity?.toString().toLowerCase() || 'unknown'}`],
-          ...(defaultAssignee && { assignee: { name: String(defaultAssignee) } }),
-          ...customFields
+          ...(defaultAssignee ? { assignee: { name: String(defaultAssignee) } } : {}),
+          ...Object.entries(customFields).reduce((acc, [k, v]) => ({ ...acc, [k]: v }), {} as Record<string, any>)
         }
       };
 
@@ -419,7 +441,21 @@ async function createServiceNowTickets(
     }
   }
 
-  const results = [];
+  const results: Array<{
+    success: boolean;
+    vulnerabilityId: string;
+    scanId?: string;
+    ticket?: {
+      externalId: string;
+      externalUrl?: string;
+      title: string;
+      description: string;
+      status: string;
+      priority: string;
+      severity?: string;
+    };
+    error?: string;
+  }> = [];
 
   for (const vuln of vulnerabilities) {
     try {
@@ -434,9 +470,9 @@ async function createServiceNowTickets(
         severity: mapSNPriority(vuln.severity as string | undefined),
         impact: Math.max(1, snPriority - 1),
         urgency: snPriority,
-        ...(assignmentGroup && { assignment_group: String(assignmentGroup) }),
+        ...(assignmentGroup ? { assignment_group: String(assignmentGroup) } : {}),
         contact_type: 'Integration',
-        ...customFields
+        ...Object.entries(customFields).reduce((acc, [k, v]) => ({ ...acc, [k]: v }), {} as Record<string, any>)
       };
 
       const response = await fetch(`${baseUrl}/api/now/table/${table}`, {
@@ -514,7 +550,21 @@ async function createWebhookTickets(
     }));
   }
 
-  const results = [];
+  const results: Array<{
+    success: boolean;
+    vulnerabilityId: string;
+    scanId?: string;
+    ticket?: {
+      externalId: string;
+      externalUrl?: string;
+      title: string;
+      description: string;
+      status: string;
+      priority: string;
+      severity?: string;
+    };
+    error?: string;
+  }> = [];
 
   for (const vuln of vulnerabilities) {
     try {
@@ -593,7 +643,7 @@ async function createWebhookTickets(
           vulnerabilityId: vuln.id as string,
           scanId: vuln.scanId as string | undefined,
           ticket: {
-            externalId: `webhook_${Date.now()}_${vuln.id?.slice(0, 8)}`,
+            externalId: `webhook_${Date.now()}_${(vuln.id as string)?.slice(0, 8)}`,
             title: `[Security] ${vuln.title}`,
             description,
             status: 'Delivered',

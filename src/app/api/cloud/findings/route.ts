@@ -116,11 +116,11 @@ export async function GET(request: NextRequest) {
     let findings = generateMockFindings();
 
     // Apply filters
-    if (provider && provider !== 'all') {
+    if (provider && (provider as string) !== 'all') {
       findings = findings.filter(f => f.provider === provider);
     }
 
-    if (severity && severity !== 'all') {
+    if (severity && (severity as string) !== 'all') {
       findings = findings.filter(f => f.severity === severity);
     }
 

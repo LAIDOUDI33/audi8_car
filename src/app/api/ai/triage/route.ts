@@ -303,11 +303,11 @@ function calculatePriorityScore(
   };
 
   const score = Math.round(
-    factors.cvss * weights.cvssWeight +
-    factors.exploitability * weights.exploitabilityWeight +
-    factors.businessImpact * weights.businessImpactWeight +
-    factors.threatIntel * weights.threatIntelWeight +
-    factors.assetExposure * weights.assetExposureWeight
+    factors.cvss * (weights.cvssWeight ?? 0.25) +
+    factors.exploitability * (weights.exploitabilityWeight ?? 0.20) +
+    factors.businessImpact * (weights.businessImpactWeight ?? 0.25) +
+    factors.threatIntel * (weights.threatIntelWeight ?? 0.15) +
+    factors.assetExposure * (weights.assetExposureWeight ?? 0.15)
   );
 
   return {
@@ -545,6 +545,7 @@ export async function POST(request: NextRequest) {
       
       // Build triage result
       const triage: TriageResult = {
+        id: id,
         priority,
         aiPriorityScore: aiScore,
         originalSeverity: vulnData.severity,

@@ -552,7 +552,7 @@ export async function GET(request: NextRequest) {
                     kill_chain_phases: [{ kill_chain_name: 'mitre-attack', phase_name: tactic.shortName.toLowerCase().replace(/\s+/g, '-') }],
                     x_mitre_is_subtechnique: true,
                     x_mitre_parent: tech.id,
-                  });
+                  } as any);
                 });
               }
 

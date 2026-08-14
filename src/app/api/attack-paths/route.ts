@@ -65,6 +65,7 @@ interface PathCalculationParams {
   maxDepth?: number;
   includeLateralMovement?: boolean;
   includePrivilegeEscalation?: boolean;
+  options?: Record<string, unknown>;
 }
 
 // ============================================================================
@@ -353,7 +354,7 @@ export async function GET(request: NextRequest) {
     }
     
     // Calculate additional metrics if requested
-    let metrics = null;
+    let metrics: Record<string, unknown> | null = null;
     if (includeMetrics) {
       const pivotPoints = identifyPivotPoints(mockEdges);
       const criticalNodes = mockNodes.filter(n => n.riskLevel === 'critical');

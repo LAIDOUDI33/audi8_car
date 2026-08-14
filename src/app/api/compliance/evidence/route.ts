@@ -552,7 +552,6 @@ export async function PUT(request: NextRequest) {
       id: evidenceId, // Prevent ID changes
       version: (existing.version || 1) + 1,
       uploadedAt: existing.uploadedAt, // Preserve original upload date
-      uploadedAt: existing.uploadedAt,
     };
 
     // Recalculate status

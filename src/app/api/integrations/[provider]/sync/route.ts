@@ -16,8 +16,10 @@ interface RouteParams {
 
 // POST /api/integrations/[provider]/sync - Sync ticket statuses
 export async function POST(request: NextRequest, { params }: RouteParams) {
+  let provider: string = 'unknown';
   try {
-    const { provider } = await params;
+    const resolvedParams = await params;
+    provider = resolvedParams.provider;
     const body = await request.json();
     const { integrationId, ticketIds } = body;
 
@@ -138,7 +140,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       }
     });
   } catch (error) {
-    console.error(`Error syncing ${provider} tickets:`, error);
+    console.error(`Error syncing ${provider ?? 'unknown'} tickets:`, error);
     return NextResponse.json(
       { 
         success: false, 
@@ -205,7 +207,12 @@ async function syncJiraTickets(
   const baseUrl = String(url).replace(/\/+$/, '');
   const authHeader = `Basic ${Buffer.from(`${email}:${apiToken}`).toString('base64')}`;
 
-  const results = [];
+  const results: Array<{
+    ticketId: string;
+    success: boolean;
+    status?: string;
+    error?: string;
+  }> = [];
 
   for (const ticket of tickets) {
     try {
@@ -277,7 +284,12 @@ async function syncServiceNowTickets(
   const baseUrl = String(instanceUrl).replace(/\/+$/, '');
   const authHeader = `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`;
 
-  const results = [];
+  const results: Array<{
+    ticketId: string;
+    success: boolean;
+    status?: string;
+    error?: string;
+  }> = [];
 
   for (const ticket of tickets) {
     try {

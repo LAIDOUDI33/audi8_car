@@ -201,20 +201,15 @@ import {
   ScanHeart, 
   ScanSearch, 
   User, 
-  Keyboard, 
-  ScanQrCode, 
-  Hand, 
-  Smile, 
-  Tablet, 
-  ScanUser as ScanUserIcon, 
-  ScanSparkles as ScanSparklesIcon, 
-  ScanStar as ScanStarIcon, 
-  ScanTablet as ScanTabletIcon, 
-  ScanTerminal as ScanTerminalIcon, 
-  ScanGesture as ScanGestureIcon, 
-  ScanSmile as ScanSmileIcon, 
-  ScanKeyboard as ScanKeyboardIcon, 
-  ScanScreen as ScanScreenIcon} from 'lucide-react';
+  UserCheck as ScanUserIcon,
+  Sparkles as ScanSparklesIcon,
+  Star as ScanStarIcon,
+  Tablet as ScanTabletIcon,
+  Terminal as ScanTerminalIcon,
+  Hand as ScanGestureIcon,
+  Smile as ScanSmileIcon,
+  Keyboard as ScanKeyboardIcon,
+  Monitor as ScanScreenIcon} from 'lucide-react';
 
 // ============================================================================
 // TYPE DEFINITIONS
@@ -223,7 +218,7 @@ import {
 export type CloudProvider = 'aws' | 'azure' | 'gcp' | 'all';
 
 export type AssetType = 
-  | 'ec2' | 'instance' | 'vm'
+  | 'ec2' | 'instance' | 'vm' | 'compute'
   | 's3' | 'storage' | 'blob' | 'bucket'
   | 'rds' | 'database' | 'sql'
   | 'lambda' | 'function'
@@ -1440,7 +1435,7 @@ export function CloudSecurity() {
                               </Badge>
                             </TableCell>
                             <TableCell className="text-sm">
-                              {asset.cost > 0 ? formatCurrency(asset.cost) : '-'}
+                              {(asset.cost ?? 0) > 0 ? formatCurrency(asset.cost ?? 0) : '-'}
                             </TableCell>
                             <TableCell>
                               <DropdownMenu>
@@ -1857,7 +1852,7 @@ export function CloudSecurity() {
                   <p className="text-xs text-muted-foreground">Encryption</p>
                 </div>
                 <div className="p-3 bg-muted/50 rounded-lg text-center">
-                  <p className="text-2xl font-bold">{selectedAsset.cost > 0 ? formatCurrency(selectedAsset.cost) : '-'}</p>
+                  <p className="text-2xl font-bold">{(selectedAsset.cost ?? 0) > 0 ? formatCurrency(selectedAsset.cost ?? 0) : '-'}</p>
                   <p className="text-xs text-muted-foreground">Monthly Cost</p>
                 </div>
               </div>

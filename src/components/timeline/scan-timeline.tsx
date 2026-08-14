@@ -234,8 +234,8 @@ export function ScanTimeline() {
   // Calculate trend compared to previous scan
   const getTrend = (scan: ScanItem, index: number, group: ScanItem[]) => {
     if (index >= group.length - 1) return null;
-    const prevVulns = parseVulns(group[index + 1].vulnsBySeverity);
-    const currVulns = parseVulns(scan.vulnsBySeverity);
+    const prevVulns = parseVulns(group[index + 1].vulnsBySeverity ?? '');
+    const currVulns = parseVulns(scan.vulnsBySeverity ?? '');
     const prevTotal = Object.values(prevVulns).reduce((a, b) => a + b, 0);
     const currTotal = Object.values(currVulns).reduce((a, b) => a + b, 0);
     
@@ -381,7 +381,7 @@ export function ScanTimeline() {
                       const typeConfig = SCAN_TYPE_CONFIG[scan.scanType] || SCAN_TYPE_CONFIG.CUSTOM;
                       const StatusIcon = statusConfig.icon;
                       const TypeIcon = typeConfig.icon;
-                      const vulns = parseVulns(scan.vulnsBySeverity);
+                      const vulns = parseVulns(scan.vulnsBySeverity ?? '');
                       const trend = getTrend(scan, index, groupScans);
                       const isExpanded = expandedScans.has(scan.id);
 

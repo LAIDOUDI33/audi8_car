@@ -11,10 +11,10 @@ import { NextRequest, NextResponse } from 'next/server';
 // TYPE DEFINITIONS
 // ============================================================================
 
-type CloudProvider = 'aws' | 'azure' | 'gcp';
+type CloudProvider = 'aws' | 'azure' | 'gcp' | 'all';
 
 type AssetType = 
-  | 'ec2' | 'instance' | 'vm'
+  | 'ec2' | 'instance' | 'vm' | 'compute'
   | 's3' | 'storage' | 'blob' | 'bucket'
   | 'rds' | 'database' | 'sql'
   | 'lambda' | 'function'
@@ -35,7 +35,8 @@ type AssetType =
   | 'guardduty' | 'security-center'
   | 'config' | 'policy'
   | 'cloudtrail' | 'monitor'
-  | 'other';
+  | 'other'
+  | 'all';
 
 interface CloudAsset {
   id: string;

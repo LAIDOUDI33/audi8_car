@@ -337,9 +337,11 @@ export async function POST(request: NextRequest) {
       // Wait a moment then check if it's responding
       setTimeout(async () => {
         const isRunning = await isPortInUse(service.port);
+        const current = runningServices.get(service.name);
         runningServices.set(service.name, {
-          ...runningServices.get(service.name),
+          ...current,
           status: isRunning ? 'running' : 'error',
+          startedAt: current?.startedAt ?? new Date(),
         });
       }, 3000);
       

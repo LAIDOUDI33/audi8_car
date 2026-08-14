@@ -18,7 +18,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { Separator } from '@/components/ui/dialog';
+import { Separator } from '@/components/ui/separator';
 import {
   Select,
   SelectContent,
@@ -179,7 +179,7 @@ export function NetworkDiscovery() {
           if (result.status === 'completed') {
             setIsScanning(false);
             setProgress(100);
-            setHistory(prev => [result, ...prev.slice(0, 9)]);
+            setScanHistory(prev => [result, ...prev.slice(0, 9)]);
           }
         }
       } catch (e) {

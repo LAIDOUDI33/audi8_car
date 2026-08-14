@@ -281,7 +281,7 @@ export function ScanScheduler() {
     setExecutingId(schedule.id);
     
     try {
-      const response = await fetch(`/api/schedules/${id}/execute`, {
+      const response = await fetch(`/api/schedules/${schedule.id}/execute`, {
         method: 'POST',
       });
 

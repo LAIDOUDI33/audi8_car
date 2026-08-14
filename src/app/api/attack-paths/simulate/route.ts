@@ -49,7 +49,7 @@ interface SimulationResult {
 
 interface AttackChainStep {
   stepNumber: number;
-  phase: 'reconnaissance' | 'initial-access' | 'execution' | 'persistence' | 'lateral-movement' | 'collection' | 'exfiltration' | 'impact';
+  phase: 'reconnaissance' | 'discovery' | 'initial-access' | 'execution' | 'persistence' | 'lateral-movement' | 'collection' | 'exfiltration' | 'impact';
   title: string;
   description: string;
   techniques: string[];

@@ -28,7 +28,7 @@ import {
 export async function POST(request: NextRequest) {
   try {
     const body: GenerateComparisonRequest = await request.json();
-    const { baselineScanId, comparisonScanId, options = {} } = body;
+    const { baselineScanId, comparisonScanId, options = {} as { includeComplianceImpact?: boolean } } = body;
 
     // Validate required fields
     if (!baselineScanId || !comparisonScanId) {
@@ -113,7 +113,7 @@ export async function POST(request: NextRequest) {
     };
 
     // Include compliance impact if requested
-    if (options.includeComplianceImpact) {
+    if (options?.includeComplianceImpact) {
       comparisonReport.complianceImpact = calculateComplianceImpact(
         baselineScan,
         comparisonScan
@@ -176,7 +176,7 @@ export async function GET() {
           },
         });
 
-        const allVulns = targets.flatMap(t => t.asset.vulnerabilities);
+        const allVulns = targets.flatMap(t => t.asset?.vulnerabilities || []);
         const riskScore = calculateRiskScoreFromVulns(allVulns);
 
         return {

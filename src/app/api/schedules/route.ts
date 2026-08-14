@@ -30,7 +30,7 @@ export async function GET(request: NextRequest) {
     // Calculate next run time for each schedule (simplified)
     const schedulesWithNextRun = schedules.map(schedule => ({
       ...schedule,
-      nextRunAt: calculateNextRun(schedule.cronExpression, schedule.lastRunAt),
+      nextRunAt: calculateNextRun(schedule.cronExpression, schedule.lastRunAt?.toISOString() ?? null),
     }));
     
     return NextResponse.json({

@@ -297,6 +297,7 @@ export async function GET(request: NextRequest) {
             trend: score.trend,
             lastCalculated: score.lastCalculated,
           };
+          return acc;
         }, {} as Record<string, unknown>),
         details: allScores,
       },

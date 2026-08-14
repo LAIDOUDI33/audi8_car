@@ -995,7 +995,7 @@ function RadarChart({ scores }: { scores: PillarScore[] }) {
             key={i}
             x={x}
             y={y}
-            textAnchor={textAnchor}
+            textAnchor={textAnchor as "end" | "inherit" | "start" | "middle"}
             dominantBaseline="middle"
             className="fill-current text-xs font-medium text-gray-700 dark:text-gray-300"
           >

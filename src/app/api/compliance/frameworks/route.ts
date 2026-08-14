@@ -415,7 +415,7 @@ const hipaaFramework: Framework = {
       name: 'Technical Access Control',
       description: 'Implement technical policies for ePHI access',
       category: 'Technical',
-      value: 18,
+      weight: 18,
       requirements: [
         'Unique user identification',
         'Emergency access procedure',
@@ -711,7 +711,6 @@ const gdprFramework: Framework = {
       name: 'Breach Notification',
       description: 'Notify supervisory authority of personal data breaches within 72 hours',
       category: 'Breach',
-      riskLevel: 'critical',
       weight: 11,
       requirements: [
         'Breach detection capability',

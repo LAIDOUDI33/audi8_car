@@ -2178,7 +2178,7 @@ export function ThreatDashboard({ className = '' }: ThreatDashboardProps) {
                                     className="font-mono text-xs cursor-pointer hover:bg-accent"
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      setSelectedCVE(alert.relatedCVE);
+                                      setSelectedCVE(alert.relatedCVE ?? null);
                                     }}
                                   >
                                     {alert.relatedCVE}

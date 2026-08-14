@@ -168,22 +168,22 @@ import {
   ZoomIn,
   ZoomOut,
   Fullscreen,
-  ExitFullscreen,
+  Minimize as ExitFullscreenIcon,
   ExternalLink,
-  InternalLink,
+  Link as InternalLinkIcon,
   Hash,
   AtSign,
   Slash,
-  Backslash,
+  Slash as BackslashIcon,
   Braces,
   Parentheses,
   Brackets,
-  AngleBracket,
+  Code as AngleBracketIcon,
   DollarSign,
   Percent,
   PoundSterling,
   Euro,
-  Yen,
+  CircleDollarSign as YenIcon,
   Bitcoin,
   CreditCard,
   Wallet,
@@ -191,7 +191,7 @@ import {
   Calculator,
   Scale,
   Gavel,
-  Balance,
+  Scale as BalanceIcon,
   Heart,
   Star,
   Flag,
@@ -205,9 +205,9 @@ import {
   Gem,
   Sparkles,
   Wand2,
-  MagicWand,
+  Wand2 as MagicWandIcon,
   PartyPopper,
-  Confetti,
+  PartyPopper as ConfettiIcon,
   Gift,
   Cake,
   CandlestickChart,
@@ -2797,8 +2797,8 @@ export function AdvancedToolsDashboard() {
               </div>
 
               {/* Tool Categories */}
-              {(selectedCategory === 'all' ? Object.entries(toolsByCategory) : [[selectedCategory, filteredTools]]).map(
-                ([category, tools]) => {
+              {(selectedCategory === 'all' ? Object.entries(toolsByCategory) : [[selectedCategory, filteredTools]] as [string, ToolConfig[]][]).map(
+                ([category, tools]: [string, ToolConfig[]]) => {
                   const catDef = categories.find((c) => c.id === category);
                   if (!catDef || tools.length === 0) return null;
                   

@@ -185,7 +185,7 @@ export async function GET(request: NextRequest) {
     let connectors = generateMockConnectors();
 
     // Apply filters
-    if (provider && provider !== 'all') {
+    if (provider && (provider as string) !== 'all') {
       connectors = connectors.filter(c => c.provider === provider);
     }
 

@@ -41,7 +41,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Find integration if specified
-    let integration = null;
+    let integration: any = null;
     if (integrationId) {
       integration = await db.cicdIntegration.findUnique({
         where: { id: integrationId },

@@ -72,7 +72,7 @@ export async function GET(request: NextRequest) {
           },
         });
 
-        const allVulns = targets.flatMap(t => t.asset.vulnerabilities);
+        const allVulns = targets.flatMap(t => t.asset?.vulnerabilities || []);
         
         return {
           ...scan,

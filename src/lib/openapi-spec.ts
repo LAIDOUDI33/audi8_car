@@ -15,13 +15,7 @@ export interface OpenAPIParameter {
   in: 'path' | 'query' | 'header' | 'cookie';
   required?: boolean;
   description?: string;
-  schema: {
-    type: string;
-    enum?: string[];
-    default?: string | number;
-    example?: any;
-    items?: { type: string };
-  };
+  schema: Record<string, any>;
 }
 
 export interface OpenAPIRequestBody {
@@ -784,6 +778,7 @@ const apiPaths: Record<string, OpenAPIPathItem> = {
           description: 'Scan deleted successfully',
           content: {
             'application/json': {
+              schema: { type: 'object' },
               example: { success: true, message: 'Scan deleted' },
             },
           },
@@ -930,6 +925,7 @@ const apiPaths: Record<string, OpenAPIPathItem> = {
           description: 'Missing required fields',
           content: {
             'application/json': {
+              schema: { type: 'object' },
               example: { success: false, error: 'Missing required field: title' },
             },
           },
@@ -1286,6 +1282,7 @@ const apiPaths: Record<string, OpenAPIPathItem> = {
           description: 'Tool execution started',
           content: {
             'application/json': {
+              schema: { type: 'object' },
               example: {
                 success: true,
                 jobId: 'job-abc123',
@@ -2002,6 +1999,7 @@ const apiPaths: Record<string, OpenAPIPathItem> = {
           description: 'Action completed',
           content: {
             'application/json': {
+              schema: { type: 'object' },
               example: {
                 message: 'Start all services completed',
                 results: [
@@ -2026,6 +2024,7 @@ const apiPaths: Record<string, OpenAPIPathItem> = {
           description: 'Cache cleared',
           content: {
             'application/json': {
+              schema: { type: 'object' },
               example: { message: 'Service cache cleared' },
             },
           },
@@ -2064,7 +2063,8 @@ const apiPaths: Record<string, OpenAPIPathItem> = {
           description: 'Discovery data',
           content: {
             'application/json': {
-              examples: {
+              schema: { type: 'object' },
+              example: {
                 'network-info': {
                   value: {
                     localIP: '192.168.1.100',
@@ -2122,6 +2122,7 @@ const apiPaths: Record<string, OpenAPIPathItem> = {
           description: 'Discovery scan initiated',
           content: {
             'application/json': {
+              schema: { type: 'object' },
               example: {
                 scanId: 'scan-1705312345678-abc123def',
                 message: 'Discovery scan started',
@@ -2153,6 +2154,7 @@ const apiPaths: Record<string, OpenAPIPathItem> = {
           description: 'Operation completed',
           content: {
             'application/json': {
+              schema: { type: 'object' },
               example: { message: 'Scan cancelled', scanId: 'scan-abc123' },
             },
           },

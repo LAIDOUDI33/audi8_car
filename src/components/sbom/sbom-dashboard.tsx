@@ -74,6 +74,7 @@ import type {
   RemediationAction,
   SeverityLevel,
   DashboardTab,
+  ComplianceStatus,
 } from './sbom-types';
 import {
   Shield,
@@ -541,11 +542,6 @@ const mockCves: Record<string, CveInfo[]> = {
       severity: 'medium',
       cvssScore: 5.9,
       cvssVector: 'CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:L',
-      epssScore: 0.37890,
-      epssPercentile: 59.87,
-      publishedDate: '2022-07-13',
-      modifiedDate: '2023-08-10',
-      description: 'ReDoS vulnerability in date parsing with malicious input strings.',
       epssScore: 0.37890,
       epssPercentile: 59.87,
       publishedDate: '2022-07-13',
@@ -1315,7 +1311,7 @@ const complianceChecks: ComplianceCheck[] = [
     category: 'PW.6 (Protect Software)',
     requirement: 'Implement supply chain security controls',
     status: 'non-compliant',
-    evidence: null,
+    evidence: undefined,
     lastChecked: '2024-01-10T12:00:00Z',
     notes: 'SLSA level 2 implementation in progress; target Q2 2024',
   },
@@ -1400,7 +1396,7 @@ const complianceChecks: ComplianceCheck[] = [
     category: 'RV.4 (Respond to Vulnerabilities)',
     requirement: 'Share vulnerability information with downstream consumers',
     status: 'pending-review',
-    evidence: null,
+    evidence: undefined,
     lastChecked: '2024-01-08T14:00:00Z',
     notes: 'Process under legal review',
   },
@@ -2909,7 +2905,7 @@ export function SbomDashboard() {
                       </div>
                       <Progress value={risk.epssScore * 100} className="h-2 mb-2" />
                       <div className="flex justify-between text-xs text-muted-foreground">
-                        <span>Percentile: {risk.epssPercentile.toFixed(1)}</span>
+                        <span>Percentile: {(risk.epssPercentile ?? 0).toFixed(1)}</span>
                         <span>Score: {risk.score}</span>
                       </div>
                     </div>

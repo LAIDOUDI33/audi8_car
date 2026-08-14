@@ -358,18 +358,25 @@ Return ONLY valid JSON array.`;
     // Handle both array and object responses
     const steps = Array.isArray(parsed) ? parsed : (parsed.steps || parsed.remediation || []);
     
-    return steps.map((step: Record<string, unknown>, index: number) => ({
-      step: (step.step as number) || index + 1,
-      title: (step.title as string) || `Remediation Step ${index + 1}`,
-      description: (step.description as string) || 'Implement security controls.',
-      codeExample: step.codeExample as string | undefined,
-      priority: ((['immediate', 'short-term', 'long-term'] as const).includes(step.priority as string) 
-        ? step.priority as 'immediate' | 'short-term' | 'long-term' 
-        : 'short-term') as 'immediate' | 'short-term' | 'long-term',
-      effort: ((['low', 'medium', 'high'] as const).includes(step.effort as string)
-        ? step.effort as 'low' | 'medium' | 'high'
-        : 'medium') as 'low' | 'medium' | 'high'
-    }));
+    return steps.map((step: Record<string, unknown>, index: number) => {
+      const stepPriority = step.priority as string;
+      const stepEffort = step.effort as string;
+      const validPriorities = ['immediate', 'short-term', 'long-term'] as const;
+      const validEfforts = ['low', 'medium', 'high'] as const;
+      
+      return {
+        step: (step.step as number) || index + 1,
+        title: (step.title as string) || `Remediation Step ${index + 1}`,
+        description: (step.description as string) || 'Implement security controls.',
+        codeExample: step.codeExample as string | undefined,
+        priority: (validPriorities.includes(stepPriority as typeof validPriorities[number]) 
+          ? stepPriority 
+          : 'short-term') as 'immediate' | 'short-term' | 'long-term',
+        effort: (validEfforts.includes(stepEffort as typeof validEfforts[number])
+          ? stepEffort
+          : 'medium') as 'low' | 'medium' | 'high'
+      };
+    });
   } catch (error) {
     console.error('Remediation generation failed:', error);
     return [

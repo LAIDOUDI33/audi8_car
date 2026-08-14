@@ -1151,7 +1151,7 @@ export function AttackPathGraph({ className = '', compact = false }: AttackPathG
       const svgData = new XMLSerializer().serializeToString(svgRef.current);
       const canvas = document.createElement('canvas');
       const ctx = canvas.getContext('2d');
-      const img = new Image();
+      const img = new window.Image();
       
       canvas.width = 1200;
       canvas.height = 800;
@@ -1813,7 +1813,7 @@ export function AttackPathGraph({ className = '', compact = false }: AttackPathG
               onClick={exportAsImage}
               className="h-24 flex-col gap-2 border-slate-600 hover:bg-slate-800 hover:border-slate-500"
             >
-              <Image className="h-8 w-8 text-green-400" alt="Export as PNG icon" />
+              <Image className="h-8 w-8 text-green-400" />
               <span>PNG Image</span>
               <span className="text-xs text-slate-500">High resolution image</span>
             </Button>
