@@ -1,5 +1,5 @@
 /**
- * Tool Registry - Shared configuration for all 30+ security tools
+ * Tool Registry - Shared configuration for all 60+ security tools
  * This is the SINGLE SOURCE OF TRUTH for tool definitions
  * Ports verified against actual microservice configurations
  */
@@ -52,6 +52,26 @@ export const TOOL_REGISTRY: Record<string, ToolConfig> = {
   // Cloud & Compliance (Ports 3060-3061)
   'cloud-scanner': { port: 3060, category: 'Cloud', description: 'Cloud security posture (AWS,Azure,GCP)' },
   'compliance-checker': { port: 3061, category: 'Compliance', description: 'CIS,NIST,PCI-DSS,HIPAA compliance' },
+
+  // P0 Critical Tools (Ports 3080-3088)
+  'c2-framework': { port: 3080, category: 'P0 Critical', description: 'C2 Framework Lite - Command & Control simulation' },
+  'mobile-scanner': { port: 3082, category: 'P0 Critical', description: 'Mobile Application Security Scanner (iOS/Android)' },
+  'iac-scanner': { port: 3087, category: 'P0 Critical', description: 'Infrastructure as Code Security Scanner' },
+  'malware-sandbox': { port: 3081, category: 'P0 Critical', description: 'Malware Analysis Sandbox Environment' },
+  'bloodhound-service': { port: 3083, category: 'P0 Critical', description: 'BloodHound AD Security Analysis Service' },
+  'siem-engine': { port: 3084, category: 'P0 Critical', description: 'SIEM Engine - Security Event Correlation' },
+  'jwt-oauth-tester': { port: 3085, category: 'P0 Critical', description: 'JWT/OAuth Security Testing Suite' },
+  'osint-framework': { port: 3086, category: 'P0 Critical', description: 'OSINT Framework - Open Source Intelligence' },
+  'pcap-analyzer': { port: 3088, category: 'P0 Critical', description: 'PCAP Analyzer - Network Forensics' },
+
+  // Advanced Hacking Tools (Ports 3096-3102)
+  'advanced-exploit-kit': { port: 3096, category: 'Advanced Hacking', description: 'Advanced Exploit Development Kit (shellcode, ROP, heap spray)' },
+  'reverse-engineering-kit': { port: 3097, category: 'Advanced Hacking', description: 'Reverse Engineering Toolkit (binary analysis, YARA, packers)' },
+  'ad-attack-suite': { port: 3098, category: 'Advanced Hacking', description: 'Active Directory Attack Suite (Kerberoasting, DCSync, Golden Ticket)' },
+  'memory-forensics': { port: 3099, category: 'Advanced Hacking', description: 'Memory Forensics Suite (Volatility-style analysis)' },
+  'red-team-ops': { port: 3100, category: 'Advanced Hacking', description: 'Red Team Operations Center (campaigns, TTPs, phishing)' },
+  'hardware-hacking-lab': { port: 3101, category: 'Advanced Hacking', description: 'Hardware Hacking Lab (firmware, JTAG, side-channel)' },
+  'cloud-pentest-suite': { port: 3102, category: 'Advanced Hacking', description: 'Cloud Pentest Suite (AWS/Azure/GCP deep testing)' },
 };
 
 /**
@@ -89,6 +109,22 @@ export function getDefaultEndpoints(toolName: string): string[] {
     'container-scanner': ['/api/scan', '/api/images', '/health'],
     'cloud-scanner': ['/api/scan', '/api/assets', '/health'],
     'compliance-checker': ['/api/check', '/api/report', '/health'],
+    'c2-framework': ['/api/agents', '/api/tasks', '/api/payloads', '/health'],
+    'mobile-scanner': ['/api/scan', '/api/analyze', '/health'],
+    'iac-scanner': ['/api/scan', '/api/analyze', '/health'],
+    'malware-sandbox': ['/api/submit', '/api/analysis', '/health'],
+    'bloodhound-service': ['/api/analyze', '/api/paths', '/health'],
+    'siem-engine': ['/api/events', '/api/alerts', '/api/rules', '/health'],
+    'jwt-oauth-tester': ['/api/test/jwt', '/api/test/oauth', '/health'],
+    'osint-framework': ['/api/search', '/api/recon', '/health'],
+    'pcap-analyzer': ['/api/analyze', '/api/extract', '/health'],
+    'advanced-exploit-kit': ['/api/generate', '/api/shellcode', '/api/encode', '/api/templates', '/health'],
+    'reverse-engineering-kit': ['/api/analyze', '/api/disassemble', '/api/detect-packer', '/health'],
+    'ad-attack-suite': ['/api/kerberoast', '/api/bloodhound', '/api/dcsync', '/api/users', '/health'],
+    'memory-forensics': ['/api/processes', '/api/network', '/api/credentials', '/health'],
+    'red-team-ops': ['/api/campaigns', '/api/ttps', '/api/phishing/create', '/health'],
+    'hardware-hacking-lab': ['/api/firmware/analyze', '/api/jtag/scan', '/api/spi/read', '/health'],
+    'cloud-pentest-suite': ['/api/aws/test', '/api/azure/test', '/api/gcp/test', '/api/container/escape', '/health'],
   };
 
   return endpointMap[toolName] || ['/api/execute', '/health'];

@@ -126,7 +126,7 @@ import { MobileNav, defaultMobileNavItems } from '@/components/mobile/mobile-nav
 import { MobileCard, vulnCardConfig, scanCardConfig } from '@/components/mobile/mobile-card';
 
 // Import Advanced Hacking Tools Dashboard
-import { AdvancedToolsDashboard } from '@/components/hacking/advanced-tools-dashboard';
+import { AdvancedHackingToolsDashboard } from '@/components/hacking/advanced-tools-dashboard';
 
 // Import Phase 3 - Advanced Security Features
 import { AiAnalysis } from '@/components/ai/ai-analysis';
@@ -4158,7 +4158,7 @@ export default function SecurityAuditDashboard() {
           {/* ===== ADVANCED HACKING TOOLS VIEW ===== */}
           {activeView === 'advanced-tools' && (
             <div className="h-[calc(100vh-8rem)]">
-              <AdvancedToolsDashboard />
+              <AdvancedHackingToolsDashboard />
             </div>
           )}
 
