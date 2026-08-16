@@ -87,6 +87,14 @@ export const TOOL_REGISTRY: Record<string, ToolConfig> = {
   'exfiltration-toolkit': { port: 3138, category: 'Data Exfiltration', description: 'Exfiltration Toolkit (DNS/HTTP/ICMP tunnels, steganography, covert channels)' },
   'ransomware-simulator': { port: 3139, category: 'Malware Simulation', description: 'Ransomware Simulator (WannaCry/Petya/Ryuk variants, backup testing, note generator)' },
   'dark-web-scanner': { port: 3142, category: 'Threat Intelligence', description: 'Dark Web Scanner (credential leaks, breach detection, marketplace monitoring, threat actors)' },
+
+  // Specialized Security Tools (Ports 3121, 3130, 3135, 3145, 3149, 3170)
+  'tunneling-suite': { port: 3121, category: 'Covert Channels', description: 'Tunneling Suite (DNS/ICMP/HTTP covert channels, exfiltration simulation, DGA detection)' },
+  'wifi-pineapple-sim': { port: 3130, category: 'Wireless Attacks', description: 'WiFi Pineapple Simulator (evil twin, Karma attacks, SSL strip, DNS spoofing, PineAP)' },
+  'privesc-db': { port: 3135, category: 'Privilege Escalation', description: 'Privilege Escalation DB (Linux/Windows privesc techniques, kernel exploits, GTFOBins)' },
+  'iot-hacking-lab': { port: 3145, category: 'IoT Security', description: 'IoT Hacking Lab (device discovery, smart home, firmware analysis, industrial IoT)' },
+  'adversarial-ml-toolkit': { port: 3149, category: 'AI/ML Security', description: 'Adversarial ML Toolkit (evasion attacks, poisoning, model extraction, LLM security)' },
+  'ctf-platform': { port: 3170, category: 'Training Platform', description: 'CTF Platform (challenge hosting, competitions, leaderboard, multiple categories)' },
 };
 
 /**
@@ -151,6 +159,12 @@ export function getDefaultEndpoints(toolName: string): string[] {
   'exfiltration-toolkit': ['/api/methods', '/api/methods/:id', '/api/test/exfiltration', '/api/detection/rules', '/health'],
   'ransomware-simulator': ['/api/variants', '/api/variants/:id', '/api/simulate', '/api/test/backup', '/api/ransomenote/generate', '/health'],
   'dark-web-scanner': ['/api/search', '/api/check/credentials', '/api/marketplace', '/api/threat-actors', '/api/report/generate', '/health'],
+  'tunneling-suite': ['/api/dns-tunnel/encode', '/api/dns-tunnel/decode', '/api/dns-tunnel/simulate', '/api/icmp-tunnel/encode', '/api/icmp-tunnel/analyze', '/api/http-tunnel/header', '/api/detect/analyze', '/api/detect/patterns', '/api/generate/payload', '/api/statistics', '/health'],
+  'wifi-pineapple-sim': ['/api/evil-twin', '/api/karma', '/api/ssl-strip', '/api/dns-spoof', '/api/packet-capture', '/api/deauth', '/api/ap-scan', '/api/clients', '/api/pineap', '/api/logging', '/api/status', '/health'],
+  'privesc-db': ['/api/scan/linux', '/api/scan/windows', '/api/database/linux', '/api/database/windows', '/api/exploits/kernel', '/api/gtfobins', '/api/check/suid', '/api/check/capabilities', '/api/check/services', '/api/generate/report', '/api/cve-database', '/health'],
+  'iot-hacking-lab': ['/api/discovery/scan', '/api/discovery/upnp', '/api/smart-home/camera', '/api/firmware/analyze', '/api/protocol/mqtt', '/api/credentials/check', '/api/vulnerabilities/lookup', '/api/reports/iot-assessment', '/health'],
+  'adversarial-ml-toolkit': ['/api/attacks/fgsm', '/api/attacks/pgd', '/api/attacks/cw', '/api/poison/backdoor', '/api/poison/label-flip', '/api/extraction/model-steal', '/api/llm/injection', '/api/llm/jailbreak', '/api/test/robustness', '/api/test/adversarial', '/api/library/techniques', '/api/reports/assessment', '/health'],
+  'ctf-platform': ['/api/challenges', '/api/challenges/:id/submit', '/api/competitions', '/api/leaderboard', '/api/admin/stats', '/health'],
 };
 
   return endpointMap[toolName] || ['/api/execute', '/health'];

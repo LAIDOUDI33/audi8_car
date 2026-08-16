@@ -80,7 +80,7 @@ import {
   Pause, SkipForward, RotateCcw, MoreVertical,
   Maximize2, Minimize2, ZoomIn, ListFilter,
   ArrowUpDown, Star, Flag, Tag, Calendar,
-  Loader2, Sparkles, Plug,
+  Loader2, Sparkles, Plug, Tunnel, Brain,
 } from 'lucide-react';
 
 // Import Report Customizer
@@ -147,6 +147,16 @@ import { BasDashboard } from '@/components/bas/bas-dashboard';
 import DigitalTwin from '@/components/digital-twin/digital-twin';
 import { SbomDashboard } from '@/components/sbom/sbom-dashboard';
 import ZeroTrustDashboard from '@/components/zero-trust/zero-trust-dashboard';
+
+// Import CTF Platform Dashboard
+import { default as CTFDashboard } from '@/components/ctf-dashboard';
+
+// Import New Specialized Security Tools
+import { WifiPineappleDashboard } from '@/components/wifi-pineapple-dashboard';
+import { PrivescDashboard } from '@/components/privesc-dashboard';
+import { TunnelingDashboard } from '@/components/tunneling-dashboard';
+import { AdversarialMLDashboard } from '@/components/adversarial-ml-dashboard';
+import { IoTHackingDashboard } from '@/components/iot-hacking-dashboard';
 
 // Import useIsMobile hook
 import { useIsMobile as useMobileHook } from '@/hooks/use-mobile';
@@ -974,6 +984,16 @@ function Sidebar({
     { id: 'digital-twin', label: 'Digital Twin', icon: Globe2 },
     { id: 'sbom', label: 'SBOM Supply Chain', icon: Package },
     { id: 'zero-trust', label: 'Zero Trust', icon: Shield },
+    
+    // CTF Platform
+    { id: 'ctf-platform', label: '🏴 CTF Platform', icon: Flag },
+
+    // Specialized Security Tools (New)
+    { id: 'wifi-pineapple-sim', label: '📡 WiFi Pineapple', icon: Wifi },
+    { id: 'privesc-db', label: '⬆️ Privilege Escalation', icon: ArrowUpRight },
+    { id: 'tunneling-suite', label: '🔓 Tunneling Suite', icon: Tunnel },
+    { id: 'adversarial-ml-toolkit', label: '🤖 Adversarial ML', icon: Brain },
+    { id: 'iot-hacking-lab', label: '🌐 IoT Hacking Lab', icon: RadioTower },
   ];
 
   const SidebarContent = () => (
@@ -4261,6 +4281,48 @@ export default function SecurityAuditDashboard() {
           {activeView === 'zero-trust' && (
             <div className="h-[calc(100vh-8rem)]">
               <ZeroTrustDashboard />
+            </div>
+          )}
+
+          {/* ===== CTF PLATFORM - Capture The Flag Challenge System ===== */}
+          {activeView === 'ctf-platform' && (
+            <div className="min-h-[calc(100vh-8rem)] px-4 py-6">
+              <CTFDashboard />
+            </div>
+          )}
+
+          {/* ===== WIFI PINEAPPLE SIMULATOR - Wireless Attack Simulation ===== */}
+          {activeView === 'wifi-pineapple-sim' && (
+            <div className="h-[calc(100vh-8rem)]">
+              <WifiPineappleDashboard />
+            </div>
+          )}
+
+          {/* ===== PRIVILEGE ESCALATION DB - Linux/Windows Privesc ===== */}
+          {activeView === 'privesc-db' && (
+            <div className="h-[calc(100vh-8rem)]">
+              <PrivescDashboard />
+            </div>
+          )}
+
+          {/* ===== TUNNELING SUITE - Covert Channels ===== */}
+          {activeView === 'tunneling-suite' && (
+            <div className="h-[calc(100vh-8rem)]">
+              <TunnelingDashboard />
+            </div>
+          )}
+
+          {/* ===== ADVERSARIAL ML TOOLKIT - AI Security Testing ===== */}
+          {activeView === 'adversarial-ml-toolkit' && (
+            <div className="h-[calc(100vh-8rem)]">
+              <AdversarialMLDashboard />
+            </div>
+          )}
+
+          {/* ===== IOT HACKING LAB - Embedded Device Security ===== */}
+          {activeView === 'iot-hacking-lab' && (
+            <div className="h-[calc(100vh-8rem)]">
+              <IoTHackingDashboard />
             </div>
           )}
         </main>
