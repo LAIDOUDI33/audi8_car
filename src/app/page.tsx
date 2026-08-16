@@ -128,6 +128,9 @@ import { MobileCard, vulnCardConfig, scanCardConfig } from '@/components/mobile/
 // Import Advanced Hacking Tools Dashboard
 import { AdvancedHackingToolsDashboard } from '@/components/hacking/advanced-tools-dashboard';
 
+// Import OSINT Dashboard (Strix-Inspired Real Intelligence)
+import { OSINTDashboard } from '@/components/osint-dashboard';
+
 // Import Phase 3 - Advanced Security Features
 import { AiAnalysis } from '@/components/ai/ai-analysis';
 import MitreAttackDashboard from '@/components/compliance/mitre-attack';
@@ -959,6 +962,7 @@ function Sidebar({
     { id: 'mitre-attack', label: 'MITRE ATT&CK', icon: Target },
     { id: 'pentest', label: 'Pentest Automation', icon: Terminal },
     { id: 'threat-intel', label: 'Threat Intelligence', icon: Radar },
+    { id: 'osint-module', label: '🔍 OSINT Module', icon: Search },
     { id: 'compliance-dashboard', label: 'Compliance Hub', icon: Scale },
     { id: 'cloud-security', label: 'Cloud Security', icon: Cloud },
     { id: 'container-security', label: 'K8s Scanner', icon: Container },
@@ -4187,6 +4191,13 @@ export default function SecurityAuditDashboard() {
           {activeView === 'threat-intel' && (
             <div className="h-[calc(100vh-8rem)]">
               <ThreatDashboard />
+            </div>
+          )}
+
+          {/* ===== OSINT MODULE (Strix-Inspired Real Intelligence) ===== */}
+          {activeView === 'osint-module' && (
+            <div className="h-[calc(100vh-8rem)] overflow-y-auto">
+              <OSINTDashboard />
             </div>
           )}
 

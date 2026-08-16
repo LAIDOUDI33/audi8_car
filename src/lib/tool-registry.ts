@@ -72,6 +72,9 @@ export const TOOL_REGISTRY: Record<string, ToolConfig> = {
   'red-team-ops': { port: 3100, category: 'Advanced Hacking', description: 'Red Team Operations Center (campaigns, TTPs, phishing)' },
   'hardware-hacking-lab': { port: 3101, category: 'Advanced Hacking', description: 'Hardware Hacking Lab (firmware, JTAG, side-channel)' },
   'cloud-pentest-suite': { port: 3102, category: 'Advanced Hacking', description: 'Cloud Pentest Suite (AWS/Azure/GCP deep testing)' },
+  
+  // OSINT Module (Port 3103) - Strix-Inspired Real Intelligence
+  'osint-module': { port: 3103, category: 'OSINT', description: 'Real OSINT Module (username hunt, email intel, domain recon, image analysis, phone lookup)' },
 };
 
 /**
@@ -125,6 +128,7 @@ export function getDefaultEndpoints(toolName: string): string[] {
     'red-team-ops': ['/api/campaigns', '/api/ttps', '/api/phishing/create', '/health'],
     'hardware-hacking-lab': ['/api/firmware/analyze', '/api/jtag/scan', '/api/spi/read', '/health'],
     'cloud-pentest-suite': ['/api/aws/test', '/api/azure/test', '/api/gcp/test', '/api/container/escape', '/health'],
+  'osint-module': ['/api/username', '/api/email', '/api/domain', '/api/image', '/api/social', '/api/footprint', '/api/phone', '/api/scan', '/health'],
   };
 
   return endpointMap[toolName] || ['/api/execute', '/health'];
