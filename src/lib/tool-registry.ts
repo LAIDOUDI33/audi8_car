@@ -75,6 +75,18 @@ export const TOOL_REGISTRY: Record<string, ToolConfig> = {
   
   // OSINT Module (Port 3103) - Strix-Inspired Real Intelligence
   'osint-module': { port: 3103, category: 'OSINT', description: 'Real OSINT Module (username hunt, email intel, domain recon, image analysis, phone lookup)' },
+  
+  // Advanced Attack Tools (Ports 3114-3142)
+  'persistence-toolkit': { port: 3114, category: 'Post-Exploitation', description: 'Persistence Toolkit (Windows/Linux/macOS persistence techniques, registry, scheduled tasks)' },
+  'web-shell-generator': { port: 3115, category: 'Web Attacks', description: 'Web Shell Generator (PHP/ASPX/JSP/Node.js shells, obfuscation, detection signatures)' },
+  'av-evasion-suite': { port: 3118, category: 'Evasion', description: 'AV Evasion Suite (static/dynamic/memory/LotL evasion, polymorphic code, LOLBins)' },
+  'phishing-portal-generator': { port: 3122, category: 'Social Engineering', description: 'Phishing Portal Generator (Gmail/Office365/AWS clones, campaign templates, training quiz)' },
+  'mitm-proxy-suite': { port: 3126, category: 'Network Attacks', description: 'MITM Proxy Suite (ARP/DNS/SSL/HTTP interception, session hijacking, injection)' },
+  'ddos-stress-tester': { port: 3127, category: 'Network Attacks', description: 'DDoS Stress Tester (volumetric/protocol/L7 attacks, amplification simulation)' },
+  'anti-forensics-kit': { port: 3119, category: 'Anti-Forensics', description: 'Anti-Forensics Kit (log cleaning, timestamp manipulation, artifact removal, data hiding)' },
+  'exfiltration-toolkit': { port: 3138, category: 'Data Exfiltration', description: 'Exfiltration Toolkit (DNS/HTTP/ICMP tunnels, steganography, covert channels)' },
+  'ransomware-simulator': { port: 3139, category: 'Malware Simulation', description: 'Ransomware Simulator (WannaCry/Petya/Ryuk variants, backup testing, note generator)' },
+  'dark-web-scanner': { port: 3142, category: 'Threat Intelligence', description: 'Dark Web Scanner (credential leaks, breach detection, marketplace monitoring, threat actors)' },
 };
 
 /**
@@ -129,7 +141,17 @@ export function getDefaultEndpoints(toolName: string): string[] {
     'hardware-hacking-lab': ['/api/firmware/analyze', '/api/jtag/scan', '/api/spi/read', '/health'],
     'cloud-pentest-suite': ['/api/aws/test', '/api/azure/test', '/api/gcp/test', '/api/container/escape', '/health'],
   'osint-module': ['/api/username', '/api/email', '/api/domain', '/api/image', '/api/social', '/api/footprint', '/api/phone', '/api/scan', '/health'],
-  };
+  'persistence-toolkit': ['/api/techniques', '/api/simulate', '/api/detect', '/api/generate/payload', '/api/audit', '/health'],
+  'web-shell-generator': ['/api/shells', '/api/generate', '/api/analyze', '/api/obfuscate', '/api/signatures', '/api/detect', '/health'],
+  'av-evasion-suite': ['/api/techniques', '/api/generate', '/api/obfuscate', '/api/check/environment', '/api/lotl-binaries', '/api/test/evasion', '/health'],
+  'phishing-portal-generator': ['/api/portals', '/api/generate', '/api/capture/credential', '/api/campaigns/:id/results', '/api/templates/email', '/api/training/quiz', '/api/analytics', '/health'],
+  'mitm-proxy-suite': ['/api/attacks', '/api/attacks/:id', '/api/simulate', '/api/capture/start', '/api/capture/sessions', '/api/capture/credentials', '/api/inject', '/api/detection/signatures', '/api/audit/network', '/health'],
+  'ddos-stress-tester': ['/api/attacks', '/api/attacks/:layer', '/api/attacks/amplification', '/api/simulate', '/api/target/analyze', '/api/mitigation/strategies', '/api/statistics/ddos', '/health'],
+  'anti-forensics-kit': ['/api/techniques', '/api/techniques/:id', '/api/simulate', '/api/checklist', '/health'],
+  'exfiltration-toolkit': ['/api/methods', '/api/methods/:id', '/api/test/exfiltration', '/api/detection/rules', '/health'],
+  'ransomware-simulator': ['/api/variants', '/api/variants/:id', '/api/simulate', '/api/test/backup', '/api/ransomenote/generate', '/health'],
+  'dark-web-scanner': ['/api/search', '/api/check/credentials', '/api/marketplace', '/api/threat-actors', '/api/report/generate', '/health'],
+};
 
   return endpointMap[toolName] || ['/api/execute', '/health'];
 }
