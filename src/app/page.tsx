@@ -3,19 +3,44 @@
 import React, { useState } from 'react';
 import UnifiedDashboard from '@/components/unified-dashboard';
 import MedicalDeviceDashboard from '@/components/medical-device-dashboard';
-import { Crosshair, Shield, Cpu, Wifi, Smartphone, Cloud, Bug, FileText, Settings } from 'lucide-react';
+// New Security Modules
+import MalwareLabDashboard from '@/components/dashboard/malware-lab-dashboard';
+import PegasusDefenderDashboard from '@/components/dashboard/pegasus-defender-dashboard';
+import MobileForensicsDashboard from '@/components/dashboard/mobile-forensics-dashboard';
+import DarkwebMonitorDashboard from '@/components/dashboard/darkweb-monitor-dashboard';
+import PhishingSimulatorDashboard from '@/components/dashboard/phishing-simulator-dashboard';
+import IncidentResponseDashboard from '@/components/dashboard/incident-response-dashboard';
+import ComplianceScannerDashboard from '@/components/dashboard/compliance-scanner-dashboard';
+import ThreatIntelDashboard from '@/components/dashboard/threat-intel-dashboard';
+import ZeroDayTrackerDashboard from '@/components/dashboard/zero-day-tracker-dashboard';
+import SocialEngineeringDashboard from '@/components/dashboard/social-engineering-dashboard';
+import { Crosshair, Shield, Cpu, Wifi, Smartphone, Cloud, Bug, FileText, Settings, Eye, Search, Phone, Mail, AlertTriangle, ShieldCheck, Radar, Lock, User, Target } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 
 // Navigation items for all dashboards
 const navItems = [
-  { id: 'unified-dashboard', label: '🎯 Command Center', icon: Crosshair, description: 'Unified Security Operations' },
-  { id: 'medical-device', label: '🏥 Medical Device Security', icon: Shield, description: 'IoMT & Healthcare' },
+  // Core
+  { id: 'unified-dashboard', label: '🎯 Command Center', icon: Crosshair, description: 'Unified Security Ops' },
+  
+  // NEW: Critical Security Modules (Batch 10)
+  { id: 'malware-lab', label: '🦠 Malware Lab', icon: Bug, description: 'Sandbox & Analysis' },
+  { id: 'pegasus-defender', label: '🛡️ Pegasus Defender', icon: Shield, description: 'Spyware Protection' },
+  { id: 'mobile-forensics', label: '📱 Mobile Forensics', icon: Smartphone, description: 'iOS/Android DFIR' },
+  { id: 'darkweb-monitor', label: '👁️ Dark Web Monitor', icon: Eye, description: 'Breach Detection' },
+  { id: 'phishing-simulator', label: '🎣 Phishing Sim', icon: Mail, description: 'Security Training' },
+  { id: 'incident-response', label: '🚨 Incident Response', icon: AlertTriangle, description: 'IR Playbooks' },
+  { id: 'compliance-scanner', label: '✅ Compliance Scanner', icon: ShieldCheck, description: 'GDPR/HIPAA/PCI' },
+  { id: 'threat-intel', label: '📡 Threat Intel', icon: Radar, description: 'IOC/APT Tracking' },
+  { id: 'zero-day-tracker', label: '💥 Zero-Day Tracker', icon: Lock, description: 'CVE Monitoring' },
+  { id: 'social-engineering', label: '🎭 Social Eng.', icon: User, description: 'OSINT & Testing' },
+  
+  // Existing Categories
+  { id: 'medical-device', label: '🏥 Medical Devices', icon: Shield, description: 'IoMT Security' },
   { id: 'network-security', label: '🌐 Network Security', icon: Wifi, description: 'Network Analysis' },
   { id: 'iot-hacking', label: '🔌 IoT Hacking', icon: Cpu, description: 'Embedded Systems' },
-  { id: 'mobile-security', label: '📱 Mobile Security', icon: Smartphone, description: 'iOS & Android' },
+  { id: 'mobile-security', label: '📲 Mobile Security', icon: Phone, description: 'App Testing' },
   { id: 'cloud-security', label: '☁️ Cloud Security', icon: Cloud, description: 'AWS/Azure/GCP' },
-  { id: 'malware-analysis', label: '🦠 Malware Analysis', icon: Bug, description: 'RE & Sandbox' },
   { id: 'reports', label: '📊 Reports', icon: FileText, description: 'Compliance & Audit' },
 ];
 
@@ -92,11 +117,24 @@ export default function Home() {
 
       {/* Main Content */}
       <main className="flex-1 overflow-auto">
+        {/* Core Views */}
         {activeView === 'unified-dashboard' && <UnifiedDashboard />}
         {activeView === 'medical-device' && <MedicalDeviceDashboard />}
         
+        {/* NEW: Critical Security Module Dashboards */}
+        {activeView === 'malware-lab' && <MalwareLabDashboard />}
+        {activeView === 'pegasus-defender' && <PegasusDefenderDashboard />}
+        {activeView === 'mobile-forensics' && <MobileForensicsDashboard />}
+        {activeView === 'darkweb-monitor' && <DarkwebMonitorDashboard />}
+        {activeView === 'phishing-simulator' && <PhishingSimulatorDashboard />}
+        {activeView === 'incident-response' && <IncidentResponseDashboard />}
+        {activeView === 'compliance-scanner' && <ComplianceScannerDashboard />}
+        {activeView === 'threat-intel' && <ThreatIntelDashboard />}
+        {activeView === 'zero-day-tracker' && <ZeroDayTrackerDashboard />}
+        {activeView === 'social-engineering' && <SocialEngineeringDashboard />}
+        
         {/* Placeholder views for other navigation items */}
-        {!['unified-dashboard', 'medical-device'].includes(activeView) && (
+        {!['unified-dashboard', 'medical-device', 'malware-lab', 'pegasus-defender', 'mobile-forensics', 'darkweb-monitor', 'phishing-simulator', 'incident-response', 'compliance-scanner', 'threat-intel', 'zero-day-tracker', 'social-engineering'].includes(activeView) && (
           <div className="flex items-center justify-center min-h-[calc(100vh-200px)] p-8">
             <div className="text-center space-y-4 max-w-md">
               <div className="w-20 h-20 rounded-full bg-muted flex items-center justify-center mx-auto">

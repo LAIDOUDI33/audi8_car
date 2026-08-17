@@ -133,6 +133,36 @@ export const TOOL_REGISTRY: Record<string, ToolConfig> = {
   
   // Batch 8: Biometric Security (3167)
   'biometric-bypass': { port: 3167, category: 'Biometric Security', description: 'Biometric Bypass Tool (fingerprint/facial/voice bypass, liveness detection, NIST compliance)' },
+  
+  // Dark Web Monitor (Port 3183)
+  'darkweb-monitor': { port: 3183, category: 'Threat Intelligence', description: 'Dark web monitoring and credential leak detection with breach database integration' },
+  
+  // Mobile Security & Spyware Defense (Port 3181)
+  'pegasus-defender': { port: 3181, category: 'Mobile Security', description: 'Advanced spyware detection & countermeasures for Pegasus, Predator, and state-sponsored surveillance tools' },
+  
+  // Phishing Simulator (Port 3184)
+  'phishing-simulator': { port: 3184, category: 'Security Awareness', description: 'Enterprise phishing simulation platform for security awareness training and testing' },
+  
+  // Malware Analysis Lab (Port 3180)
+  'malware-lab': { port: 3180, category: 'Malware Analysis', description: 'Advanced malware sandbox with static/dynamic analysis, YARA scanning, and threat intelligence' },
+  
+  // Digital Forensics Suite (3182)
+  'mobile-forensics': { port: 3182, category: 'Digital Forensics', description: 'Complete mobile device forensics toolkit for iOS/Android acquisition, extraction, and analysis' },
+  
+  // Threat Intelligence Platform (3187)
+  'threat-intel': { port: 3187, category: 'Threat Intelligence', description: 'Comprehensive threat intelligence platform with IOC feeds, APT tracking, and MITRE ATT&CK mapping' },
+  
+  // Zero-Day Tracker (3188)
+  'zero-day-tracker': { port: 3188, category: 'Vulnerability Management', description: 'Real-time CVE monitoring, zero-day tracking, and vulnerability intelligence platform' },
+  
+  // Incident Response Hub (3185)
+  'incident-response': { port: 3185, category: 'Incident Response', description: 'Automated incident response platform with playbooks, evidence management, and workflow automation' },
+  
+  // Compliance Scanner (3186)
+  'compliance-scanner': { port: 3186, category: 'Compliance & Governance', description: 'Multi-framework compliance scanner supporting GDPR, HIPAA, PCI-DSS, SOC2, ISO 27001' },
+  
+  // Social Engineering Toolkit (3189)
+  'social-engineering': { port: 3189, category: 'Social Engineering', description: 'Comprehensive OSINT and social engineering testing toolkit with pretexting, vishing, and spear phishing capabilities' },
 };
 
 /**

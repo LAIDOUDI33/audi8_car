@@ -137,7 +137,6 @@ import {
   Package,
   Box,
   Container,
-  DockerIcon,
   CloudCog,
   CloudUpload,
   CloudDownload,
@@ -371,7 +370,6 @@ import {
   Columns,
   Rows,
   Layout,
-  LayoutGrid,
   LayoutList,
   LayoutTemplate,
   PanelLeft,
@@ -628,7 +626,6 @@ import {
   ArrowDownToLeft,
   ArrowDownToRight,
   ArrowUpLeft,
-  ArrowUpRight,
   ArrowLeftUp,
   ArrowLeftDown,
   ArrowRightUp,
@@ -904,7 +901,7 @@ const allTools: ToolStatus[] = [
   { id: 'kubescape', name: 'Kubescape K8s', category: 'cloud', status: 'online', icon: Container },
 
   // Container Security
-  { id: 'docker-bench', name: 'Docker Bench', category: 'container', status: 'online', icon: DockerIcon },
+  { id: 'docker-bench', name: 'Docker Bench', category: 'container', status: 'online', icon: Container },
   { id: 'clamav', name: 'ClamAV Malware', category: 'container', status: 'online', icon: Shield },
   { id: 'trivy-container', name: 'Trivy Container', category: 'container', status: 'running', icon: Container },
   { id: 'snyk', name: 'Snyk Container', category: 'container', status: 'online', icon: ShieldCheck },
@@ -2535,17 +2532,6 @@ function Frame(props: { className?: string }) {
   );
 }
 
-function Footprints(props: { className?: string }) {
-  return (
-    <svg {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M4 16v-2.38C4 11.5 2.97 10.5 3 8c.03-2.72 1.49-6 4.5-6C9.37 2 10 3.8 10 5.5c0 3.11-2 5.66-2 8.68V16a2 2 0 1 1-4 0Z" />
-      <path d="M20 20v-2.38c0-2.12 1.03-3.12 1-5.62-.03-2.72-1.49-6-4.5-6C14.63 6 14 7.8 14 9.5c0 3.11 2 5.66 2 8.68V20a2 2 0 1 0 4 0Z" />
-      <path d="M16 17h4" />
-      <path d="M4 13h4" />
-    </svg>
-  );
-}
-
 function MagnifyingGlass(props: { className?: string }) {
   return (
     <svg {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -2555,35 +2541,5 @@ function MagnifyingGlass(props: { className?: string }) {
   );
 }
 
-function CalendarClock(props: { className?: string }) {
-  return (
-    <svg {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
-      <line x1="16" y1="2" x2="16" y2="6" />
-      <line x1="8" y1="2" x2="8" y2="6" />
-      <line x1="3" y1="10" x2="21" y2="10" />
-      <circle cx="12" cy="16" r="3" />
-      <path d="M12 14v2l1 1" />
-    </svg>
-  );
-}
+// End of file - no more local icon functions needed
 
-function Skull(props: { className?: string }) {
-  return (
-    <svg {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12 5c-4.4 0-8 3.6-8 8 0 2.2.9 4.2 2.4 5.6L6 21h12l-.4-2.4C19.1 17.2 20 15.2 20 13c0-4.4-3.6-8-8-8z" />
-      <circle cx="9" cy="12" r="1.5" />
-      <circle cx="15" cy="12" r="1.5" />
-      <path d="M10 16h4" />
-    </svg>
-  );
-}
-
-function Tag(props: { className?: string }) {
-  return (
-    <svg {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.2 2.2 0 0 0 3.112 0l4.704-4.704a2.2 2.2 0 0 0 0-3.112L12.586 2.586z" />
-      <circle cx="7.5" cy="7.5" r="1.5" fill="currentColor" />
-    </svg>
-  );
-}

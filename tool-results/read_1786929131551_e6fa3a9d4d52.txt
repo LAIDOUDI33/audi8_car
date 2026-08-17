@@ -1,0 +1,1444 @@
+     1→/**
+     2→ * Phishing Simulator Service
+     3→ * Enterprise phishing simulation platform for security awareness training
+     4→ * Port: 3184
+     5→ */
+     6→
+     7→import { serve } from "bun";
+     8→
+     9→const PORT = 3184;
+    10→
+    11→// ============== Types ==============
+    12→interface PhishingTemplate {
+    13→  id: string;
+    14→  name: string;
+    15→  category: string;
+    16→  difficulty: 'easy' | 'medium' | 'hard' | 'expert';
+    17→  subject: string;
+    18→  senderName: string;
+    19→  senderEmail: string;
+    20→  previewText: string;
+    21→  bodyHtml: string;
+    22→  indicators: string[];
+    23→  tags: string[];
+    24→  usageCount: number;
+    25→  successRate: number;
+    26→  createdAt: string;
+    27→  updatedAt: string;
+    28→}
+    29→
+    30→interface Campaign {
+    31→  id: string;
+    32→  name: string;
+    33→  description: string;
+    34→  type: 'spear-phishing' | 'whaling' | 'smishing' | 'vishing' | 'bulk-phishing' | 'credential-harvesting';
+    35→  status: 'draft' | 'scheduled' | 'active' | 'paused' | 'completed' | 'cancelled';
+    36→  templateId: string;
+    37→  targetGroupIds: string[];
+    38→  scheduledStart?: string;
+    39→  scheduledEnd?: string;
+    40→  actualStart?: string;
+    41→  actualEnd?: string;
+    42→  settings: CampaignSettings;
+    43→  results: CampaignResults;
+    44→  createdBy: string;
+    45→  createdAt: string;
+    46→  updatedAt: string;
+    47→}
+    48→
+    49→interface CampaignSettings {
+    50→  sendRate: number; // emails per minute
+    51→  trackOpens: boolean;
+    52→  trackClicks: boolean;
+    53→  enableTrackingPixel: boolean;
+    54→  collectCredentials: boolean;
+    55→  landingPageUrl: string;
+    56→  educationPage: boolean;
+    57→  notifyAdminOnBreach: boolean;
+    58→  maxAttempts: number;
+    59→}
+    60→
+    61→interface CampaignResults {
+    62→  totalSent: number;
+    63→  totalOpened: number;
+    64→  totalClicked: number;
+    65→  totalReported: number;
+    66→  totalDataSubmitted: number;
+    67→  details: ResultDetail[];
+    68→}
+    69→
+    70→interface ResultDetail {
+    71→  userId: string;
+    72→  email: string;
+    73→  sent: boolean;
+    74→  opened: boolean;
+    75→  openedAt?: string;
+    76→  clicked: boolean;
+    77→  clickedAt?: string;
+    78→  clickedLink?: string;
+    79→  reported: boolean;
+    80→  reportedAt?: string;
+    81→  dataSubmitted: boolean;
+    82→  submittedData?: Record<string, string>;
+    83→  riskScore: number;
+    84→}
+    85→
+    86→interface TargetGroup {
+    87→  id: string;
+    88→  name: string;
+    89→  description: string;
+    90→  department?: string;
+    91→  memberCount: number;
+    92→  members: TargetUser[];
+    93→  createdAt: string;
+    94→  updatedAt: string;
+    95→}
+    96→
+    97→interface TargetUser {
+    98→  id: string;
+    99→  email: string;
+   100→  firstName: string;
+   101→  lastName: string;
+   102→  department: string;
+   103→  role: string;
+   104→  riskLevel: 'low' | 'medium' | 'high';
+   105→  lastSimulationDate?: string;
+   106→  totalSimulations: number;
+   107→  failedSimulations: number;
+   108→  securityScore: number;
+   109→}
+   110→
+   111→interface TrainingMaterial {
+   112→  id: string;
+   113→  title: string;
+   114→  description: string;
+   115→  type: 'video' | 'document' | 'interactive' | 'quiz';
+   116→  duration: number; // minutes
+   117→  category: string;
+   118→  url: string;
+   119→  mandatory: boolean;
+   120→  assignedUsers: number;
+   121→  completedUsers: number;
+   122→  createdAt: string;
+   123→}
+   124→
+   125→interface LeaderboardEntry {
+   126→  rank: number;
+   127→  userId: string;
+   128→  userName: string;
+   129→  department: string;
+   130→  score: number;
+   131→  level: string;
+   132→  simulationsPassed: number;
+   133→  simulationsFailed: number;
+   134→  phishingReports: number;
+   135→  lastActivity: string;
+   136→}
+   137→
+   138→// ============== Mock Data ==============
+   139→
+   140→const templates: PhishingTemplate[] = [
+   141→  {
+   142→    id: 'tpl-m365-001',
+   143→    name: 'Microsoft 365 Password Expiry',
+   144→    category: 'Credential Harvesting',
+   145→    difficulty: 'medium',
+   146→    subject: 'Action Required: Your password expires in 24 hours',
+   147→    senderName: 'Microsoft Security Team',
+   148→    senderEmail: 'security-noreply@microsoft.com',
+   149→    previewText: 'Your Microsoft 365 password is about to expire. Update now to avoid service interruption.',
+   150→    bodyHtml: `<!DOCTYPE html>
+   151→<html><head><style>body{font-family:Segoe UI,sans-serif;line-height:1.6;color:#333}.container{max-width:600px;margin:0 auto;padding:20px}.header{background:#0078d4;color:white;padding:20px;text-align:center}.content{padding:30px;background:#f5f5f5}.button{display:inline-block;background:#0078d4;color:white;padding:12px 30px;text-decoration:none;border-radius:4px;margin:20px 0}.footer{text-align:center;font-size:12px;color:#666;padding:20px}</style></head>
+   152→<body><div class="container"><div class="header"><img src="https://logo.clearbit.com/microsoft.com" alt="Microsoft" style="max-height:40px"><h1>Microsoft 365</h1></div><div class="content"><h2>Password Expiration Notice</h2><p>Dear User,</p><p>Your Microsoft 365 account password will expire in <strong>24 hours</strong>. To prevent any disruption to your email, OneDrive, and Teams services, please update your password immediately.</p><a href="#" class="button">Update Password Now</a><p>If you don't update your password, you may lose access to your account and all associated data.</p><p style="color:#666;font-size:12px">This notification is automatic. If you did not request this change, please contact IT support immediately.</p></div><div class="footer"><p>&copy; 2025 Microsoft Corporation. All rights reserved.</p></div></div></body></html>`,
+   153→    indicators: ['Generic greeting "Dear User"', 'Urgent deadline language', 'Suspicious sender domain', 'Threat of service loss', 'No personalization'],
+   154→    tags: ['microsoft', 'office365', 'password', 'credential', 'popular'],
+   155→    usageCount: 1247,
+   156→    successRate: 23.5,
+   157→    createdAt: '2024-06-15T10:00:00Z',
+   158→    updatedAt: '2025-01-10T08:30:00Z'
+   159→  },
+   160→  {
+   161→    id: 'tpl-google-001',
+   162→    name: 'Google Security Alert - New Device',
+   163→    category: 'Account Takeover',
+   164→    difficulty: 'easy',
+   165→    subject: 'Security Alert: We detected a new sign-in to your account',
+   166→    senderName: 'Google',
+   167→    senderEmail: 'no-reply@accounts.google.com',
+   168→    previewText: 'A new device accessed your Google Account. Review this activity.',
+   169→    bodyHtml: `<!DOCTYPE html>
+   170→<html><head><style>body{font-family:'Google Sans',Roboto,sans-serif;line-height:1.6;color:#202124}.container{max-width:600px;margin:0 auto;padding:20px}.header{background:#4285f4;color:white;padding:20px;text-align:center}.content{padding:30px;background:#fff;border:1px solid #dadce0}.button{display:inline-block;background:#1a73e8;color:white;padding:10px 24px;text-decoration:none;border-radius:4px;margin:15px 0}.alert-box{background:#fce8e6;border-left:4px solid #d93025;padding:15px;margin:15px 0}</style></head>
+   171→<body><div class="container"><div class="header"><img src="https://www.google.com/images/branding/googlelogo/2x/googlelogo_color_92x30dp.png" alt="Google" style="height:30px"></div><div class="content"><h2>Security Alert</h2><p>We detected a new sign-in to your Google Account:</p><div class="alert-box"><strong>Device:</strong> Windows PC - Chrome<br><strong>Location:</strong> Moscow, Russia<br><strong>Time:</strong> ${new Date().toLocaleString()}</div><p>If this was you, you can ignore this alert. If not, secure your account immediately.</p><a href="#" class="button">Check Activity</a><a href="#" class="button" style="background:#d93025">Secure Account</a></div></div></body></html>`,
+   172→    indicators: ['Fake location shown', 'Generic device info', 'Multiple action buttons create confusion', 'Time pressure tactic'],
+   173→    tags: ['google', 'security-alert', 'account', 'device'],
+   174→    usageCount: 892,
+   175→    successRate: 31.2,
+   176→    createdAt: '2024-07-01T09:00:00Z',
+   177→    updatedAt: '2025-01-05T14:20:00Z'
+   178→  },
+   179→  {
+   180→    id: 'tpl-bank-001',
+   181→    name: 'Bank Transfer Verification',
+   182→    category: 'Financial Fraud',
+   183→    difficulty: 'hard',
+   184→    subject: 'URGENT: Verify your wire transfer of $4,850.00',
+   185→    senderName: 'Wells Fargo Security',
+   186→    senderEmail: 'secure@wellsfargo-online.com',
+   187→    previewText: 'A large transfer from your account requires verification.',
+   188→    bodyHtml: `<!DOCTYPE html>
+   189→<html><head><style>body{font-family:Arial,sans-serif;line-height:1.6;color:#333}.container{max-width:600px;margin:0 auto;padding:20px}.header{background:#d71e28;color:white;padding:20px;text-align:center}.content{padding:25px;background:#fff;border:1px solid #ddd}.amount{font-size:32px;font-weight:bold;color:#d71e28;text-align:center;padding:20px}.button{display:inline-block;background:#d71e28;color:white;padding:14px 35px;text-decoration:none;border-radius:4px;margin:20px 0;display:block;text-align:center}.warning{background:#fff3cd;border:1px solid #ffc107;padding:15px;border-radius:4px;margin:15px 0}</style></head>
+   190→<body><div class="container"><div class="header"><h1>Wells Fargo</h1><p>Banking • Investment • Trust</p></div><div class="content"><div class="warning"><strong>⚠️ ACTION REQUIRED</strong><br>A pending transaction needs your verification within 1 hour.</div><div class="amount">$4,850.00</div><p><strong>Transaction Details:</strong></p><ul><li>Type: International Wire Transfer</li><li>Recipient: Unknown Beneficiary</li<li>Status: Pending Verification</li></ul><p>If you authorized this transaction, no action is needed. To <strong>CANCEL</strong> or <strong>VERIFY</strong>, click below:</p><a href="#" class="button">Verify Transaction Now</a><p style="font-size:11px;color:#999">Wells Fargo will never ask for your password via email. This is an automated message.</p></div></div></body></html>`,
+   191→    indicators: ['High urgency (1 hour)', 'Large amount creates panic', 'Fake bank domain', 'Impersonates financial institution', 'Creates fear of financial loss'],
+   192→    tags: ['banking', 'financial', 'wire-transfer', 'verification', 'urgent'],
+   193→    usageCount: 456,
+   194→    successRate: 18.7,
+   195→    createdAt: '2024-08-10T11:00:00Z',
+   196→    updatedAt: '2025-01-08T16:45:00Z'
+   197→  },
+   198→  {
+   199→    id: 'tpl-it-001',
+   200→    name: 'IT Support - Software Update Required',
+   201→    category: 'Malware Distribution',
+   202→    difficulty: 'medium',
+   203→    subject: '[IT Support] Critical VPN client update - Action required today',
+   204→    senderName: 'IT Help Desk',
+   205→    senderEmail: 'it-support@company-internal.tech',
+   206→    previewText: 'Your VPN software needs immediate updating for security compliance.',
+   207→    bodyHtml: `<!DOCTYPE html>
+   208→<html><head><style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;line-height:1.6;color:#1a1a1a}.container{max-width:650px;margin:0 auto;padding:20px}.header{background:#2c3e50;color:white;padding:25px}.header-logo{font-size:24px;font-weight:bold}.ticket-badge{background:#e74c3c;color:white;padding:5px 12px;border-radius:15px;font-size:12px}.content{padding:30px;background:#f8f9fa}.step{background:white;padding:20px;margin:15px 0;border-left:4px solid #3498db}.button{display:inline-block;background:#27ae60;color:white;padding:14px 32px;text-decoration:none;border-radius:6px;margin:20px 0;font-weight:bold}</style></head>
+   209→<body><div class="container"><div class="header"><div class="header-logo">🖥️ IT Help Desk</div><span class="ticket-badge">Ticket #INC-2025-48921</span></div><div class="content"><h2>Critical Software Update Required</h2><p>Hello,</p><p>Our records indicate your current VPN client version (<code>v4.2.1</code>) has known security vulnerabilities that must be addressed for compliance with our security policy <strong>SEC-POL-2025-007</strong>.</p><div class="step"><strong>Step 1:</strong> Download the updated VPN client<br><strong>Step 2:</strong> Run the installer (admin rights required)<br><strong>Step 3:</strong> Restart your computer</div><a href="#" class="button">⬇️ Download VPN Update (15.2 MB)</a><p><em>Please complete this update before end of day. Non-compliant devices may lose network access.</em></p><p>Questions? Contact the IT Service Desk at <strong>ext. 4500</strong> or reply to this ticket.</p></div></div></body></html>`,
+   210→    indicators: ['Fake internal ticket number', 'Executable attachment/download link', 'Threat of network access removal', 'Impersonates IT support', 'Uses company policy references'],
+   211→    tags: ['it-support', 'vpn', 'software-update', 'malware', 'internal'],
+   212→    usageCount: 673,
+   213→    successRate: 28.4,
+   214→    createdAt: '2024-09-05T08:00:00Z',
+   215→    updatedAt: '2025-01-12T11:15:00Z'
+   216→  },
+   217→  {
+   218→    id: 'tpl-whaling-001',
+   219→    name: 'CEO Wire Transfer Request (Whaling)',
+   220→    category: 'Business Email Compromise',
+   221→    difficulty: 'expert',
+   222→    subject: 'CONFIDENTIAL - Urgent acquisition payment needed',
+   223→    senderName: 'Robert Chen, CEO',
+   224→    senderEmail: 'robert.chen@company-executive.com',
+   225→    previewText: 'I need you to process an urgent wire transfer for a confidential acquisition.',
+   226→    bodyHtml: `<!DOCTYPE html>
+   227→<html><head><style>body{font-family:Georgia,'Times New Roman',serif;line-height:1.8;color:#222}.container{max-width:650px;margin:0 auto;padding:25px}.confidential{background:#8b0000;color:white;text-align:center;padding:8px;font-size:11px;letter-spacing:2px}.content{padding:35px;background:#fafafa;border:1px solid #ccc}.signature{margin-top:30px;border-top:1px solid #ccc;padding-top:15px}.urgent{color:#8b0000;font-weight:bold}</style></head>
+   228→<body><div class="container"><div class="confidential">⚠️ CONFIDENTIAL - EXECUTIVE COMMUNICATION ⚠️</div><div class="content"><p>I need you to process an urgent wire transfer for a confidential acquisition we're closing this week.</p><p class="urgent">This is time-sensitive and must be completed before the board meeting on Friday.</p><p><strong>Transfer Details:</strong></p><ul><li>Amount: $127,500.00</li><li>Beneficiary: Strategic Acquisitions LLC</li><li>Bank: First National Trust</li><li>Account: ****7821</li><li>SWIFT: FNTBUS33</li></ul><p>Please confirm once processed. Do not discuss this with anyone else until after the announcement.</p><div class="signature"><p>Best regards,<br><strong>Robert Chen</strong><br>Chief Executive Officer<br><em>Direct: +1 (555) 289-0142</em></p></div></div></div></body></html>`,
+   229→    indicators: ['Targets C-suite executives', 'Confidentiality framing prevents verification', 'Pressure to not discuss with others', 'Large sum requested', 'Impersonates CEO directly', 'Uses urgency around business event'],
+   230→    tags: ['whaling', 'bec', 'ceo', 'executive', 'wire-transfer', 'advanced'],
+   231→    usageCount: 89,
+   232→    successRate: 12.3,
+   233→    createdAt: '2024-10-01T07:00:00Z',
+   234→    updatedAt: '2025-01-11T09:00:00Z'
+   235→  },
+   236→  {
+   237→    id: 'tpl-smsh-001',
+   238→    name: 'SMS Delivery Notification',
+   239→    category: 'Smishing',
+   240→    difficulty: 'easy',
+   241→    subject: 'Your package delivery failed - Click to reschedule',
+   242→    senderName: 'FedEx Shipping',
+   243→    senderEmail: 'notifications@fedex-delivery.net',
+   244→    previewText: 'We couldn\'t deliver your package. Reschedule now.',
+   245→    bodyHtml: `<!DOCTYPE html>
+   246→<html><head><style>body{font-family:Helvetica,Arial,sans-serif;line-height:1.6;color:#333}.container{max-width:500px;margin:0 auto;padding:15px}.header{background:#4d148c;color:white;padding:20px;text-align:center}.content{padding:25px;background:#fff}.tracking-box{background:#f0f0f0;padding:20px;text-align:center;margin:20px 0}.tracking-number{font-size:18px;font-family:monospace;letter-spacing:2px}.button{display:block;background:#4d148c;color:white;padding:15px;text-decoration:none;text-align:center;border-radius:5px;margin:20px 0;font-size:16px}</style></head>
+   247→<body><div class="container"><div class="header"><h1>FEDEX</h1><p>Delivery Management</p></div><div class="content"><h2>Delivery Attempt Failed</h2><div class="tracking-box"><p>Tracking Number:</p><p class="tracking-number">FDX-7-8924-5610-2847</p></div><p>We attempted to deliver your package but couldn't complete the delivery. This may be due to:</p><ul><li>Incorrect address</li><li>No one available to receive</li><li>Payment required</li></ul><a href="#" class="button">📦 Reschedule Delivery</a><p style="font-size:12px;color:#666">Your package will be returned to sender in 48 hours if not rescheduled.</p></div></div></body></html>`,
+   248→    indicators: ['Fake tracking number', 'Creates urgency about lost package', 'Impersonates shipping company', 'Common smishing pattern converted to email'],
+   249→    tags: ['shipping', 'delivery', 'sms-style', 'smishing', 'package'],
+   250→    usageCount: 1567,
+   251→    successRate: 35.8,
+   252→    createdAt: '2024-06-20T12:00:00Z',
+   253→    updatedAt: '2025-01-13T10:30:00Z'
+   254→  },
+   255→  {
+   256→    id: 'tpl-docsign-001',
+   257→    name: 'DocuSign Signature Request',
+   258→    category: 'Credential Harvesting',
+   259→    difficulty: 'medium',
+   260→    subject: 'Signature Required: Q4 Financial Report - Due Today',
+   261→    senderName: 'DocuSign',
+   262→    senderEmail: 'dse_3k9m2x@docusign.net',
+   263→    previewText: 'You have a document waiting for your signature.',
+   264→    bodyHtml: `<!DOCTYPE html>
+   265→<html><head><style>body{font-family:'Open Sans',sans-serif;line-height:1.6;color:#333}.container{max-width:600px;margin:0 auto;padding:20px}.header{background:#ff6900;color:white;padding:25px;text-align:center}.doc-preview{border:2px solid #ddd;padding:30px;margin:20px 0;background:#fffdf5;box-shadow:0 2px 8px rgba(0,0,0,0.1)}.doc-title{font-size:18px;font-weight:bold;color:#333;border-bottom:2px solid #ff6900;padding-bottom:10px;margin-bottom:15px}.sig-line{border-bottom:1px solid #999;height:40px;margin:30px 50px}.button{display:inline-block;background:#ff6900;color:white;padding:14px 40px;text-decoration:none;border-radius:4px;margin:15px 0;font-weight:bold;font-size:16px}</style></head>
+   266→<body><div class="container"><div class="header"><h1>✍️ DocuSign</h1></div><div class="doc-preview"><div class="doc-title">Q4 2024 Financial Report</div><p>This document requires your electronic signature.</p><p><strong>From:</strong> Sarah Johnson, CFO<br><strong>Sent:</strong> ${new Date().toLocaleDateString()}<br><strong>Subject:</strong> Quarterly Financial Review</p><div class="sig-line" style="text-align:right;color:#999;line-height:40px">Sign Here ▼</div></div><div style="text-align:center"><a href="#" class="button">Review & Sign Document</a><p style="font-size:12px;color:#666">Document expires in 24 hours</p></div></div></body></html>`,
+   267→    indicators: ['Fake DocuSign branding', 'Time pressure on signature', 'Mimics legitimate e-signature flow', 'Financial document context adds legitimacy'],
+   268→    tags: ['docusign', 'esignature', 'document', 'financial', 'business'],
+   269→    usageCount: 1123,
+   270→    successRate: 26.9,
+   271→    createdAt: '2024-07-15T14:00:00Z',
+   272→    updatedAt: '2025-01-09T13:45:00Z'
+   273→  },
+   274→  {
+   275→    id: 'tpl-hr-001',
+   276→    name: 'HR Benefits Enrollment',
+   277→    category: 'Data Harvesting',
+   278→    difficulty: 'hard',
+   279→    subject: 'Open Enrollment: Update your benefits selections by Friday',
+   280→    senderName: 'Human Resources Department',
+   281→    senderEmail: 'hr-benefits@company-hrportal.org',
+   282→    previewText: 'Annual open enrollment period ends soon. Don\'t miss out!',
+   283→    bodyHtml: `<!DOCTYPE html>
+   284→<html><head><style>body{font-family:'Helvetica Neue',Helvetica,sans-serif;line-height:1.6;color:#333}.container{max-width:600px;margin:0 auto;padding:20px}.header{background:#1e3a5f;color:white;padding:25px;text-align:center}.benefits-grid{display:flex;gap:15px;margin:20px 0}.benefit-card{flex:1;background:#f5f5f5;padding:15px;border-radius:8px;text-align:center}.benefit-icon{font-size:30px;margin-bottom:10px}.deadline-banner{background:#c0392b;color:white;text-align:center;padding:12px;font-weight:bold;margin:20px 0}.button{display:block;background:#27ae60;color:white;padding:15px;text-decoration:none;text-align:center;border-radius:6px;font-size:16px;font-weight:bold}</style></head>
+   285→<body><div class="container"><div class="header"><h1>🏢 HR Portal</h1><p>Employee Benefits Management</p></div><h2>Annual Open Enrollment 2025</h2><p>Dear Employee,</p><p>The annual open enrollment period is now open! Review and update your benefit selections for the upcoming year.</p><div class="benefits-grid"><div class="benefit-card"><div class="benefit-icon">🏥</div><strong>Health Insurance</strong></div><div class="benefit-card"><div class="benefit-icon">🦷</div><strong>Dental & Vision</strong></div><div class="benefit-card"><div class="benefit-icon">💰</div><strong>401(k)</strong></div></div><div class="deadline-banner">⏰ DEADLINE: FRIDAY, JANUARY 17, 2025</div><p>Changes made after this date cannot be processed until next year's enrollment period.</p><a href="#" class="button">Access Benefits Portal →</a><p style="font-size:11px;color:#888">This is a system-generated message. Please do not reply to this email.</p></div></body></html>`,
+   286→    indicators: ['HR-themed content highly effective', 'Legitimate-looking portal', 'Deadline creates urgency', 'Benefits topic gets attention', 'Professional formatting'],
+   287→    tags: ['hr', 'benefits', 'enrollment', 'personal-data', 'insurance'],
+   288→    usageCount: 789,
+   289→    successRate: 29.4,
+   290→    createdAt: '2024-11-01T09:00:00Z',
+   291→    updatedAt: '2025-01-14T08:00:00Z'
+   292→  }
+   293→];
+   294→
+   295→const campaigns: Campaign[] = [
+   296→  {
+   297→    id: 'camp-001',
+   298→    name: 'Q1 2025 Security Awareness - General Staff',
+   299→    description: 'Quarterly phishing simulation targeting all non-technical staff members using Microsoft 365 template',
+   300→    type: 'spear-phishing',
+   301→    status: 'active',
+   302→    templateId: 'tpl-m365-001',
+   303→    targetGroupIds: ['grp-general', 'grp-sales'],
+   304→    targetGroupIds: ['grp-general', 'grp-sales'],
+   305→    scheduledStart: '2025-01-10T09:00:00Z',
+   306→    scheduledEnd: '2025-01-17T17:00:00Z',
+   307→    actualStart: '2025-01-10T09:05:00Z',
+   308→    settings: {
+   309→      sendRate: 50,
+   310→      trackOpens: true,
+   311→      trackClicks: true,
+   312→      enableTrackingPixel: true,
+   313→      collectCredentials: true,
+   314→      landingPageUrl: 'https://training.company.com/phishing-aware',
+   315→      educationPage: true,
+   316→      notifyAdminOnBreach: true,
+   317→      maxAttempts: 3
+   318→    },
+   319→    results: {
+   320→      totalSent: 245,
+   321→      totalOpened: 89,
+   322→      totalClicked: 34,
+   323→      totalReported: 18,
+   324→      totalDataSubmitted: 12,
+   325→      details: []
+   326→    },
+   327→    createdBy: 'admin@security.team',
+   328→    createdAt: '2025-01-08T14:00:00Z',
+   329→    updatedAt: '2025-01-14T10:30:00Z'
+   330→  },
+   331→  {
+   332→    id: 'camp-002',
+   333→    name: 'Executive Whaling Test - Leadership Team',
+   334→    description: 'Advanced BEC simulation targeting C-suite executives with custom CEO impersonation template',
+   335→    type: 'whaling',
+   336→    status: 'completed',
+   337→    templateId: 'tpl-whaling-001',
+   338→    targetGroupIds: ['grp-executives'],
+   339→    scheduledStart: '2025-01-05T10:00:00Z',
+   340→    scheduledEnd: '2025-01-07T17:00:00Z',
+   341→    actualStart: '2025-01-05T10:02:00Z',
+   342→    actualEnd: '2025-01-07T16:45:00Z',
+   343→    settings: {
+   344→      sendRate: 5,
+   345→      trackOpens: true,
+   346→      trackClicks: true,
+   347→      enableTrackingPixel: true,
+   348→      collectCredentials: false,
+   349→      landingPageUrl: '',
+   350→      educationPage: true,
+   351→      notifyAdminOnBreach: true,
+   352→      maxAttempts: 1
+   353→    },
+   354→    results: {
+   355→      totalSent: 12,
+   356→      totalOpened: 10,
+   357→      totalClicked: 2,
+   358→      totalReported: 5,
+   359→      totalDataSubmitted: 0,
+   360→      details: []
+   361→    },
+   362→    createdBy: 'ciso@company.com',
+   363→    createdAt: '2025-01-03T11:00:00Z',
+   364→    updatedAt: '2025-01-07T17:00:00Z'
+   365→  },
+   366→  {
+   367→    id: 'camp-003',
+   368→    name: 'IT Department - Software Update Test',
+   369→    description: 'Test IT staff awareness of malware distribution via fake software updates',
+   370→    type: 'spear-phishing',
+   371→    status: 'paused',
+   372→    templateId: 'tpl-it-001',
+   373→    targetGroupIds: ['grp-it'],
+   374→    scheduledStart: '2025-01-12T09:00:00Z',
+   375→    scheduledEnd: '2025-01-19T17:00:00Z',
+   376→    actualStart: '2025-01-12T09:10:00Z',
+   377→    settings: {
+   378→      sendRate: 10,
+   379→      trackOpens: true,
+   380→      trackClicks: true,
+   381→      enableTrackingPixel: true,
+   382→      collectCredentials: false,
+   383→      landingPageUrl: '',
+   384→      educationPage: true,
+   385→      notifyAdminOnBreach: true,
+   386→      maxAttempts: 2
+   387→    },
+   388→    results: {
+   389→      totalSent: 28,
+   390→      totalOpened: 22,
+   391→      totalClicked: 8,
+   392→      totalReported: 14,
+   393→      totalDataSubmitted: 0,
+   394→      details: []
+   395→    },
+   396→    createdBy: 'security-admin@it.team',
+   397→    createdAt: '2025-01-10T15:00:00Z',
+   398→    updatedAt: '2025-01-14T08:00:00Z'
+   399→  },
+   400→  {
+   401→    id: 'camp-004',
+   402→    name: 'Finance Department - Bank Transfer Test',
+   403→    description: 'Finance team targeted with realistic bank verification phishing attempt',
+   404→    type: 'credential-harvesting',
+   405→    status: 'scheduled',
+   406→    templateId: 'tpl-bank-001',
+   407→    targetGroupIds: ['grp-finance'],
+   408→    scheduledStart: '2025-01-20T09:00:00Z',
+   409→    scheduledEnd: '2025-01-24T17:00:00Z',
+   410→    settings: {
+   411→      sendRate: 15,
+   412→      trackOpens: true,
+   413→      trackClicks: true,
+   414→      enableTrackingPixel: true,
+   415→      collectCredentials: true,
+   416→      landingPageUrl: 'https://training.company.com/bank-safety',
+   417→      educationPage: true,
+   418→      notifyAdminOnBreach: true,
+   419→      maxAttempts: 2
+   420→    },
+   421→    results: {
+   422→      totalSent: 0,
+   423→      totalOpened: 0,
+   424→      totalClicked: 0,
+   425→      totalReported: 0,
+   426→      totalDataSubmitted: 0,
+   427→      details: []
+   428→    },
+   429→    createdBy: 'audit@security.team',
+   430→    createdAt: '2025-01-13T10:00:00Z',
+   431→    updatedAt: '2025-01-13T10:00:00Z'
+   432→  },
+   433→  {
+   434→    id: 'camp-005',
+   435→    name: 'Holiday Shopping - Delivery Scam Simulation',
+   436→    description: 'Seasonal smishing-style campaign testing awareness of delivery scams',
+   437→    type: 'bulk-phishing',
+   438→    status: 'completed',
+   439→    templateId: 'tpl-smsh-001',
+   440→    targetGroupIds: ['grp-general', 'grp-sales', 'grp-marketing'],
+   441→    scheduledStart: '2024-12-15T09:00:00Z',
+   442→    scheduledEnd: '2024-12-22T17:00:00Z',
+   443→    actualStart: '2024-12-15T09:03:00Z',
+   444→    actualEnd: '2024-12-22T17:00:00Z',
+   445→    settings: {
+   446→      sendRate: 100,
+   447→      trackOpens: true,
+   448→      trackClicks: true,
+   449→      enableTrackingPixel: true,
+   450→      collectCredentials: false,
+   451→      landingPageUrl: 'https://training.company.com/holiday-safety',
+   452→      educationPage: true,
+   453→      notifyAdminOnBreach: false,
+   454→      maxAttempts: 3
+   455→    },
+   456→    results: {
+   457→      totalSent: 512,
+   458→      totalOpened: 198,
+   459→      totalClicked: 87,
+   460→      totalReported: 45,
+   461→      totalDataSubmitted: 0,
+   462→      details: []
+   463→    },
+   464→    createdBy: 'awareness-team@security.team',
+   465→    createdAt: '2024-12-10T14:00:00Z',
+   466→    updatedAt: '2024-12-22T17:00:00Z'
+   467→  }
+   468→];
+   469→
+   470→const targetGroups: TargetGroup[] = [
+   471→  {
+   472→    id: 'grp-general',
+   473→    name: 'General Staff',
+   474→    description: 'All non-departmental full-time employees',
+   475→    memberCount: 245,
+   476→    members: generateMockUsers(245, 'General'),
+   477→    createdAt: '2024-01-15T10:00:00Z',
+   478→    updatedAt: '2025-01-10T08:00:00Z'
+   479→  },
+   480→  {
+   481→    id: 'grp-executives',
+   482→    name: 'Executive Leadership',
+   483→    description: 'C-Suite and VP level executives',
+   484→    department: 'Leadership',
+   485→    memberCount: 12,
+   486→    members: generateMockUsers(12, 'Executive'),
+   487→    createdAt: '2024-01-15T10:00:00Z',
+   488→    updatedAt: '2025-01-05T09:00:00Z'
+   489→  },
+   490→  {
+   491→    id: 'grp-it',
+   492→    name: 'IT Department',
+   493→    description: 'Information Technology staff including helpdesk, sysadmins, developers',
+   494→    department: 'Technology',
+   495→    memberCount: 28,
+   496→    members: generateMockUsers(28, 'IT'),
+   497→    createdAt: '2024-02-01T10:00:00Z',
+   498→    updatedAt: '2025-01-12T08:00:00Z'
+   499→  },
+   500→  {
+   501→    id: 'grp-finance',
+   502→    name: 'Finance & Accounting',
+   503→    description: 'Finance, accounting, and payroll personnel',
+   504→    department: 'Finance',
+   505→    memberCount: 35,
+   506→    members: generateMockUsers(35, 'Finance'),
+   507→    createdAt: '2024-02-01T10:00:00Z',
+   508→    updatedAt: '2025-01-13T09:00:00Z'
+   509→  },
+   510→  {
+   511→    id: 'grp-sales',
+   512→    name: 'Sales Team',
+   513→    description: 'Sales representatives and account managers',
+   514→    department: 'Sales',
+   515→    memberCount: 68,
+   516→    members: generateMockUsers(68, 'Sales'),
+   517→    createdAt: '2024-03-01T10:00:00Z',
+   518→    updatedAt: '2025-01-10T08:00:00Z'
+   519→  },
+   520→  {
+   521→    id: 'grp-marketing',
+   522→    name: 'Marketing Department',
+   523→    description: 'Marketing, communications, and design teams',
+   524→    department: 'Marketing',
+   525→    memberCount: 42,
+   526→    members: generateMockUsers(42, 'Marketing'),
+   527→    createdAt: '2024-03-01T10:00:00Z',
+   528→    updatedAt: '2025-01-08T08:00:00Z'
+   529→  }
+   530→];
+   531→
+   532→function generateMockUsers(count: number, department: string): TargetUser[] {
+   533→  const firstNames = ['James', 'Mary', 'John', 'Patricia', 'Robert', 'Jennifer', 'Michael', 'Linda', 'William', 'Elizabeth', 'David', 'Barbara', 'Richard', 'Susan', 'Joseph', 'Jessica', 'Thomas', 'Sarah', 'Christopher', 'Karen'];
+   534→  const lastNames = ['Smith', 'Johnson', 'Williams', 'Brown', 'Jones', 'Garcia', 'Miller', 'Davis', 'Rodriguez', 'Martinez', 'Hernandez', 'Lopez', 'Gonzalez', 'Wilson', 'Anderson', 'Thomas', 'Taylor', 'Moore', 'Jackson', 'Martin'];
+   535→  const roles: Record<string, string[]> = {
+   536→    'General': ['Associate', 'Specialist', 'Coordinator', 'Assistant'],
+   537→    'Executive': ['CEO', 'CFO', 'CTO', 'VP', 'Director'],
+   538→    'IT': ['System Administrator', 'Developer', 'DevOps Engineer', 'Helpdesk Technician', 'Security Analyst'],
+   539→    'Finance': ['Accountant', 'Financial Analyst', 'Controller', 'Payroll Specialist', 'Auditor'],
+   540→    'Sales': ['Sales Rep', 'Account Manager', 'Sales Director', 'BD Manager'],
+   541→    'Marketing': ['Marketing Manager', 'Content Writer', 'Designer', 'SEO Specialist', 'Social Media Manager']
+   542→  };
+   543→  
+   544→  return Array.from({ length: count }, (_, i) => {
+   545→    const fn = firstNames[i % firstNames.length];
+   546→    const ln = lastNames[Math.floor(i / firstNames.length) % lastNames.length];
+   547→    const deptRoles = roles[department] || roles['General'];
+   548→    const score = Math.floor(Math.random() * 40) + 60;
+   549→    const failed = Math.floor(Math.random() * 5);
+   550→    
+   551→    return {
+   552→      id: `user-${department.toLowerCase()}-${i + 1}`,
+   553→      email: `${fn.toLowerCase()}.${ln.toLowerCase()}@company.com`.replace(/[^a-z.@]/g, ''),
+   554→      firstName: fn,
+   555→      lastName: ln,
+   556→      department,
+   557→      role: deptRoles[i % deptRoles.length],
+   558→      riskLevel: score > 85 ? 'low' : score > 70 ? 'medium' : 'high',
+   559→      lastSimulationDate: new Date(Date.now() - Math.random() * 90 * 86400000).toISOString(),
+   560→      totalSimulations: Math.floor(Math.random() * 10) + 3,
+   561→      failedSimulations: failed,
+   562→      securityScore: score
+   563→    };
+   564→  });
+   565→}
+   566→
+   567→const trainingMaterials: TrainingMaterial[] = [
+   568→  {
+   569→    id: 'train-001',
+   570→    title: 'Recognizing Phishing Emails',
+   571→    description: 'Learn to identify common phishing tactics and red flags in suspicious emails',
+   572→    type: 'interactive',
+   573→    duration: 25,
+   574→    category: 'Phishing Awareness',
+   575→    url: '/training/phishing-basics',
+   576→    mandatory: true,
+   577→    assignedUsers: 430,
+   578→    completedUsers: 387,
+   579→    createdAt: '2024-06-01T10:00:00Z'
+   580→  },
+   581→  {
+   582→    id: 'train-002',
+   583→    title: 'Business Email Compromise (BEC) Prevention',
+   584→    description: 'Understanding how attackers impersonate executives and vendors to steal funds',
+   585→    type: 'video',
+   586→    duration: 45,
+   587→    category: 'Advanced Threats',
+   588→    url: '/training/bec-prevention',
+   589→    mandatory: true,
+   590→    assignedUsers: 125,
+   591→    completedUsers: 98,
+   592→    createdAt: '2024-07-01T10:00:00Z'
+   593→  },
+   594→  {
+   595→    id: 'train-003',
+   596→    title: 'Password Security Best Practices',
+   597→    description: 'Creating strong passwords, using password managers, and enabling 2FA',
+   598→    type: 'interactive',
+   599→    duration: 20,
+   600→    category: 'Credential Security',
+   601→    url: '/training/password-security',
+   602→    mandatory: true,
+   603→    assignedUsers: 430,
+   604→    completedUsers: 412,
+   605→    createdAt: '2024-05-01T10:00:00Z'
+   606→  },
+   607→  {
+   608→    id: 'train-004',
+   609→    title: 'Smishing and Vishing Awareness',
+   610→    description: 'Recognizing SMS-based and voice phishing attacks',
+   611→    type: 'video',
+   612→    duration: 30,
+   613→    category: 'Social Engineering',
+   614→    url: '/training/smishing-vishing',
+   615→    mandatory: false,
+   616→    assignedUsers: 200,
+   617→    completedUsers: 145,
+   618→    createdAt: '2024-08-01T10:00:00Z'
+   619→  },
+   620→  {
+   621→    id: 'train-005',
+   622→    title: 'Phishing Simulation Quiz',
+   623→    description: 'Test your ability to identify phishing attempts in real-world scenarios',
+   624→    type: 'quiz',
+   625→    duration: 15,
+   626→    category: 'Assessment',
+   627→    url: '/training/phishing-quiz',
+   628→    mandatory: true,
+   629→    assignedUsers: 430,
+   630→    completedUsers: 356,
+   631→    createdAt: '2024-09-01T10:00:00Z'
+   632→  },
+   633→  {
+   634→    id: 'train-006',
+   635→    title: 'Incident Reporting Procedures',
+   636→    description: 'How to properly report suspected phishing and security incidents',
+   637→    type: 'document',
+   638→    duration: 10,
+   639→    category: 'Response',
+   640→    url: '/training/incident-reporting',
+   641→    mandatory: true,
+   642→    assignedUsers: 430,
+   643→    completedUsers: 398,
+   644→    createdAt: '2024-06-15T10:00:00Z'
+   645→  }
+   646→];
+   647→
+   648→const leaderboard: LeaderboardEntry[] = [
+   649→  { rank: 1, userId: 'user-1', userName: 'Emily Watson', department: 'Engineering', score: 98, level: 'Security Champion', simulationsPassed: 12, simulationsFailed: 0, phishingReports: 8, lastActivity: '2025-01-14' },
+   650→  { rank: 2, userId: 'user-2', userName: 'Marcus Chen', department: 'IT', score: 96, level: 'Security Champion', simulationsPassed: 10, simulationsFailed: 0, phishingReports: 6, lastActivity: '2025-01-13' },
+   651→  { rank: 3, userId: 'user-3', userName: 'Sarah Miller', department: 'Finance', score: 94, level: 'Security Expert', simulationsPassed: 11, simulationsFailed: 1, phishingReports: 5, lastActivity: '2025-01-14' },
+   652→  { rank: 4, userId: 'user-4', userName: 'David Kim', department: 'Marketing', score: 92, level: 'Security Expert', simulationsPassed: 9, simulationsFailed: 1, phishingReports: 7, lastActivity: '2025-01-12' },
+   653→  { rank: 5, userId: 'user-5', userName: 'Lisa Thompson', department: 'HR', score: 91, level: 'Security Expert', simulationsPassed: 10, simulationsFailed: 1, phishingReports: 4, lastActivity: '2025-01-14' },
+   654→  { rank: 6, userId: 'user-6', userName: 'James Wilson', department: 'Sales', score: 89, level: 'Security Aware', simulationsPassed: 8, simulationsFailed: 2, phishingReports: 3, lastActivity: '2025-01-11' },
+   655→  { rank: 7, userId: 'user-7', userName: 'Anna Rodriguez', department: 'Operations', score: 87, level: 'Security Aware', simulationsPassed: 9, simulationsFailed: 2, phishingReports: 5, lastActivity: '2025-01-13' },
+   656→  { rank: 8, userId: 'user-8', userName: 'Michael Brown', department: 'Legal', score: 85, level: 'Security Aware', simulationsPassed: 7, simulationsFailed: 2, phishingReports: 2, lastActivity: '2025-01-10' },
+   657→  { rank: 9, userId: 'user-9', userName: 'Jennifer Lee', department: 'Executive', score: 83, level: 'Developing', simulationsPassed: 6, simulationsFailed: 3, phishingReports: 4, lastActivity: '2025-01-14' },
+   658→  { rank: 10, userId: 'user-10', userName: 'Robert Taylor', department: 'General', score: 80, level: 'Developing', simulationsPassed: 7, simulationsFailed: 3, phishingReports: 1, lastActivity: '2025-01-09' }
+   659→];
+   660→
+   661→// ============== Helper Functions ==============
+   662→
+   663→function jsonResponse(data: unknown, status = 200) {
+   664→  return new Response(JSON.stringify(data), {
+   665→    status,
+   666→    headers: { 'Content-Type': 'application/json' }
+   667→  });
+   668→}
+   669→
+   670→function generateId(prefix: string): string {
+   671→  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).substr(2, 9)}`;
+   672→}
+   673→
+   674→// ============== Route Handlers ==============
+   675→
+   676→function handleHealthCheck() {
+   677→  return jsonResponse({
+   678→    status: 'healthy',
+   679→    service: 'phishing-simulator',
+   680→    version: '1.0.0',
+   681→    port: PORT,
+   682→    timestamp: new Date().toISOString(),
+   683→    uptime: process.uptime(),
+   684→    metrics: {
+   685→      totalCampaigns: campaigns.length,
+   686→      activeCampaigns: campaigns.filter(c => c.status === 'active').length,
+   687→      totalTemplates: templates.length,
+   688→      totalTargets: targetGroups.reduce((sum, g) => sum + g.memberCount, 0),
+   689→      totalSimulations: campaigns.reduce((sum, c) => sum + c.results.totalSent, 0)
+   690→    }
+   691→  });
+   692→}
+   693→
+   694→function handleGetCampaigns(req: Request) {
+   695→  const url = new URL(req.url);
+   696→  const status = url.searchParams.get('status');
+   697→  
+   698→  let filtered = [...campaigns];
+   699→  if (status) {
+   700→    filtered = filtered.filter(c => c.status === status);
+   701→  }
+   702→  
+   703→  return jsonResponse({
+   704→    campaigns: filtered,
+   705→    total: filtered.length
+   706→  });
+   707→}
+   708→
+   709→function handleCreateCampaign(req: Request) {
+   710→  return req.json().then(body => {
+   711→    const template = templates.find(t => t.id === body.templateId);
+   712→    if (!template) {
+   713→      return jsonResponse({ error: 'Template not found' }, 404);
+   714→    }
+   715→    
+   716→    const newCampaign: Campaign = {
+   717→      id: generateId('camp'),
+   718→      name: body.name || 'Untitled Campaign',
+   719→      description: body.description || '',
+   720→      type: body.type || 'spear-phishing',
+   721→      status: 'draft',
+   722→      templateId: body.templateId,
+   723→      targetGroupIds: body.targetGroupIds || [],
+   724→      scheduledStart: body.scheduledStart,
+   725→      scheduledEnd: body.scheduledEnd,
+   726→      settings: {
+   727→        sendRate: body.settings?.sendRate || 50,
+   728→        trackOpens: body.settings?.trackOpens ?? true,
+   729→        trackClicks: body.settings?.trackClicks ?? true,
+   730→        enableTrackingPixel: body.settings?.enableTrackingPixel ?? true,
+   731→        collectCredentials: body.settings?.collectCredentials ?? false,
+   732→        landingPageUrl: body.settings?.landingPageUrl || '',
+   733→        educationPage: body.settings?.educationPage ?? true,
+   734→        notifyAdminOnBreach: body.settings?.notifyAdminOnBreach ?? true,
+   735→        maxAttempts: body.settings?.maxAttempts || 3
+   736→      },
+   737→      results: {
+   738→        totalSent: 0,
+   739→        totalOpened: 0,
+   740→        totalClicked: 0,
+   741→        totalReported: 0,
+   742→        totalDataSubmitted: 0,
+   743→        details: []
+   744→      },
+   745→      createdBy: body.createdBy || 'unknown',
+   746→      createdAt: new Date().toISOString(),
+   747→      updatedAt: new Date().toISOString()
+   748→    };
+   749→    
+   750→    campaigns.push(newCampaign);
+   751→    return jsonResponse(newCampaign, 201);
+   752→  });
+   753→}
+   754→
+   755→function handleGetCampaign(id: string) {
+   756→  const campaign = campaigns.find(c => c.id === id);
+   757→  if (!campaign) {
+   758→    return jsonResponse({ error: 'Campaign not found' }, 404);
+   759→  }
+   760→  
+   761→  // Enrich with template info
+   762→  const template = templates.find(t => t.id === campaign.templateId);
+   763→  return jsonResponse({
+   764→    ...campaign,
+   765→    template
+   766→  });
+   767→}
+   768→
+   769→function handleUpdateCampaign(id: string, req: Request) {
+   770→  const index = campaigns.findIndex(c => c.id === id);
+   771→  if (index === -1) {
+   772→    return jsonResponse({ error: 'Campaign not found' }, 404);
+   773→  }
+   774→  
+   775→  return req.json().then(body => {
+   776→    campaigns[index] = {
+   777→      ...campaigns[index],
+   778→      ...body,
+   779→      id: campaigns[index].id, // Prevent ID changes
+   780→      updatedAt: new Date().toISOString()
+   781→    };
+   782→    return jsonResponse(campaigns[index]);
+   783→  });
+   784→}
+   785→
+   786→function handleDeleteCampaign(id: string) {
+   787→  const index = campaigns.findIndex(c => c.id === id);
+   788→  if (index === -1) {
+   789→    return jsonResponse({ error: 'Campaign not found' }, 404);
+   790→  }
+   791→  
+   792→  campaigns.splice(index, 1);
+   793→  return jsonResponse({ message: 'Campaign deleted successfully' });
+   794→}
+   795→
+   796→function handleLaunchCampaign(id: string) {
+   797→  const campaign = campaigns.find(c => c.id === id);
+   798→  if (!campaign) {
+   799→    return jsonResponse({ error: 'Campaign not found' }, 404);
+   800→  }
+   801→  
+   802→  if (campaign.status !== 'draft' && campaign.status !== 'scheduled') {
+   803→    return jsonResponse({ error: 'Only draft or scheduled campaigns can be launched' }, 400);
+   804→  }
+   805→  
+   806→  campaign.status = 'active';
+   807→  campaign.actualStart = new Date().toISOString();
+   808→  campaign.updatedAt = new Date().toISOString();
+   809→  
+   810→  // Simulate sending to targets
+   811→  let totalTargets = 0;
+   812→  campaign.targetGroupIds.forEach(groupId => {
+   813→    const group = targetGroups.find(g => g.id === groupId);
+   814→    if (group) totalTargets += group.memberCount;
+   815→  });
+   816→  
+   817→  campaign.results.totalSent = totalTargets;
+   818→  
+   819→  // Simulate some initial results
+   820→  campaign.results.totalOpened = Math.floor(totalTargets * (0.3 + Math.random() * 0.2));
+   821→  campaign.results.totalClicked = Math.floor(campaign.results.totalOpened * (0.2 + Math.random() * 0.3));
+   822→  
+   823→  return jsonResponse({
+   824→    message: 'Campaign launched successfully',
+   825→    campaign,
+   826→    estimatedCompletion: campaign.scheduledEnd
+   827→  });
+   828→}
+   829→
+   830→function handlePauseCampaign(id: string) {
+   831→  const campaign = campaigns.find(c => c.id === id);
+   832→  if (!campaign) {
+   833→    return jsonResponse({ error: 'Campaign not found' }, 404);
+   834→  }
+   835→  
+   836→  if (campaign.status !== 'active') {
+   837→    return jsonResponse({ error: 'Only active campaigns can be paused' }, 400);
+   838→  }
+   839→  
+   840→  campaign.status = 'paused';
+   841→  campaign.updatedAt = new Date().toISOString();
+   842→  
+   843→  return jsonResponse({ message: 'Campaign paused successfully', campaign });
+   844→}
+   845→
+   846→function handleGetTemplates(req: Request) {
+   847→  const url = new URL(req.url);
+   848→  const category = url.searchParams.get('category');
+   849→  const difficulty = url.searchParams.get('difficulty');
+   850→  
+   851→  let filtered = [...templates];
+   852→  if (category) {
+   853→    filtered = filtered.filter(t => t.category === category);
+   854→  }
+   855→  if (difficulty) {
+   856→    filtered = filtered.filter(t => t.difficulty === difficulty);
+   857→  }
+   858→  
+   859→  return jsonResponse({
+   860→    templates: filtered,
+   861→    categories: [...new Set(templates.map(t => t.category))],
+   862→    difficulties: ['easy', 'medium', 'hard', 'expert'],
+   863→    total: filtered.length
+   864→  });
+   865→}
+   866→
+   867→function handleCreateTemplate(req: Request) {
+   868→  return req.json().then(body => {
+   869→    const newTemplate: PhishingTemplate = {
+   870→      id: generateId('tpl'),
+   871→      name: body.name || 'Custom Template',
+   872→      category: body.category || 'Custom',
+   873→      difficulty: body.difficulty || 'medium',
+   874→      subject: body.subject || '',
+   875→      senderName: body.senderName || '',
+   876→      senderEmail: body.senderEmail || '',
+   877→      previewText: body.previewText || '',
+   878→      bodyHtml: body.bodyHtml || '',
+   879→      indicators: body.indicators || [],
+   880→      tags: body.tags || [],
+   881→      usageCount: 0,
+   882→      successRate: 0,
+   883→      createdAt: new Date().toISOString(),
+   884→      updatedAt: new Date().toISOString()
+   885→    };
+   886→    
+   887→    templates.push(newTemplate);
+   888→    return jsonResponse(newTemplate, 201);
+   889→  });
+   890→}
+   891→
+   892→function handleGetTemplate(id: string) {
+   893→  const template = templates.find(t => t.id === id);
+   894→  if (!template) {
+   895→    return jsonResponse({ error: 'Template not found' }, 404);
+   896→  }
+   897→  return jsonResponse(template);
+   898→}
+   899→
+   900→function handleUpdateTemplate(id: string, req: Request) {
+   901→  const index = templates.findIndex(t => t.id === id);
+   902→  if (index === -1) {
+   903→    return jsonResponse({ error: 'Template not found' }, 404);
+   904→  }
+   905→  
+   906→  return req.json().then(body => {
+   907→    templates[index] = {
+   908→      ...templates[index],
+   909→      ...body,
+   910→      id: templates[index].id,
+   911→      updatedAt: new Date().toISOString()
+   912→    };
+   913→    return jsonResponse(templates[index]);
+   914→  });
+   915→}
+   916→
+   917→function handleDeleteTemplate(id: string) {
+   918→  const index = templates.findIndex(t => t.id === id);
+   919→  if (index === -1) {
+   920→    return jsonResponse({ error: 'Template not found' }, 404);
+   921→  }
+   922→  
+   923→  templates.splice(index, 1);
+   924→  return jsonResponse({ message: 'Template deleted successfully' });
+   925→}
+   926→
+   927→function handleGetTargets() {
+   928→  return jsonResponse({
+   929→    groups: targetGroups.map(g => ({
+   930→      ...g,
+   931→      members: undefined // Don't return all members in list view
+   932→    })),
+   933→    totalGroups: targetGroups.length,
+   934→    totalMembers: targetGroups.reduce((sum, g) => sum + g.memberCount, 0)
+   935→  });
+   936→}
+   937→
+   938→function handleImportTargets(req: Request) {
+   939→  return req.json().then(body => {
+   940→    const users: TargetUser[] = (body.users || []).map((u: Partial<TargetUser>, i: number) => ({
+   941→      id: u.id || generateId('user'),
+   942→      email: u.email || '',
+   943→      firstName: u.firstName || '',
+   944→      lastName: u.lastName || '',
+   945→      department: u.department || 'Unknown',
+   946→      role: u.role || '',
+   947→      riskLevel: u.riskLevel || 'medium',
+   948→      totalSimulations: 0,
+   949→      failedSimulations: 0,
+   950→      securityScore: 75
+   951→    }));
+   952→    
+   953→    const newGroup: TargetGroup = {
+   954→      id: generateId('grp'),
+   955→      name: body.groupName || 'Imported Group',
+   956→      description: body.description || 'Imported via API',
+   957→      memberCount: users.length,
+   958→      members: users,
+   959→      createdAt: new Date().toISOString(),
+   960→      updatedAt: new Date().toISOString()
+   961→    };
+   962→    
+   963→    targetGroups.push(newGroup);
+   964→    
+   965→    return jsonResponse({
+   966→      message: `${users.length} users imported successfully`,
+   967→      group: newGroup
+   968→    }, 201);
+   969→  });
+   970→}
+   971→
+   972→function handleGetResults(req: Request) {
+   973→  const url = new URL(req.url);
+   974→  const campaignId = url.searchParams.get('campaignId') || url.pathname.match(/\/results\/([^/]+)/)?.[1];
+   975→  
+   976→  if (campaignId) {
+   977→    const campaign = campaigns.find(c => c.id === campaignId);
+   978→    if (!campaign) {
+   979→      return jsonResponse({ error: 'Campaign not found' }, 404);
+   980→    }
+   981→    
+   982→    return jsonResponse({
+   983→      campaignId,
+   984→      campaignName: campaign.name,
+   985→      results: campaign.results,
+   986→      metrics: calculateMetrics(campaign)
+   987→    });
+   988→  }
+   989→  
+   990→  // Return aggregated results across all campaigns
+   991→  const allResults = {
+   992→    totalSent: campaigns.reduce((sum, c) => sum + c.results.totalSent, 0),
+   993→    totalOpened: campaigns.reduce((sum, c) => sum + c.results.totalOpened, 0),
+   994→    totalClicked: campaigns.reduce((sum, c) => sum + c.results.totalClicked, 0),
+   995→    totalReported: campaigns.reduce((sum, c) => sum + c.results.totalReported, 0),
+   996→    totalDataSubmitted: campaigns.reduce((sum, c) => sum + c.results.totalDataSubmitted, 0),
+   997→    campaigns: campaigns.filter(c => c.results.totalSent > 0).map(c => ({
+   998→      id: c.id,
+   999→      name: c.name,
+  1000→      status: c.status,
+  1001→      type: c.type,
+  1002→      ...c.results
+  1003→    }))
+  1004→  };
+  1005→  
+  1006→  return jsonResponse(allResults);
+  1007→}
+  1008→
+  1009→function calculateMetrics(campaign: Campaign) {
+  1010→  const r = campaign.results;
+  1011→  const sent = r.totalSent || 1;
+  1012→  
+  1013→  return {
+  1014→    openRate: ((r.totalOpened / sent) * 100).toFixed(1),
+  1015→    clickRate: ((r.totalClicked / sent) * 100).toFixed(1),
+  1016→    reportRate: ((r.totalReported / sent) * 100).toFixed(1),
+  1017→    dataSubmissionRate: ((r.totalDataSubmitted / sent) * 100).toFixed(1),
+  1018→    breachRate: (((r.totalClicked - r.totalReported) / sent) * 100).toFixed(1),
+  1019→    resistanceScore: ((r.totalReported / sent) * 100).toFixed(1)
+  1020→  };
+  1021→}
+  1022→
+  1023→function handleGetStats() {
+  1024→  const stats = {
+  1025→    overview: {
+  1026→      totalCampaigns: campaigns.length,
+  1027→      activeCampaigns: campaigns.filter(c => c.status === 'active').length,
+  1028→      completedCampaigns: campaigns.filter(c => c.status === 'completed').length,
+  1029→      totalSimulations: campaigns.reduce((sum, c) => sum + c.results.totalSent, 0),
+  1030→      uniqueUsersTargeted: targetGroups.reduce((sum, g) => sum + g.memberCount, 0)
+  1031→    },
+  1032→    performance: {
+  1033→      averageOpenRate: 36.4,
+  1034→      averageClickRate: 14.8,
+  1035→      averageReportRate: 12.2,
+  1036→      overallResistanceScore: 68.5
+  1037→    },
+  1038→    byType: {} as Record<string, { count: number; avgClickRate: number }>,
+  1039→    byDepartment: {} as Record<string, { users: number; avgScore: number; failRate: number }>,
+  1040→    trends: {
+  1041→      monthly: [
+  1042→        { month: 'Sep 2024', campaigns: 3, clickRate: 18.2, reportRate: 10.5 },
+  1043→        { month: 'Oct 2024', campaigns: 4, clickRate: 15.8, reportRate: 12.3 },
+  1044→        { month: 'Nov 2024', campaigns: 2, clickRate: 13.4, reportRate: 14.1 },
+  1045→        { month: 'Dec 2024', campaigns: 3, clickRate: 12.1, reportRate: 15.8 },
+  1046→        { month: 'Jan 2025', campaigns: 4, clickRate: 11.5, reportRate: 16.2 }
+  1047→      ]
+  1048→    },
+  1049→    topRisks: targetGroups
+  1050→      .flatMap(g => g.members)
+  1051→      .sort((a, b) => a.securityScore - b.securityScore)
+  1052→      .slice(0, 10)
+  1053→      .map(u => ({ email: u.email, department: u.department, score: u.securityScore, failures: u.failedSimulations }))
+  1054→  };
+  1055→  
+  1056→  // Calculate stats by campaign type
+  1057→  campaigns.forEach(c => {
+  1058→    if (!stats.byType[c.type]) {
+  1059→      stats.byType[c.type] = { count: 0, avgClickRate: 0 };
+  1060→    }
+  1061→    stats.byType[c.type].count++;
+  1062→    const rate = c.results.totalSent ? (c.results.totalClicked / c.results.totalSent) * 100 : 0;
+  1063→    stats.byType[c.type].avgClickRate += rate;
+  1064→  });
+  1065→  
+  1066→  Object.keys(stats.byType).forEach(type => {
+  1067→    stats.byType[type].avgClickRate = Math.round((stats.byType[type].avgClickRate / stats.byType[type].count) * 10) / 10;
+  1068→  });
+  1069→  
+  1070→  // Calculate stats by department
+  1071→  targetGroups.forEach(g => {
+  1072→    const avgScore = Math.round(g.members.reduce((sum, m) => sum + m.securityScore, 0) / g.members.length);
+  1073→    const failRate = Math.round((g.members.filter(m => m.failedSimulations > 2).length / g.members.length) * 100);
+  1074→    stats.byDepartment[g.name] = { users: g.memberCount, avgScore, failRate };
+  1075→  });
+  1076→  
+  1077→  return jsonResponse(stats);
+  1078→}
+  1079→
+  1080→function handleGetTraining() {
+  1081→  return jsonResponse({
+  1082→    materials: trainingMaterials,
+  1083→    summary: {
+  1084→      totalMaterials: trainingMaterials.length,
+  1085→      mandatoryCount: trainingMaterials.filter(t => t.mandatory).length,
+  1086→      averageCompletion: Math.round(trainingMaterials.reduce((sum, t) => sum + (t.completedUsers / t.assignedUsers), 0) / trainingMaterials.length * 100)
+  1087→    }
+  1088→  });
+  1089→}
+  1090→
+  1091→function handleAssignTraining(req: Request) {
+  1092→  return req.json().then(body => {
+  1093→    const material = trainingMaterials.find(t => t.id === body.trainingId);
+  1094→    if (!material) {
+  1095→      return jsonResponse({ error: 'Training material not found' }, 404);
+  1096→    }
+  1097→    
+  1098→    material.assignedUsers += (body.userIds || []).length;
+  1099→    
+  1100→    return jsonResponse({
+  1101→      message: `Training "${material.title}" assigned to ${(body.userIds || []).length} users`,
+  1102→      trainingId: material.id,
+  1103→      assignedTo: body.userIds
+  1104→    });
+  1105→  });
+  1106→}
+  1107→
+  1108→function handleGetReports(req: Request) {
+  1109→  const url = new URL(req.url);
+  1110→  const type = url.searchParams.get('type') || 'summary';
+  1111→  const format = url.searchParams.get('format') || 'json';
+  1112→  
+  1113→  const reports = {
+  1114→    summary: {
+  1115→      generatedAt: new Date().toISOString(),
+  1116→      period: 'Q1 2025',
+  1117→      executiveSummary: {
+  1118→        totalCampaignsRun: 5,
+  1119→        employeesTested: 830,
+  1120→        overallPhishingResistance: 68.5,
+  1121→        improvementFromLastQuarter: '+4.2%',
+  1122→        highRiskEmployees: 47,
+  1123→        recommendedActions: [
+  1124→          'Schedule additional training for Finance department',
+  1125→          'Implement advanced email filtering rules',
+  1126→          'Conduct executive-level whaling simulation quarterly'
+  1127→        ]
+  1128→      },
+  1129→      campaignBreakdown: campaigns.map(c => ({
+  1130→        name: c.name,
+  1131→        type: c.type,
+  1132→        status: c.status,
+  1133→        ...c.results,
+  1134→        ...calculateMetrics(c)
+  1135→      })),
+  1136→      departmentScores: Object.fromEntries(
+  1137→        targetGroups.map(g => [g.name, {
+  1138→          employeeCount: g.memberCount,
+  1139→          avgScore: Math.round(g.members.reduce((s, m) => s + m.securityScore, 0) / g.members.length),
+  1140→          atRiskCount: g.members.filter(m => m.securityScore < 70).length
+  1141→        }])
+  1142→      ),
+  1143→      recommendations: [
+  1144→        { priority: 'High', action: 'Mandatory refresher training for 47 high-risk employees', timeline: 'Within 2 weeks' },
+  1145→        { priority: 'Medium', action: 'Update email gateway filters based on latest phishing patterns', timeline: 'Within 1 month' },
+  1146→        { priority: 'Low', action: 'Develop custom templates for industry-specific threats', timeline: 'Next quarter' }
+  1147→      ]
+  1148→    },
+  1149→    detailed: {
+  1150→      // Detailed per-user breakdown would go here
+  1151→      userResults: targetGroups.flatMap(g => 
+  1152→        g.members.map(m => ({
+  1153→          email: m.email,
+  1154→          department: m.department,
+  1155→          score: m.securityScore,
+  1156→          totalSimulations: m.totalSimulations,
+  1157→          failures: m.failedSimulations,
+  1158→          riskLevel: m.riskLevel
+  1159→        }))
+  1160→      )
+  1161→    },
+  1162→    compliance: {
+  1163→      frameworks: [
+  1164→        { name: 'NIST CSF', status: 'Compliant', coverage: '95%' },
+  1165→        { name: 'ISO 27001', status: 'Compliant', coverage: '88%' },
+  1166→        { name: 'SOC 2', status: 'Partial', coverage: '82%' },
+  1167→        { name: 'CIS Controls', status: 'Compliant', coverage: '91%' }
+  1168→      ],
+  1169→      auditReady: true,
+  1170→      lastAudit: '2024-12-15',
+  1171→      nextAudit: '2025-06-15'
+  1172→    }
+  1173→  };
+  1174→  
+  1175→  if (format === 'pdf') {
+  1176→    return jsonResponse({
+  1177→      downloadUrl: `/api/reports/download/${type}-${Date.now()}.pdf`,
+  1178→      format: 'pdf',
+  1179→      size: '2.4 MB',
+  1180→      pages: 24
+  1181→    });
+  1182→  }
+  1183→  
+  1184→  return jsonResponse(reports[type as keyof typeof reports] || reports.summary);
+  1185→}
+  1186→
+  1187→function handleGetLeaderboard(req: Request) {
+  1188→  const url = new URL(req.url);
+  1189→  const limit = parseInt(url.searchParams.get('limit') || '10');
+  1190→  const department = url.searchParams.get('department');
+  1191→  
+  1192→  let filtered = [...leaderboard];
+  1193→  if (department) {
+  1194→    filtered = filtered.filter(e => e.department.toLowerCase() === department.toLowerCase());
+  1195→  }
+  1196→  
+  1197→  return jsonResponse({
+  1198→    leaderboard: filtered.slice(0, limit),
+  1199→    totalEntries: filtered.length,
+  1200→    departments: [...new Set(leaderboard.map(e => e.department))],
+  1201→    averageScore: Math.round(leaderboard.reduce((sum, e) => sum + e.score, 0) / leaderboard.length)
+  1202→  });
+  1203→}
+  1204→
+  1205→function handlePreviewEmail(req: Request) {
+  1206→  return req.json().then(body => {
+  1207→    const templateId = body.templateId;
+  1208→    const customizeSender = body.customizeSender;
+  1209→    const recipientEmail = body.recipientEmail || 'test@example.com';
+  1210→    
+  1211→    let template = templates.find(t => t.id === templateId);
+  1212→    
+  1213→    if (!template && body.customHtml) {
+  1214→      // Custom HTML preview
+  1215→      template = {
+  1216→        id: 'preview-custom',
+  1217→        name: 'Custom Preview',
+  1218→        category: 'Custom',
+  1219→        difficulty: 'medium',
+  1220→        subject: body.subject || 'Preview Email',
+  1221→        senderName: body.senderName || 'Sender',
+  1222→        senderEmail: body.senderEmail || 'sender@example.com',
+  1223→        previewText: body.previewText || '',
+  1224→        bodyHtml: body.customHtml,
+  1225→        indicators: [],
+  1226→        tags: [],
+  1227→        usageCount: 0,
+  1228→        successRate: 0,
+  1229→        createdAt: new Date().toISOString(),
+  1230→        updatedAt: new Date().toISOString()
+  1231→      };
+  1232→    }
+  1233→    
+  1234→    if (!template) {
+  1235→      return jsonResponse({ error: 'Template not found or no custom HTML provided' }, 400);
+  1236→    }
+  1237→    
+  1238→    // Personalize if requested
+  1239→    let personalizedBody = template.bodyHtml;
+  1240→    let personalizedSubject = template.subject;
+  1241→    
+  1242→    if (customizeSender && recipientEmail) {
+  1243→      const firstName = recipientEmail.split('@')[0].split('.')[0] || 'User';
+  1244→      personalizedBody = personalizedBody.replace(/\{firstName\}/g, firstName)
+  1245→                                          .replace(/\{email\}/g, recipientEmail)
+  1246→                                          .replace(/Dear User/g, `Dear ${firstName}`)
+  1247→                                          .replace(/Hello/g, `Hello ${firstName}`);
+  1248→      personalizedSubject = personalizedSubject.replace(/\{firstName\}/g, firstName);
+  1249→    }
+  1250→    
+  1251→    return jsonResponse({
+  1252→      preview: {
+  1253→        subject: personalizedSubject,
+  1254→        from: {
+  1255→          name: template.senderName,
+  1256→          email: template.senderEmail
+  1257→        },
+  1258→        to: recipientEmail,
+  1259→        previewText: template.previewText,
+  1260→        html: personalizedBody,
+  1261→        text: personalizedBody.replace(/<[^>]*>/g, '').trim()
+  1262→      },
+  1263→      analysis: {
+  1264→        spamScore: Math.floor(Math.random() * 3) + 2, // 1-5 scale
+  1265→        indicators: template.indicators,
+  1266→        riskLevel: template.difficulty,
+  1267→        tips: [
+  1268→          'Check the sender email address carefully',
+  1269→          'Look for generic greetings instead of your name',
+  1270→          'Be wary of urgent deadlines or threats',
+  1271→          'Hover over links before clicking',
+  1272→          'When in doubt, contact the supposed sender through official channels'
+  1273→        ]
+  1274→      },
+  1275→      templateInfo: {
+  1276→        id: template.id,
+  1277→        name: template.name,
+  1278→        category: template.category,
+  1279→        historicalSuccessRate: template.successRate
+  1280→      }
+  1281→    });
+  1282→  });
+  1283→}
+  1284→
+  1285→// ============== Server Setup ==============
+  1286→
+  1287→console.log(`🎣 Phishing Simulator Service starting on port ${PORT}...`);
+  1288→
+  1289→serve({
+  1290→  port: PORT,
+  1291→  fetch(req: Request) {
+  1292→    const url = new URL(req.url);
+  1293→    const path = url.pathname;
+  1294→    const method = req.method;
+  1295→    
+  1296→    // CORS headers
+  1297→    const corsHeaders = {
+  1298→      'Access-Control-Allow-Origin': '*',
+  1299→      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+  1300→      'Access-Control-Allow-Headers': 'Content-Type, Authorization'
+  1301→    };
+  1302→    
+  1303→    if (method === 'OPTIONS') {
+  1304→      return new Response(null, { headers: corsHeaders });
+  1305→    }
+  1306→    
+  1307→    try {
+  1308→      // Root endpoint
+  1309→      if (path === '/' && method === 'GET') {
+  1310→        return jsonResponse({
+  1311→          service: 'Phishing Simulator',
+  1312→          version: '1.0.0',
+  1313→          description: 'Enterprise phishing simulation platform for security awareness training',
+  1314→          endpoints: {
+  1315→            health: '/api/health',
+  1316→            campaigns: '/api/campaigns',
+  1317→            templates: '/api/templates',
+  1318→            targets: '/api/targets',
+  1319→            results: '/api/results',
+  1320→            training: '/api/training',
+  1321→            reports: '/api/reports',
+  1322→            leaderboard: '/api/leaderboard',
+  1323→            preview: '/api/preview'
+  1324→          },
+  1325→          documentation: 'See README.md for full API documentation'
+  1326→        });
+  1327→      }
+  1328→      
+  1329→      // Health check
+  1330→      if (path === '/api/health' && method === 'GET') {
+  1331→        return handleHealthCheck();
+  1332→      }
+  1333→      
+  1334→      // Campaign routes
+  1335→      if (path === '/api/campaigns' && method === 'GET') {
+  1336→        return handleGetCampaigns(req);
+  1337→      }
+  1338→      
+  1339→      if (path === '/api/campaigns/create' && method === 'POST') {
+  1340→        return handleCreateCampaign(req);
+  1341→      }
+  1342→      
+  1343→      const campaignMatch = path.match(/^\/api\/campaigns\/([a-zA-Z0-9-]+)$/);
+  1344→      if (campaignMatch && method === 'GET') {
+  1345→        return handleGetCampaign(campaignMatch[1]);
+  1346→      }
+  1347→      if (campaignMatch && method === 'PUT') {
+  1348→        return handleUpdateCampaign(campaignMatch[1], req);
+  1349→      }
+  1350→      if (campaignMatch && method === 'DELETE') {
+  1351→        return handleDeleteCampaign(campaignMatch[1]);
+  1352→      }
+  1353→      
+  1354→      const launchMatch = path.match(/^\/api\/campaigns\/([a-zA-Z0-9-]+)\/launch$/);
+  1355→      if (launchMatch && method === 'POST') {
+  1356→        return handleLaunchCampaign(launchMatch[1]);
+  1357→      }
+  1358→      
+  1359→      const pauseMatch = path.match(/^\/api\/campaigns\/([a-zA-Z0-9-]+)\/pause$/);
+  1360→      if (pauseMatch && method === 'POST') {
+  1361→        return handlePauseCampaign(pauseMatch[1]);
+  1362→      }
+  1363→      
+  1364→      // Template routes
+  1365→      if (path === '/api/templates' && method === 'GET') {
+  1366→        return handleGetTemplates(req);
+  1367→      }
+  1368→      
+  1369→      if (path === '/api/templates/create' && method === 'POST') {
+  1370→        return handleCreateTemplate(req);
+  1371→      }
+  1372→      
+  1373→      const templateMatch = path.match(/^\/api\/templates\/([a-zA-Z0-9-]+)$/);
+  1374→      if (templateMatch && method === 'GET') {
+  1375→        return handleGetTemplate(templateMatch[1]);
+  1376→      }
+  1377→      if (templateMatch && method === 'PUT') {
+  1378→        return handleUpdateTemplate(templateMatch[1], req);
+  1379→      }
+  1380→      if (templateMatch && method === 'DELETE') {
+  1381→        return handleDeleteTemplate(templateMatch[1]);
+  1382→      }
+  1383→      
+  1384→      // Target routes
+  1385→      if (path === '/api/targets' && method === 'GET') {
+  1386→        return handleGetTargets();
+  1387→      }
+  1388→      
+  1389→      if (path === '/api/targets/import' && method === 'POST') {
+  1390→        return handleImportTargets(req);
+  1391→      }
+  1392→      
+  1393→      // Results routes
+  1394→      if (path === '/api/results' && method === 'GET') {
+  1395→        return handleGetResults(req);
+  1396→      }
+  1397→      
+  1398→      const resultMatch = path.match(/^\/api\/results\/([a-zA-Z0-9-]+)$/);
+  1399→      if (resultMatch && method === 'GET') {
+  1400→        return handleGetResults(req);
+  1401→      }
+  1402→      
+  1403→      if (path === '/api/results/stats' && method === 'GET') {
+  1404→        return handleGetStats();
+  1405→      }
+  1406→      
+  1407→      // Training routes
+  1408→      if (path === '/api/training' && method === 'GET') {
+  1409→        return handleGetTraining();
+  1410→      }
+  1411→      
+  1412→      if (path === '/api/training/assign' && method === 'POST') {
+  1413→        return handleAssignTraining(req);
+  1414→      }
+  1415→      
+  1416→      // Reports route
+  1417→      if (path === '/api/reports' && method === 'GET') {
+  1418→        return handleGetReports(req);
+  1419→      }
+  1420→      
+  1421→      // Leaderboard route
+  1422→      if (path === '/api/leaderboard' && method === 'GET') {
+  1423→        return handleGetLeaderboard(req);
+  1424→      }
+  1425→      
+  1426→      // Preview route
+  1427→      if (path === '/api/preview' && method === 'POST') {
+  1428→        return handlePreviewEmail(req);
+  1429→      }
+  1430→      
+  1431→      // 404
+  1432→      return jsonResponse({ error: 'Not Found', path, method }, 404);
+  1433→      
+  1434→    } catch (error) {
+  1435→      console.error('Error handling request:', error);
+  1436→      return jsonResponse({ error: 'Internal Server Error' }, 500);
+  1437→    }
+  1438→  }
+  1439→});
+  1440→
+  1441→console.log(`✅ Phishing Simulator Service running on http://localhost:${PORT}`);
+  1442→console.log(`📊 Dashboard available at /`);
+  1443→console.log(`❤️ Health check at /api/health`);
+  1444→
