@@ -14,7 +14,16 @@ import ComplianceScannerDashboard from '@/components/dashboard/compliance-scanne
 import ThreatIntelDashboard from '@/components/dashboard/threat-intel-dashboard';
 import ZeroDayTrackerDashboard from '@/components/dashboard/zero-day-tracker-dashboard';
 import SocialEngineeringDashboard from '@/components/dashboard/social-engineering-dashboard';
-import { Crosshair, Shield, Cpu, Wifi, Smartphone, Cloud, Bug, FileText, Settings, Eye, Search, Phone, Mail, AlertTriangle, ShieldCheck, Radar, Lock, User, Target } from 'lucide-react';
+// Batch 11: Advanced Security Modules
+import RansomwareSimulatorDashboard from '@/components/dashboard/ransomware-simulator-dashboard';
+import InsiderThreatDashboard from '@/components/dashboard/insider-threat-dashboard';
+import RedTeamOpsDashboard from '@/components/dashboard/red-team-ops-dashboard';
+import BlueTeamDefenderDashboard from '@/components/dashboard/blue-team-defender-dashboard';
+import BugBountyDashboard from '@/components/dashboard/bug-bounty-dashboard';
+import SoarPlatformDashboard from '@/components/dashboard/soar-platform-dashboard';
+import ThreatHuntingDashboard from '@/components/dashboard/threat-hunting-dashboard';
+import AttackPathAnalysisDashboard from '@/components/dashboard/attack-path-analysis-dashboard';
+import { Crosshair, Shield, Cpu, Wifi, Smartphone, Cloud, Bug, FileText, Settings, Eye, Search, Phone, Mail, AlertTriangle, ShieldCheck, Radar, Lock, User, Target, Sword, Zap, Trophy, Puzzle, Telescope, ShieldAlert, UserCheck, GitBranch } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 
@@ -34,6 +43,16 @@ const navItems = [
   { id: 'threat-intel', label: '📡 Threat Intel', icon: Radar, description: 'IOC/APT Tracking' },
   { id: 'zero-day-tracker', label: '💥 Zero-Day Tracker', icon: Lock, description: 'CVE Monitoring' },
   { id: 'social-engineering', label: '🎭 Social Eng.', icon: User, description: 'OSINT & Testing' },
+  
+  // NEW: Advanced Security Modules (Batch 11)
+  { id: 'ransomware-simulator', label: '💀 Ransomware Sim', icon: ShieldAlert, description: 'Attack Simulation' },
+  { id: 'insider-threat', label: '👤 Insider Threat', icon: UserCheck, description: 'UEBA/DLP Monitor' },
+  { id: 'red-team-ops', label: '⚔️ Red Team Ops', icon: Sword, description: 'Offensive Security' },
+  { id: 'blue-team-defender', label: '🛡️ Blue Team SOC', icon: Shield, description: 'Defense Operations' },
+  { id: 'bug-bounty', label: '🐛 Bug Bounty', icon: Trophy, description: 'Vuln Disclosure' },
+  { id: 'soar-platform', label: '⚡ SOAR Platform', icon: Zap, description: 'Automation & Response' },
+  { id: 'threat-hunting', label: '🔍 Threat Hunting', icon: Telescope, description: 'Proactive Search' },
+  { id: 'attack-path-analysis', label: '🗺️ Attack Path', icon: GitBranch, description: 'BAS Engine' },
   
   // Existing Categories
   { id: 'medical-device', label: '🏥 Medical Devices', icon: Shield, description: 'IoMT Security' },
@@ -133,8 +152,18 @@ export default function Home() {
         {activeView === 'zero-day-tracker' && <ZeroDayTrackerDashboard />}
         {activeView === 'social-engineering' && <SocialEngineeringDashboard />}
         
+        {/* NEW: Advanced Security Module Dashboards (Batch 11) */}
+        {activeView === 'ransomware-simulator' && <RansomwareSimulatorDashboard />}
+        {activeView === 'insider-threat' && <InsiderThreatDashboard />}
+        {activeView === 'red-team-ops' && <RedTeamOpsDashboard />}
+        {activeView === 'blue-team-defender' && <BlueTeamDefenderDashboard />}
+        {activeView === 'bug-bounty' && <BugBountyDashboard />}
+        {activeView === 'soar-platform' && <SoarPlatformDashboard />}
+        {activeView === 'threat-hunting' && <ThreatHuntingDashboard />}
+        {activeView === 'attack-path-analysis' && <AttackPathAnalysisDashboard />}
+        
         {/* Placeholder views for other navigation items */}
-        {!['unified-dashboard', 'medical-device', 'malware-lab', 'pegasus-defender', 'mobile-forensics', 'darkweb-monitor', 'phishing-simulator', 'incident-response', 'compliance-scanner', 'threat-intel', 'zero-day-tracker', 'social-engineering'].includes(activeView) && (
+        {!['unified-dashboard', 'medical-device', 'malware-lab', 'pegasus-defender', 'mobile-forensics', 'darkweb-monitor', 'phishing-simulator', 'incident-response', 'compliance-scanner', 'threat-intel', 'zero-day-tracker', 'social-engineering', 'ransomware-simulator', 'insider-threat', 'red-team-ops', 'blue-team-defender', 'bug-bounty', 'soar-platform', 'threat-hunting', 'attack-path-analysis'].includes(activeView) && (
           <div className="flex items-center justify-center min-h-[calc(100vh-200px)] p-8">
             <div className="text-center space-y-4 max-w-md">
               <div className="w-20 h-20 rounded-full bg-muted flex items-center justify-center mx-auto">

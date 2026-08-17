@@ -69,7 +69,7 @@ export const TOOL_REGISTRY: Record<string, ToolConfig> = {
   'reverse-engineering-kit': { port: 3097, category: 'Advanced Hacking', description: 'Reverse Engineering Toolkit (binary analysis, YARA, packers)' },
   'ad-attack-suite': { port: 3098, category: 'Advanced Hacking', description: 'Active Directory Attack Suite (Kerberoasting, DCSync, Golden Ticket)' },
   'memory-forensics': { port: 3099, category: 'Advanced Hacking', description: 'Memory Forensics Suite (Volatility-style analysis)' },
-  'red-team-ops': { port: 3100, category: 'Advanced Hacking', description: 'Red Team Operations Center (campaigns, TTPs, phishing)' },
+  'red-team-ops': { port: 3192, category: 'Red Teaming', description: 'Full red team operations center with attack simulation and MITRE ATT&CK mapping' },
   'hardware-hacking-lab': { port: 3101, category: 'Advanced Hacking', description: 'Hardware Hacking Lab (firmware, JTAG, side-channel)' },
   'cloud-pentest-suite': { port: 3102, category: 'Advanced Hacking', description: 'Cloud Pentest Suite (AWS/Azure/GCP deep testing)' },
   
@@ -85,7 +85,7 @@ export const TOOL_REGISTRY: Record<string, ToolConfig> = {
   'ddos-stress-tester': { port: 3127, category: 'Network Attacks', description: 'DDoS Stress Tester (volumetric/protocol/L7 attacks, amplification simulation)' },
   'anti-forensics-kit': { port: 3119, category: 'Anti-Forensics', description: 'Anti-Forensics Kit (log cleaning, timestamp manipulation, artifact removal, data hiding)' },
   'exfiltration-toolkit': { port: 3138, category: 'Data Exfiltration', description: 'Exfiltration Toolkit (DNS/HTTP/ICMP tunnels, steganography, covert channels)' },
-  'ransomware-simulator': { port: 3139, category: 'Malware Simulation', description: 'Ransomware Simulator (WannaCry/Petya/Ryuk variants, backup testing, note generator)' },
+  'ransomware-simulator': { port: 3190, category: 'Attack Simulation', description: 'Ransomware simulation and backup/disaster recovery testing platform' },
   'dark-web-scanner': { port: 3142, category: 'Threat Intelligence', description: 'Dark Web Scanner (credential leaks, breach detection, marketplace monitoring, threat actors)' },
 
   // Specialized Security Tools (Ports 3121, 3130, 3135, 3145, 3149, 3170)
@@ -163,6 +163,24 @@ export const TOOL_REGISTRY: Record<string, ToolConfig> = {
   
   // Social Engineering Toolkit (3189)
   'social-engineering': { port: 3189, category: 'Social Engineering', description: 'Comprehensive OSINT and social engineering testing toolkit with pretexting, vishing, and spear phishing capabilities' },
+  
+  // Bug Bounty Portal (3194)
+  'bug-bounty': { port: 3194, category: 'Vulnerability Management', description: 'Bug bounty program management and vulnerability disclosure platform' },
+
+  // Blue Team Defender - SOC Automation Platform (3193)
+  'blue-team-defender': { port: 3193, category: 'SOC & Defense', description: 'Security Operations Center automation and defense platform' },
+  
+  // Threat Hunting Workbench (3196)
+  'threat-hunting': { port: 3196, category: 'Threat Hunting', description: 'Proactive threat hunting workbench with hypothesis-driven investigation capabilities' },
+  
+  // SOAR Platform (3195)
+  'soar-platform': { port: 3195, category: 'SOAR', description: 'Security Orchestration, Automation and Response platform for automated incident handling' },
+  
+  // Insider Threat Detector (3191)
+  'insider-threat': { port: 3191, category: 'Insider Threat', description: 'UEBA/DLP monitoring system for detecting insider threats and data exfiltration' },
+  
+  // Attack Path Analysis & Breach Simulation (3197)
+  'attack-path-analysis': { port: 3197, category: 'BAS', description: 'Attack path analysis and breach simulation engine for identifying critical exposure paths' },
 };
 
 /**
@@ -225,7 +243,7 @@ export function getDefaultEndpoints(toolName: string): string[] {
   'ddos-stress-tester': ['/api/attacks', '/api/attacks/:layer', '/api/attacks/amplification', '/api/simulate', '/api/target/analyze', '/api/mitigation/strategies', '/api/statistics/ddos', '/health'],
   'anti-forensics-kit': ['/api/techniques', '/api/techniques/:id', '/api/simulate', '/api/checklist', '/health'],
   'exfiltration-toolkit': ['/api/methods', '/api/methods/:id', '/api/test/exfiltration', '/api/detection/rules', '/health'],
-  'ransomware-simulator': ['/api/variants', '/api/variants/:id', '/api/simulate', '/api/test/backup', '/api/ransomenote/generate', '/health'],
+  'ransomware-simulator': ['/', '/api/health', '/api/simulate/start', '/api/simulate/status/:id', '/api/simulate/stop/:id', '/api/scenarios', '/api/scenarios/create', '/api/ransomware/families', '/api/ransomware/families/:id', '/api/backup/test', '/api/backup/status', '/api/backup/verify', '/api/recovery/plans', '/api/recovery/execute', '/api/recovery/time-objectives', '/api/encrypt/simulate', '/api/encrypt/statistics', '/api/exfiltrate/simulate', '/api/detection/rules', '/api/detection/test', '/api/report/assessment', '/api/metrics/dashboard', '/api/training/module', '/api/history'],
   'dark-web-scanner': ['/api/search', '/api/check/credentials', '/api/marketplace', '/api/threat-actors', '/api/report/generate', '/health'],
   'tunneling-suite': ['/api/dns-tunnel/encode', '/api/dns-tunnel/decode', '/api/dns-tunnel/simulate', '/api/icmp-tunnel/encode', '/api/icmp-tunnel/analyze', '/api/http-tunnel/header', '/api/detect/analyze', '/api/detect/patterns', '/api/generate/payload', '/api/statistics', '/health'],
   'wifi-pineapple-sim': ['/api/evil-twin', '/api/karma', '/api/ssl-strip', '/api/dns-spoof', '/api/packet-capture', '/api/deauth', '/api/ap-scan', '/api/clients', '/api/pineap', '/api/logging', '/api/status', '/health'],
