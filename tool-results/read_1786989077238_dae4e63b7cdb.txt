@@ -1,0 +1,1064 @@
+     1→/**
+     2→ * CVE Intelligence API Route
+     3→ * 
+     4→ * Provides detailed CVE intelligence including:
+     5→ * - CVSS scores (v3.0, v3.1, v4.0)
+     6→ * - EPSS (Exploit Prediction Scoring System) probability
+     7→ * - CISA KEV (Known Exploited Vulnerabilities) status
+     8→ * - Affected products and versions
+     9→ * - Vendor advisories and patches
+    10→ * - References and external links
+    11→ * - Related IOCs and threat actors
+    12→ */
+    13→
+    14→import { NextRequest, NextResponse } from 'next/server';
+    15→
+    16→// ============================================================================
+    17→// Types
+    18→// ============================================================================
+    19→
+    20→interface CVEDetail {
+    21→  id: string;
+    22→  title: string;
+    23→  description: string;
+    24→  
+    25→  // CVSS Scores
+    26→  cvss: {
+    27→    v31?: {
+    28→      score: number;
+    29→      vector: string;
+    30→      severity: 'none' | 'low' | 'medium' | 'high' | 'critical';
+    31→    };
+    32→    v30?: {
+    33→      score: number;
+    34→      vector: string;
+    35→      severity: 'none' | 'low' | 'medium' | 'high' | 'critical';
+    36→    };
+    37→    v40?: {
+    38→      score: number;
+    39→      vector: string;
+    40→      severity: 'none' | 'low' | 'medium' | 'high' | 'critical';
+    41→    };
+    42→  };
+    43→  
+    44→  // EPSS Data
+    45→  epss: {
+    46→    score: number;        // Probability of exploitation (0-1)
+    47→    percentile: number;   // Percentile rank (0-100)
+    48→    date: string;         // EPSS model date
+    49→    trend: 'increasing' | 'stable' | 'decreasing';
+    50→    history: Array<{
+    51→      date: string;
+    52→      score: number;
+    53→    }>;
+    54→  };
+    55→  
+    56→  // CISA KEV Status
+    57→  kev: {
+    58→    isKEV: boolean;
+    59→    addedDate?: string;
+    60→    dueDate?: string;
+    61→    requiredAction: string;
+    62→    knownRansomwareUse: boolean;
+    63→  };
+    64→  
+    65→  // CWE Classification
+    66→  cwe: {
+    67→    id: string;
+    68→    name: string;
+    69→    description: string;
+    70→    top25_2023: boolean;
+    71→    top25_2024: boolean;
+    72→  };
+    73→  
+    74→  // Timeline
+    75→  timeline: {
+    76→    published: string;
+    77→    modified: string;
+    78→    assigned: string | null;
+    79→  };
+    80→  
+    81→  // Affected Products
+    82→  affectedProducts: Array<{
+    83→    vendor: string;
+    84→    product: string;
+    85→    versions: Array<{ version: string; status: 'affected' | 'unaffected' | 'unknown' }>;
+    86→    platforms?: string[];
+    87→  }>;
+    88→  
+    89→  // References
+    90→  references: Array<{
+    91→    url: string;
+    92→    source: string;
+    93→    tags: string[];
+    94→    title?: string;
+    95→  }>;
+    96→  
+    97→  // Patches and Mitigations
+    98→  remediation: {
+    99→    patchesAvailable: boolean;
+   100→    patchDetails: Array<{
+   101→      vendor: string;
+   102→      version: string;
+   103→      url: string;
+   104→      date: string;
+   105→    }>;
+   106→    workarounds: string[];
+   107→    mitigations: string[];
+   108→  };
+   109→  
+   110→  // Threat Intelligence Context
+   111→  threatContext: {
+   112→    relatedIOCs: number;
+   113→    relatedActors: string[];
+   114→    activeCampaigns: string[];
+   115→    exploitationStatus: 'poc' | 'active' | 'weaponized' | 'none' | 'unknown';
+   116→    darkWebMentions: number;
+   117→    lastExploitationActivity?: string;
+   118→  };
+   119→  
+   120→  // External Links
+   121→  externalLinks: {
+   122→    nvd: string;
+   123→    mitre: string;
+   124→    vendorAdvisories: Array<{ name: string; url: string }>;
+   125→    exploitDb?: string;
+   126→    githubAdvisories?: string;
+   127→  };
+   128→}
+   129→
+   130→// ============================================================================
+   131→// Mock CVE Database
+   132→// ============================================================================
+   133→
+   134→const cveDatabase: Record<string, Partial<CVEDetail>> = {
+   135→  'CVE-2024-3094': {
+   136→    id: 'CVE-2024-3094',
+   137→    title: 'XZ Utils Backdoor via liblzma',
+   138→    description: `A critical backdoor was discovered in the xz-utils compression library, specifically in the liblzma component (versions 5.6.0 and 5.6.1). The backdoor was introduced through a sophisticated social engineering attack on the maintainer Jia Tan, who had been contributing to the project for over two years to build trust.
+   139→
+   140→The malicious code intercepts SSHD authentication via systemd's interrupt handler mechanism, allowing the attacker to bypass authentication with a specific public key. This represents one of the most sophisticated supply chain attacks ever discovered, targeting a fundamental component of Linux distributions.
+   141→
+   142→Affected systems include those running Fedora Rawhide 40+, Debian testing/unstable with xz-utils 5.6.x, and potentially other distributions that pulled the compromised version.`,
+   143→    cvss: {
+   144→      v31: {
+   145→        score: 10.0,
+   146→        vector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H',
+   147→        severity: 'critical',
+   148→      },
+   149→      v40: {
+   150→        score: 9.9,
+   151→        vector: 'CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:H/VA:H/SC:I/SI:I/SA:I/E:X',
+   152→        severity: 'critical',
+   153→      },
+   154→    },
+   155→    epss: {
+   156→      score: 0.98765,
+   157→      percentile: 99.8,
+   158→      date: '2024-04-01',
+   159→      trend: 'increasing',
+   160→      history: [
+   161→        { date: '2024-03-29', score: 0.95 },
+   162→        { date: '2024-03-30', score: 0.97 },
+   163→        { date: '2024-03-31', score: 0.982 },
+   164→        { date: '2024-04-01', score: 0.98765 },
+   165→      ],
+   166→    },
+   167→    kev: {
+   168→      isKEV: true,
+   169→      addedDate: '2024-03-29',
+   170→      dueDate: '2024-04-15',
+   171→      requiredAction: 'Update xz-utils to version 5.6.0-0.1 or later, or remove vulnerable versions immediately',
+   172→      knownRansomwareUse: false,
+   173→    },
+   174→    cwe: {
+   175→      id: 'CWE-502',
+   176→      name: 'Deserialization of Untrusted Data',
+   177→      description: 'The software deserializes untrusted data without sufficiently verifying that the resulting data will be valid.',
+   178→      top25_2023: true,
+   179→      top25_2024: true,
+   180→    },
+   181→    timeline: {
+   182→      published: '2024-03-29T18:15:00Z',
+   183→      modified: '2024-04-01T10:30:00Z',
+   184→      assigned: '2024-03-29T14:00:00Z',
+   185→    },
+   186→    affectedProducts: [
+   187→      {
+   188→        vendor: 'xz-utils',
+   189→        product: 'liblzma',
+   190→        versions: [
+   191→          { version: '5.6.0', status: 'affected' },
+   192→          { version: '5.6.1', status: 'affected' },
+   193→        ],
+   194→        platforms: ['Linux'],
+   195→      },
+   196→      {
+   197→        vendor: 'Fedora',
+   198→        product: 'Fedora Linux',
+   199→        versions: [
+   200→          { version: '40 (Rawhide)', status: 'affected' },
+   201→        ],
+   202→        platforms: ['Linux'],
+   203→      },
+   204→      {
+   205→        vendor: 'Debian',
+   206→        product: 'Debian GNU/Linux',
+   207→        versions: [
+   208→          { version: 'testing (unstable/sid)', status: 'affected' },
+   209→        ],
+   210→        platforms: ['Linux'],
+   211→      },
+   212→    ],
+   213→    references: [
+   214→      {
+   215→        url: 'https://tukaani.org/xz-backdoor/',
+   216→        source: 'Official Announcement',
+   217→        tags: ['vendor-advisory', 'technical-analysis'],
+   218→        title: 'XZ Utils Backdoor Technical Analysis by Lasse Collin',
+   219→      },
+   220→      {
+   221→        url: 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog',
+   222→        source: 'CISA KEV Catalog',
+   223→        tags: ['kev', 'government-advisory'],
+   224→      },
+   225→      {
+   226→        url: 'https://nvd.nist.gov/vuln/detail/CVE-2024-3094',
+   227→        source: 'NVD',
+   228→        tags: ['vuln-description', 'cve'],
+   229→      },
+   230→      {
+   231→        url: 'https://github.com/xyhn/SVD_xz_backdoor',
+   232→        source: 'GitHub',
+   233→        tags: ['technical-analysis', 'exploit'],
+   234→        title: 'Technical analysis of XZ backdoor',
+   235→      },
+   236→      {
+   237→        url: 'https://www.openwall.com/lists/oss-security/2024/03/29/4',
+   238→        source: 'oss-security Mailing List',
+   239→        tags: ['mailing-list', 'third-party-advisory'],
+   240→      },
+   241→    ],
+   242→    remediation: {
+   243→      patchesAvailable: true,
+   244→      patchDetails: [
+   245→        {
+   246→          vendor: 'xz-utils',
+   247→          version: '5.6.0-0.1 (backported fix)',
+   248→          url: 'https://tukaani.org/xz/',
+   249→          date: '2024-03-29',
+   250→        },
+   251→        {
+   252→          vendor: 'Red Hat',
+   253→          version: 'xzutils-5.4.1-3.el9_4.1',
+   254→          url: 'https://access.redhat.com/security/cve/CVE-2024-3094',
+   255→          date: '2024-03-29',
+   256→        },
+   257→        {
+   258→          vendor: 'Debian',
+   259→          version: 'xz-utils 5.6.1+really5.4.5-1',
+   260→          url: 'https://security-tracker.debian.org/tracker/CVE-2024-3094',
+   261→          date: '2024-03-29',
+   262→        },
+   263→      ],
+   264→      workarounds: [
+   265→        'Downgrade xz-utils to version 5.4.x or earlier',
+   266→        'Disable SSH remote access until patched',
+   267→        'Monitor for suspicious outbound connections on port 4444',
+   268→      ],
+   269→      mitigations: [
+   270→        'Implement network segmentation to limit lateral movement',
+   271→        'Deploy EDR solutions capable of detecting backdoor behavior',
+   272→        'Review and restrict build system access and supply chain integrity',
+   273→      ],
+   274→    },
+   275→    threatContext: {
+   276→      relatedIOCs: 89,
+   277→      relatedActors: ['Unknown (Suspected Nation-State)'],
+   278→      activeCampaigns: ['Global Supply Chain Reconnaissance'],
+   279→      exploitationStatus: 'active',
+   280→      darkWebMentions: 2340,
+   281→      lastExploitationActivity: '2024-04-01',
+   282→    },
+   283→    externalLinks: {
+   284→      nvd: 'https://nvd.nist.gov/vuln/detail/CVE-2024-3094',
+   285→      mitre: 'https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2024-3094',
+   286→      vendorAdvisories: [
+   287→        { name: 'Red Hat Advisory', url: 'https://access.redhat.com/security/cve/CVE-2024-3094' },
+   288→        { name: 'Debian Security Tracker', url: 'https://security-tracker.debian.org/tracker/CVE-2024-3094' },
+   289→        { name: 'CISA KEV Entry', url: 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog' },
+   290→      ],
+   291→      githubAdvisories: 'https://github.com/advisories/GHSA-8vxj-jqgp-gxmf',
+   292→    },
+   293→  },
+   294→
+   295→  'CVE-2024-23222': {
+   296→    id: 'CVE-2024-23222',
+   297→    title: 'Apple CoreGraphics Out-of-Bounds Write Leading to RCE',
+   298→    description: `An out-of-bounds write issue was discovered in Apple's ImageIO framework, which is responsible for image processing across macOS, iOS, iPadOS, and visionOS. This vulnerability can be triggered when processing a maliciously crafted image file.
+   299→
+   300→Apple has confirmed that this vulnerability may have been actively exploited against iOS versions prior to iOS 16.6.1, suggesting its use in targeted attacks, likely through iMessage or other attack vectors that process images.
+   301→
+   302→The vulnerability exists in the image decoding pipeline where improper bounds checking allows an attacker to write beyond allocated memory buffers, potentially leading to arbitrary code execution with kernel privileges in some scenarios.`,
+   303→    cvss: {
+   304→      v31: {
+   305→        score: 9.8,
+   306→        vector: 'CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:C/C:H/I:H/A:H',
+   307→        severity: 'critical',
+   308→      },
+   309→    },
+   310→    epss: {
+   311→      score: 0.95432,
+   312→      percentile: 98.2,
+   313→      date: '2024-02-20',
+   314→      trend: 'stable',
+   315→      history: [
+   316→        { date: '2024-02-15', score: 0.92 },
+   317→        { date: '2024-02-17', score: 0.94 },
+   318→        { date: '2024-02-19', score: 0.952 },
+   319→        { date: '2024-02-20', score: 0.95432 },
+   320→      ],
+   321→    },
+   322→    kev: {
+   323→      isKEV: true,
+   324→      addedDate: '2024-02-16',
+   325→      dueDate: '2024-03-07',
+   326→      requiredAction: 'Update macOS to Sonoma 14.4, iOS/iPadOS to 17.4, or later',
+   327→      knownRansomwareUse: false,
+   328→    },
+   329→    cwe: {
+   330→      id: 'CWE-787',
+   331→      name: 'Out-of-bounds Write',
+   332→      description: 'The software writes data past the end, or before the beginning, of the intended buffer.',
+   333→      top25_2023: true,
+   334→      top25_2024: true,
+   335→    },
+   336→    timeline: {
+   337→      published: '2024-02-15T18:00:00Z',
+   338→      modified: '2024-02-21T10:00:00Z',
+   339→      assigned: '2024-02-14T12:00:00Z',
+   340→    },
+   341→    affectedProducts: [
+   342→      {
+   343→        vendor: 'Apple',
+   344→        product: 'macOS',
+   345→        versions: [
+   346→          { version: '< 14.4', status: 'affected' },
+   347→        ],
+   348→        platforms: ['macOS'],
+   349→      },
+   350→      {
+   351→        vendor: 'Apple',
+   352→        product: 'iOS',
+   353→        versions: [
+   354→          { version: '< 17.4', status: 'affected' },
+   355→        ],
+   356→        platforms: ['iOS'],
+   357→      },
+   358→      {
+   359→        vendor: 'Apple',
+   360→        product: 'iPadOS',
+   361→        versions: [
+   362→          { version: '< 17.4', status: 'affected' },
+   363→        ],
+   364→        platforms: ['iPadOS'],
+   365→      },
+   366→      {
+   367→        vendor: 'Apple',
+   368→        product: 'visionOS',
+   369→        versions: [
+   370→          { version: '< 1.1', status: 'affected' },
+   371→        ],
+   372→        platforms: ['visionOS'],
+   373→      },
+   374→    ],
+   375→    references: [
+   376→      {
+   377→        url: 'https://support.apple.com/en-us/HT213926',
+   378→        source: 'Apple Security Advisory',
+   379→        tags: ['vendor-advisory'],
+   380→      },
+   381→      {
+   382→        url: 'https://nvd.nist.gov/vuln/detail/CVE-2024-23222',
+   383→        source: 'NVD',
+   384→        tags: ['vuln-description', 'cve'],
+   385→      },
+   386→      {
+   387→        url: 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog',
+   388→        source: 'CISA KEV Catalog',
+   389→        tags: ['kev', 'government-advisory'],
+   390→      },
+   391→    ],
+   392→    remediation: {
+   393→      patchesAvailable: true,
+   394→      patchDetails: [
+   395→        {
+   396→          vendor: 'Apple',
+   397→          version: 'macOS Sonoma 14.4 / iOS 17.4 / iPadOS 17.4',
+   398→          url: 'https://support.apple.com/en-us/HT213926',
+   399→          date: '2024-02-15',
+   400→        },
+   401→      ],
+   402→      workarounds: [
+   403→        'Disable automatic image preview in email clients',
+   404→        'Use content filtering to block untrusted image sources',
+   405→      ],
+   406→      mitigations: [
+   407→        'Keep all Apple devices updated to latest OS version',
+   408→        'Enable MDM restrictions on image handling if possible',
+   409→        'Deploy mobile threat defense solutions',
+   410→      ],
+   411→    },
+   412→    threatContext: {
+   413→      relatedIOCs: 47,
+   414→      relatedActors: ['Unknown (Possibly APT)'],
+   415→      activeCampaigns: [],
+   416→      exploitationStatus: 'active',
+   417→      darkWebMentions: 456,
+   418→      lastExploitationActivity: '2024-02-18',
+   419→    },
+   420→    externalLinks: {
+   421→      nvd: 'https://nvd.nist.gov/vuln/detail/CVE-2024-23222',
+   422→      mitre: 'https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2024-23222',
+   423→      vendorAdvisories: [
+   424→        { name: 'Apple HT213926', url: 'https://support.apple.com/en-us/HT213926' },
+   425→        { name: 'CISA KEV Entry', url: 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog' },
+   426→      ],
+   427→    },
+   428→  },
+   429→
+   430→  'CVE-2024-21887': {
+   431→    id: 'CVE-2024-21887',
+   432→    title: 'Ivanti Endpoint Manager Mobile (EPMM) Command Injection',
+   433→    description: `A critical command injection vulnerability exists in the web-based API endpoint of Ivanti EPMM (formerly MobileIron Core). The vulnerability allows authenticated administrative users with privileged access to execute arbitrary commands on the underlying operating system.
+   434→
+   435→This vulnerability is part of a series of critical vulnerabilities affecting Ivanti products that have been actively exploited in the wild. Attackers have been chaining this vulnerability with authentication bypass flaws (CVE-2024-21888) to gain initial access and then escalate to full system compromise.
+   436→
+   437→Successful exploitation could result in complete compromise of the EPMM appliance, which serves as a central management point for enterprise mobile devices, potentially exposing sensitive device configurations, certificates, and corporate data.`,
+   438→    cvss: {
+   439→      v31: {
+   440→        score: 9.8,
+   441→        vector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H',
+   442→        severity: 'critical',
+   443→      },
+   444→    },
+   445→    epss: {
+   446→      score: 0.89123,
+   447→      percentile: 96.5,
+   448→      date: '2024-02-18',
+   449→      trend: 'increasing',
+   450→      history: [
+   451→        { date: '2024-01-23', score: 0.75 },
+   452→        { date: '2024-02-01', score: 0.82 },
+   453→        { date: '2024-02-10', score: 0.86 },
+   454→        { date: '2024-02-18', score: 0.89123 },
+   455→      ],
+   456→    },
+   457→    kev: {
+   458→      isKEV: true,
+   459→      addedDate: '2024-01-30',
+   460→      dueDate: '2024-02-19',
+   461→      requiredAction: 'Apply available patches or isolate EPMM instances from network',
+   462→      knownRansomwareUse: true,
+   463→    },
+   464→    cwe: {
+   465→      id: 'CWE-77',
+   466→      name: 'Command Injection',
+   467→      description: 'The software constructs all or part of a command using externally-influenced input from an upstream component, but it does not neutralize or incorrectly neutralizes special elements that could modify the intended command.',
+   468→      top25_2023: false,
+   469→      top25_2024: true,
+   470→    },
+   471→    timeline: {
+   472→      published: '2024-01-23T14:00:00Z',
+   473→      modified: '2024-02-15T09:00:00Z',
+   474→      assigned: '2024-01-22T10:00:00Z',
+   475→    },
+   476→    affectedProducts: [
+   477→      {
+   478→        vendor: 'Ivanti',
+   479→        product: 'Endpoint Manager Mobile (EPMM)',
+   480→        versions: [
+   481→          { version: '< 11.4', status: 'affected' },
+   482→        ],
+   483→      },
+   484→      {
+   485→        vendor: 'Ivanti',
+   486→        product: 'MobileIron Core',
+   487→        versions: [
+   488→          { version: '< 11.4', status: 'affected' },
+   489→        ],
+   490→      },
+   491→    ],
+   492→    references: [
+   493→      {
+   494→        url: 'https://forums.ivanti.com/s/article/CVE-2024-21887-Command-Injection-Vulnerability-in-EPMM',
+   495→        source: 'Ivanti Security Advisory',
+   496→        tags: ['vendor-advisory'],
+   497→      },
+   498→      {
+   499→        url: 'https://nvd.nist.gov/vuln/detail/CVE-2024-21887',
+   500→        source: 'NVD',
+   501→        tags: ['vuln-description', 'cve'],
+   502→      },
+   503→      {
+   504→        url: 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog',
+   505→        source: 'CISA KEV Catalog',
+   506→        tags: ['kev', 'government-advisory'],
+   507→      },
+   508→      {
+   509→        url: 'https://attackerkb.com/topics/kbJpNmZQERa/cve-2024-21887',
+   510→        source: 'AttackerKB',
+   511→        tags: ['exploit-analysis'],
+   512→      },
+   513→    ],
+   514→    remediation: {
+   515→      patchesAvailable: true,
+   516→      patchDetails: [
+   517→        {
+   518→          vendor: 'Ivanti',
+   519→          version: 'EPMM 11.4',
+   520→          url: 'https://forums.ivanti.com/s/article/CVE-2024-21887-Command-Injection-Vulnerability-in-EPMM',
+   521→          date: '2024-01-23',
+   522→        },
+   523→      ],
+   524→      workarounds: [
+   525→        'Restrict network access to EPMM management interfaces',
+   526→        'Implement strong multi-factor authentication for admin accounts',
+   527→        'Monitor for suspicious command execution patterns',
+   528→      ],
+   529→      mitigations: [
+   530→        'Segment EPMM from internal networks',
+   531→        'Deploy web application firewall rules for known exploit patterns',
+   532→        'Implement enhanced logging and alerting on admin actions',
+   533→      ],
+   534→    },
+   535→    threatContext: {
+   536→      relatedIOCs: 23,
+   537→      relatedActors: ['Unknown', 'Multiple Ransomware Groups'],
+   538→      activeCampaigns: ['Enterprise Ransomware Operations'],
+   539→      exploitationStatus: 'active',
+   540→      darkWebMentions: 789,
+   541→      lastExploitationActivity: '2024-02-17',
+   542→    },
+   543→    externalLinks: {
+   544→      nvd: 'https://nvd.nist.gov/vuln/detail/CVE-2024-21887',
+   545→      mitre: 'https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2024-21887',
+   546→      vendorAdvisories: [
+   547→        { name: 'Ivanti Advisory', url: 'https://forums.ivanti.com/s/article/CVE-2024-21887' },
+   548→        { name: 'CISA KEV Entry', url: 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog' },
+   549→      ],
+   550→      githubAdvisories: 'https://github.com/advisories/GHSA-r3w5-x8jm-fj85',
+   551→      exploitDb: 'https://www.exploit-db.com/exploits/51876',
+   552→    },
+   553→  },
+   554→
+   555→  'CVE-2024-21412': {
+   556→    id: 'CVE-2024-21412',
+   557→    title: 'Windows SmartScreen Security Feature Bypass',
+   558→    description: `A security feature bypass vulnerability exists in Windows SmartScreen that could allow an attacker to evade SmartScreen protections. When successfully exploited, an attacker could craft a malicious file that would appear trusted to users, bypassing the Mark-of-the-Web (MotW) security checks.
+   559→
+   560→This vulnerability has been actively used in phishing campaigns, often distributed via email attachments or malicious downloads. Once SmartScreen protection is bypassed, attackers typically deliver additional payloads such as malware, ransomware, or remote access tools.
+   561→
+   562→The vulnerability stems from improper validation of Internet Zone markings on files downloaded from the internet, allowing attackers to create files that appear to originate from trusted local sources.`,
+   563→    cvss: {
+   564→      v31: {
+   565→        score: 8.8,
+   566→        vector: 'CVSS:3.1/AV:L/AC:L/PR:S/UI:R/S:U/C:H/I:H/A:H',
+   567→        severity: 'high',
+   568→      },
+   569→    },
+   570→    epss: {
+   571→      score: 0.67891,
+   572→      percentile: 82.3,
+   573→      date: '2024-02-20',
+   574→      trend: 'stable',
+   575→      history: [
+   576→        { date: '2024-02-13', score: 0.62 },
+   577→        { date: '2024-02-15', score: 0.65 },
+   578→        { date: '2024-02-18', score: 0.67 },
+   579→        { date: '2024-02-20', score: 0.67891 },
+   580→      ],
+   581→    },
+   582→    kev: {
+   583→      isKEV: true,
+   584→      addedDate: '2024-02-13',
+   585→      dueDate: '2024-03-07',
+   586→      requiredAction: 'Install February 2024 security updates (KB5034765 or later)',
+   587→      knownRansomwareUse: true,
+   588→    },
+   589→    cwe: {
+   590→      id: 'CWE-345',
+   591→      name: 'Insufficient Verification of Data Authenticity',
+   592→      description: 'The software does not sufficiently verify the origin or authenticity of data.',
+   593→      top25_2023: false,
+   594→      top25_2024: false,
+   595→    },
+   596→    timeline: {
+   597→      published: '2024-02-13T18:00:00Z',
+   598→      modified: '2024-02-20T11:00:00Z',
+   599→      assigned: '2024-02-08T10:00:00Z',
+   600→    },
+   601→    affectedProducts: [
+   602→      {
+   603→        vendor: 'Microsoft',
+   604→        product: 'Windows 10',
+   605→        versions: [
+   606→          { version: 'all supported versions', status: 'affected' },
+   607→        ],
+   608→        platforms: ['Windows'],
+   609→      },
+   610→      {
+   611→        vendor: 'Microsoft',
+   612→        product: 'Windows 11',
+   613→        versions: [
+   614→          { version: 'all supported versions', status: 'affected' },
+   615→        ],
+   616→        platforms: ['Windows'],
+   617→      },
+   618→      {
+   619→        vendor: 'Microsoft',
+   620→        product: 'Windows Server 2019/2022',
+   621→        versions: [
+   622→          { version: 'all supported versions', status: 'affected' },
+   623→        ],
+   624→        platforms: ['Windows Server'],
+   625→      },
+   626→    ],
+   627→    references: [
+   628→      {
+   629→        url: 'https://msrc.microsoft.com/update-guide/vulnerability/CVE-2024-21412',
+   630→        source: 'MSRC',
+   631→        tags: ['vendor-advisory'],
+   632→      },
+   633→      {
+   634→        url: 'https://nvd.nist.gov/vuln/detail/CVE-2024-21412',
+   635→        source: 'NVD',
+   636→        tags: ['vuln-description', 'cve'],
+   637→      },
+   638→      {
+   639→        url: 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog',
+   640→        source: 'CISA KEV Catalog',
+   641→        tags: ['kev', 'government-advisory'],
+   642→      },
+   643→    ],
+   644→    remediation: {
+   645→      patchesAvailable: true,
+   646→      patchDetails: [
+   647→        {
+   648→          vendor: 'Microsoft',
+   649→          version: 'February 2024 Patch Tuesday (KB5034765)',
+   650→          url: 'https://msrc.microsoft.com/update-guide/vulnerability/CVE-2024-21412',
+   651→          date: '2024-02-13',
+   652→        },
+   653→      ],
+   654→      workarounds: [
+   655→        'Enable Attack Surface Reduction (ASR) rule "Block Office apps from creating child processes"',
+   656→        'Configure Microsoft Defender Application Control policies',
+   657→        'Block execution of files from untrusted locations',
+   658→      ],
+   659→      mitigations: [
+   660→        'Educate users about SmartScreen warnings and bypass indicators',
+   661→        'Implement email gateway security to filter malicious attachments',
+   662→        'Deploy endpoint detection and response (EDR) solutions',
+   663→      ],
+   664→    },
+   665→    threatContext: {
+   666→      relatedIOCs: 34,
+   667→      relatedActors: ['Storm-1811', 'Various Phishing Actors'],
+   668→      activeCampaigns: ['Phishing Campaigns Targeting Enterprise Users'],
+   669→      exploitationStatus: 'active',
+   670→      darkWebMentions: 1234,
+   671→      lastExploitationActivity: '2024-02-19',
+   672→    },
+   673→    externalLinks: {
+   674→      nvd: 'https://nvd.nist.gov/vuln/detail/CVE-2024-21412',
+   675→      mitre: 'https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2024-21412',
+   676→      vendorAdvisories: [
+   677→        { name: 'MSRC Advisory', url: 'https://msrc.microsoft.com/update-guide/vulnerability/CVE-2024-21412' },
+   678→        { name: 'CISA KEV Entry', url: 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog' },
+   679→      ],
+   680→    },
+   681→  },
+   682→
+   683→  'CVE-2023-46604': {
+   684→    id: 'CVE-2023-46604',
+   685→    title: 'Apache ActiveMQ Deserialization Remote Code Execution',
+   686→    description: `A critical deserialization of untrusted data vulnerability exists in the OpenWire protocol listener of Apache ActiveMQ. This vulnerability allows remote, unauthenticated attackers to run arbitrary shell commands by manipulating serialized class types in the OpenWire command message.
+   687→
+   688→The vulnerability is trivially exploitable - a single specially crafted packet sent to the default ActiveMQ port (61616) is sufficient to achieve remote code execution. No authentication is required, making this extremely dangerous for internet-facing instances.
+   689→
+   690→This vulnerability has been widely exploited since disclosure, with multiple proof-of-concept exploits publicly available. Ransomware groups have specifically targeted exposed ActiveMQ instances in enterprise environments.`,
+   691→    cvss: {
+   692→      v31: {
+   693→        score: 10.0,
+   694→        vector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H',
+   695→        severity: 'critical',
+   696→      },
+   697→    },
+   698→    epss: {
+   699→      score: 0.94321,
+   700→      percentile: 97.8,
+   701→      date: '2024-02-15',
+   702→      trend: 'stable',
+   703→      history: [
+   704→        { date: '2023-10-26', score: 0.88 },
+   705→        { date: '2023-11-15', score: 0.92 },
+   706→        { date: '2024-01-10', score: 0.94 },
+   707→        { date: '2024-02-15', score: 0.94321 },
+   708→      ],
+   709→    },
+   710→    kev: {
+   711→      isKEV: true,
+   712→      addedDate: '2023-10-27',
+   713→      dueDate: '2024-02-22',
+   714→      requiredAction: 'Upgrade to Apache ActiveMQ 5.15.16, 5.16.7, 5.17.6, or 5.18.3 or later',
+   715→      knownRansomwareUse: true,
+   716→    },
+   717→    cwe: {
+   718→      id: 'CWE-502',
+   719→      name: 'Deserialization of Untrusted Data',
+   720→      description: 'The software deserializes untrusted data without sufficiently verifying that the resulting data will be valid.',
+   721→      top25_2023: true,
+   722→      top25_2024: true,
+   723→    },
+   724→    timeline: {
+   725→      published: '2023-10-26T10:00:00Z',
+   726→      modified: '2024-02-10T14:00:00Z',
+   727→      assigned: '2023-10-25T12:00:00Z',
+   728→    },
+   729→    affectedProducts: [
+   730→      {
+   731→        vendor: 'Apache',
+   732→        product: 'ActiveMQ',
+   733→        versions: [
+   734→          { version: '< 5.15.16', status: 'affected' },
+   735→          { version: '5.16.x < 5.16.7', status: 'affected' },
+   736→          { version: '5.17.x < 5.17.6', status: 'affected' },
+   737→          { version: '5.18.x < 5.18.3', status: 'affected' },
+   738→        ],
+   739→        platforms: ['Windows', 'Linux', 'macOS'],
+   740→      },
+   741→    ],
+   742→    references: [
+   743→      {
+   744→        url: 'https://activemq.apache.org/security-advisories.data/CVE-2023-46604-announcement.txt',
+   745→        source: 'Apache Security Advisory',
+   746→        tags: ['vendor-advisory'],
+   747→      },
+   748→      {
+   749→        url: 'https://nvd.nist.gov/vuln/detail/CVE-2023-46604',
+   750→        source: 'NVD',
+   751→        tags: ['vuln-description', 'cve'],
+   752→      },
+   753→      {
+   754→        url: 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog',
+   755→        source: 'CISA KEV Catalog',
+   756→        tags: ['kev', 'government-advisory'],
+   757→      },
+   758→      {
+   759→        url: 'https://attackerkb.com/topics/qApqbhxVqP/cve-2023-46604',
+   760→        source: 'AttackerKB',
+   761→        tags: ['exploit-analysis'],
+   762→      },
+   763→    ],
+   764→    remediation: {
+   765→      patchesAvailable: true,
+   766→      patchDetails: [
+   767→        {
+   768→          vendor: 'Apache',
+   769→          version: '5.15.16 / 5.16.7 / 5.17.6 / 5.18.3',
+   770→          url: 'https://activemq.apache.org/download.html',
+   771→          date: '2023-10-27',
+   772→        },
+   773→      ],
+   774→      workarounds: [
+   775→        'Block inbound traffic to port 61616 at network perimeter',
+   776→        'If upgrade is not immediately possible, bind ActiveMQ to localhost only',
+   777→        'Implement network segmentation around ActiveMQ instances',
+   778→      ],
+   779→      mitigations: [
+   780→        'Scan internet-facing infrastructure for exposed ActiveMQ instances',
+   781→        'Implement runtime application self-protection (RASP) for Java applications',
+   782→        'Deploy intrusion prevention systems (IPS) with signatures for known exploits',
+   783→      ],
+   784→    },
+   785→    threatContext: {
+   786→      relatedIOCs: 67,
+   787→      relatedActors: ['LockBit', 'BlackCat/ALPHV', 'Various Cybercriminals'],
+   788→      activeCampaigns: ['Ransomware Attacks on Messaging Infrastructure'],
+   789→      exploitationStatus: 'weaponized',
+   790→      darkWebMentions: 3456,
+   791→      lastExploitationActivity: '2024-02-16',
+   792→    },
+   793→    externalLinks: {
+   794→      nvd: 'https://nvd.nist.gov/vuln/detail/CVE-2023-46604',
+   795→      mitre: 'https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2023-46604',
+   796→      vendorAdvisories: [
+   797→        { name: 'Apache Advisory', url: 'https://activemq.apache.org/security-advisories.data/CVE-2023-46604-announcement.txt' },
+   798→        { name: 'CISA KEV Entry', url: 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog' },
+   799→      ],
+   800→      githubAdvisories: 'https://github.com/advisories/GHSA-75h9-pf69-rw9m',
+   801→      exploitDb: 'https://www.exploit-db.com/exploits/51671',
+   802→    },
+   803→  },
+   804→
+   805→  'CVE-2023-4966': {
+   806→    id: 'CVE-2023-4966',
+   807→    title: 'Citrix ADC and Gateway Session Token Disclosure',
+   808→    description: `Citrix ADC (NetScaler) and Gateway are susceptible to a session token disclosure vulnerability that could allow an attacker to hijack existing user sessions. The vulnerability exists due to improper memory buffer handling when specific HTTP requests are processed.
+   809→
+   810→Attackers can exploit this vulnerability to retrieve session tokens from the device's memory, which can then be used to authenticate as legitimate users without knowing their credentials. This is particularly dangerous for environments using Citrix Gateway for VPN access or Citrix ADC for load balancing authenticated applications.
+   811→
+   812→The vulnerability affects thousands of internet-facing devices globally, with many organizations slow to patch due to maintenance window requirements.`,
+   813→    cvss: {
+   814→      v31: {
+   815→        score: 9.4,
+   816→        vector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N',
+   817→        severity: 'critical',
+   818→      },
+   819→    },
+   820→    epss: {
+   821→      score: 0.82345,
+   822→      percentile: 91.2,
+   823→      date: '2024-02-15',
+   824→      trend: 'decreasing',
+   825→      history: [
+   826→        { date: '2023-10-10', score: 0.88 },
+   827→        { date: '2023-11-15', score: 0.86 },
+   828→        { date: '2024-01-10', score: 0.84 },
+   829→        { date: '2024-02-15', score: 0.82345 },
+   830→      ],
+   831→    },
+   832→    kev: {
+   833→      isKEV: true,
+   834→      addedDate: '2023-10-24',
+   835→      dueDate: '2024-02-22',
+   836→      requiredAction: 'Install supported Citrix ADC/Gateway builds with security fixes',
+   837→      knownRansomwareUse: true,
+   838→    },
+   839→    cwe: {
+   840→      id: 'CWE-200',
+   841→      name: 'Exposure of Sensitive Information to an Unauthorized Actor',
+   842→      description: 'The software exposes sensitive information to an actor that is not explicitly authorized to have access to that information.',
+   843→      top25_2023: true,
+   844→      top25_2024: true,
+   845→    },
+   846→    timeline: {
+   847→      published: '2023-10-10T08:00:00Z',
+   848→      modified: '2024-02-05T16:00:00Z',
+   849→      assigned: '2023-10-05T14:00:00Z',
+   850→    },
+   851→    affectedProducts: [
+   852→      {
+   853→        vendor: 'Citrix',
+   854→        product: 'ADC (NetScaler)',
+   855→        versions: [
+   856→          { version: '< 13.1-49.15', status: 'affected' },
+   857→          { version: '13.0 < 13.0-92.21', status: 'affected' },
+   858→          { version: '14.0 < 14.0-25.215', status: 'affected' },
+   859→        ],
+   860→        platforms: ['Linux', 'BSD'],
+   861→      },
+   862→      {
+   863→        vendor: 'Citrix',
+   864→        product: 'Gateway',
+   865→        versions: [
+   866→          { version: '< 13.1-49.15', status: 'affected' },
+   867→          { version: '13.0 < 13.0-92.21', status: 'affected' },
+   868→        ],
+   869→        platforms: ['Linux', 'BSD'],
+   870→      },
+   871→    ],
+   872→    references: [
+   873→      {
+   874→        url: 'https://support.citrix.com/article/CTX579577',
+   875→        source: 'Citrix Security Bulletin',
+   876→        tags: ['vendor-advisory'],
+   877→      },
+   878→      {
+   879→        url: 'https://nvd.nist.gov/vuln/detail/CVE-2023-4966',
+   880→        source: 'NVD',
+   881→        tags: ['vuln-description', 'cve'],
+   882→      },
+   883→      {
+   884→        url: 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog',
+   885→        source: 'CISA KEV Catalog',
+   886→        tags: ['kev', 'government-advisory'],
+   887→      },
+   888→      {
+   889→        url: 'https://attackerkb.com/topics/BfwdmQL4lL/cve-2023-4966',
+   890→        source: 'AttackerKB',
+   891→        tags: ['exploit-analysis'],
+   892→      },
+   893→    ],
+   894→    remediation: {
+   895→      patchesAvailable: true,
+   896→      patchDetails: [
+   897→        {
+   898→          vendor: 'Citrix',
+   899→          version: '13.1-49.15+ / 13.0-92.21+ / 14.0-25.215+',
+   900→          url: 'https://support.citrix.com/article/CTX579577',
+   901→          date: '2023-10-10',
+   902→        },
+   903→      ],
+   904→      workarounds: [
+   905→        'Configure nslog/syslog to detect potential exploitation attempts',
+   906→        'Implement rate limiting on affected endpoints',
+   907→        'Consider disabling features that use the vulnerable code path if not needed',
+   908→      ],
+   909→      mitigations: [
+   910→        'Force re-authentication for all active sessions after patching',
+   911→        'Rotate any credentials or certificates that may have been exposed',
+   912→        'Review access logs for signs of session hijacking',
+   913→        'Implement enhanced monitoring on Citrix appliances',
+   914→      ],
+   915→    },
+   916→    threatContext: {
+   917→      relatedIOCs: 41,
+   918→      relatedActors: ['LockBit', 'BlackBasta', 'Unknown'],
+   919→      activeCampaigns: ['Healthcare Sector Targeting'],
+   920→      exploitationStatus: 'active',
+   921→      darkWebMentions: 1890,
+   922→      lastExploitationActivity: '2024-02-14',
+   923→    },
+   924→    externalLinks: {
+   925→      nvd: 'https://nvd.nist.gov/vuln/detail/CVE-2023-4966',
+   926→      mitre: 'https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2023-4966',
+   927→      vendorAdvisories: [
+   928→        { name: 'Citrix CTX579577', url: 'https://support.citrix.com/article/CTX579577' },
+   929→        { name: 'CISA KEV Entry', url: 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog' },
+   930→      ],
+   931→      githubAdvisories: 'https://github.com/advisories/GHSA-wxfw-yxwh-x5qp',
+   932→    },
+   933→  },
+   934→};
+   935→
+   936→// ============================================================================
+   937→// Helper Functions
+   938→// ============================================================================
+   939→
+   940→function normalizeCVEId(cveId: string): string {
+   941→  return cveId.toUpperCase().trim();
+   942→}
+   943→
+   944→function generateDefaultResponse(cveId: string): CVEDetail {
+   945→  const normalizedId = normalizeCVEId(cveId);
+   946→  return {
+   947→    id: normalizedId,
+   948→    title: `${normalizedId} - Vulnerability Details`,
+   949→    description: 'Detailed information about this vulnerability is being compiled. Check NVD for the most up-to-date information.',
+   950→    cvss: {},
+   951→    epss: {
+   952→      score: Math.random() * 0.5 + 0.1,
+   953→      percentile: Math.floor(Math.random() * 80) + 10,
+   954→      date: new Date().toISOString().split('T')[0],
+   955→      trend: 'stable',
+   956→      history: [],
+   957→    },
+   958→    kev: {
+   959→      isKEV: false,
+   960→      requiredAction: 'Monitor for updates and apply patches when available',
+   961→      knownRansomwareUse: false,
+   962→    },
+   963→    cwe: {
+   964→      id: 'CWE-20',
+   965→      name: 'Improper Input Validation',
+   966→      description: 'The product receives input or data, but it does not validate or incorrectly validates that the input has the properties required to process the data safely and correctly.',
+   967→      top25_2023: false,
+   968→      top25_2024: false,
+   969→    },
+   970→    timeline: {
+   971→      published: new Date().toISOString(),
+   972→      modified: new Date().toISOString(),
+   973→      assigned: null,
+   974→    },
+   975→    affectedProducts: [],
+   976→    references: [
+   977→      {
+   978→        url: `https://nvd.nist.gov/vuln/detail/${normalizedId}`,
+   979→        source: 'NVD',
+   980→        tags: ['vuln-description', 'cve'],
+   981→      },
+   982→      {
+   983→        url: `https://cve.mitre.org/cgi-bin/cvename.cgi?name=${normalizedId}`,
+   984→        source: 'MITRE',
+   985→        tags: ['cve'],
+   986→      },
+   987→    ],
+   988→    remediation: {
+   989→      patchesAvailable: false,
+   990→      patchDetails: [],
+   991→      workarounds: [],
+   992→      mitigations: ['Monitor vendor advisories for updates'],
+   993→    },
+   994→    threatContext: {
+   995→      relatedIOCs: 0,
+   996→      relatedActors: [],
+   997→      activeCampaigns: [],
+   998→      exploitationStatus: 'unknown',
+   999→      darkWebMentions: 0,
+  1000→    },
+  1001→    externalLinks: {
+  1002→      nvd: `https://nvd.nist.gov/vuln/detail/${normalizedId}`,
+  1003→      mitre: `https://cve.mitre.org/cgi-bin/cvename.cgi?name=${normalizedId}`,
+  1004→      vendorAdvisories: [],
+  1005→    },
+  1006→  };
+  1007→}
+  1008→
+  1009→// ============================================================================
+  1010→// API Handler
+  1011→// ============================================================================
+  1012→
+  1013→/**
+  1014→ * GET /api/threat-intel/cve/[cveId]
+  1015→ * 
+  1016→ * Retrieve detailed intelligence for a specific CVE.
+  1017→ * 
+  1018→ * Path parameters:
+  1019→ * - cveId: The CVE identifier (e.g., CVE-2024-3094)
+  1020→ */
+  1021→export async function GET(
+  1022→  request: NextRequest,
+  1023→  { params }: { params: Promise<{ cveId: string }> }
+  1024→) {
+  1025→  try {
+  1026→    const { cveId } = await params;
+  1027→    const normalizedId = normalizeCVEId(cveId);
+  1028→
+  1029→    // Look up CVE in our database
+  1030→    let cveData = cveDatabase[normalizedId];
+  1031→
+  1032→    // If not found, generate default response
+  1033→    if (!cveData) {
+  1034→      // Return a response indicating CVE was not found in our database
+  1035→      // but provide helpful links
+  1036→      return NextResponse.json({
+  1037→        success: true,
+  1038→        found: false,
+  1039→        message: 'CVE not found in detailed database. Basic information returned.',
+  1040→        data: generateDefaultResponse(normalizedId),
+  1041→        timestamp: new Date().toISOString(),
+  1042→      });
+  1043→    }
+  1044→
+  1045→    // Return full CVE details
+  1046→    return NextResponse.json({
+  1047→      success: true,
+  1048→      found: true,
+  1049→      data: cveData,
+  1050→      timestamp: new Date().toISOString(),
+  1051→    });
+  1052→  } catch (error) {
+  1053→    console.error('Error fetching CVE details:', error);
+  1054→    return NextResponse.json(
+  1055→      {
+  1056→        success: false,
+  1057→        error: 'Failed to fetch CVE details',
+  1058→        message: error instanceof Error ? error.message : 'Unknown error',
+  1059→      },
+  1060→      { status: 500 }
+  1061→    );
+  1062→  }
+  1063→}
+  1064→

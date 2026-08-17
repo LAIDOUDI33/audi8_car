@@ -1,0 +1,1529 @@
+     1→'use client';
+     2→
+     3→import React, { useState, useEffect } from 'react';
+     4→import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+     5→import { Button } from '@/components/ui/button';
+     6→import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+     7→import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+     8→import { Badge } from '@/components/ui/badge';
+     9→import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+    10→import { Input } from '@/components/ui/input';
+    11→import { Textarea } from '@/components/ui/textarea';
+    12→import { ScrollArea } from '@/components/ui/scroll-area';
+    13→import { Progress } from '@/components/ui/progress';
+    14→import { Separator } from '@/components/ui/separator';
+    15→import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+    16→import { Switch } from '@/components/ui/switch';
+    17→import {
+    18→  Search,
+    19→  User,
+    20→  Mail,
+    21→  Globe,
+    22→  MessageSquare,
+    23→  Phone,
+    24→  Users,
+    25→  Target,
+    26→  FileText,
+    27→  Shield,
+    28→  Eye,
+    29→  Camera,
+    30→  MapPin,
+    31→  Link as LinkIcon,
+    32→  BookOpen,
+    33→  Play,
+    34→  BarChart3,
+    35→  Settings,
+    36→  Download,
+    37→  UserPlus,
+    38→  AlertTriangle,
+    39→  CheckCircle2,
+    40→  XCircle,
+    41→  Clock,
+    42→  Zap,
+    43→  Lock,
+    44→  Unlock,
+    45→  Radio,
+    46→  FileSignature,
+    47→  GraduationCap,
+    48→  TrendingUp,
+    49→  Activity,
+    50→  ChevronRight,
+    51→  Copy,
+    52→  ExternalLink
+    53→} from 'lucide-react';
+    54→
+    55→const PORT = 3189;
+    56→
+    57→// Types
+    58→interface UsernameResult {
+    59→  platform: string;
+    60→  url: string;
+    61→  found: boolean;
+    62→  username: string;
+    63→  profileUrl?: string;
+    64→}
+    65→
+    66→interface EmailResult {
+    67→  email: string;
+    68→  isValid: boolean;
+    69→  isBreached: boolean;
+    70→  breaches?: string[];
+    71→  reputationScore: number;
+    72→}
+    73→
+    74→interface DomainInfo {
+    75→  domain: string;
+    76→  securityScore: number;
+    77→  technologies: string[];
+    78→  spfRecord?: string;
+    79→  dmarcRecord?: string;
+    80→}
+    81→
+    82→interface SocialProfile {
+    83→  platform: string;
+    84→  displayName: string;
+    85→  bio: string;
+    86→  followers: number;
+    87→  isVerified: boolean;
+    88→}
+    89→
+    90→interface TargetProfile {
+    91→  id: string;
+    92→  name: string;
+    93→  role: string;
+    94→  department: string;
+    95→  email: string;
+    96→  riskScore: number;
+    97→  status: string;
+    98→}
+    99→
+   100→interface Campaign {
+   101→  id: string;
+   102→  name: string;
+   103→  type: string;
+   104→  status: string;
+   105→  results: {
+   106→    totalTargets: number;
+   107→    engaged: number;
+   108→    successful: number;
+   109→    reported: number;
+   110→  };
+   111→}
+   112→
+   113→export default function SocialEngineeringDashboard() {
+   114→  const [activeTab, setActiveTab] = useState('osint');
+   115→  
+   116→  // OSINT States
+   117→  const [usernameQuery, setUsernameQuery] = useState('');
+   118→  const [usernameResults, setUsernameResults] = useState<UsernameResult[]>([]);
+   119→  const [isSearchingUsername, setIsSearchingUsername] = useState(false);
+   120→  
+   121→  const [emailQuery, setEmailQuery] = useState('');
+   122→  const [emailResult, setEmailResult] = useState<EmailResult | null>(null);
+   123→  const [isSearchingEmail, setIsSearchingEmail] = useState(false);
+   124→  
+   125→  const [domainQuery, setDomainQuery] = useState('');
+   126→  const [domainResult, setDomainResult] = useState<DomainInfo | null>(null);
+   127→  const [isSearchingDomain, setIsSearchingDomain] = useState(false);
+   128→  
+   129→  const [socialQuery, setSocialQuery] = useState('');
+   130→  const [socialResults, setSocialResults] = useState<SocialProfile[]>([]);
+   131→  const [isSearchingSocial, setIsSearchingSocial] = useState(false);
+   132→
+   133→  // Target States
+   134→  const [targets, setTargets] = useState<TargetProfile[]>([]);
+   135→  const [showAddTarget, setShowAddTarget] = useState(false);
+   136→  const [newTarget, setNewTarget] = useState({ name: '', role: '', department: '', company: '', email: '', phone: '' });
+   137→
+   138→  // Campaign States
+   139→  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
+   140→
+   141→  // Fetch data on mount
+   142→  useEffect(() => {
+   143→    fetchTargets();
+   144→    fetchCampaigns();
+   145→  }, []);
+   146→
+   147→  // API Helper
+   148→  async function apiCall(endpoint: string, options?: RequestInit) {
+   149→    try {
+   150→      const response = await fetch(`${endpoint}?XTransformPort=${PORT}`, {
+   151→        headers: { 'Content-Type': 'application/json' },
+   152→        ...options
+   153→      });
+   154→      return await response.json();
+   155→    } catch (error) {
+   156→      console.error('API Error:', error);
+   157→      return null;
+   158→    }
+   159→  }
+   160→
+   161→  // OSINT Functions
+   162→  async function searchUsername() {
+   163→    if (!usernameQuery) return;
+   164→    setIsSearchingUsername(true);
+   165→    const result = await apiCall(`/api/osint/username?username=${encodeURIComponent(usernameQuery)}`);
+   166→    if (result) setUsernameResults(result.results || []);
+   167→    setIsSearchingUsername(false);
+   168→  }
+   169→
+   170→  async function searchEmail() {
+   171→    if (!emailQuery) return;
+   172→    setIsSearchingEmail(true);
+   173→    const result = await apiCall(`/api/osint/email?email=${encodeURIComponent(emailQuery)}`);
+   174→    if (result) setEmailResult(result);
+   175→    setIsSearchingEmail(false);
+   176→  }
+   177→
+   178→  async function searchDomain() {
+   179→    if (!domainQuery) return;
+   180→    setIsSearchingDomain(true);
+   181→    const result = await apiCall(`/api/osint/domain?domain=${encodeURIComponent(domainQuery)}`);
+   182→    if (result) setDomainResult(result);
+   183→    setIsSearchingDomain(false);
+   184→  }
+   185→
+   186→  async function searchSocial() {
+   187→    if (!socialQuery) return;
+   188→    setIsSearchingSocial(true);
+   189→    const result = await apiCall(`/api/osint/social?q=${encodeURIComponent(socialQuery)}`);
+   190→    if (result) setSocialResults(result.profiles || []);
+   191→    setIsSearchingSocial(false);
+   192→  }
+   193→
+   194→  // Target Functions
+   195→  async function fetchTargets() {
+   196→    const result = await apiCall('/api/targets/list');
+   197→    if (result) setTargets(result.targets || []);
+   198→  }
+   199→
+   200→  async function addTarget() {
+   201→    const result = await apiCall('/api/targets/add', {
+   202→      method: 'POST',
+   203→      body: JSON.stringify(newTarget)
+   204→    });
+   205→    if (result?.success) {
+   206→      setShowAddTarget(false);
+   207→      setNewTarget({ name: '', role: '', department: '', company: '', email: '', phone: '' });
+   208→      fetchTargets();
+   209→    }
+   210→  }
+   211→
+   212→  // Campaign Functions
+   213→  async function fetchCampaigns() {
+   214→    const result = await apiCall('/api/campaigns');
+   215→    if (result) setCampaigns(result.campaigns || []);
+   216→  }
+   217→
+   218→  return (
+   219→    <div className="min-h-screen bg-background p-4 md:p-6">
+   220→      {/* Header */}
+   221→      <div className="mb-6">
+   222→        <div className="flex items-center gap-3 mb-2">
+   223→          <div className="p-2 bg-primary/10 rounded-lg">
+   224→            <Shield className="h-6 w-6 text-primary" />
+   225→          </div>
+   226→          <div>
+   227→            <h1 className="text-2xl md:text-3xl font-bold">Social Engineering Toolkit</h1>
+   228→            <p className="text-muted-foreground">Comprehensive OSINT and social engineering testing platform</p>
+   229→          </div>
+   230→        </div>
+   231→      </div>
+   232→
+   233→      {/* Main Content */}
+   234→      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
+   235→        <TabsList className="grid w-full grid-cols-4 lg:grid-cols-7 h-auto gap-1">
+   236→          <TabsTrigger value="osint" className="flex items-center gap-1 text-xs sm:text-sm py-2">
+   237→            <Search className="h-4 w-4 hidden sm:block" />
+   238→            OSINT
+   239→          </TabsTrigger>
+   240→          <TabsTrigger value="pretext" className="flex items-center gap-1 text-xs sm:text-sm py-2">
+   241→            <UserPlus className="h-4 w-4 hidden sm:block" />
+   242→            Pretext
+   243→          </TabsTrigger>
+   244→          <TabsTrigger value="vishing" className="flex items-center gap-1 text-xs sm:text-sm py-2">
+   245→            <Phone className="h-4 w-4 hidden sm:block" />
+   246→            Vishing
+   247→          </TabsTrigger>
+   248→          <TabsTrigger value="phishing" className="flex items-center gap-1 text-xs sm:text-sm py-2">
+   249→            <Mail className="h-4 w-4 hidden sm:block" />
+   250→            Phishing
+   251→          </TabsTrigger>
+   252→          <TabsTrigger value="targets" className="flex items-center gap-1 text-xs sm:text-sm py-2">
+   253→            <Users className="h-4 w-4 hidden sm:block" />
+   254→            Targets
+   255→          </TabsTrigger>
+   256→          <TabsTrigger value="campaigns" className="flex items-center gap-1 text-xs sm:text-sm py-2">
+   257→            <Activity className="h-4 w-4 hidden sm:block" />
+   258→            Campaigns
+   259→          </TabsTrigger>
+   260→          <TabsTrigger value="training" className="flex items-center gap-1 text-xs sm:text-sm py-2">
+   261→            <GraduationCap className="h-4 w-4 hidden sm:block" />
+   262→            Training
+   263→          </TabsTrigger>
+   264→        </TabsList>
+   265→
+   266→        {/* ========== OSINT Tab ========== */}
+   267→        <TabsContent value="osint" className="space-y-4">
+   268→          <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
+   269→            
+   270→            {/* Username Search */}
+   271→            <Card>
+   272→              <CardHeader>
+   273→                <CardTitle className="flex items-center gap-2">
+   274→                  <User className="h-5 w-5 text-blue-500" />
+   275→                  Username Search
+   276→                </CardTitle>
+   277→                <CardDescription>Check username across 100+ platforms</CardDescription>
+   278→              </CardHeader>
+   279→              <CardContent className="space-y-4">
+   280→                <div className="flex gap-2">
+   281→                  <Input
+   282→                    placeholder="Enter username..."
+   283→                    value={usernameQuery}
+   284→                    onChange={(e) => setUsernameQuery(e.target.value)}
+   285→                    onKeyDown={(e) => e.key === 'Enter' && searchUsername()}
+   286→                  />
+   287→                  <Button onClick={searchUsername} disabled={isSearchingUsername}>
+   288→                    {isSearchingUsername ? <Clock className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
+   289→                  </Button>
+   290→                </div>
+   291→                
+   292→                {usernameResults.length > 0 && (
+   293→                  <ScrollArea className="h-64 border rounded-md p-2">
+   294→                    <div className="space-y-2">
+   295→                      <div className="text-sm font-medium mb-2 flex justify-between">
+   296→                        <span>Found: {usernameResults.filter(r => r.found).length}</span>
+   297→                        <span>Total: {usernameResults.length}</span>
+   298→                      </div>
+   299→                      {usernameResults.slice(0, 20).map((result, i) => (
+   300→                        <div key={i} className="flex items-center justify-between text-xs p-2 rounded hover:bg-muted">
+   301→                          <span className="truncate max-w-[120px]">{result.platform}</span>
+   302→                          <Badge variant={result.found ? 'default' : 'secondary'} className="text-[10px]">
+   303→                            {result.found ? 'Found' : 'Not Found'}
+   304→                          </Badge>
+   305→                        </div>
+   306→                      ))}
+   307→                      {usernameResults.length > 20 && (
+   308→                        <p className="text-xs text-muted-foreground text-center">
+   309→                          ...and {usernameResults.length - 20} more platforms
+   310→                        </p>
+   311→                      )}
+   312→                    </div>
+   313→                  </ScrollArea>
+   314→                )}
+   315→              </CardContent>
+   316→            </Card>
+   317→
+   318→            {/* Email Recon */}
+   319→            <Card>
+   320→              <CardHeader>
+   321→                <CardTitle className="flex items-center gap-2">
+   322→                  <Mail className="h-5 w-5 text-green-500" />
+   323→                  Email Intelligence
+   324→                </CardTitle>
+   325→                <CardDescription>Email address lookup & breach check</CardDescription>
+   326→              </CardHeader>
+   327→              <CardContent className="space-y-4">
+   328→                <div className="flex gap-2">
+   329→                  <Input
+   330→                    placeholder="email@example.com"
+   331→                    type="email"
+   332→                    value={emailQuery}
+   333→                    onChange={(e) => setEmailQuery(e.target.value)}
+   334→                    onKeyDown={(e) => e.key === 'Enter' && searchEmail()}
+   335→                  />
+   336→                  <Button onClick={searchEmail} disabled={isSearchingEmail}>
+   337→                    {isSearchingEmail ? <Clock className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
+   338→                  </Button>
+   339→                </div>
+   340→                
+   341→                {emailResult && (
+   342→                  <div className="space-y-3">
+   343→                    <div className="grid grid-cols-2 gap-2 text-sm">
+   344→                      <div className="flex items-center gap-2">
+   345→                        {emailResult.isValid ? (
+   346→                          <CheckCircle2 className="h-4 w-4 text-green-500" />
+   347→                        ) : (
+   348→                          <XCircle className="h-4 w-4 text-red-500" />
+   349→                        )}
+   350→                        Valid Format
+   351→                      </div>
+   352→                      <div className="flex items-center gap-2">
+   353→                        {emailResult.isBreached ? (
+   354→                          <AlertTriangle className="h-4 w-4 text-red-500" />
+   355→                        ) : (
+   356→                          <CheckCircle2 className="h-4 w-4 text-green-500" />
+   357→                        )}
+   358→                        Breach Status
+   359→                      </div>
+   360→                    </div>
+   361→                    
+   362→                    <div>
+   363→                      <div className="flex justify-between text-sm mb-1">
+   364→                        <span>Reputation Score</span>
+   365→                        <span>{emailResult.reputationScore}/100</span>
+   366→                      </div>
+   367→                      <Progress value={emailResult.reputationScore} />
+   368→                    </div>
+   369→                    
+   370→                    {emailResult.breaches?.length > 0 && (
+   371→                      <div className="p-2 bg-destructive/10 rounded text-xs">
+   372→                        <p className="font-medium text-destructive mb-1">Breaches Found:</p>
+   373→                        {emailResult.breaches.map((b, i) => (
+   374→                          <Badge key={i} variant="destructive" className="mr-1 mb-1 text-[10px]">{b}</Badge>
+   375→                        ))}
+   376→                      </div>
+   377→                    )}
+   378→                  </div>
+   379→                )}
+   380→              </CardContent>
+   381→            </Card>
+   382→
+   383→            {/* Domain Recon */}
+   384→            <Card>
+   385→              <CardHeader>
+   386→                <CardTitle className="flex items-center gap-2">
+   387→                  <Globe className="h-5 w-5 text-purple-500" />
+   388→                  Domain Intel
+   389→                </CardTitle>
+   390→                <CardDescription>Organization profiling & security</CardDescription>
+   391→              </CardHeader>
+   392→              <CardContent className="space-y-4">
+   393→                <div className="flex gap-2">
+   394→                  <Input
+   395→                    placeholder="example.com"
+   396→                    value={domainQuery}
+   397→                    onChange={(e) => setDomainQuery(e.target.value)}
+   398→                    onKeyDown={(e) => e.key === 'Enter' && searchDomain()}
+   399→                  />
+   400→                  <Button onClick={searchDomain} disabled={isSearchingDomain}>
+   401→                    {isSearchingDomain ? <Clock className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
+   402→                  </Button>
+   403→                </div>
+   404→                
+   405→                {domainResult && (
+   406→                  <div className="space-y-3">
+   407→                    <div>
+   408→                      <div className="flex justify-between text-sm mb-1">
+   409→                        <span>Security Score</span>
+   410→                        <span className={domainResult.securityScore >= 70 ? 'text-green-600' : 'text-orange-600'}>
+   411→                          {domainResult.securityScore}/100
+   412→                        </span>
+   413→                      </div>
+   414→                      <Progress value={domainResult.securityScore} />
+   415→                    </div>
+   416→                    
+   417→                    <div className="space-y-2">
+   418→                      <div className="text-xs font-medium">Technologies Detected:</div>
+   419→                      <div className="flex flex-wrap gap-1">
+   420→                        {domainResult.technologies.map((tech, i) => (
+   421→                          <Badge key={i} variant="outline" className="text-[10px]">{tech}</Badge>
+   422→                        ))}
+   423→                      </div>
+   424→                    </div>
+   425→                    
+   426→                    <div className="grid grid-cols-2 gap-2 text-xs">
+   427→                      <div className={`p-2 rounded ${domainResult.spfRecord ? 'bg-green-50 dark:bg-green-950' : 'bg-red-50 dark:bg-red-950'}`}>
+   428→                        SPF: {domainResult.spfRecord ? '✓ Configured' : '✗ Missing'}
+   429→                      </div>
+   430→                      <div className={`p-2 rounded ${domainResult.dmarcRecord ? 'bg-green-50 dark:bg-green-950' : 'bg-red-50 dark:bg-red-950'}`}>
+   431→                        DMARC: {domainResult.dmarcRecord ? '✓ Configured' : '✗ Missing'}
+   432→                      </div>
+   433→                    </div>
+   434→                  </div>
+   435→                )}
+   436→              </CardContent>
+   437→            </Card>
+   438→
+   439→            {/* Social Profiling - Full Width */}
+   440→            <Card className="lg:col-span-2 xl:col-span-3">
+   441→              <CardHeader>
+   442→                <CardTitle className="flex items-center gap-2">
+   443→                  <MessageSquare className="h-5 w-5 text-pink-500" />
+   444→                  Social Media Profiling
+   445→                </CardTitle>
+   446→                <CardDescription>Aggregate social media presence across platforms</CardDescription>
+   447→              </CardHeader>
+   448→              <CardContent className="space-y-4">
+   449→                <div className="flex gap-2 max-w-lg">
+   450→                  <Input
+   451→                    placeholder="Search by name or handle..."
+   452→                    value={socialQuery}
+   453→                    onChange={(e) => setSocialQuery(e.target.value)}
+   454→                    onKeyDown={(e) => e.key === 'Enter' && searchSocial()}
+   455→                  />
+   456→                  <Button onClick={searchSocial} disabled={isSearchingSocial}>
+   457→                    {isSearchingSocial ? <Clock className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
+   458→                  </Button>
+   459→                </div>
+   460→                
+   461→                {socialResults.length > 0 && (
+   462→                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+   463→                    {socialResults.map((profile, i) => (
+   464→                      <Card key={i} className="border-dashed">
+   465→                        <CardContent className="pt-4">
+   466→                          <div className="flex items-start gap-3">
+   467→                            <div className="w-12 h-12 rounded-full bg-gradient-to-br from-primary/20 to-primary/5 flex items-center justify-center">
+   468→                              <User className="h-6 w-6 text-primary" />
+   469→                            </div>
+   470→                            <div className="flex-1 min-w-0">
+   471→                              <div className="flex items-center gap-2">
+   472→                                <p className="font-medium truncate">{profile.displayName}</p>
+   473→                                {profile.isVerified && (
+   474→                                  <CheckCircle2 className="h-4 w-4 text-blue-500 shrink-0" />
+   475→                                )}
+   476→                              </div>
+   477→                              <Badge variant="outline" className="text-[10px] mt-1">{profile.platform}</Badge>
+   478→                              <p className="text-xs text-muted-foreground mt-2 line-clamp-2">{profile.bio}</p>
+   479→                              <div className="flex items-center gap-4 mt-2 text-xs text-muted-foreground">
+   480→                                <span className="flex items-center gap-1">
+   481→                                  <Users className="h-3 w-3" />
+   482→                                  {profile.followers.toLocaleString()}
+   483→                                </span>
+   484→                              </div>
+   485→                            </div>
+   486→                          </div>
+   487→                        </CardContent>
+   488→                      </Card>
+   489→                    ))}
+   490→                  </div>
+   491→                )}
+   492→              </CardContent>
+   493→            </Card>
+   494→          </div>
+   495→        </TabsContent>
+   496→
+   497→        {/* ========== Pretext Tab ========== */}
+   498→        <TabsContent value="pretext" className="space-y-4">
+   499→          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+   500→            
+   501→            {/* Pre Templates Library */}
+   502→            <Card className="lg:col-span-2">
+   503→              <CardHeader>
+   504→                <CardTitle className="flex items-center gap-2">
+   505→                  <FileText className="h-5 w-5 text-orange-500" />
+   506→                  Pretext Scenario Templates
+   507→                </CardTitle>
+   508→                <CardDescription>Browse and customize pretext scenarios for engagement testing</CardDescription>
+   509→              </CardHeader>
+   510→              <CardContent>
+   511→                <ScrollArea className="h-[400px]">
+   512→                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 pr-4">
+   513→                    {[
+   514→                      { name: 'IT Support - Password Reset', category: 'it_support', difficulty: 'Intermediate', successRate: 34, icon: '🖥️', color: 'blue' },
+   515→                      { name: 'Vendor - Urgent Invoice', category: 'vendor', difficulty: 'Advanced', successRate: 22, icon: '📦', color: 'amber' },
+   516→                      { name: 'Executive - CEO Request', category: 'executive', difficulty: 'Expert', successRate: 15, icon: '👔', color: 'red' },
+   517→                      { name: 'HR - Benefits Update', category: 'hr', difficulty: 'Intermediate', successRate: 28, icon: '📋', color: 'green' },
+   518→                      { name: 'Delivery - Package Redirect', category: 'delivery', difficulty: 'Beginner', successRate: 42, icon: '📬', color: 'purple' },
+   519→                    ].map((template, i) => (
+   520→                      <Dialog key={i}>
+   521→                        <DialogTrigger asChild>
+   522→                          <Card className="cursor-pointer hover:border-primary/50 transition-colors hover:shadow-md">
+   523→                            <CardContent className="pt-4">
+   524→                              <div className="text-3xl mb-2">{template.icon}</div>
+   525→                              <h4 className="font-medium text-sm">{template.name}</h4>
+   526→                              <div className="flex items-center gap-2 mt-2">
+   527→                                <Badge variant="outline" className="text-[10px] capitalize">{template.category.replace('_', ' ')}</Badge>
+   528→                                <Badge 
+   529→                                  variant={template.difficulty === 'Beginner' ? 'secondary' : template.difficulty === 'Expert' ? 'destructive' : 'default'} 
+   530→                                  className="text-[10px]"
+   531→                                >
+   532→                                  {template.difficulty}
+   533→                                </Badge>
+   534→                              </div>
+   535→                              <div className="mt-3">
+   536→                                <div className="flex justify-between text-xs mb-1">
+   537→                                  <span>Success Rate</span>
+   538→                                  <span>{template.successRate}%</span>
+   539→                                </div>
+   540→                                <Progress value={template.successRate} className="h-1.5" />
+   541→                              </div>
+   542→                            </CardContent>
+   543→                          </Card>
+   544→                        </DialogTrigger>
+   545→                        <DialogContent className="max-w-2xl max-h-[80vh] overflow-y-auto">
+   546→                          <DialogHeader>
+   547→                            <DialogTitle className="flex items-center gap-2">
+   548→                              <span className="text-2xl">{template.icon}</span>
+   549→                              {template.name}
+   550→                            </DialogTitle>
+   551→                            <DialogDescription>
+   552→                              Detailed scenario information and usage guidelines
+   553→                            </DialogDescription>
+   554→                          </DialogHeader>
+   555→                          <PretemplateDetail template={template} />
+   556→                        </DialogContent>
+   557→                      </Dialog>
+   558→                    ))}
+   559→                  </div>
+   560→                </ScrollArea>
+   561→              </CardContent>
+   562→            </Card>
+   563→
+   564→            {/* Custom Pretext Builder */}
+   565→            <Card>
+   566→              <CardHeader>
+   567→                <CardTitle className="flex items-center gap-2">
+   568→                  <Settings className="h-5 w-5 text-indigo-500" />
+   569→                  Scenario Builder
+   570→                </CardTitle>
+   571→                <CardDescription>Create custom pretext scenarios</CardDescription>
+   572→              </CardHeader>
+   573→              <CardContent className="space-y-4">
+   574→                <div className="space-y-3">
+   575→                  <div>
+   576→                    <label className="text-sm font-medium">Scenario Name</label>
+   577→                    <Input placeholder="My custom scenario..." className="mt-1" />
+   578→                  </div>
+   579→                  
+   580→                  <div>
+   581→                    <label className="text-sm font-medium">Category</label>
+   582→                    <Select>
+   583→                      <SelectTrigger className="mt-1">
+   584→                        <SelectValue placeholder="Select category" />
+   585→                      </SelectTrigger>
+   586→                      <SelectContent>
+   587→                        <SelectItem value="it_support">IT Support</SelectItem>
+   588→                        <SelectItem value="vendor">Vendor</SelectItem>
+   589→                        <SelectItem value="executive">Executive</SelectItem>
+   590→                        <SelectItem value="hr">HR</SelectItem>
+   591→                        <SelectItem value="finance">Finance</SelectItem>
+   592→                        <SelectItem value="delivery">Delivery</SelectItem>
+   593→                        <SelectItem value="emergency">Emergency</SelectItem>
+   594→                        <SelectItem value="custom">Custom</SelectItem>
+   595→                      </SelectContent>
+   596→                    </Select>
+   597→                  </div>
+   598→                  
+   599→                  <div>
+   600→                    <label className="text-sm font-medium">Target Role</label>
+   601→                    <Input placeholder="e.g., Finance Manager" className="mt-1" />
+   602→                  </div>
+   603→                  
+   604→                  <div>
+   605→                    <label className="text-sm font-medium">Primary Objective</label>
+   606→                    <Textarea placeholder="What do you want to achieve..." className="mt-1" rows={3} />
+   607→                  </div>
+   608→                  
+   609→                  <div>
+   610→                    <label className="text-sm font-medium">Backstory / Context</label>
+   611→                    <Textarea placeholder="Set the scene for your pretext..." className="mt-1" rows={3} />
+   612→                  </div>
+   613→                  
+   614→                  <Button className="w-full">
+   615→                    <Zap className="h-4 w-4 mr-2" />
+   616→                    Generate Scenario
+   617→                  </Button>
+   618→                </div>
+   619→              </CardContent>
+   620→            </Card>
+   621→
+   622→            {/* Quick Tips */}
+   623→            <Card>
+   624→              <CardHeader>
+   625→                <CardTitle className="flex items-center gap-2">
+   626→                  <BookOpen className="h-5 w-5 text-teal-500" />
+   627→                  Best Practices
+   628→                </CardTitle>
+   629→              </CardHeader>
+   630→              <CardContent>
+   631→                <div className="space-y-3">
+   632→                  {[
+   633→                    { title: 'Research Thoroughly', desc: 'Gather intelligence on target before engagement' },
+   634→                    { title: 'Prepare Deflections', desc: 'Have answers ready for challenging questions' },
+   635→                    { title: 'Exit Strategy', desc: 'Know how to gracefully end if challenged' },
+   636→                    { title: 'Document Everything', desc: 'Record interactions for post-analysis' },
+   637→                    { title: 'Stay in Character', desc: 'Consistency builds credibility' },
+   638→                    { title: 'Legal Boundaries', desc: 'Never exceed authorized scope' },
+   639→                  ].map((tip, i) => (
+   640→                    <div key={i} className="flex items-start gap-3 p-2 rounded hover:bg-muted">
+   641→                      <CheckCircle2 className="h-4 w-4 text-teal-500 mt-0.5 shrink-0" />
+   642→                      <div>
+   643→                        <p className="text-sm font-medium">{tip.title}</p>
+   644→                        <p className="text-xs text-muted-foreground">{tip.desc}</p>
+   645→                      </div>
+   646→                    </div>
+   647→                  ))}
+   648→                </div>
+   649→              </CardContent>
+   650→            </Card>
+   651→          </div>
+   652→        </TabsContent>
+   653→
+   654→        {/* ========== Vishing Tab ========== */}
+   655→        <TabsContent value="vishing" className="space-y-4">
+   656→          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+   657→            
+   658→            {/* Vishing Templates */}
+   659→            <Card className="lg:col-span-2">
+   660→              <CardHeader>
+   661→                <CardTitle className="flex items-center gap-2">
+   662→                  <Radio className="h-5 w-5 text-red-500" />
+   663→                  Vishing Script Templates
+   664→                </CardTitle>
+   665→                <CardDescription>Pre-built phone phishing scripts for awareness testing</CardDescription>
+   666→              </CardHeader>
+   667→              <CardContent>
+   668→                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+   669→                  {[
+   670→                    { name: 'Bank Fraud Alert', category: 'bank', duration: '8 min', successRate: 38, risk: 'Medium', icon: '🏦' },
+   671→                    { name: 'Microsoft Tech Support', category: 'tech_support', duration: '15 min', successRate: 25, risk: 'Low', icon: '💻' },
+   672→                    { name: 'IRS Tax Audit', category: 'irs', duration: '10 min', successRate: 18, risk: 'High', icon: '📋' },
+   673→                    { name: 'Prize/Sweepstakes Winner', category: 'prize', duration: '12 min', successRate: 32, risk: 'Low', icon: '🎁' },
+   674→                  ].map((script, i) => (
+   675→                    <Dialog key={i}>
+   676→                      <DialogTrigger asChild>
+   677→                        <Card className="cursor-pointer hover:border-primary/50 transition-colors">
+   678→                          <CardContent className="pt-4">
+   679→                            <div className="flex items-start justify-between">
+   680→                              <div className="flex items-center gap-3">
+   681→                                <div className="text-3xl">{script.icon}</div>
+   682→                                <div>
+   683→                                  <h4 className="font-medium">{script.name}</h4>
+   684→                                  <Badge variant="outline" className="text-[10px] mt-1 capitalize">{script.category.replace('_', ' ')}</Badge>
+   685→                                </div>
+   686→                              </div>
+   687→                              <ChevronRight className="h-5 w-5 text-muted-foreground" />
+   688→                            </div>
+   689→                            <Separator className="my-3" />
+   690→                            <div className="grid grid-cols-3 gap-2 text-center text-xs">
+   691→                              <div>
+   692→                                <p className="font-medium">{script.duration}</p>
+   693→                                <p className="text-muted-foreground">Duration</p>
+   694→                              </div>
+   695→                              <div>
+   696→                                <p className="font-medium">{script.successRate}%</p>
+   697→                                <p className="text-muted-foreground">Success</p>
+   698→                              </div>
+   699→                              <div>
+   700→                                <Badge variant={script.risk === 'High' ? 'destructive' : script.risk === 'Medium' ? 'default' : 'secondary'} className="text-[10px]">
+   701→                                  {script.risk} Risk
+   702→                                </Badge>
+   703→                              </div>
+   704→                            </div>
+   705→                          </CardContent>
+   706→                        </Card>
+   707→                      </DialogTrigger>
+   708→                      <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
+   709→                        <DialogHeader>
+   710→                          <DialogTitle className="flex items-center gap-2">
+   711→                            <span className="text-2xl">{script.icon}</span>
+   712→                            {script.name}
+   713→                          </DialogTitle>
+   714→                          <DialogDescription>Vishing script details and simulation options</DialogDescription>
+   715→                        </DialogHeader>
+   716→                        <VishingScriptDetail script={script} />
+   717→                      </DialogContent>
+   718→                    </Dialog>
+   719→                  ))}
+   720→                </div>
+   721→              </CardContent>
+   722→            </Card>
+   723→
+   724→            {/* Script Generator */}
+   725→            <Card>
+   726→              <CardHeader>
+   727→                <CardTitle className="flex items-center gap-2">
+   728→                  <FileSignature className="h-5 w-5 text-blue-500" />
+   729→                  Custom Script Builder
+   730→                </CardTitle>
+   731→                <CardDescription>Generate personalized vishing scripts</CardDescription>
+   732→              </CardHeader>
+   733→              <CardContent className="space-y-4">
+   734→                <div className="space-y-3">
+   735→                  <div>
+   736→                    <label className="text-sm font-medium">Script Type</label>
+   737→                    <Select>
+   738→                      <SelectTrigger className="mt-1">
+   739→                        <SelectValue placeholder="Select type" />
+   740→                      </SelectTrigger>
+   741→                      <SelectContent>
+   742→                        <SelectItem value="bank">Bank/Fraud Alert</SelectItem>
+   743→                        <SelectItem value="it_support">IT/Tech Support</SelectItem>
+   744→                        <SelectItem value="irs">IRS/Government</SelectItem>
+   745→                        <SelectItem value="prize">Prize/Sweepstakes</SelectItem>
+   746→                        <SelectItem value="survey">Survey/Research</SelectItem>
+   747→                        <SelectItem value="emergency">Emergency</SelectItem>
+   748→                      </SelectContent>
+   749→                    </Select>
+   750→                  </div>
+   751→                  
+   752→                  <div>
+   753→                    <label className="text-sm font-medium">Target Name</label>
+   754→                    <Input placeholder="John Smith" className="mt-1" />
+   755→                  </div>
+   756→                  
+   757→                  <div>
+   758→                    <label className="text-sm font-medium">Company Name</label>
+   759→                    <Input placeholder="Acme Corp" className="mt-1" />
+   760→                  </div>
+   761→                  
+   762→                  <div className="flex items-center space-x-2">
+   763→                    <Switch id="record-sim" />
+   764→                    <label htmlFor="record-sim" className="text-sm">Enable recording mode</label>
+   765→                  </div>
+   766→                  
+   767→                  <div className="flex gap-2">
+   768→                    <Button className="flex-1">
+   769→                      <Play className="h-4 w-4 mr-2" />
+   770→                      Generate Script
+   771→                    </Button>
+   772→                    <Button variant="outline">
+   773→                      <Download className="h-4 w-4 mr-2" />
+   774→                      Export
+   775→                    </Button>
+   776→                  </div>
+   777→                </div>
+   778→              </CardContent>
+   779→            </Card>
+   780→
+   781→            {/* Simulation Panel */}
+   782→            <Card>
+   783→              <CardHeader>
+   784→                <CardTitle className="flex items-center gap-2">
+   785→                  <Play className="h-5 w-5 text-green-500" />
+   786→                  Call Simulator
+   787→                </CardTitle>
+   788→                <CardDescription>Practice vishing scenarios safely</CardDescription>
+   789→              </CardHeader>
+   790→              <CardContent className="space-y-4">
+   791→                <div className="p-4 bg-muted rounded-lg">
+   792→                  <div className="flex items-center gap-2 mb-3">
+   793→                    <div className="w-3 h-3 rounded-full bg-red-500 animate-pulse" />
+   794→                    <span className="text-sm font-medium">Simulation Mode</span>
+   795→                  </div>
+   796→                  <div className="space-y-2 text-sm">
+   797→                    <div className="flex items-start gap-2">
+   798→                      <Badge variant="default" className="text-[10px] mt-1">AGENT</Badge>
+   799→                      <p className="bg-background p-2 rounded flex-1">Hello, this is Sarah from Fraud Prevention. Am I speaking with John?</p>
+   800→                    </div>
+   801→                    <div className="flex items-start gap-2 justify-end">
+   802→                      <p className="bg-primary/10 p-2 rounded flex-1">Yes, this is John. What's this about?</p>
+   803→                      <Badge variant="secondary" className="text-[10px] mt-1">TARGET</Badge>
+   804→                    </div>
+   805→                  </div>
+   806→                </div>
+   807→                
+   808→                <div className="space-y-2">
+   809→                  <label className="text-sm font-medium">Your Response:</label>
+   810→                  <Textarea placeholder="Type or select a response..." rows={2} />
+   811→                  <div className="flex gap-2">
+   812→                    <Button size="sm" variant="outline" className="text-xs">Option A</Button>
+   813→                    <Button size="sm" variant="outline" className="text-xs">Option B</Button>
+   814→                    <Button size="sm" variant="outline" className="text-xs">Option C</Button>
+   815→                  </div>
+   816→                </div>
+   817→                
+   818→                <div className="flex items-center justify-between pt-2">
+   819→                  <span className="text-xs text-muted-foreground">Phase: Opening → Rapport</span>
+   820→                  <Button size="sm" variant="destructive">
+   821→                    <XCircle className="h-3 w-3 mr-1" />
+   822→                    End Call
+   823→                  </Button>
+   824→                </div>
+   825→              </CardContent>
+   826→            </Card>
+   827→          </div>
+   828→        </TabsContent>
+   829→
+   830→        {/* ========== Phishing Tab ========== */}
+   831→        <TabsContent value="phishing" className="space-y-4">
+   832→          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+   833→            
+   834→            {/* Template Creator */}
+   835→            <Card className="lg:col-span-2">
+   836→              <CardHeader>
+   837→                <CardTitle className="flex items-center gap-2">
+   838→                  <Mail className="h-5 w-5 text-blue-600" />
+   839→                  Spear Phishing Template Creator
+   840→                </CardTitle>
+   841→                <CardDescription>Generate personalized phishing templates for security testing</CardDescription>
+   842→              </CardHeader>
+   843→              <CardContent>
+   844→                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+   845→                  <div className="lg:col-span-2 space-y-4">
+   846→                    <div className="grid grid-cols-2 gap-4">
+   847→                      <div>
+   848→                        <label className="text-sm font-medium">Template Type</label>
+   849→                        <Select>
+   850→                          <SelectTrigger className="mt-1">
+   851→                            <SelectValue placeholder="Select type" />
+   852→                          </SelectTrigger>
+   853→                          <SelectContent>
+   854→                            <SelectItem value="credential_harvesting">Credential Harvesting</SelectItem>
+   855→                            <SelectItem value="business_email_compromise">Business Email Compromise</SelectItem>
+   856→                            <SelectItem value="malware_delivery">Malware Delivery</SelectItem>
+   857→                            <SelectItem value="whaling">Whaling (Executive)</SelectItem>
+   858→                          </SelectContent>
+   859→                        </Select>
+   860→                      </div>
+   861→                      <div>
+   862→                        <label className="text-sm font-medium">Urgency Level</label>
+   863→                        <Select>
+   864→                          <SelectTrigger className="mt-1">
+   865→                            <SelectValue placeholder="Select level" />
+   866→                          </SelectTrigger>
+   867→                          <SelectContent>
+   868→                            <SelectItem value="low">Low</SelectItem>
+   869→                            <SelectItem value="medium">Medium</SelectItem>
+   870→                            <SelectItem value="high">High</SelectItem>
+   871→                            <SelectItem value="critical">Critical</SelectItem>
+   872→                          </SelectContent>
+   873→                        </Select>
+   874→                      </div>
+   875→                    </div>
+   876→                    
+   877→                    <div className="grid grid-cols-2 gap-4">
+   878→                      <div>
+   879→                        <label className="text-sm font-medium">Target First Name</label>
+   880→                        <Input placeholder="John" className="mt-1" />
+   881→                      </div>
+   882→                      <div>
+   883→                        <label className="text-sm font-medium">Target Last Name</label>
+   884→                        <Input placeholder="Smith" className="mt-1" />
+   885→                      </div>
+   886→                    </div>
+   887→                    
+   888→                    <div className="grid grid-cols-2 gap-4">
+   889→                      <div>
+   890→                        <label className="text-sm font-medium">Target Email</label>
+   891→                        <Input placeholder="john@company.com" className="mt-1" />
+   892→                      </div>
+   893→                      <div>
+   894→                        <label className="text-sm font-medium">Department</label>
+   895→                        <Input placeholder="Finance" className="mt-1" />
+   896→                      </div>
+   897→                    </div>
+   898→                    
+   899→                    <div>
+   900→                      <label className="text-sm font-medium">Sender Display Name</label>
+   901→                      <Input placeholder="IT Help Desk" className="mt-1" />
+   902→                    </div>
+   903→                    
+   904→                    <div>
+   905→                      <label className="text-sm font-medium">Phishing URL (Landing Page)</label>
+   906→                      <Input placeholder="https://your-training-server.com/verify" className="mt-1" />
+   907→                    </div>
+   908→                    
+   909→                    <Button className="w-full">
+   910→                      <Zap className="h-4 w-4 mr-2" />
+   911→                      Generate Template
+   912→                    </Button>
+   913→                  </div>
+   914→                  
+   915→                  {/* Preview Panel */}
+   916→                  <div className="space-y-4">
+   917→                    <div>
+   918→                      <h4 className="text-sm font-medium mb-2 flex items-center gap-2">
+   919→                        <Eye className="h-4 w-4" />
+   920→                        Email Preview
+   921→                      </h4>
+   922→                      <div className="border rounded-lg overflow-hidden bg-white dark:bg-gray-900">
+   923→                        <div className="bg-gray-100 dark:bg-gray-800 px-3 py-2 border-b text-xs">
+   924→                          Subject: ⚠️ Action Required: Your password expires in 24 hours
+   925→                        </div>
+   926→                        <div className="p-3 text-xs space-y-2">
+   927→                          <p><strong>From:</strong> IT Help Desk &lt;helpdesk@company.com&gt;</p>
+   928→                          <p><strong>To:</strong> john@company.com</p>
+   929→                          <hr className="my-2" />
+   930→                          <p>Dear John,</p>
+   931→                          <p>Your network password will expire in <strong>24 hours</strong>. Failure to update will result in loss of access to all systems.</p>
+   932→                          <p className="text-center my-3">
+   933→                            <span className="inline-block bg-blue-600 text-white px-4 py-2 rounded text-xs">
+   934→                              Update Password Now
+   935→                            </span>
+   936→                          </p>
+   937→                          <p className="text-gray-500 text-[10px]">This is an automated message.</p>
+   938→                        </div>
+   939→                      </div>
+   940→                    </div>
+   941→                    
+   942→                    <div className="p-3 bg-yellow-50 dark:bg-yellow-950 rounded-lg">
+   943→                      <h5 className="text-xs font-medium text-yellow-800 dark:text-yellow-200 mb-2 flex items-center gap-1">
+   944→                        <AlertTriangle className="h-3 w-3" />
+   945→                        Indicators Present
+   946→                      </h5>
+   947→                      <ul className="text-[10px] text-yellow-700 dark:text-yellow-300 space-y-1">
+   948→                        <li>• Urgency language used</li>
+   949→                        <li>• Generic greeting allows reuse</li>
+   950→                        <li>• Link may not match sender domain</li>
+   951→                      </ul>
+   952→                    </div>
+   953→                  </div>
+   954→                </div>
+   955→              </CardContent>
+   956→            </Card>
+   957→          </div>
+   958→        </TabsContent>
+   959→
+   960→        {/* ========== Targets Tab ========== */}
+   961→        <TabsContent value="targets" className="space-y-4">
+   962→          <div className="flex justify-between items-center">
+   963→            <div>
+   964→              <h3 className="text-lg font-semibold">Target Profiles</h3>
+   965→              <p className="text-sm text-muted-foreground">Manage targets for social engineering engagements</p>
+   966→            </div>
+   967→            <Dialog open={showAddTarget} onOpenChange={setShowAddTarget}>
+   968→              <DialogTrigger asChild>
+   969→                <Button>
+   970→                  <UserPlus className="h-4 w-4 mr-2" />
+   971→                  Add Target
+   972→                </Button>
+   973→              </DialogTrigger>
+   974→              <DialogContent>
+   975→                <DialogHeader>
+   976→                  <DialogTitle>Add New Target</DialogTitle>
+   977→                  <DialogDescription>Add a target profile for engagement tracking</DialogDescription>
+   978→                </DialogHeader>
+   979→                <div className="space-y-4 mt-4">
+   980→                  <div className="grid grid-cols-2 gap-4">
+   981→                    <div>
+   982→                      <label className="text-sm font-medium">Full Name *</label>
+   983→                      <Input 
+   984→                        placeholder="John Doe" 
+   985→                        className="mt-1"
+   986→                        value={newTarget.name}
+   987→                        onChange={(e) => setNewTarget({...newTarget, name: e.target.value})}
+   988→                      />
+   989→                    </div>
+   990→                    <div>
+   991→                      <label className="text-sm font-medium">Role</label>
+   992→                      <Input 
+   993→                        placeholder="Manager" 
+   994→                        className="mt-1"
+   995→                        value={newTarget.role}
+   996→                        onChange={(e) => setNewTarget({...newTarget, role: e.target.value})}
+   997→                      />
+   998→                    </div>
+   999→                  </div>
+  1000→                  <div className="grid grid-cols-2 gap-4">
+  1001→                    <div>
+  1002→                      <label className="text-sm font-medium">Department</label>
+  1003→                      <Input 
+  1004→                        placeholder="Finance" 
+  1005→                        className="mt-1"
+  1006→                        value={newTarget.department}
+  1007→                        onChange={(e) => setNewTarget({...newTarget, department: e.target.value})}
+  1008→                      />
+  1009→                    </div>
+  1010→                    <div>
+  1011→                      <label className="text-sm font-medium">Company</label>
+  1012→                      <Input 
+  1013→                        placeholder="Acme Corp" 
+  1014→                        className="mt-1"
+  1015→                        value={newTarget.company}
+  1016→                        onChange={(e) => setNewTarget({...newTarget, company: e.target.value})}
+  1017→                      />
+  1018→                    </div>
+  1019→                  </div>
+  1020→                  <div className="grid grid-cols-2 gap-4">
+  1021→                    <div>
+  1022→                      <label className="text-sm font-medium">Email *</label>
+  1023→                      <Input 
+  1024→                        placeholder="john@acme.com" 
+  1025→                        type="email"
+  1026→                        className="mt-1"
+  1027→                        value={newTarget.email}
+  1028→                        onChange={(e) => setNewTarget({...newTarget, email: e.target.value})}
+  1029→                      />
+  1030→                    </div>
+  1031→                    <div>
+  1032→                      <label className="text-sm font-medium">Phone</label>
+  1033→                      <Input 
+  1034→                        placeholder="+1 234 567 8900" 
+  1035→                        className="mt-1"
+  1036→                        value={newTarget.phone}
+  1037→                        onChange={(e) => setNewTarget({...newTarget, phone: e.target.value})}
+  1038→                      />
+  1039→                    </div>
+  1040→                  </div>
+  1041→                  <Button onClick={addTarget} className="w-full">Add Target</Button>
+  1042→                </div>
+  1043→              </DialogContent>
+  1044→            </Dialog>
+  1045→          </div>
+  1046→          
+  1047→          <Card>
+  1048→            <CardContent className="pt-6">
+  1049→              <Table>
+  1050→                <TableHeader>
+  1051→                  <TableRow>
+  1052→                    <TableHead>Name</TableHead>
+  1053→                    <TableHead>Role</TableHead>
+  1054→                    <TableHead>Department</TableHead>
+  1055→                    <TableHead>Email</TableHead>
+  1056→                    <TableHead>Risk Score</TableHead>
+  1057→                    <TableHead>Status</TableHead>
+  1058→                    <TableHead>Actions</TableHead>
+  1059→                  </TableRow>
+  1060→                </TableHeader>
+  1061→                <TableBody>
+  1062→                  {targets.map((target) => (
+  1063→                    <TableRow key={target.id}>
+  1064→                      <TableCell className="font-medium">{target.name}</TableCell>
+  1065→                      <TableCell>{target.role}</TableCell>
+  1066→                      <TableCell>{target.department}</TableCell>
+  1067→                      <TableCell className="text-sm">{target.email}</TableCell>
+  1068→                      <TableCell>
+  1069→                        <div className="flex items-center gap-2">
+  1070→                          <Progress value={target.riskScore} className="w-16 h-2" />
+  1071→                          <span className="text-xs">{target.riskScore}</span>
+  1072→                        </div>
+  1073→                      </TableCell>
+  1074→                      <TableCell>
+  1075→                        <Badge 
+  1076→                          variant={
+  1077→                            target.status === 'active' ? 'default' :
+  1078→                            target.status === 'paused' ? 'secondary' :
+  1079→                            target.status === 'completed' ? 'outline' : 'destructive'
+  1080→                          }
+  1081→                          className="capitalize text-xs"
+  1082→                        >
+  1083→                          {target.status}
+  1084→                        </Badge>
+  1085→                      </TableCell>
+  1086→                      <TableCell>
+  1087→                        <Button variant="ghost" size="sm">
+  1088→                          <Eye className="h-4 w-4" />
+  1089→                        </Button>
+  1090→                      </TableCell>
+  1091→                    </TableRow>
+  1092→                  ))}
+  1093→                  {targets.length === 0 && (
+  1094→                    <TableRow>
+  1095→                      <TableCell colSpan={7} className="text-center text-muted-foreground py-8">
+  1096→                        No targets added yet. Click "Add Target" to get started.
+  1097→                      </TableCell>
+  1098→                    </TableRow>
+  1099→                  )}
+  1100→                </TableBody>
+  1101→              </Table>
+  1102→            </CardContent>
+  1103→          </Card>
+  1104→        </TabsContent>
+  1105→
+  1106→        {/* ========== Campaigns Tab ========== */}
+  1107→        <TabsContent value="campaigns" className="space-y-4">
+  1108→          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+  1109→            <Card>
+  1110→              <CardContent className="pt-6">
+  1111→                <div className="flex items-center gap-2">
+  1112→                  <Activity className="h-5 w-5 text-blue-500" />
+  1113→                  <span className="text-sm text-muted-foreground">Total Campaigns</span>
+  1114→                </div>
+  1115→                <p className="text-3xl font-bold mt-2">{campaigns.length}</p>
+  1116→              </CardContent>
+  1117→            </Card>
+  1118→            <Card>
+  1119→              <CardContent className="pt-6">
+  1120→                <div className="flex items-center gap-2">
+  1121→                  <Play className="h-5 w-5 text-green-500" />
+  1122→                  <span className="text-sm text-muted-foreground">Active</span>
+  1123→                </div>
+  1124→                <p className="text-3xl font-bold mt-2">{campaigns.filter(c => c.status === 'active').length}</p>
+  1125→              </CardContent>
+  1126→            </Card>
+  1127→            <Card>
+  1128→              <CardContent className="pt-6">
+  1129→                <div className="flex items-center gap-2">
+  1130→                  <CheckCircle2 className="h-5 w-5 text-emerald-500" />
+  1131→                  <span className="text-sm text-muted-foreground">Completed</span>
+  1132→                </div>
+  1133→                <p className="text-3xl font-bold mt-2">{campaigns.filter(c => c.status === 'completed').length}</p>
+  1134→              </CardContent>
+  1135→            </Card>
+  1136→            <Card>
+  1137→              <CardContent className="pt-6">
+  1138→                <div className="flex items-center gap-2">
+  1139→                  <TrendingUp className="h-5 w-5 text-orange-500" />
+  1140→                  <span className="text-sm text-muted-foreground">Avg Success</span>
+  1141→                </div>
+  1142→                <p className="text-3xl font-bold mt-2">
+  1143→                  {campaigns.length > 0 
+  1144→                    ? Math.round(campaigns.reduce((sum, c) => sum + (c.results.successful / Math.max(c.results.totalTargets, 1)) * 100, 0) / campaigns.length)
+  1145→                    : 0}%
+  1146→                </p>
+  1147→              </CardContent>
+  1148→            </Card>
+  1149→          </div>
+  1150→          
+  1151→          <Card>
+  1152→            <CardHeader>
+  1153→              <div className="flex justify-between items-center">
+  1154→                <div>
+  1155→                  <CardTitle>Campaign List</CardTitle>
+  1156→                  <CardDescription>Track and manage social engineering campaigns</CardDescription>
+  1157→                </div>
+  1158→                <Button>
+  1159→                  <PlusIcon className="h-4 w-4 mr-2" />
+  1160→                  New Campaign
+  1161→                </Button>
+  1162→              </div>
+  1163→            </CardHeader>
+  1164→            <CardContent>
+  1165→              <Table>
+  1166→                <TableHeader>
+  1167→                  <TableRow>
+  1168→                    <TableHead>Name</TableHead>
+  1169→                    <TableHead>Type</TableHead>
+  1170→                    <TableHead>Status</TableHead>
+  1171→                    <TableHead>Targets</TableHead>
+  1172→                    <TableHead>Engaged</TableHead>
+  1173→                    <TableHead>Success</TableHead>
+  1174→                    <TableHead>Reported</TableHead>
+  1175→                    <TableHead>Actions</TableHead>
+  1176→                  </TableRow>
+  1177→                </TableHeader>
+  1178→                <TableBody>
+  1179→                  {campaigns.map((campaign) => (
+  1180→                    <TableRow key={campaign.id}>
+  1181→                      <TableCell className="font-medium">{campaign.name}</TableCell>
+  1182→                      <TableCell>
+  1183→                        <Badge variant="outline" className="capitalize text-xs">
+  1184→                          {campaign.type}
+  1185→                        </Badge>
+  1186→                      </TableCell>
+  1187→                      <TableCell>
+  1188→                        <Badge 
+  1189→                          variant={
+  1190→                            campaign.status === 'active' ? 'default' :
+  1191→                            campaign.status === 'completed' ? 'secondary' :
+  1192→                            campaign.status === 'planning' ? 'outline' : 'destructive'
+  1193→                          }
+  1194→                          className="capitalize text-xs"
+  1195→                        >
+  1196→                          {campaign.status}
+  1197→                        </Badge>
+  1198→                      </TableCell>
+  1199→                      <TableCell>{campaign.results.totalTargets}</TableCell>
+  1200→                      <TableCell>{campaign.results.engaged}</TableCell>
+  1201→                      <TableCell>
+  1202→                        <span className={campaign.results.successful > 0 ? 'text-green-600 font-medium' : ''}>
+  1203→                          {campaign.results.successful}
+  1204→                        </span>
+  1205→                      </TableCell>
+  1206→                      <TableCell>{campaign.results.reported}</TableCell>
+  1207→                      <TableCell>
+  1208→                        <Button variant="ghost" size="sm">
+  1209→                          <BarChart3 className="h-4 w-4" />
+  1210→                        </Button>
+  1211→                      </TableCell>
+  1212→                    </TableRow>
+  1213→                  ))}
+  1214→                  {campaigns.length === 0 && (
+  1215→                    <TableRow>
+  1216→                      <TableCell colSpan={8} className="text-center text-muted-foreground py-8">
+  1217→                        No campaigns yet. Create one to get started.
+  1218→                      </TableCell>
+  1219→                    </TableRow>
+  1220→                  )}
+  1221→                </TableBody>
+  1222→              </Table>
+  1223→            </CardContent>
+  1224→          </Card>
+  1225→        </TabsContent>
+  1226→
+  1227→        {/* ========== Training Tab ========== */}
+  1228→        <TabsContent value="training" className="space-y-4">
+  1229→          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+  1230→            {[
+  1231→              {
+  1232→                title: 'Recognizing Social Engineering Attacks',
+  1233→                category: 'awareness',
+  1234→                type: 'article',
+  1235→                duration: '30 min',
+  1236→                difficulty: 'Beginner',
+  1237→                description: 'Comprehensive guide to identifying and responding to social engineering attempts.',
+  1238→                topics: ['phishing', 'vishing', 'pretexting', 'awareness'],
+  1239→                icon: Shield,
+  1240→                color: 'blue'
+  1241→              },
+  1242→              {
+  1243→                title: 'Advanced Pretext Detection Techniques',
+  1244→                category: 'detection',
+  1245→                type: 'interactive',
+  1246→                duration: '45 min',
+  1247→                difficulty: 'Advanced',
+  1248→                description: 'Interactive module teaching advanced techniques for detecting pretexting scenarios.',
+  1249→                topics: ['pretexting', 'detection', 'analysis'],
+  1250→                icon: Eye,
+  1251→                color: 'purple'
+  1252→              },
+  1253→              {
+  1254→                title: 'Vishing Defense Workshop',
+  1255→                category: 'response',
+  1256→                type: 'video',
+  1257→                duration: '45 min',
+  1258→                difficulty: 'Intermediate',
+  1259→                description: 'Video workshop demonstrating real vishing calls and proper defensive responses.',
+  1260→                topics: ['vishing', 'phone-security', 'defense'],
+  1261→                icon: Phone,
+  1262→                color: 'red'
+  1263→              },
+  1264→              {
+  1265→                title: 'Legal and Ethical Considerations',
+  1266→                category: 'legal',
+  1267→                type: 'document',
+  1268→                duration: '60 min',
+  1269→                difficulty: 'Advanced',
+  1270→                description: 'Legal framework governing social engineering testing and authorization requirements.',
+  1271→                topics: ['legal', 'ethics', 'compliance'],
+  1272→                icon: Lock,
+  1273→                color: 'amber'
+  1274→              },
+  1275→              {
+  1276→                title: 'Psychology of Manipulation',
+  1277→                category: 'psychology',
+  1278→                type: 'article',
+  1279→                duration: '40 min',
+  1280→                difficulty: 'Intermediate',
+  1281→                description: 'Understanding psychological principles exploited in social engineering attacks.',
+  1282→                topics: ['psychology', 'manipulation', 'behavioral-science'],
+  1283→                icon: Users,
+  1284→                color: 'teal'
+  1285→              },
+  1286→            ].map((material, i) => (
+  1287→              <Card key={i} className="hover:shadow-lg transition-shadow cursor-pointer">
+  1288→                <CardHeader>
+  1289→                  <div className="flex items-start justify-between">
+  1290→                    <div className={`p-2 rounded-lg bg-${material.color}-100 dark:bg-${material.color}-950`}>
+  1291→                      <material.icon className={`h-6 w-6 text-${material.color}-500`} />
+  1292→                    </div>
+  1293→                    <Badge variant="outline" className="text-[10px]">{material.type}</Badge>
+  1294→                  </div>
+  1295→                  <CardTitle className="text-base mt-3">{material.title}</CardTitle>
+  1296→                  <CardDescription className="text-xs">{material.description}</CardDescription>
+  1297→                </CardHeader>
+  1298→                <CardContent>
+  1299→                  <div className="flex items-center gap-4 text-xs text-muted-foreground mb-3">
+  1300→                    <span className="flex items-center gap-1">
+  1301→                      <Clock className="h-3 w-3" />
+  1302→                      {material.duration}
+  1303→                    </span>
+  1304→                    <Badge variant="secondary" className="text-[10px]">{material.difficulty}</Badge>
+  1305→                  </div>
+  1306→                  <div className="flex flex-wrap gap-1 mb-4">
+  1307→                    {material.topics.slice(0, 3).map((topic, j) => (
+  1308→                      <Badge key={j} variant="outline" className="text-[10px] capitalize">{topic}</Badge>
+  1309→                    ))}
+  1310→                  </div>
+  1311→                  <Button className="w-full" size="sm" variant="outline">
+  1312→                    Start Learning
+  1313→                    <ChevronRight className="h-3 w-3 ml-1" />
+  1314→                  </Button>
+  1315→                </CardContent>
+  1316→              </Card>
+  1317→            ))}
+  1318→          </div>
+  1319→          
+  1320→          {/* Quick Quiz Section */}
+  1321→          <Card>
+  1322→            <CardHeader>
+  1323→              <CardTitle className="flex items-center gap-2">
+  1324→                <GraduationCap className="h-5 w-5 text-green-500" />
+  1325→                Quick Knowledge Check
+  1326→              </CardTitle>
+  1327→              <CardDescription>Test your understanding of social engineering defense</CardDescription>
+  1328→            </CardHeader>
+  1329→            <CardContent>
+  1330→              <div className="max-w-2xl mx-auto space-y-6">
+  1331→                <div className="p-4 border rounded-lg">
+  1332→                  <p className="font-medium mb-3">1. What is the primary goal of social engineering?</p>
+  1333→                  <div className="space-y-2">
+  1334→                    {['To hack computers directly', 'To manipulate people into revealing information', 'To break physical locks', 'To intercept network traffic'].map((option, i) => (
+  1335→                      <label key={i} className="flex items-center gap-3 p-2 rounded cursor-pointer hover:bg-muted">
+  1336→                        <input type="radio" name="q1" className="text-primary" />
+  1337→                        <span className="text-sm">{option}</span>
+  1338→                      </label>
+  1339→                    ))}
+  1340→                  </div>
+  1341→                </div>
+  1342→                
+  1343→                <div className="p-4 border rounded-lg">
+  1344→                  <p className="font-medium mb-3">2. Which is a red flag for a phishing email?</p>
+  1345→                  <div className="space-y-2">
+  1346→                    {['Professional formatting', 'Urgent language demanding immediate action', 'Company logo present', 'Correct spelling throughout'].map((option, i) => (
+  1347→                      <label key={i} className="flex items-center gap-3 p-2 rounded cursor-pointer hover:bg-muted">
+  1348→                        <input type="radio" name="q2" className="text-primary" />
+  1349→                        <span className="text-sm">{option}</span>
+  1350→                      </label>
+  1351→                    ))}
+  1352→                  </div>
+  1353→                </div>
+  1354→                
+  1355→                <Button className="w-full">
+  1356→                  Check Answers
+  1357→                  <CheckCircle2 className="h-4 w-4 ml-2" />
+  1358→                </Button>
+  1359→              </div>
+  1360→            </CardContent>
+  1361→          </Card>
+  1362→        </TabsContent>
+  1363→      </Tabs>
+  1364→    </div>
+  1365→  );
+  1366→}
+  1367→
+  1368→// Sub-components
+  1369→function PretemplateDetail({ template }: { template: any }) {
+  1370→  return (
+  1371→    <div className="space-y-4">
+  1372→      <div className="grid grid-cols-2 gap-4 text-sm">
+  1373→        <div>
+  1374→          <span className="text-muted-foreground">Category:</span>
+  1375→          <Badge variant="outline" className="ml-2 capitalize">{template.category.replace('_', ' ')}</Badge>
+  1376→        </div>
+  1377→        <div>
+  1378→          <span className="text-muted-foreground">Difficulty:</span>
+  1379→          <Badge variant={template.difficulty === 'Expert' ? 'destructive' : 'default'} className="ml-2">{template.difficulty}</Badge>
+  1380→        </div>
+  1381→        <div>
+  1382→          <span className="text-muted-foreground">Success Rate:</span>
+  1383→          <span className="ml-2 font-medium">{template.successRate}%</span>
+  1384→        </div>
+  1385→        <div>
+  1386→          <span className="text-muted-foreground">Risk Level:</span>
+  1387→          <Badge variant={template.difficulty === 'Expert' ? 'destructive' : 'secondary'} className="ml-2">
+  1388→            {template.difficulty === 'Expert' ? 'High' : template.difficulty === 'Advanced' ? 'Medium' : 'Low'}
+  1389→          </Badge>
+  1390→        </div>
+  1391→      </div>
+  1392→      
+  1393→      <Separator />
+  1394→      
+  1395→      <div>
+  1396→        <h4 className="font-medium mb-2">Sample Persona</h4>
+  1397→        <div className="bg-muted p-3 rounded text-sm space-y-1">
+  1398→          <p><strong>Name:</strong> {template.category === 'executive' ? 'Robert Thompson, CEO' : template.category === 'it_support' ? 'Mike Chen, IT Specialist' : 'Jennifer Martinez, Account Manager'}</p>
+  1399→          <p><strong>Authority Level:</strong> {template.category === 'executive' ? 'Executive' : 'Medium'}</p>
+  1400→          <p><strong>Contact Method:</strong> Phone call or Email</p>
+  1401→        </div>
+  1402→      </div>
+  1403→      
+  1404→      <div>
+  1405→        <h4 className="font-medium mb-2">Key Talking Points</h4>
+  1406→        <ul className="list-disc list-inside text-sm space-y-1 text-muted-foreground">
+  1407→          <li>Create urgency around the situation</li>
+  1408→          <li>Establish authority early in conversation</li>
+  1409→          <li>Use specific details to build credibility</li>
+  1410→          <li>Provide clear action items for target</li>
+  1411→        </ul>
+  1412→      </div>
+  1413→      
+  1414→      <div>
+  1415→        <h4 className="font-medium mb-2 text-destructive">Detection Indicators</h4>
+  1416→        <ul className="list-disc list-inside text-sm space-y-1 text-destructive/80">
+  1417→          <li>Requests that bypass normal procedures</li>
+  1418→          <li>Unable to verify identity through official channels</li>
+  1419→          <li>Pressure tactics and artificial urgency</li>
+  1420→          <li>Reluctance to provide callback information</li>
+  1421→        </ul>
+  1422→      </div>
+  1423→      
+  1424→      <div className="flex gap-2">
+  1425→        <Button className="flex-1">
+  1426→          <Zap className="h-4 w-4 mr-2" />
+  1427→          Use This Template
+  1428→        </Button>
+  1429→        <Button variant="outline">
+  1430→          <Copy className="h-4 w-4 mr-2" />
+  1431→          Customize
+  1432→        </Button>
+  1433→      </div>
+  1434→    </div>
+  1435→  );
+  1436→}
+  1437→
+  1438→function VishingScriptDetail({ script }: { script: any }) {
+  1439→  return (
+  1440→    <div className="space-y-4">
+  1441→      <div className="grid grid-cols-3 gap-4 text-sm">
+  1442→        <div className="text-center p-3 bg-muted rounded">
+  1443→          <p className="font-medium">{script.duration}</p>
+  1444→          <p className="text-xs text-muted-foreground">Duration</p>
+  1445→        </div>
+  1446→        <div className="text-center p-3 bg-muted rounded">
+  1447→          <p className="font-medium">{script.successRate}%</p>
+  1448→          <p className="text-xs text-muted-foreground">Success Rate</p>
+  1449→        </div>
+  1450→        <div className="text-center p-3 bg-muted rounded">
+  1451→          <Badge variant={script.risk === 'High' ? 'destructive' : script.risk === 'Medium' ? 'default' : 'secondary'}>
+  1452→            {script.risk} Risk
+  1453→          </Badge>
+  1454→        </div>
+  1455→      </div>
+  1456→      
+  1457→      <Separator />
+  1458→      
+  1459→      <div>
+  1460→        <h4 className="font-medium mb-3">Script Flow</h4>
+  1461→        <div className="space-y-3">
+  1462→          {[
+  1463→            { phase: 'Opening', text: `Hello, this is calling from ${script.category === 'bank' ? 'Fraud Prevention' : script.category === 'irs' ? 'the IRS' : 'Support'}. Am I speaking with [Name]?`, tone: 'concerned' },
+  1464→            { phase: 'Hook', text: script.category === 'bank' ? 'We detected suspicious activity on your account.' : script.category === 'irs' ? 'You owe back taxes and a warrant has been issued.' : 'Your computer shows signs of serious infection.', tone: 'urgent' },
+  1465→            { phase: 'Pressure', text: 'This needs immediate attention to prevent further issues.', tone: 'urgent' },
+  1466→            { phase: 'Close', text: 'I can help you resolve this right now. Please provide...', tone: 'authoritative' },
+  1467→          ].map((section, i) => (
+  1468→            <div key={i} className="border-l-2 pl-4 py-2" style={{ borderColor: section.tone === 'urgent' ? '#ef4444' : section.tone === 'authoritative' ? '#3b82f6' : '#22c55e' }}>
+  1469→              <div className="flex items-center gap-2 mb-1">
+  1470→                <Badge variant="outline" className="text-[10px]">{section.phase}</Badge>
+  1471→                <Badge variant="secondary" className="text-[10px] capitalize">{section.tone}</Badge>
+  1472→              </div>
+  1473→              <p className="text-sm">{section.text}</p>
+  1474→            </div>
+  1475→          ))}
+  1476→        </div>
+  1477→      </div>
+  1478→      
+  1479→      <Separator />
+  1480→      
+  1481→      <div>
+  1482→        <h4 className="font-medium mb-2 text-destructive">Red Flags (For Training)</h4>
+  1483→        <div className="bg-destructive/10 p-3 rounded text-sm space-y-1">
+  1484→          {script.category === 'bank' && (
+  1485→            <>
+  1486→              <p>• Banks NEVER ask for passwords/PINs over phone</p>
+  1487→              <p>• Caller ID can be easily spoofed</p>
+  1488→              <p>• Real banks use official verification methods</p>
+  1489→            </>
+  1490→          )}
+  1491→          {script.category === 'irs' && (
+  1492→            <>
+  1493→              <p>• IRS NEVER demands payment by gift card</p>
+  1494→              <p>• IRS never threatens immediate arrest over phone</p>
+  1495→              <p>• IRS always sends written notices first</p>
+  1496→            </>
+  1497→          )}
+  1498→          {script.category === 'tech_support' && (
+  1499→            <>
+  1500→              <p>• Microsoft does NOT make unsolicited support calls</p>
+  1501→              <p>• Never grant remote access to unsolicited callers</p>
+  1502→              <p>• Legitimate errors are not monitored in real-time</p>
+  1503→            </>
+  1504→          )}
+  1505→        </div>
+  1506→      </div>
+  1507→      
+  1508→      <div className="flex gap-2">
+  1509→        <Button className="flex-1">
+  1510→          <Play className="h-4 w-4 mr-2" />
+  1511→          Run Simulation
+  1512→        </Button>
+  1513→        <Button variant="outline">
+  1514→          <Download className="h-4 w-4 mr-2" />
+  1515→          Export PDF
+  1516→        </Button>
+  1517→      </div>
+  1518→    </div>
+  1519→  );
+  1520→}
+  1521→
+  1522→function PlusIcon(props: React.SVGProps<SVGSVGElement>) {
+  1523→  return (
+  1524→    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
+  1525→      <path d="M5 12h14" /><path d="M12 5v14" />
+  1526→    </svg>
+  1527→  );
+  1528→}
+  1529→

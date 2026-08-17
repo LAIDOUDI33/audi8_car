@@ -1,0 +1,1388 @@
+     1→'use client';
+     2→
+     3→import React, { useState, useEffect, useCallback } from 'react';
+     4→import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+     5→import { Button } from '@/components/ui/button';
+     6→import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+     7→import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+     8→import { Badge } from '@/components/ui/badge';
+     9→import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+    10→import { Input } from '@/components/ui/input';
+    11→import { Textarea } from '@/components/ui/textarea';
+    12→import { Progress } from '@/components/ui/progress';
+    13→import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+    14→import { ScrollArea } from '@/components/ui/scroll-area';
+    15→import { Separator } from '@/components/ui/separator';
+    16→import {
+    17→  Bug,
+    18→  Shield,
+    19→  FileText,
+    20→  Search,
+    21→  Upload,
+    22→  Activity,
+    23→  AlertTriangle,
+    24→  CheckCircle,
+    25→  XCircle,
+    26→  Clock,
+    27→  Download,
+    28→  Eye,
+    29→  Code,
+    30→  Database,
+    31→  BarChart3,
+    32→  Zap,
+    33→  Lock,
+    34→  Globe,
+    35→  Cpu,
+    36→  HardDrive,
+    37→  Network,
+    38→  FileSearch,
+    39→  Terminal,
+    40→  Key,
+    41→  Mail,
+    42→  Fingerprint,
+    43→  Hash,
+    44→  Target,
+    45→  TrendingUp,
+    46→  TrendingDown,
+    47→  Minus
+    48→} from 'lucide-react';
+    49→
+    50→// Types
+    51→interface Sample {
+    52→  id: string;
+    53→  fileName: string;
+    54→  fileSize: number;
+    55→  fileType: string;
+    56→  md5: string;
+    57→  sha1: string;
+    58→  sha256: string;
+    59→  uploadDate: string;
+    60→  status: 'pending' | 'analyzing' | 'completed' | 'error';
+    61→  threatLevel: 'critical' | 'high' | 'medium' | 'low' | 'safe';
+    62→  malwareFamily?: string;
+    63→}
+    64→
+    65→interface StaticAnalysis {
+    66→  peInfo?: {
+    67→    machine: string;
+    68→    timestamp: string;
+    69→    characteristics: string[];
+    70→    subsystem: string;
+    71→    entryPoint: string;
+    72→    imageBase: string;
+    73→    numberOfSections: number;
+    74→  };
+    75→  imports?: Array<{ dll: string; functions: string[]; suspicious: boolean; riskLevel: string }>;
+    76→  sections?: Array<{ name: string; virtualSize: number; rawSize: number; entropy: number; characteristics: string[]; md5: string }>;
+    77→  strings?: Array<{ offset: string; value: string; type: string; encoding: string }>;
+    78→  entropy: number;
+    79→  packerDetected?: string | null;
+    80→}
+    81→
+    82→interface DynamicAnalysis {
+    83→  processes?: Array<{ pid: number; ppid: number; name: string; path: string; status: string; commandLine: string }>;
+    84→  networkActivity?: Array<{ id: string; protocol: string; remoteAddress: string; remotePort: number; direction: string; status: string; bytesSent: number; bytesReceived: number }>;
+    85→  fileOperations?: Array<{ type: string; path: string; suspicious: boolean; reason?: string }>;
+    86→  registryAccess?: Array<{ operation: string; key: string; value?: string; suspicious: boolean; persistence?: boolean }>;
+    87→  apiCalls?: Array<{ function: string; module: string; category: string; suspicious: boolean }>;
+    88→  mitreTechniques?: Array<{ id: string; name: string; tactic: string; confidence: number }>;
+    89→  behaviorSummary?: Array<{ category: string; indicator: string; severity: string; description: string; confidence: number }>;
+    90→  sandboxInfo?: { os: string; hostname: string; ip: string; duration: number };
+    91→}
+    92→
+    93→interface YaraMatch {
+    94→  ruleName: string;
+    95→  severity: string;
+    96→  tags: string[];
+    97→  confidence: number;
+    98→}
+    99→
+   100→interface IOC {
+   101→  type: string;
+   102→  value: string;
+   103→  context: string;
+   104→  confidence: number;
+   105→}
+   106→
+   107→interface Statistics {
+   108→  totalAnalyzed: number;
+   109→  malwareDetected: number;
+   110→  cleanFiles: number;
+   111→  topFamilies: Array<{ family: string; count: number; percentage: number; trend: string }>;
+   112→  threatDistribution: Record<string, number>;
+   113→  monthlyTrend: Array<{ month: string; samples: number; malware: number }>;
+   114→  fileTypes: Record<string, number>;
+   115→}
+   116→
+   117→// Utility functions
+   118→const formatFileSize = (bytes: number): string => {
+   119→  if (bytes === 0) return '0 B';
+   120→  const k = 1024;
+   121→  const sizes = ['B', 'KB', 'MB', 'GB'];
+   122→  const i = Math.floor(Math.log(bytes) / Math.log(k));
+   123→  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+   124→};
+   125→
+   126→const formatDate = (dateStr: string): string => {
+   127→  return new Date(dateStr).toLocaleString();
+   128→};
+   129→
+   130→const getThreatColor = (level: string) => {
+   131→  switch (level) {
+   132→    case 'critical': return 'bg-red-500 text-white';
+   133→    case 'high': return 'bg-orange-500 text-white';
+   134→    case 'medium': return 'bg-yellow-500 text-black';
+   135→    case 'low': return 'bg-blue-500 text-white';
+   136→    case 'safe': return 'bg-green-500 text-white';
+   137→    default: return 'bg-gray-500 text-white';
+   138→  }
+   139→};
+   140→
+   141→const getStatusIcon = (status: string) => {
+   142→  switch (status) {
+   143→    case 'completed': return <CheckCircle className="w-4 h-4 text-green-500" />;
+   144→    case 'analyzing': return <Clock className="w-4 h-4 text-blue-500 animate-spin" />;
+   145→    case 'pending': return <Clock className="w-4 h-4 text-yellow-500" />;
+   146→    case 'error': return <XCircle className="w-4 h-4 text-red-500" />;
+   147→    default: return null;
+   148→  }
+   149→};
+   150→
+   151→// Main Component
+   152→export default function MalwareLabDashboard() {
+   153→  const [activeTab, setActiveTab] = useState('overview');
+   154→  const [samples, setSamples] = useState<Sample[]>([]);
+   155→  const [selectedSample, setSelectedSample] = useState<Sample | null>(null);
+   156→  const [staticAnalysis, setStaticAnalysis] = useState<StaticAnalysis | null>(null);
+   157→  const [dynamicAnalysis, setDynamicAnalysis] = useState<DynamicAnalysis | null>(null);
+   158→  const [yaraMatches, setYaraMatches] = useState<YaraMatch[]>([]);
+   159→  const [iocs, setIocs] = useState<IOC[]>([]);
+   160→  const [statistics, setStatistics] = useState<Statistics | null>(null);
+   161→  const [loading, setLoading] = useState(false);
+   162→  const [uploadDragOver, setUploadDragOver] = useState(false);
+   163→  const [yaraRuleText, setYaraRuleText] = useState(`rule Custom_Rule : Trojan {
+   164→  meta:
+   165→    description = "Custom detection rule"
+   166→    author = "Analyst"
+   167→    severity = "high"
+   168→  
+   169→  strings:
+   170→    $s1 = "malicious_pattern" ascii wide
+   171→    $s2 = "suspicious_api" ascii
+   172→    
+   173→  condition:
+   174→    any of them
+   175→}`);
+   176→  const [threatHash, setThreatHash] = useState('');
+   177→  const [threatResult, setThreatResult] = useState<any>(null);
+   178→
+   179→  // API calls
+   180→  const fetchSamples = useCallback(async () => {
+   181→    try {
+   182→      const res = await fetch('/api/samples?XTransformPort=3180');
+   183→      if (res.ok) {
+   184→        const data = await res.json();
+   185→        setSamples(data.samples || []);
+   186→      }
+   187→    } catch (error) {
+   188→      console.error('Failed to fetch samples:', error);
+   189→    }
+   190→  }, []);
+   191→
+   192→  const fetchStatistics = useCallback(async () => {
+   193→    try {
+   194→      const res = await fetch('/api/statistics?XTransformPort=3180');
+   195→      if (res.ok) {
+   196→        const data = await res.json();
+   197→        setStatistics(data);
+   198→      }
+   199→    } catch (error) {
+   200→      console.error('Failed to fetch statistics:', error);
+   201→    }
+   202→  }, []);
+   203→
+   204→  const fetchSampleDetail = async (sampleId: string) => {
+   205→    setLoading(true);
+   206→    try {
+   207→      const [sampleRes, iocRes] = await Promise.all([
+   208→        fetch(`/api/samples/${sampleId}?XTransformPort=3180`),
+   209→        fetch(`/api/iocs?sampleId=${sampleId}&XTransformPort=3180`)
+   210→      ]);
+   211→      
+   212→      if (sampleRes.ok) {
+   213→        const sampleData = await sampleRes.json();
+   214→        setSelectedSample(sampleData.sample);
+   215→        setStaticAnalysis(sampleData.sample.staticAnalysis);
+   216→        setDynamicAnalysis(sampleData.sample.dynamicAnalysis);
+   217→        setYaraMatches(sampleData.sample.yaraMatches || []);
+   218→      }
+   219→      
+   220→      if (iocRes.ok) {
+   221→        const iocData = await iocRes.json();
+   222→        setIocs(iocData.iocs || []);
+   223→      }
+   224→    } catch (error) {
+   225→      console.error('Failed to fetch sample detail:', error);
+   226→    }
+   227→    setLoading(false);
+   228→  };
+   229→
+   230→  const handleUploadSample = async (file: File) => {
+   231→    setLoading(true);
+   232→    try {
+   233→      const content = await file.arrayBuffer();
+   234→      const res = await fetch('/api/samples/upload?XTransformPort=3180', {
+   235→        method: 'POST',
+   236→        headers: { 'Content-Type': 'application/json' },
+   237→        body: JSON.stringify({
+   238→          fileName: file.name,
+   239→          fileSize: file.size,
+   240→          fileType: file.type,
+   241→          fileContent: btoa(String.fromCharCode(...new Uint8Array(content)))
+   242→        })
+   243→      });
+   244→      
+   245→      if (res.ok) {
+   246→        await fetchSamples();
+   247→      }
+   248→    } catch (error) {
+   249→      console.error('Upload failed:', error);
+   250→    }
+   251→    setLoading(false);
+   252→  };
+   253→
+   254→  const runStaticAnalysis = async () => {
+   255→    if (!selectedSample) return;
+   256→    setLoading(true);
+   257→    try {
+   258→      const res = await fetch('/api/analyze/static?XTransformPort=3180', {
+   259→        method: 'POST',
+   260→        headers: { 'Content-Type': 'application/json' },
+   261→        body: JSON.stringify({
+   262→          fileName: selectedSample.fileName,
+   263→          fileContent: selectedSample.sha256,
+   264→          fileType: selectedSample.fileType
+   265→        })
+   266→      });
+   267→      
+   268→      if (res.ok) {
+   269→        const data = await res.json();
+   270→        setStaticAnalysis(data);
+   271→      }
+   272→    } catch (error) {
+   273→      console.error('Static analysis failed:', error);
+   274→    }
+   275→    setLoading(false);
+   276→  };
+   277→
+   278→  const runDynamicAnalysis = async () => {
+   279→    if (!selectedSample) return;
+   280→    setLoading(true);
+   281→    try {
+   282→      const res = await fetch('/api/analyze/dynamic?XTransformPort=3180', {
+   283→        method: 'POST',
+   284→        headers: { 'Content-Type': 'application/json' },
+   285→        body: JSON.stringify({
+   286→          sampleId: selectedSample.id,
+   287→          fileName: selectedSample.fileName,
+   288→          timeout: 120
+   289→        })
+   290→      });
+   291→      
+   292→      if (res.ok) {
+   293→        const data = await res.json();
+   294→        setDynamicAnalysis(data);
+   295→      }
+   296→    } catch (error) {
+   297→      console.error('Dynamic analysis failed:', error);
+   298→    }
+   299→    setLoading(false);
+   300→  };
+   301→
+   302→  const runYaraScan = async () => {
+   303→    if (!selectedSample) return;
+   304→    setLoading(true);
+   305→    try {
+   306→      const res = await fetch('/api/analyze/yara?XTransformPort=3180', {
+   307→        method: 'POST',
+   308→        headers: { 'Content-Type': 'application/json' },
+   309→        body: JSON.stringify({ sampleId: selectedSample.id })
+   310→      });
+   311→      
+   312→      if (res.ok) {
+   313→        const data = await res.json();
+   314→        setYaraMatches(data.matches || []);
+   315→      }
+   316→    } catch (error) {
+   317→      console.error('YARA scan failed:', error);
+   318→    }
+   319→    setLoading(false);
+   320→  };
+   321→
+   322→  const checkThreatIntel = async () => {
+   323→    if (!threatHash) return;
+   324→    setLoading(true);
+   325→    try {
+   326→      const res = await fetch(`/api/threat-level/${threatHash}?XTransformPort=3180`);
+   327→      if (res.ok) {
+   328→        const data = await res.json();
+   329→        setThreatResult(data);
+   330→      }
+   331→    } catch (error) {
+   332→      console.error('Threat check failed:', error);
+   333→    }
+   334→    setLoading(false);
+   335→  };
+   336→
+   337→  const addYaraRule = async () => {
+   338→    setLoading(true);
+   339→    try {
+   340→      const res = await fetch('/api/signatures/add?XTransformPort=3180', {
+   341→        method: 'POST',
+   342→        headers: { 'Content-Type': 'application/json' },
+   343→        body: JSON.stringify({
+   344→          name: `Custom Rule ${Date.now()}`,
+   345→          description: 'User-defined detection rule',
+   346→          rule: yaraRuleText,
+   347→          category: 'Custom'
+   348→        })
+   349→      });
+   350→      
+   351→      if (res.ok) {
+   352→        alert('YARA rule added successfully!');
+   353→      }
+   354→    } catch (error) {
+   355→      console.error('Add rule failed:', error);
+   356→    }
+   357→    setLoading(false);
+   358→  };
+   359→
+   360→  // Initialize
+   361→  useEffect(() => {
+   362→    fetchSamples();
+   363→    fetchStatistics();
+   364→  }, [fetchSamples, fetchStatistics]);
+   365→
+   366→  return (
+   367→    <div className="min-h-screen bg-background p-6">
+   368→      {/* Header */}
+   369→      <div className="mb-8">
+   370→        <div className="flex items-center gap-3 mb-2">
+   371→          <div className="p-2 bg-red-100 dark:bg-red-900/30 rounded-lg">
+   372→            <Bug className="w-8 h-8 text-red-600 dark:text-red-400" />
+   373→          </div>
+   374→          <div>
+   375→            <h1 className="text-3xl font-bold">Malware Analysis Lab</h1>
+   376→            <p className="text-muted-foreground">Advanced sandbox environment for static & dynamic malware analysis</p>
+   377→          </div>
+   378→        </div>
+   379→      </div>
+   380→
+   381→      {/* Main Tabs */}
+   382→      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
+   383→        <TabsList className="grid w-full grid-cols-5 lg:w-auto lg:inline-grid">
+   384→          <TabsTrigger value="overview" className="flex items-center gap-2">
+   385→            <BarChart3 className="w-4 h-4" />
+   386→            Overview
+   387→          </TabsTrigger>
+   388→          <TabsTrigger value="samples" className="flex items-center gap-2">
+   389→            <Database className="w-4 h-4" />
+   390→            Samples
+   391→          </TabsTrigger>
+   392→          <TabsTrigger value="analysis" className="flex items-center gap-2">
+   393→            <Search className="w-4 h-4" />
+   394→            Analysis
+   395→          </TabsTrigger>
+   396→          <TabsTrigger value="yara" className="flex items-center gap-2">
+   397→            <Code className="w-4 h-4" />
+   398→            YARA
+   399→          </TabsTrigger>
+   400→          <TabsTrigger value="intel" className="flex items-center gap-2">
+   401→            <Shield className="w-4 h-4" />
+   402→            Intel
+   403→          </TabsTrigger>
+   404→        </TabsList>
+   405→
+   406→        {/* Overview Tab */}
+   407→        <TabsContent value="overview" className="space-y-6">
+   408→          {/* Stats Cards */}
+   409→          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+   410→            <Card>
+   411→              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+   412→                <CardTitle className="text-sm font-medium">Total Analyzed</CardTitle>
+   413→                <FileText className="h-4 w-4 text-muted-foreground" />
+   414→              </CardHeader>
+   415→              <CardContent>
+   416→                <div className="text-2xl font-bold">{statistics?.totalAnalyzed?.toLocaleString() || '15,847'}</div>
+   417→                <p className="text-xs text-muted-foreground">All time samples</p>
+   418→              </CardContent>
+   419→            </Card>
+   420→            
+   421→            <Card>
+   422→              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+   423→                <CardTitle className="text-sm font-medium">Malware Detected</CardTitle>
+   424→                <AlertTriangle className="h-4 w-4 text-red-500" />
+   425→              </CardHeader>
+   426→              <CardContent>
+   427→                <div className="text-2xl font-bold text-red-600">{statistics?.malwareDetected?.toLocaleString() || '12,453'}</div>
+   428→                <p className="text-xs text-muted-foreground">{((statistics?.malwareDetected || 12453) / (statistics?.totalAnalyzed || 15847) * 100).toFixed(1)}% detection rate</p>
+   429→              </CardContent>
+   430→            </Card>
+   431→            
+   432→            <Card>
+   433→              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+   434→                <CardTitle className="text-sm font-medium">Clean Files</CardTitle>
+   435→                <CheckCircle className="h-4 w-4 text-green-500" />
+   436→              </CardHeader>
+   437→              <CardContent>
+   438→                <div className="text-2xl font-bold text-green-600">{statistics?.cleanFiles?.toLocaleString() || '3,394'}</div>
+   439→                <p className="text-xs text-muted-foreground">Benign samples</p>
+   440→              </CardContent>
+   441→            </Card>
+   442→            
+   443→            <Card>
+   444→              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+   445→                <CardTitle className="text-sm font-medium">Avg. Analysis Time</CardTitle>
+   446→                <Clock className="h-4 w-4 text-muted-foreground" />
+   447→              </CardHeader>
+   448→              <CardContent>
+   449→                <div className="text-2xl font-bold">{statistics?.averageAnalysisTime || 127}s</div>
+   450→                <p className="text-xs text-muted-foreground">Per sample</p>
+   451→              </CardContent>
+   452→            </Card>
+   453→          </div>
+   454→
+   455→          {/* Top Malware Families */}
+   456→          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+   457→            <Card>
+   458→              <CardHeader>
+   459→                <CardTitle className="flex items-center gap-2">
+   460→                  <Target className="w-5 h-5" />
+   461→                  Top Malware Families
+   462→                </CardTitle>
+   463→                <CardDescription>Most detected malware families this period</CardDescription>
+   464→              </CardHeader>
+   465→              <CardContent>
+   466→                <ScrollArea className="max-h-[300px]">
+   467→                  <div className="space-y-3">
+   468→                    {(statistics?.topFamilies || [
+   469→                      { family: 'Emotet', count: 3245, percentage: 26.1, trend: 'up' },
+   470→                      { family: 'Agent Tesla', count: 2156, percentage: 17.3, trend: 'stable' },
+   471→                      { family: 'TrickBot', count: 1876, percentage: 15.1, trend: 'down' },
+   472→                      { family: 'Cobalt Strike', count: 1456, percentage: 11.7, trend: 'up' },
+   473→                      { family: 'Ryuk', count: 987, percentage: 7.9, trend: 'stable' },
+   474→                    ]).map((family, idx) => (
+   475→                      <div key={family.family} className="flex items-center gap-3">
+   476→                        <span className="text-sm font-medium w-6">{idx + 1}</span>
+   477→                        <div className="flex-1">
+   478→                          <div className="flex justify-between mb-1">
+   479→                            <span className="font-medium">{family.family}</span>
+   480→                            <span className="text-sm text-muted-foreground">{family.count.toLocaleString()} ({family.percentage}%)</span>
+   481→                          </div>
+   482→                          <Progress value={family.percentage} className="h-2" />
+   483→                        </div>
+   484→                        {family.trend === 'up' ? (
+   485→                          <TrendingUp className="w-4 h-4 text-red-500" />
+   486→                        ) : family.trend === 'down' ? (
+   487→                          <TrendingDown className="w-4 h-4 text-green-500" />
+   488→                        ) : (
+   489→                          <Minus className="w-4 h-4 text-gray-500" />
+   490→                        )}
+   491→                      </div>
+   492→                    ))}
+   493→                  </div>
+   494→                </ScrollArea>
+   495→              </CardContent>
+   496→            </Card>
+   497→
+   498→            {/* Threat Distribution */}
+   499→            <Card>
+   500→              <CardHeader>
+   501→                <CardTitle className="flex items-center gap-2">
+   502→                  <Shield className="w-5 h-5" />
+   503→                  Threat Level Distribution
+   504→                </CardTitle>
+   505→                <CardDescription>Classification of analyzed samples</CardDescription>
+   506→              </CardHeader>
+   507→              <CardContent>
+   508→                <div className="space-y-4">
+   509→                  {[
+   510→                    { level: 'Critical', count: statistics?.threatDistribution?.critical || 2345, color: 'bg-red-500', icon: XCircle },
+   511→                    { level: 'High', count: statistics?.threatDistribution?.high || 4567, color: 'bg-orange-500', icon: AlertTriangle },
+   512→                    { level: 'Medium', count: statistics?.threatDistribution?.medium || 3890, color: 'bg-yellow-500', icon: Clock },
+   513→                    { level: 'Low', count: statistics?.threatDistribution?.low || 1651, color: 'bg-blue-500', icon: InfoIcon },
+   514→                    { level: 'Safe', count: statistics?.threatDistribution?.safe || 3394, color: 'bg-green-500', icon: CheckCircle },
+   515→                  ].map(item => (
+   516→                    <div key={item.level} className="flex items-center gap-3">
+   517→                      <item.icon className={`w-5 h-5 ${item.color.replace('bg-', 'text-')}`} />
+   518→                      <div className="flex-1">
+   519→                        <div className="flex justify-between mb-1">
+   520→                          <span className="font-medium">{item.level}</span>
+   521→                          <span className="text-sm text-muted-foreground">{item.count.toLocaleString()}</span>
+   522→                        </div>
+   523→                        <Progress 
+   524→                          value={(item.count / (statistics?.totalAnalyzed || 15847)) * 100} 
+   525→                          className={`h-2 ${item.color}`}
+   526→                        />
+   527→                      </div>
+   528→                    </div>
+   529→                  ))}
+   530→                </div>
+   531→              </CardContent>
+   532→            </Card>
+   533→          </div>
+   534→
+   535→          {/* Recent Activity */}
+   536→          <Card>
+   537→            <CardHeader>
+   538→              <CardTitle className="flex items-center gap-2">
+   539→                <Activity className="w-5 h-5" />
+   540→                Recent Analysis Queue
+   541→              </CardTitle>
+   542→            </CardHeader>
+   543→            <CardContent>
+   544→              <Table>
+   545→                <TableHeader>
+   546→                  <TableRow>
+   547→                    <TableHead>Status</TableHead>
+   548→                    <TableHead>File Name</TableHead>
+   549→                    <TableHead>Threat Level</TableHead>
+   550→                    <TableHead>Family</TableHead>
+   551→                    <TableHead>Uploaded</TableHead>
+   552→                    <TableHead>Actions</TableHead>
+   553→                  </TableRow>
+   554→                </TableHeader>
+   555→                <TableBody>
+   556→                  {samples.slice(0, 5).map(sample => (
+   557→                    <TableRow key={sample.id}>
+   558→                      <TableCell>{getStatusIcon(sample.status)}</TableCell>
+   559→                      <TableCell className="font-medium max-w-[200px] truncate">{sample.fileName}</TableCell>
+   560→                      <TableCell>
+   561→                        <Badge className={getThreatColor(sample.threatLevel)}>
+   562→                          {sample.threatLevel.toUpperCase()}
+   563→                        </Badge>
+   564→                      </TableCell>
+   565→                      <TableCell>{sample.malwareFamily || '-'}</TableCell>
+   566→                      <TableCell className="text-muted-foreground">{formatDate(sample.uploadDate)}</TableCell>
+   567→                      <TableCell>
+   568→                        <Button variant="ghost" size="sm" onClick={() => {
+   569→                          setSelectedSample(sample);
+   570→                          setActiveTab('analysis');
+   571→                          fetchSampleDetail(sample.id);
+   572→                        }}>
+   573→                          <Eye className="w-4 h-4" />
+   574→                        </Button>
+   575→                      </TableCell>
+   576→                    </TableRow>
+   577→                  ))}
+   578→                </TableBody>
+   579→              </Table>
+   580→            </CardContent>
+   581→          </Card>
+   582→        </TabsContent>
+   583→
+   584→        {/* Samples Tab */}
+   585→        <TabsContent value="samples" className="space-y-6">
+   586→          {/* Upload Area */}
+   587→          <Card>
+   588→            <CardHeader>
+   589→              <CardTitle className="flex items-center gap-2">
+   590→                <Upload className="w-5 h-5" />
+   591→                Upload Sample
+   592→              </CardTitle>
+   593→              <CardDescription>Drag and drop a file or click to browse</CardDescription>
+   594→            </CardHeader>
+   595→            <CardContent>
+   596→              <div
+   597→                className={`border-2 border-dashed rounded-lg p-8 text-center transition-colors ${
+   598→                  uploadDragOver ? 'border-primary bg-primary/10' : 'border-muted-foreground/25 hover:border-primary/50'
+   599→                }`}
+   600→                onDragOver={(e) => { e.preventDefault(); setUploadDragOver(true); }}
+   601→                onDragLeave={() => setUploadDragOver(false)}
+   602→                onDrop={(e) => {
+   603→                  e.preventDefault();
+   604→                  setUploadDragOver(false);
+   605→                  const files = e.dataTransfer.files;
+   606→                  if (files.length > 0) handleUploadSample(files[0]);
+   607→                }}
+   608→              >
+   609→                <Upload className="w-12 h-12 mx-auto mb-4 text-muted-foreground" />
+   610→                <p className="text-lg font-medium mb-2">Drop your file here</p>
+   611→                <p className="text-sm text-muted-foreground mb-4">Supports PE, DLL, Office documents, scripts, and more</p>
+   612→                <label className="cursor-pointer">
+   613→                  <Input
+   614→                    type="file"
+   615→                    className="hidden"
+   616→                    onChange={(e) => {
+   617→                      const files = e.target.files;
+   618→                      if (files && files.length > 0) handleUploadSample(files[0]);
+   619→                    }}
+   620→                  />
+   621→                  <Button variant="outline">Browse Files</Button>
+   622→                </label>
+   623→              </div>
+   624→            </CardContent>
+   625→          </Card>
+   626→
+   627→          {/* Sample Library */}
+   628→          <Card>
+   629→            <CardHeader>
+   630→              <CardTitle>Sample Library</CardTitle>
+   631→              <CardDescription>All submitted and analyzed samples</CardDescription>
+   632→            </CardHeader>
+   633→            <CardContent>
+   634→              <ScrollArea className="max-h-[500px]">
+   635→                <Table>
+   636→                  <TableHeader>
+   637→                    <TableRow>
+   638→                      <TableHead>Name</TableHead>
+   639→                      <TableHead>Size</TableHead>
+   640→                      <TableHead>Type</TableHead>
+   641→                      <TableHead>Status</TableHead>
+   642→                      <TableHead>Threat</TableHead>
+   643→                      <TableHead>Family</TableHead>
+   644→                      <TableHead>Date</TableHead>
+   645→                      <TableHead>Actions</TableHead>
+   646→                    </TableRow>
+   647→                  </TableHeader>
+   648→                  <TableBody>
+   649→                    {samples.map(sample => (
+   650→                      <TableRow key={sample.id} className="cursor-pointer hover:bg-muted/50"
+   651→                        onClick={() => {
+   652→                          setSelectedSample(sample);
+   653→                          fetchSampleDetail(sample.id);
+   654→                        }}>
+   655→                        <TableCell className="font-medium max-w-[180px] truncate">
+   656→                          <div className="flex items-center gap-2">
+   657→                            <FileText className="w-4 h-4 text-muted-foreground" />
+   658→                            {sample.fileName}
+   659→                          </div>
+   660→                        </TableCell>
+   661→                        <TableCell>{formatFileSize(sample.fileSize)}</TableCell>
+   662→                        <TableCell className="max-w-[120px] truncate text-muted-foreground">{sample.fileType}</TableCell>
+   663→                        <TableCell>{getStatusIcon(sample.status)}</TableCell>
+   664→                        <TableCell>
+   665→                          <Badge className={getThreatColor(sample.threatLevel)} variant="secondary">
+   666→                            {sample.threatLevel}
+   667→                          </Badge>
+   668→                        </TableCell>
+   669→                        <TableCell>{sample.malwareFamily || '-'}</TableCell>
+   670→                        <TableCell className="text-muted-foreground text-sm">
+   671→                          {new Date(sample.uploadDate).toLocaleDateString()}
+   672→                        </TableCell>
+   673→                        <TableCell>
+   674→                          <div className="flex gap-1">
+   675→                            <Button variant="ghost" size="icon" onClick={(e) => {
+   676→                              e.stopPropagation();
+   677→                              setSelectedSample(sample);
+   678→                              setActiveTab('analysis');
+   679→                              fetchSampleDetail(sample.id);
+   680→                            }}>
+   681→                              <Eye className="w-4 h-4" />
+   682→                            </Button>
+   683→                          </div>
+   684→                        </TableCell>
+   685→                      </TableRow>
+   686→                    ))}
+   687→                  </TableBody>
+   688→                </Table>
+   689→              </ScrollArea>
+   690→            </CardContent>
+   691→          </Card>
+   692→        </TabsContent>
+   693→
+   694→        {/* Analysis Tab */}
+   695→        <TabsContent value="analysis" className="space-y-6">
+   696→          {!selectedSample ? (
+   697→            <Alert>
+   698→              <AlertTriangle className="w-4 h-4" />
+   699→              <AlertTitle>No Sample Selected</AlertTitle>
+   700→              <AlertDescription>Please select a sample from the Samples tab to view detailed analysis.</AlertDescription>
+   701→            </Alert>
+   702→          ) : (
+   703→            <>
+   704→              {/* Selected Sample Info */}
+   705→              <Card>
+   706→                <CardHeader>
+   707→                  <div className="flex items-start justify-between">
+   708→                    <div>
+   709→                      <CardTitle className="flex items-center gap-2">
+   710→                        <FileText className="w-5 h-5" />
+   711→                        {selectedSample.fileName}
+   712→                      </CardTitle>
+   713→                      <CardDescription className="mt-1">
+   714→                        Uploaded {formatDate(selectedSample.uploadDate)}
+   715→                      </CardDescription>
+   716→                    </div>
+   717→                    <Badge className={getThreatColor(selectedSample.threatLevel)}>
+   718→                      {selectedSample.threatLevel.toUpperCase()}
+   719→                    </Badge>
+   720→                  </div>
+   721→                </CardHeader>
+   722→                <CardContent>
+   723→                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
+   724→                    <div>
+   725→                      <span className="text-muted-foreground">MD5:</span>
+   726→                      <code className="block bg-muted p-2 rounded mt-1 break-all">{selectedSample.md5}</code>
+   727→                    </div>
+   728→                    <div>
+   729→                      <span className="text-muted-foreground">SHA-256:</span>
+   730→                      <code className="block bg-muted p-2 rounded mt-1 break-all text-xs">{selectedSample.sha256}</code>
+   731→                    </div>
+   732→                    <div>
+   733→                      <span className="text-muted-foreground">Type:</span>
+   734→                      <p className="mt-1">{selectedSample.fileType}</p>
+   735→                      <p className="text-muted-foreground">{formatFileSize(selectedSample.fileSize)}</p>
+   736→                    </div>
+   737→                  </div>
+   738→                  
+   739→                  <Separator className="my-4" />
+   740→                  
+   741→                  <div className="flex gap-2">
+   742→                    <Button onClick={runStaticAnalysis} disabled={loading}>
+   743→                      <Search className="w-4 h-4 mr-2" />
+   744→                      Static Analysis
+   745→                    </Button>
+   746→                    <Button onClick={runDynamicAnalysis} disabled={loading} variant="outline">
+   747→                      <Zap className="w-4 h-4 mr-2" />
+   748→                      Dynamic Analysis
+   749→                    </Button>
+   750→                    <Button onClick={runYaraScan} disabled={loading} variant="outline">
+   751→                      <Code className="w-4 h-4 mr-2" />
+   752→                      YARA Scan
+   753→                    </Button>
+   754→                  </div>
+   755→                </CardContent>
+   756→              </Card>
+   757→
+   758→              {/* Analysis Results Tabs */}
+   759→              <Tabs defaultValue="static">
+   760→                <TabsList>
+   761→                  <TabsTrigger value="static">Static Analysis</TabsTrigger>
+   762→                  <TabsTrigger value="dynamic">Dynamic Analysis</TabsTrigger>
+   763→                  <TabsTrigger value="strings">Strings</TabsTrigger>
+   764→                  <TabsTrigger value="iocs">IOCs</TabsTrigger>
+   765→                </TabsList>
+   766→
+   767→                {/* Static Analysis Panel */}
+   768→                <TabsContent value="static" className="space-y-4">
+   769→                  {staticAnalysis ? (
+   770→                    <>
+   771→                      {/* PE Info */}
+   772→                      {staticAnalysis.peInfo && (
+   773→                        <Card>
+   774→                          <CardHeader>
+   775→                            <CardTitle className="flex items-center gap-2">
+   776→                              <Cpu className="w-5 h-5" />
+   777→                              PE Header Information
+   778→                            </CardTitle>
+   779→                          </CardHeader>
+   780→                          <CardContent>
+   781→                            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+   782→                              <div><span className="text-muted-foreground">Machine:</span><p className="font-mono">{staticAnalysis.peInfo.machine}</p></div>
+   783→                              <div><span className="text-muted-foreground">Subsystem:</span><p className="font-mono">{staticAnalysis.peInfo.subsystem}</p></div>
+   784→                              <div><span className="text-muted-foreground">Entry Point:</span><p className="font-mono">{staticAnalysis.peInfo.entryPoint}</p></div>
+   785→                              <div><span className="text-muted-foreground">Sections:</span><p className="font-mono">{staticAnalysis.peInfo.numberOfSections}</p></div>
+   786→                              <div><span className="text-muted-foreground">Image Base:</span><p className="font-mono">{staticAnalysis.peInfo.imageBase}</p></div>
+   787→                              <div><span className="text-muted-foreground">Timestamp:</span><p className="font-mono">{new Date(staticAnalysis.peInfo.timestamp).toLocaleDateString()}</p></div>
+   788→                              <div><span className="text-muted-foreground">Entropy:</span><p className="font-mono">{staticAnalysis.entropy.toFixed(2)}</p></div>
+   789→                              <div><span className="text-muted-foreground">Packer:</span><p className="font-mono">{staticAnalysis.packerDetected || 'None detected'}</p></div>
+   790→                            </div>
+   791→                          </CardContent>
+   792→                        </Card>
+   793→                      )}
+   794→
+   795→                      {/* Sections */}
+   796→                      {staticAnalysis.sections && staticAnalysis.sections.length > 0 && (
+   797→                        <Card>
+   798→                          <CardHeader>
+   799→                            <CardTitle>PE Sections</CardTitle>
+   800→                          </CardHeader>
+   801→                          <CardContent>
+   802→                            <Table>
+   803→                              <TableHeader>
+   804→                                <TableRow>
+   805→                                  <TableHead>Name</TableHead>
+   806→                                  <TableHead>Virtual Size</TableHead>
+   807→                                  <TableHead>Raw Size</TableHead>
+   808→                                  <TableHead>Entropy</TableHead>
+   809→                                  <TableHead>Characteristics</TableHead>
+   810→                                </TableRow>
+   811→                              </TableHeader>
+   812→                              <TableBody>
+   813→                                {staticAnalysis.sections.map((section, idx) => (
+   814→                                  <TableRow key={idx}>
+   815→                                    <TableCell className="font-mono font-medium">{section.name}</TableCell>
+   816→                                    <TableCell className="font-mono">0x{section.virtualSize.toString(16)}</TableCell>
+   817→                                    <TableCell className="font-mono">0x{section.rawSize.toString(16)}</TableCell>
+   818→                                    <TableCell>
+   819→                                      <Badge variant={section.entropy > 7 ? "destructive" : "secondary"}>
+   820→                                        {section.entropy.toFixed(2)}
+   821→                                      </Badge>
+   822→                                    </TableCell>
+   823→                                    <TableCell className="text-xs">{section.characteristics.join(', ')}</TableCell>
+   824→                                  </TableRow>
+   825→                                ))}
+   826→                              </TableBody>
+   827→                            </Table>
+   828→                          </CardContent>
+   829→                        </Card>
+   830→                      )}
+   831→
+   832→                      {/* Imports */}
+   833→                      {staticAnalysis.imports && staticAnalysis.imports.length > 0 && (
+   834→                        <Card>
+   835→                          <CardHeader>
+   836→                            <CardTitle>Imported Functions</CardTitle>
+   837→                          </CardHeader>
+   838→                          <CardContent>
+   839→                            <div className="space-y-3">
+   840→                              {staticAnalysis.imports.map((imp, idx) => (
+   841→                                <div key={idx} className={`p-3 rounded-lg border ${imp.suspicious ? 'border-red-200 bg-red-50 dark:border-red-900 dark:bg-red-950' : 'border-border'}`}>
+   842→                                  <div className="flex items-center gap-2 mb-2">
+   843→                                    <span className="font-mono font-semibold">{imp.dll}</span>
+   844→                                    {imp.suspicious && <Badge variant="destructive">Suspicious</Badge>}
+   845→                                    <Badge variant="outline">{imp.riskLevel}</Badge>
+   846→                                  </div>
+   847→                                  <div className="flex flex-wrap gap-1">
+   848→                                    {imp.functions.map((fn, fnIdx) => (
+   849→                                      <code key={fnIdx} className="text-xs bg-muted px-1 py-0.5 rounded">{fn}</code>
+   850→                                    ))}
+   851→                                  </div>
+   852→                                </div>
+   853→                              ))}
+   854→                            </div>
+   855→                          </CardContent>
+   856→                        </Card>
+   857→                      )}
+   858→                    </>
+   859→                  ) : (
+   860→                    <Card>
+   861→                      <CardContent className="py-12 text-center">
+   862→                        <Search className="w-12 h-12 mx-auto mb-4 text-muted-foreground" />
+   863→                        <p className="text-muted-foreground">Click "Static Analysis" to analyze the sample</p>
+   864→                      </CardContent>
+   865→                    </Card>
+   866→                  )}
+   867→                </TabsContent>
+   868→
+   869→                {/* Dynamic Analysis Panel */}
+   870→                <TabsContent value="dynamic" className="space-y-4">
+   871→                  {dynamicAnalysis ? (
+   872→                    <>
+   873→                      {/* Sandbox Info */}
+   874→                      {dynamicAnalysis.sandboxInfo && (
+   875→                        <Card>
+   876→                          <CardHeader>
+   877→                            <CardTitle className="flex items-center gap-2">
+   878→                              <Terminal className="w-5 h-5" />
+   879→                              Sandbox Environment
+   880→                            </CardTitle>
+   881→                          </CardHeader>
+   882→                          <CardContent>
+   883→                            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+   884→                              <div><span className="text-muted-foreground">OS:</span><p>{dynamicAnalysis.sandboxInfo.os}</p></div>
+   885→                              <div><span className="text-muted-foreground">Hostname:</span><p className="font-mono">{dynamicAnalysis.sandboxInfo.hostname}</p></div>
+   886→                              <div><span className="text-muted-foreground">IP Address:</span><p className="font-mono">{dynamicAnalysis.sandboxInfo.ip}</p></div>
+   887→                              <div><span className="text-muted-foreground">Duration:</span><p>{dynamicAnalysis.sandboxInfo.duration}s</p></div>
+   888→                            </div>
+   889→                          </CardContent>
+   890→                        </Card>
+   891→                      )}
+   892→
+   893→                      {/* Behavior Summary */}
+   894→                      {dynamicAnalysis.behaviorSummary && dynamicAnalysis.behaviorSummary.length > 0 && (
+   895→                        <Card>
+   896→                          <CardHeader>
+   897→                            <CardTitle className="flex items-center gap-2">
+   898→                              <AlertTriangle className="w-5 h-5" />
+   899→                              Behavioral Indicators
+   900→                            </CardTitle>
+   901→                          </CardHeader>
+   902→                          <CardContent>
+   903→                            <div className="space-y-3">
+   904→                              {dynamicAnalysis.behaviorSummary.map((behavior, idx) => (
+   905→                                <div key={idx} className={`p-3 rounded-lg border ${
+   906→                                  behavior.severity === 'critical' ? 'border-red-200 bg-red-50 dark:border-red-900 dark:bg-red-950' :
+   907→                                  behavior.severity === 'high' ? 'border-orange-200 bg-orange-50 dark:border-orange-900 dark:bg-orange-950' :
+   908→                                  'border-border'
+   909→                                }`}>
+   910→                                  <div className="flex items-center justify-between mb-1">
+   911→                                    <span className="font-medium">{behavior.indicator}</span>
+   912→                                    <Badge className={
+   913→                                      behavior.severity === 'critical' ? 'bg-red-500' :
+   914→                                      behavior.severity === 'high' ? 'bg-orange-500' :
+   915→                                      behavior.severity === 'medium' ? 'bg-yellow-500' : 'bg-blue-500'
+   916→                                    }>{behavior.severity}</Badge>
+   917→                                  </div>
+   918→                                  <p className="text-sm text-muted-foreground">{behavior.description}</p>
+   919→                                  <div className="mt-2">
+   920→                                    <span className="text-xs text-muted-foreground">Confidence: </span>
+   921→                                    <Progress value={behavior.confidence} className="h-1 w-24 inline-block ml-2" />
+   922→                                    <span className="text-xs ml-2">{behavior.confidence}%</span>
+   923→                                  </div>
+   924→                                </div>
+   925→                              ))}
+   926→                            </div>
+   927→                          </CardContent>
+   928→                        </Card>
+   929→                      )}
+   930→
+   931→                      {/* Network Activity */}
+   932→                      {dynamicAnalysis.networkActivity && dynamicAnalysis.networkActivity.length > 0 && (
+   933→                        <Card>
+   934→                          <CardHeader>
+   935→                            <CardTitle className="flex items-center gap-2">
+   936→                              <Network className="w-5 h-5" />
+   937→                              Network Connections
+   938→                            </CardTitle>
+   939→                          </CardHeader>
+   940→                          <CardContent>
+   941→                            <Table>
+   942→                              <TableHeader>
+   943→                                <TableRow>
+   944→                                  <TableHead>Protocol</TableHead>
+   945→                                  <TableHead>Remote Address</TableHead>
+   946→                                  <TableHead>Direction</TableHead>
+   947→                                  <TableHead>Status</TableHead>
+   948→                                  <TableHead>Data Sent</TableHead>
+   949→                                  <TableHead>Data Received</TableHead>
+   950→                                </TableRow>
+   951→                              </TableHeader>
+   952→                              <TableBody>
+   953→                                {dynamicAnalysis.networkActivity.map((conn, idx) => (
+   954→                                  <TableRow key={idx}>
+   955→                                    <TableCell><Badge variant="outline">{conn.protocol}</Badge></TableCell>
+   956→                                    <TableCell className="font-mono">{conn.remoteAddress}:{conn.remotePort}</TableCell>
+   957→                                    <TableCell>
+   958→                                      <Badge variant={conn.direction === 'outbound' ? 'destructive' : 'secondary'}>
+   959→                                        {conn.direction}
+   960→                                      </Badge>
+   961→                                    </TableCell>
+   962→                                    <TableCell><Badge variant="outline">{conn.status}</Badge></TableCell>
+   963→                                    <TableCell>{formatFileSize(conn.bytesSent)}</TableCell>
+   964→                                    <TableCell>{formatFileSize(conn.bytesReceived)}</TableCell>
+   965→                                  </TableRow>
+   966→                                ))}
+   967→                              </TableBody>
+   968→                            </Table>
+   969→                          </CardContent>
+   970→                        </Card>
+   971→                      )}
+   972→
+   973→                      {/* MITRE ATT&CK Techniques */}
+   974→                      {dynamicAnalysis.mitreTechniques && dynamicAnalysis.mitreTechniques.length > 0 && (
+   975→                        <Card>
+   976→                          <CardHeader>
+   977→                            <CardTitle className="flex items-center gap-2">
+   978→                              <Target className="w-5 h-5" />
+   979→                              MITRE ATT&CK Mapping
+   980→                            </CardTitle>
+   981→                          </CardHeader>
+   982→                          <CardContent>
+   983→                            <div className="space-y-3">
+   984→                              {dynamicAnalysis.mitreTechniques.map((tech, idx) => (
+   985→                                <div key={idx} className="p-3 rounded-lg border">
+   986→                                  <div className="flex items-center gap-2 mb-1">
+   987→                                    <Badge variant="outline" className="font-mono">{tech.id}</Badge>
+   988→                                    <span className="font-medium">{tech.name}</span>
+   989→                                  </div>
+   990→                                  <p className="text-sm text-muted-foreground mb-1">{tech.description}</p>
+   991→                                  <div className="flex items-center gap-2">
+   992→                                    <Badge variant="secondary">{tech.tactic}</Badge>
+   993→                                    <span className="text-xs text-muted-foreground">Confidence: {tech.confidence}%</span>
+   994→                                  </div>
+   995→                                </div>
+   996→                              ))}
+   997→                            </div>
+   998→                          </CardContent>
+   999→                        </Card>
+  1000→                      )}
+  1001→                    </>
+  1002→                  ) : (
+  1003→                    <Card>
+  1004→                      <CardContent className="py-12 text-center">
+  1005→                        <Zap className="w-12 h-12 mx-auto mb-4 text-muted-foreground" />
+  1006→                        <p className="text-muted-foreground">Click "Dynamic Analysis" to run the sample in sandbox</p>
+  1007→                      </CardContent>
+  1008→                    </Card>
+  1009→                  )}
+  1010→                </TabsContent>
+  1011→
+  1012→                {/* Strings Tab */}
+  1013→                <TabsContent value="strings">
+  1014→                  <Card>
+  1015→                    <CardHeader>
+  1016→                      <CardTitle>Extracted Strings</CardTitle>
+  1017→                    </CardHeader>
+  1018→                    <CardContent>
+  1019→                      {staticAnalysis?.strings && staticAnalysis.strings.length > 0 ? (
+  1020→                        <ScrollArea className="max-h-[400px]">
+  1021→                          <div className="space-y-2 font-mono text-sm">
+  1022→                            {staticAnalysis.strings.map((str, idx) => (
+  1023→                              <div key={idx} className="flex gap-4 p-2 rounded hover:bg-muted">
+  1024→                                <span className="text-muted-foreground w-20 shrink-0">{str.offset}</span>
+  1025→                                <Badge variant="outline" className="shrink-0">{str.type}</Badge>
+  1026→                                <span className="break-all">{str.value}</span>
+  1027→                              </div>
+  1028→                            ))}
+  1029→                          </div>
+  1030→                        </ScrollArea>
+  1031→                      ) : (
+  1032→                        <p className="text-muted-foreground text-center py-8">No strings extracted yet</p>
+  1033→                      )}
+  1034→                    </CardContent>
+  1035→                  </Card>
+  1036→                </TabsContent>
+  1037→
+  1038→                {/* IOCs Tab */}
+  1039→                <TabsContent value="iocs">
+  1040→                  <Card>
+  1041→                    <CardHeader>
+  1042→                      <CardTitle className="flex items-center gap-2">
+  1043→                        <Fingerprint className="w-5 h-5" />
+  1044→                        Extracted Indicators of Compromise (IOCs)
+  1045→                      </CardTitle>
+  1046→                    </CardHeader>
+  1047→                    <CardContent>
+  1048→                      {iocs.length > 0 ? (
+  1049→                        <Table>
+  1050→                          <TableHeader>
+  1051→                            <TableRow>
+  1052→                              <TableHead>Type</TableHead>
+  1053→                              <TableHead>Value</TableHead>
+  1054→                              <TableHead>Context</TableHead>
+  1055→                              <TableHead>Confidence</TableHead>
+  1056→                            </TableRow>
+  1057→                          </TableHeader>
+  1058→                          <TableBody>
+  1059→                            {iocs.map((ioc, idx) => (
+  1060→                              <TableRow key={idx}>
+  1061→                                <TableCell>
+  1062→                                  <Badge variant="outline" className="capitalize">
+  1063→                                    {ioc.type === 'ip' ? <Globe className="w-3 h-3 mr-1 inline" /> :
+  1064→                                     ioc.type === 'domain' ? <Globe className="w-3 h-3 mr-1 inline" /> :
+  1065→                                     ioc.type === 'url' ? <Globe className="w-3 h-3 mr-1 inline" /> :
+  1066→                                     ioc.type === 'email' ? <Mail className="w-3 h-3 mr-1 inline" /> :
+  1067→                                     ioc.type === 'hash' ? <Hash className="w-3 h-3 mr-1 inline" /> :
+  1068→                                     <Key className="w-3 h-3 mr-1 inline" />}
+  1069→                                    {ioc.type}
+  1070→                                  </Badge>
+  1071→                                </TableCell>
+  1072→                                <TableCell className="font-mono max-w-[250px] truncate">{ioc.value}</TableCell>
+  1073→                                <TableCell className="text-muted-foreground text-sm">{ioc.context}</TableCell>
+  1074→                                <TableCell>
+  1075→                                  <Progress value={ioc.confidence} className="w-16 h-2" />
+  1076→                                  <span className="text-xs ml-2">{ioc.confidence}%</span>
+  1077→                                </TableCell>
+  1078→                              </TableRow>
+  1079→                            ))}
+  1080→                          </TableBody>
+  1081→                        </Table>
+  1082→                      ) : (
+  1083→                        <p className="text-muted-foreground text-center py-8">No IOCs extracted yet</p>
+  1084→                      )}
+  1085→                    </CardContent>
+  1086→                  </Card>
+  1087→                </TabsContent>
+  1088→              </Tabs>
+  1089→            </>
+  1090→          )}
+  1091→        </TabsContent>
+  1092→
+  1093→        {/* YARA Tab */}
+  1094→        <TabsContent value="yara" className="space-y-6">
+  1095→          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+  1096→            {/* YARA Rules Editor */}
+  1097→            <Card>
+  1098→              <CardHeader>
+  1099→                <CardTitle className="flex items-center gap-2">
+  1100→                  <Code className="w-5 h-5" />
+  1101→                  YARA Rule Editor
+  1102→                </CardTitle>
+  1103→                <CardDescription>Create or edit custom YARA rules</CardDescription>
+  1104→              </CardHeader>
+  1105→              <CardContent className="space-y-4">
+  1106→                <Textarea
+  1107→                  value={yaraRuleText}
+  1108→                  onChange={(e) => setYaraRuleText(e.target.value)}
+  1109→                  className="font-mono text-sm min-h-[300px]"
+  1110→                  placeholder="Enter YARA rule here..."
+  1111→                />
+  1112→                <div className="flex gap-2">
+  1113→                  <Button onClick={addYaraRule} disabled={loading}>
+  1114→                    Save Rule
+  1115→                  </Button>
+  1116→                  <Button variant="outline" onClick={() => setYaraRuleText('')}>
+  1117→                    Clear
+  1118→                  </Button>
+  1119→                </div>
+  1120→              </CardContent>
+  1121→            </Card>
+  1122→
+  1123→            {/* YARA Matches */}
+  1124→            <Card>
+  1125→              <CardHeader>
+  1126→                <CardTitle className="flex items-center gap-2">
+  1127→                  <Search className="w-5 h-5" />
+  1128→                  Recent Matches
+  1129→                </CardTitle>
+  1130→                <CardDescription>YARA scan results for current sample</CardDescription>
+  1131→              </CardHeader>
+  1132→              <CardContent>
+  1133→                {yaraMatches.length > 0 ? (
+  1134→                  <div className="space-y-3">
+  1135→                    {yaraMatches.map((match, idx) => (
+  1136→                      <div key={idx} className={`p-3 rounded-lg border ${
+  1137→                        match.severity === 'critical' ? 'border-red-200 bg-red-50 dark:border-red-900' :
+  1138→                        match.severity === 'high' ? 'border-orange-200 bg-orange-50 dark:border-orange-900' :
+  1139→                        'border-border'
+  1140→                      }`}>
+  1141→                        <div className="flex items-center justify-between mb-2">
+  1142→                          <span className="font-mono font-semibold">{match.ruleName}</span>
+  1143→                          <Badge className={
+  1144→                            match.severity === 'critical' ? 'bg-red-500' :
+  1145→                            match.severity === 'high' ? 'bg-orange-500' :
+  1146→                            match.severity === 'medium' ? 'bg-yellow-500' : 'bg-blue-500'
+  1147→                          }>{match.severity}</Badge>
+  1148→                        </div>
+  1149→                        <div className="flex flex-wrap gap-1 mb-2">
+  1150→                          {match.tags.map((tag, tagIdx) => (
+  1151→                            <Badge key={tagIdx} variant="outline" className="text-xs">{tag}</Badge>
+  1152→                          ))}
+  1153→                        </div>
+  1154→                        <div className="text-sm">
+  1155→                          <span className="text-muted-foreground">Confidence: </span>
+  1156→                          <Progress value={match.confidence} className="inline-flex w-20 h-2 mx-2 align-middle" />
+  1157→                          <span>{match.confidence}%</span>
+  1158→                        </div>
+  1159→                      </div>
+  1160→                    ))}
+  1161→                  </div>
+  1162→                ) : (
+  1163→                  <div className="text-center py-8">
+  1164→                    <Code className="w-12 h-12 mx-auto mb-4 text-muted-foreground" />
+  1165→                    <p className="text-muted-foreground">No YARA matches yet</p>
+  1166→                    <p className="text-sm text-muted-foreground">Select a sample and run a YARA scan</p>
+  1167→                  </div>
+  1168→                )}
+  1169→              </CardContent>
+  1170→            </Card>
+  1171→          </div>
+  1172→
+  1173→          {/* Available Rules List */}
+  1174→          <Card>
+  1175→            <CardHeader>
+  1176→              <CardTitle>Available YARA Rules</CardTitle>
+  1177→              <CardDescription>Built-in and custom detection rules</CardDescription>
+  1178→            </CardHeader>
+  1179→            <CardContent>
+  1180→              <ScrollArea className="max-h-[300px]">
+  1181→                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+  1182→                  {[
+  1183→                    { name: 'Emotet_Downloader', category: 'Banking Trojans', matches: 147, enabled: true },
+  1184→                    { name: 'TrickBot_Macro', category: 'Banking Trojans', matches: 89, enabled: true },
+  1185→                    { name: 'CobaltStrike_Beacon', category: 'C2 Framework', matches: 234, enabled: true },
+  1186→                    { name: 'AgentTesla_InfoStealer', category: 'Information Stealers', matches: 312, enabled: true },
+  1187→                    { name: 'Ryuk_Ransomware', category: 'Ransomware', matches: 56, enabled: true },
+  1188→                    { name: 'Generic_Packer_UPX', category: 'Packers', matches: 1523, enabled: true },
+  1189→                    { name: 'Powershell_Encoded_Command', category: 'Scripting', matches: 892, enabled: true },
+  1190→                    { name: 'Mutex_Malware_Indicators', category: 'Behavioral', matches: 445, enabled: true },
+  1191→                  ].map((rule, idx) => (
+  1192→                    <div key={idx} className="flex items-center justify-between p-3 rounded-lg border">
+  1193→                      <div>
+  1194→                        <p className="font-mono font-medium">{rule.name}</p>
+  1195→                        <p className="text-sm text-muted-foreground">{rule.category}</p>
+  1196→                      </div>
+  1197→                      <div className="text-right">
+  1198→                        <Badge variant={rule.enabled ? 'default' : 'secondary'}>
+  1199→                          {rule.enabled ? 'Active' : 'Disabled'}
+  1200→                        </Badge>
+  1201→                        <p className="text-xs text-muted-foreground mt-1">{rule.matches} matches</p>
+  1202→                      </div>
+  1203→                    </div>
+  1204→                  ))}
+  1205→                </div>
+  1206→              </ScrollArea>
+  1207→            </CardContent>
+  1208→          </Card>
+  1209→        </TabsContent>
+  1210→
+  1211→        {/* Threat Intelligence Tab */}
+  1212→        <TabsContent value="intel" className="space-y-6">
+  1213→          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+  1214→            {/* Threat Lookup */}
+  1215→            <Card>
+  1216→              <CardHeader>
+  1217→                <CardTitle className="flex items-center gap-2">
+  1218→                  <Shield className="w-5 h-5" />
+  1219→                  Threat Intelligence Lookup
+  1220→                </CardTitle>
+  1221→                <CardDescription>Check hash against threat intelligence databases</CardDescription>
+  1222→              </CardHeader>
+  1223→              <CardContent className="space-y-4">
+  1224→                <div className="flex gap-2">
+  1225→                  <Input
+  1226→                    placeholder="Enter MD5, SHA-1, or SHA-256 hash..."
+  1227→                    value={threatHash}
+  1228→                    onChange={(e) => setThreatHash(e.target.value)}
+  1229→                    onKeyDown={(e) => e.key === 'Enter' && checkThreatIntel()}
+  1230→                    className="font-mono"
+  1231→                  />
+  1232→                  <Button onClick={checkThreatIntel} disabled={loading || !threatHash}>
+  1233→                    <Search className="w-4 h-4 mr-2" />
+  1234→                    Lookup
+  1235→                  </Button>
+  1236→                </div>
+  1237→
+  1238→                {threatResult && (
+  1239→                  <div className="space-y-4">
+  1240→                    <Separator />
+  1241→                    
+  1242→                    {/* VT-style Score */}
+  1243→                    <div className="text-center p-4 rounded-lg bg-muted">
+  1244→                      <p className="text-sm text-muted-foreground mb-2">Threat Score</p>
+  1245→                      <div className={`text-5xl font-bold ${
+  1246→                        (threatResult.virusTotalScore || 0) > 30 ? 'text-red-500' :
+  1247→                        (threatResult.virusTotalScore || 0) > 10 ? 'text-yellow-500' : 'text-green-500'
+  1248→                      }`}>
+  1249→                        {threatResult.virusTotalScore || 0}/{'71'}
+  1250→                      </div>
+  1251→                      <p className="text-sm text-muted-foreground mt-1">
+  1252→                        {threatResult.communityScore || 'unknown'}
+  1253→                      </p>
+  1254→                    </div>
+  1255→
+  1256→                    {/* Details */}
+  1257→                    <div className="space-y-2 text-sm">
+  1258→                      <div className="flex justify-between">
+  1259→                        <span className="text-muted-foreground">Malware Family:</span>
+  1260→                        <span className="font-medium">{threatResult.malwareFamily || 'Unknown'}</span>
+  1261→                      </div>
+  1262→                      <div className="flex justify-between">
+  1263→                        <span className="text-muted-foreground">Source:</span>
+  1264→                        <span>{threatResult.source}</span>
+  1265→                      </div>
+  1266→                      <div className="flex justify-between">
+  1267→                        <span className="text-muted-foreground">Last Analysis:</span>
+  1268→                        <span>{threatResult.lastAnalysis ? new Date(threatResult.lastAnalysis).toLocaleDateString() : '-'}</span>
+  1269→                      </div>
+  1270→                    </div>
+  1271→
+  1272→                    {/* Tags */}
+  1273→                    {threatResult.tags && threatResult.tags.length > 0 && (
+  1274→                      <div className="flex flex-wrap gap-1">
+  1275→                        {threatResult.tags.map((tag: string, idx: number) => (
+  1276→                          <Badge key={idx} variant="secondary">{tag}</Badge>
+  1277→                        ))}
+  1278→                      </div>
+  1279→                    )}
+  1280→
+  1281→                    {/* Engine Detections */}
+  1282→                    {threatResult.detections && threatResult.detections.length > 0 && (
+  1283→                      <div>
+  1284→                        <p className="text-sm font-medium mb-2">Engine Detections:</p>
+  1285→                        <div className="space-y-1">
+  1286→                          {threatResult.detections.slice(0, 5).map((det: any, idx: number) => (
+  1287→                            <div key={idx} className="flex justify-between text-sm p-2 rounded bg-muted">
+  1288→                              <span>{det.engine}</span>
+  1289→                              <span className="font-mono text-xs text-destructive">{det.result}</span>
+  1290→                            </div>
+  1291→                          ))}
+  1292→                        </div>
+  1293→                      </div>
+  1294→                    )}
+  1295→                  </div>
+  1296→                )}
+  1297→              </CardContent>
+  1298→            </Card>
+  1299→
+  1300→            {/* All IOCs */}
+  1301→            <Card>
+  1302→              <CardHeader>
+  1303→                <CardTitle className="flex items-center gap-2">
+  1304→                  <Database className="w-5 h-5" />
+  1305→                  All Extracted IOCs
+  1306→                </CardTitle>
+  1307→                <CardDescription>Indicators from all analyzed samples</CardDescription>
+  1308→              </CardHeader>
+  1309→              <CardContent>
+  1310→                <ScrollArea className="max-h-[450px]">
+  1311→                  {iocs.length > 0 ? (
+  1312→                    <Table>
+  1313→                      <TableHeader>
+  1314→                        <TableRow>
+  1315→                          <TableHead>Type</TableHead>
+  1316→                          <TableHead>Value</TableHead>
+  1317→                          <TableHead>Source</TableHead>
+  1318→                          <TableHead>Conf.</TableHead>
+  1319→                        </TableRow>
+  1320→                      </TableHeader>
+  1321→                      <TableBody>
+  1322→                        {iocs.map((ioc, idx) => (
+  1323→                          <TableRow key={idx}>
+  1324→                            <TableCell>
+  1325→                              <Badge variant="outline" className="capitalize text-xs">{ioc.type}</Badge>
+  1326→                            </TableCell>
+  1327→                            <TableCell className="font-mono text-xs max-w-[150px] truncate">{ioc.value}</TableCell>
+  1328→                            <TableCell className="text-xs text-muted-foreground max-w-[100px] truncate">{ioc.context}</TableCell>
+  1329→                            <TableCell>
+  1330→                              <Badge variant={ioc.confidence >= 90 ? 'destructive' : 'secondary'} className="text-xs">
+  1331→                                {ioc.confidence}%
+  1332→                              </Badge>
+  1333→                            </TableCell>
+  1334→                          </TableRow>
+  1335→                        ))}
+  1336→                      </TableBody>
+  1337→                    </Table>
+  1338→                  ) : (
+  1339→                    <p className="text-muted-foreground text-center py-8">No IOCs available</p>
+  1340→                  )}
+  1341→                </ScrollArea>
+  1342→              </CardContent>
+  1343→            </Card>
+  1344→          </div>
+  1345→
+  1346→          {/* Reports Section */}
+  1347→          <Card>
+  1348→            <CardHeader>
+  1349→              <CardTitle className="flex items-center gap-2">
+  1350→                <FileText className="w-5 h-5" />
+  1351→                Analysis Reports
+  1352→              </CardTitle>
+  1353→              <CardDescription>Generate and download analysis reports</CardDescription>
+  1354→            </CardHeader>
+  1355→            <CardContent>
+  1356→              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+  1357→                <Button variant="outline" className="h-auto py-4 flex-col gap-2">
+  1358→                  <Download className="w-6 h-6" />
+  1359→                  <span>PDF Report</span>
+  1360→                </Button>
+  1361→                <Button variant="outline" className="h-auto py-4 flex-col gap-2">
+  1362→                  <FileText className="w-6 h-6" />
+  1363→                  <span>JSON Export</span>
+  1364→                </Button>
+  1365→                <Button variant="outline" className="h-auto py-4 flex-col gap-2">
+  1366→                  <Database className="w-6 h-6" />
+  1367→                  <span>STIX Bundle</span>
+  1368→                </Button>
+  1369→              </div>
+  1370→            </CardContent>
+  1371→          </Card>
+  1372→        </TabsContent>
+  1373→      </Tabs>
+  1374→    </div>
+  1375→  );
+  1376→}
+  1377→
+  1378→// Helper component for info icon
+  1379→function InfoIcon(props: React.SVGProps<SVGSVGElement>) {
+  1380→  return (
+  1381→    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
+  1382→      <circle cx="12" cy="12" r="10"></circle>
+  1383→      <line x1="12" y1="16" x2="12" y2="12"></line>
+  1384→      <line x1="12" y1="8" x2="12.01" y2="8"></line>
+  1385→    </svg>
+  1386→  );
+  1387→}
+  1388→
