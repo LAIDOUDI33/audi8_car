@@ -95,6 +95,44 @@ export const TOOL_REGISTRY: Record<string, ToolConfig> = {
   'iot-hacking-lab': { port: 3145, category: 'IoT Security', description: 'IoT Hacking Lab (device discovery, smart home, firmware analysis, industrial IoT)' },
   'adversarial-ml-toolkit': { port: 3149, category: 'AI/ML Security', description: 'Adversarial ML Toolkit (evasion attacks, poisoning, model extraction, LLM security)' },
   'ctf-platform': { port: 3170, category: 'Training Platform', description: 'CTF Platform (challenge hosting, competitions, leaderboard, multiple categories)' },
+
+  // ===== FULL BUILD-OUT: 22 New Specialized Tools (Batches 1-8) =====
+  
+  // Batch 1: Core Attack Tools (3116-3120)
+  'rootkit-simulator': { port: 3116, category: 'Post-Exploitation', description: 'Rootkit Simulator (userland/kernel rootkits, LKM, detection evasion, YARA signatures)' },
+  'backdoor-factory': { port: 3117, category: 'Post-Exploitation', description: 'Backdoor Factory (binary injection, shellcode, PE/ELF/Mach-O backdoors)' },
+  'obfuscation-engine': { port: 3120, category: 'Evasion', description: 'Obfuscation Engine (JS/PS/Python/Bash obfuscation, encoding, polymorphic code)' },
+  
+  // Batch 2: Physical & Network Attacks (3124-3126)
+  'usb-dropper': { port: 3124, category: 'Physical Security', description: 'USB Dropper Generator (BadUSB, autorun, HID attacks, social engineering vectors)' },
+  'watering-hole-attacker': { port: 3125, category: 'Supply Chain', description: 'Watering Hole Attacker (website compromise, supply chain attacks, target analysis)' },
+  
+  // Batch 3: Network Stress & Segmentation (3127-3129)
+  'vlan-hopping-tool': { port: 3128, category: 'Network Attacks', description: 'VLAN Hopping Tool (802.1Q double tagging, STP/DTP attacks, CAM overflow)' },
+  'arp-spoofing-suite': { port: 3129, category: 'Network Attacks', description: 'ARP Spoofing Suite (MITM, cache poisoning, Ettercap/Bettercap integration)' },
+  
+  // Batch 4: Remote & Wireless Exploitation (3131-3134)
+  'bluetooth-exploiter': { port: 3131, category: 'Wireless Attacks', description: 'Bluetooth Exploiter (BlueBorne, BLE relay, device discovery, CVE database)' },
+  'rfid-nfc-cloner': { port: 3132, category: 'Wireless Attacks', description: 'RFID/NFC Cloner (Mifare, HID Prox, NFC relay, access control testing)' },
+  'gps-spoofing-tool': { port: 3133, category: 'Wireless Attacks', description: 'GPS Spoofing Tool (NMEA injection, trajectory simulation, location manipulation)' },
+  'rce-exploit-library': { port: 3134, category: 'Exploitation', description: 'RCE Exploit Library (35+ CVEs, reverse shells, webshells, SSTI payloads)' },
+  
+  // Batch 5: Specialized Attack Vectors (3136-3137)
+  'deserialization-attacker': { port: 3136, category: 'Exploitation', description: 'Deserialization Attacker (Java/PHP/Python/.NET deserialization, gadget chains)' },
+  'race-condition-fuzzer': { port: 3137, category: 'Exploitation', description: 'Race Condition Fuzzer (TOCTOU, web races, concurrent request testing)' },
+  
+  // Batch 6: Data Hiding & Emerging Tech (3141, 3143, 3146)
+  'steganography-suite': { port: 3141, category: 'Data Hiding', description: 'Steganography Suite (LSB hiding, audio stego, detection, statistical analysis)' },
+  'crypto-wallet-tracker': { port: 3143, category: 'Blockchain', description: 'Crypto Wallet Tracker (blockchain forensics, taint analysis, threat intelligence)' },
+  'can-bus-tool': { port: 3146, category: 'Automotive', description: 'Vehicle CAN Bus Tool (automotive security, ECU hacking, fuzzing, ICSim integration)' },
+  
+  // Batch 7: Emerging Threats & AI (3147-3150)
+  'drone-hijacker': { port: 3147, category: 'UAV Security', description: 'Drone Hijacker (UAV security, signal analysis, GPS spoofing, firmware exploits)' },
+  'medical-device-security': { port: 3148, category: 'Healthcare IoT', description: 'Medical Device Security (infusion pumps, pacemakers, HL7/DICOM, FDA compliance)' },
+  'deepfake-generator': { port: 3150, category: 'AI Security', description: 'Deepfake Generator (AI media detection, facial artifacts, voice cloning awareness)' },
+  
+  // Batch 8: Biometric Security (3167)
+  'biometric-bypass': { port: 3167, category: 'Biometric Security', description: 'Biometric Bypass Tool (fingerprint/facial/voice bypass, liveness detection, NIST compliance)' },
 };
 
 /**

