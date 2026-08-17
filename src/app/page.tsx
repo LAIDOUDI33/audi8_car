@@ -1,7 +1,124 @@
 'use client';
 
+import React, { useState } from 'react';
+import UnifiedDashboard from '@/components/unified-dashboard';
 import MedicalDeviceDashboard from '@/components/medical-device-dashboard';
+import { Crosshair, Shield, Cpu, Wifi, Smartphone, Cloud, Bug, FileText, Settings } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+
+// Navigation items for all dashboards
+const navItems = [
+  { id: 'unified-dashboard', label: '🎯 Command Center', icon: Crosshair, description: 'Unified Security Operations' },
+  { id: 'medical-device', label: '🏥 Medical Device Security', icon: Shield, description: 'IoMT & Healthcare' },
+  { id: 'network-security', label: '🌐 Network Security', icon: Wifi, description: 'Network Analysis' },
+  { id: 'iot-hacking', label: '🔌 IoT Hacking', icon: Cpu, description: 'Embedded Systems' },
+  { id: 'mobile-security', label: '📱 Mobile Security', icon: Smartphone, description: 'iOS & Android' },
+  { id: 'cloud-security', label: '☁️ Cloud Security', icon: Cloud, description: 'AWS/Azure/GCP' },
+  { id: 'malware-analysis', label: '🦠 Malware Analysis', icon: Bug, description: 'RE & Sandbox' },
+  { id: 'reports', label: '📊 Reports', icon: FileText, description: 'Compliance & Audit' },
+];
 
 export default function Home() {
-  return <MedicalDeviceDashboard />;
+  const [activeView, setActiveView] = useState('unified-dashboard');
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+
+  return (
+    <div className="min-h-screen bg-background flex">
+      {/* Sidebar Navigation */}
+      <aside className={`${sidebarOpen ? 'w-64' : 'w-16'} transition-all duration-300 border-r bg-card/50 backdrop-blur-sm flex flex-col`}>
+        {/* Logo/Brand */}
+        <div className="p-4 border-b">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-primary to-primary/60 flex items-center justify-center shrink-0">
+              <Crosshair className="h-5 w-5 text-primary-foreground" />
+            </div>
+            {sidebarOpen && (
+              <div>
+                <h1 className="font-bold text-lg leading-tight">SECURITI</h1>
+                <p className="text-[10px] text-muted-foreground uppercase tracking-wider">Enterprise Security</p>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Navigation Items */}
+        <nav className="flex-1 p-2 space-y-1 overflow-y-auto">
+          {navItems.map((item) => {
+            const IconComponent = item.icon;
+            const isActive = activeView === item.id;
+            
+            return (
+              <button
+                key={item.id}
+                onClick={() => setActiveView(item.id)}
+                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-left transition-all ${
+                  isActive 
+                    ? 'bg-primary text-primary-foreground shadow-lg shadow-primary/25' 
+                    : 'hover:bg-accent text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <IconComponent className="h-5 w-5 shrink-0" />
+                {sidebarOpen && (
+                  <div className="min-w-0">
+                    <span className="block text-sm font-medium truncate">{item.label}</span>
+                    <span className={`block text-[10px] ${isActive ? 'text-primary-foreground/80' : 'text-muted-foreground'} truncate`}>
+                      {item.description}
+                    </span>
+                  </div>
+                )}
+                {isActive && sidebarOpen && (
+                  <Badge variant="secondary" className="ml-auto text-[10px] px-1.5 py-0 h-5">
+                    Active
+                  </Badge>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Footer */}
+        <div className="p-4 border-t">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setSidebarOpen(!sidebarOpen)}
+            className="w-full justify-center"
+          >
+            {sidebarOpen ? '← Collapse' : '→'}
+          </Button>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <main className="flex-1 overflow-auto">
+        {activeView === 'unified-dashboard' && <UnifiedDashboard />}
+        {activeView === 'medical-device' && <MedicalDeviceDashboard />}
+        
+        {/* Placeholder views for other navigation items */}
+        {!['unified-dashboard', 'medical-device'].includes(activeView) && (
+          <div className="flex items-center justify-center min-h-[calc(100vh-200px)] p-8">
+            <div className="text-center space-y-4 max-w-md">
+              <div className="w-20 h-20 rounded-full bg-muted flex items-center justify-center mx-auto">
+                <Settings className="h-10 w-10 text-muted-foreground" />
+              </div>
+              <h2 className="text-2xl font-bold">
+                {navItems.find(item => item.id === activeView)?.label || 'Module'}
+              </h2>
+              <p className="text-muted-foreground">
+                This module is currently under development. Check back soon for updates.
+              </p>
+              <Button 
+                variant="outline" 
+                onClick={() => setActiveView('unified-dashboard')}
+                className="mt-4"
+              >
+                Return to Command Center
+              </Button>
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
 }
