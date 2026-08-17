@@ -1,0 +1,814 @@
+     1→/**
+     2→ * Indicators of Compromise (IOC) API Route
+     3→ * 
+     4→ * CRUD operations for IOC management:
+     5→ * - IP addresses, domains, hashes, URLs, emails
+     6→ * - IOC reputation lookup and scoring
+     7→ * - Blocklist integration hints
+     8→ * - Search and filter capabilities
+     9→ */
+    10→
+    11→import { NextRequest, NextResponse } from 'next/server';
+    12→
+    13→// ============================================================================
+    14→// Types
+    15→// ============================================================================
+    16→
+    17→interface IOC {
+    18→  id: string;
+    19→  type: 'ip' | 'domain' | 'hash' | 'url' | 'email' | 'mutex' | 'registry';
+    20→  value: string;
+    21→  threatLevel: 'critical' | 'high' | 'medium' | 'low';
+    22→  confidence: number; // 0-100
+    23→  source: string;
+    24→  sourceUrl?: string;
+    25→  description: string;
+    26→  firstSeen: string;
+    27→  lastSeen: string;
+    28→  tags: string[];
+    29→  tlp: 'WHITE' | 'GREEN' | 'AMBER' | 'RED';
+    30→  status: 'active' | 'expired' | 'false_positive' | 'under_review';
+    31→  relatedCVEs: string[];
+    32→  relatedActors: string[];
+    33→  campaigns: string[];
+    34→  reputationData?: ReputationData;
+    35→}
+    36→
+    37→interface ReputationData {
+    38→  overallScore: number; // 0-100 (higher = more malicious)
+    39→  category: 'malicious' | 'suspicious' | 'neutral' | 'safe';
+    40→  enginesDetected: number;
+    41→  totalEngines: number;
+    42→  firstSubmission: string;
+    43→  lastAnalysis: string;
+    44→  details: Array<{
+    45→    engine: string;
+    46→    result: string;
+    47→    detected: boolean;
+    48→    date: string;
+    49→  }>;
+    50→}
+    51→
+    52→interface CreateIOCRequest {
+    53→  type: IOC['type'];
+    54→  value: string;
+    55→  threatLevel: IOC['threatLevel'];
+    56→  confidence: number;
+    57→  source: string;
+    58→  description: string;
+    59→  tlp: IOC['tlp'];
+    60→  tags: string[];
+    61→  relatedCVEs?: string[];
+    62→  relatedActors?: string[];
+    63→}
+    64→
+    65→interface UpdateIOCRequest {
+    66→  threatLevel?: IOC['threatLevel'];
+    67→  confidence?: number;
+    68→  status?: IOC['status'];
+    69→  tlp?: IOC['tlp'];
+    70→  description?: string;
+    71→  tags?: string[];
+    72→  relatedCVEs?: string[];
+    73→  relatedActors?: string[];
+    74→}
+    75→
+    76→// ============================================================================
+    77→// Mock Data
+    78→// ============================================================================
+    79→
+    80→const mockIOCs: IOC[] = [
+    81→  {
+    82→    id: 'ioc-001',
+    83→    type: 'ip',
+    84→    value: '185.220.101[.]44',
+    85→    threatLevel: 'critical',
+    86→    confidence: 95,
+    87→    source: 'Abuse.ch Feodo Tracker',
+    88→    sourceUrl: 'https://feodotracker.abuse.ch/browse/ip/185.220.101.44/',
+    89→    description: 'Known Cobalt Strike C2 server - APT29 infrastructure used in diplomatic targeting campaign.',
+    90→    firstSeen: '2023-11-15T00:00:00Z',
+    91→    lastSeen: '2024-02-17T12:00:00Z',
+    92→    tags: ['apt29', 'cobalt-strike', 'c2', 'russia', 'diplomatic'],
+    93→    tlp: 'WHITE',
+    94→    status: 'active',
+    95→    relatedCVEs: [],
+    96→    relatedActors: ['APT29', 'Cozy Bear'],
+    97→    campaigns: ['camp-001'],
+    98→    reputationData: {
+    99→      overallScore: 98,
+   100→      category: 'malicious',
+   101→      enginesDetected: 28,
+   102→      totalEngines: 32,
+   103→      firstSubmission: '2023-11-15T00:00:00Z',
+   104→      lastAnalysis: '2024-02-17T12:00:00Z',
+   105→      details: [
+   106→        { engine: 'VirusTotal', result: 'Malicious', detected: true, date: '2024-02-17' },
+   107→        { engine: 'AlienVault', result: 'C2', detected: true, date: '2024-02-16' },
+   108→        { engine: 'ThreatCrowd', result: 'Malicious', detected: true, date: '2024-02-16' },
+   109→        { engine: 'IBM X-Force', result: 'High Risk', detected: true, date: '2024-02-15' },
+   110→        { engine: 'AbuseIPDB', result: 'Confidence 95%', detected: true, date: '2024-02-17' },
+   111→      ],
+   112→    },
+   113→  },
+   114→  {
+   115→    id: 'ioc-002',
+   116→    type: 'domain',
+   117→    value: 'update-windows-security[.]com',
+   118→    threatLevel: 'critical',
+   119→    confidence: 92,
+   120→    source: 'Internal Analysis',
+   121→    description: 'Typosquatting domain targeting Windows users for malware distribution. Mimics legitimate Microsoft update domains.',
+   122→    firstSeen: '2024-01-20T00:00:00Z',
+   123→    lastSeen: '2024-02-16T08:00:00Z',
+   124→    tags: ['typosquatting', 'malware', 'phishing', 'social-engineering', 'microsoft-impersonation'],
+   125→    tlp: 'AMBER',
+   126→    status: 'active',
+   127→    relatedCVEs: [],
+   128→    relatedActors: ['Unknown'],
+   129→    campaigns: [],
+   130→    reputationData: {
+   131→      overallScore: 95,
+   132→      category: 'malicious',
+   133→      enginesDetected: 25,
+   134→      totalEngines: 30,
+   135→      firstSubmission: '2024-01-20T00:00:00Z',
+   136→      lastAnalysis: '2024-02-16T08:00:00Z',
+   137→      details: [
+   138→        { engine: 'VirusTotal', result: 'Phishing/Malware', detected: true, date: '2024-02-16' },
+   139→        { engine: 'URLhaus', result: 'Malicious URL', detected: true, date: '2024-02-15' },
+   140→        { engine: 'PhishTank', result: 'Confirmed Phishing', detected: true, date: '2024-02-14' },
+   141→        { engine: 'Google Safe Browsing', result: 'Dangerous', detected: true, date: '2024-02-16' },
+   142→      ],
+   143→    },
+   144→  },
+   145→  {
+   146→    id: 'ioc-003',
+   147→    type: 'hash',
+   148→    value: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2',
+   149→    threatLevel: 'high',
+   150→    confidence: 88,
+   151→    source: 'VirusTotal',
+   152→    sourceUrl: 'https://www.virustotal.com/gui/file/a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2',
+   153→    description: 'LockBit 3.0 ransomware encryptor payload. SHA-256 hash of latest variant observed in healthcare attacks.',
+   154→    firstSeen: '2024-02-01T00:00:00Z',
+   155→    lastSeen: '2024-02-15T18:00:00Z',
+   156→    tags: ['ransomware', 'lockbit', 'payload', 'encryptor', 'healthcare-targeting'],
+   157→    tlp: 'WHITE',
+   158→    status: 'active',
+   159→    relatedCVEs: [],
+   160→    relatedActors: ['LockBit'],
+   161→    campaigns: ['camp-002'],
+   162→    reputationData: {
+   163→      overallScore: 99,
+   164→      category: 'malicious',
+   165→      enginesDetected: 45,
+   166→      totalEngines: 72,
+   167→      firstSubmission: '2024-02-01T00:00:00Z',
+   168→      lastAnalysis: '2024-02-15T18:00:00Z',
+   169→      details: [
+   170→        { engine: 'Kaspersky', result: 'Trojan.Ransom.LockBit.3', detected: true, date: '2024-02-15' },
+   171→        { engine: 'Microsoft', result: 'Ransom:Win32/Lockbit!MSR', detected: true, date: '2024-02-15' },
+   172→        { engine: 'Symantec', result: 'Ransom.LockBit.3', detected: true, date: '2024-02-15' },
+   173→        { engine: 'McAfee', result: 'Ransomware-AQ!D1B23456', detected: true, date: '2024-02-15' },
+   174→        { engine: 'Sophos', result: 'Troj/Ransom-GXW', detected: true, date: '2024-02-15' },
+   175→      ],
+   176→    },
+   177→  },
+   178→  {
+   179→    id: 'ioc-004',
+   180→    type: 'url',
+   181→    value: 'hxxp://cdn.update-server[.]net/payload.exe',
+   182→    threatLevel: 'high',
+   183→    confidence: 85,
+   184→    source: 'URLhaus',
+   185→    sourceUrl: 'https://urlhaus.abuse.ch/url/123456/',
+   186→    description: 'Malicious download URL distributing RedLine stealer via fake software update lure.',
+   187→    firstSeen: '2024-02-10T00:00:00Z',
+   188→    lastSeen: '2024-02-17T06:00:00Z',
+   189→    tags: ['malware', 'stealer', 'redline', 'dropper', 'fake-update'],
+   190→    tlp: 'WHITE',
+   191→    status: 'active',
+   192→    relatedCVEs: [],
+   193→    relatedActors: ['Unknown'],
+   194→    campaigns: [],
+   195→    reputationData: {
+   196→      overallScore: 92,
+   197→      category: 'malicious',
+   198→      enginesDetected: 20,
+   199→      totalEngines: 28,
+   200→      firstSubmission: '2024-02-10T00:00:00Z',
+   201→      lastAnalysis: '2024-02-17T06:00:00Z',
+   202→      details: [
+   203→        { engine: 'URLhaus', result: 'Malicious download', detected: true, date: '2024-02-17' },
+   204→        { engine: 'VirusTotal', result: 'Malicious', detected: true, date: '2024-02-16' },
+   205→        { engine: 'ESET', result: 'RedLine Stealer', detected: true, date: '2024-02-15' },
+   206→      ],
+   207→    },
+   208→  },
+   209→  {
+   210→    id: 'ioc-005',
+   211→    type: 'ip',
+   212→    value: '45.33.32[.]156',
+   213→    threatLevel: 'medium',
+   214→    confidence: 75,
+   215→    source: 'Spamhaus',
+   216→    sourceUrl: 'https://www.spamhaus.org/query/ip/45.33.32.156',
+   217→    description: 'Compromised server being used for port scanning and vulnerability reconnaissance activity.',
+   218→    firstSeen: '2024-01-05T00:00:00Z',
+   219→    lastSeen: '2024-02-14T22:00:00Z',
+   220→    tags: ['scanner', 'compromised', 'reconnaissance', 'botnet-node'],
+   221→    tlp: 'GREEN',
+   222→    status: 'active',
+   223→    relatedCVEs: [],
+   224→    relatedActors: [],
+   225→    campaigns: [],
+   226→    reputationData: {
+   227→      overallScore: 65,
+   228→      category: 'suspicious',
+   229→      enginesDetected: 8,
+   230→      totalEngines: 25,
+   231→      firstSubmission: '2024-01-05T00:00:00Z',
+   232→      lastAnalysis: '2024-02-14T22:00:00Z',
+   233→      details: [
+   234→        { engine: 'Spamhaus', result: 'SBL Listed', detected: true, date: '2024-02-14' },
+   235→        { engine: 'AbuseIPDB', result: 'Spam/Scan Activity', detected: true, date: '2024-02-13' },
+   236→        { engine: 'VirusTotal', result: 'Suspicious', detected: false, date: '2024-02-12' },
+   237→      ],
+   238→    },
+   239→  },
+   240→  {
+   241→    id: 'ioc-006',
+   242→    type: 'hash',
+   243→    value: 'f9e8d7c6b5a4987654321fedcba9876543210abcdefabcdef1234567890abcdef12',
+   244→    threatLevel: 'critical',
+   245→    confidence: 99,
+   246→    source: 'ESET Research',
+   247→    description: 'Lazarus Group AppleJeus malware variant targeting cryptocurrency organizations.',
+   248→    firstSeen: '2023-12-01T00:00:00Z',
+   249→    lastSeen: '2024-02-12T10:00:00Z',
+   250→    tags: ['lazarus', 'north-korea', 'applejeus', 'cryptocurrency', 'apt38'],
+   251→    tlp: 'AMBER',
+   252→    status: 'active',
+   253→    relatedCVEs: [],
+   254→    relatedActors: ['Lazarus', 'APT38'],
+   255→    campaigns: ['camp-004'],
+   256→    reputationData: {
+   257→      overallScore: 100,
+   258→      category: 'malicious',
+   259→      enginesDetected: 52,
+   260→      totalEngines: 72,
+   261→      firstSubmission: '2023-12-01T00:00:00Z',
+   262→      lastAnalysis: '2024-02-12T10:00:00Z',
+   263→      details: [
+   264→        { engine: 'ESET', result: 'AppleJeus.Lazarus', detected: true, date: '2024-02-12' },
+   265→        { engine: 'Kaspersky', result: 'Backdoor.Win64.AppleJeus', detected: true, date: '2024-02-11' },
+   266→        { engine: 'CrowdStrike', result: 'APPLEJUS (Lazarus)', detected: true, date: '2024-02-11' },
+   267→        { engine: 'Mandiant', result: 'APT38 Malware', detected: true, date: '2024-02-10' },
+   268→      ],
+   269→    },
+   270→  },
+   271→  {
+   272→    id: 'ioc-007',
+   273→    type: 'domain',
+   274→    value: 'api.microsoft-verify[.]online',
+   275→    threatLevel: 'high',
+   276→    confidence: 90,
+   277→    source: 'PhishTank',
+   278→    sourceUrl: 'https://www.phishtank.com/phish_detail.php?phish_id=789012',
+   279→    description: 'Credential harvesting domain impersonating Microsoft verification services. Used in BEC campaigns.',
+   280→    firstSeen: '2024-02-05T00:00:00Z',
+   281→    lastSeen: '2024-02-17T14:00:00Z',
+   282→    tags: ['phishing', 'credential-theft', 'o365', 'impersonation', 'bec'],
+   283→    tlp: 'WHITE',
+   284→    status: 'active',
+   285→    relatedCVEs: [],
+   286→    relatedActors: ['Unknown'],
+   287→    campaigns: [],
+   288→    reputationData: {
+   289→      overallScore: 94,
+   290→      category: 'malicious',
+   291→      enginesDetected: 22,
+   292→      totalEngines: 28,
+   293→      firstSubmission: '2024-02-05T00:00:00Z',
+   294→      lastAnalysis: '2024-02-17T14:00:00Z',
+   295→      details: [
+   296→        { engine: 'PhishTank', result: 'Verified Phishing', detected: true, date: '2024-02-17' },
+   297→        { engine: 'Google Safe Browsing', result: 'Deceptive Site', detected: true, date: '2024-02-16' },
+   298→        { engine: 'Microsoft SmartScreen', result: 'Phishing', detected: true, date: '2024-02-16' },
+   299→      ],
+   300→    },
+   301→  },
+   302→  {
+   303→    id: 'ioc-008',
+   304→    type: 'email',
+   305→    value: 'security-alert@micros0ft-support[.]com',
+   306→    threatLevel: 'medium',
+   307→    confidence: 70,
+   308→    source: 'Internal Analysis',
+   309→    description: 'Lookalike email address used in phishing campaigns impersonating Microsoft security alerts.',
+   310→    firstSeen: '2024-02-12T00:00:00Z',
+   311→    lastSeen: '2024-02-16T09:00:00Z',
+   312→    tags: ['phishing', 'bec', 'lookalike', 'email-spoofing', 'microsoft-impersonation'],
+   313→    tlp: 'GREEN',
+   314→    status: 'under_review',
+   315→    relatedCVEs: [],
+   316→    relatedActors: [],
+   317→    campaigns: [],
+   318→    reputationData: undefined,
+   319→  },
+   320→  {
+   321→    id: 'ioc-009',
+   322→    type: 'ip',
+   323→    value: '91.240.118[.]172',
+   324→    threatLevel: 'high',
+   325→    confidence: 88,
+   326→    source: 'FireEye/Mandiant',
+   327→    description: 'Known FIN7/Carpenter Bear C2 infrastructure associated with POS malware campaigns.',
+   328→    firstSeen: '2024-01-18T00:00:00Z',
+   329→    lastSeen: '2024-02-15T03:00:00Z',
+   330→    tags: ['fin7', 'carpenter-bear', 'c2', 'pos-malware', 'financial-crime'],
+   331→    tlp: 'AMBER',
+   332→    status: 'active',
+   333→    relatedCVEs: [],
+   334→    relatedActors: ['FIN7', 'Carpenter Bear'],
+   335→    campaigns: [],
+   336→    reputationData: {
+   337→      overallScore: 96,
+   338→      category: 'malicious',
+   339→      enginesDetected: 30,
+   340→      totalEngines: 35,
+   341→      firstSubmission: '2024-01-18T00:00:00Z',
+   342→      lastAnalysis: '2024-02-15T03:00:00Z',
+   343→      details: [
+   344→        { engine: 'Mandiant', result: 'FIN7 Infrastructure', detected: true, date: '2024-02-15' },
+   345→        { engine: 'Anomali', result: 'APT Actor IP', detected: true, date: '2024-02-14' },
+   346→        { engine: 'Recorded Future', result: 'High Risk', detected: true, date: '2024-02-13' },
+   347→      ],
+   348→    },
+   349→  },
+   350→  {
+   351→    id: 'ioc-010',
+   352→    type: 'mutex',
+   353→    value: '{B8F9-4A2E-LAZARUS-MUTEX-2024}',
+   354→    threatLevel: 'high',
+   355→    confidence: 82,
+   356→    source: 'Internal Sandbox Analysis',
+   357→    description: 'Mutex created by Lazarus Group malware to ensure single instance execution.',
+   358→    firstSeen: '2024-02-08T00:00:00Z',
+   359→    lastSeen: '2024-02-14T16:00:00Z',
+   360→    tags: ['lazarus', 'mutex', 'malware-behavior', 'north-korea'],
+   361→    tlp: 'AMBER',
+   362→    status: 'active',
+   363→    relatedCVEs: [],
+   364→    relatedActors: ['Lazarus'],
+   365→    campaigns: ['camp-004'],
+   366→    reputationData: undefined,
+   367→  },
+   368→];
+   369→
+   370→// ============================================================================
+   371→// Helper Functions
+   372→// ============================================================================
+   373→
+   374→function filterIOCs(iocs: IOC[], params: URLSearchParams): IOC[] {
+   375→  let result = [...iocs];
+   376→
+   377→  // Filter by type
+   378→  const type = params.get('type');
+   379→  if (type && ['ip', 'domain', 'hash', 'url', 'email', 'mutex', 'registry'].includes(type)) {
+   380→    result = result.filter(i => i.type === type);
+   381→  }
+   382→
+   383→  // Filter by threat level
+   384→  const threatLevel = params.get('threatLevel');
+   385→  if (threatLevel && ['critical', 'high', 'medium', 'low'].includes(threatLevel)) {
+   386→    result = result.filter(i => i.threatLevel === threatLevel);
+   387→  }
+   388→
+   389→  // Filter by status
+   390→  const status = params.get('status');
+   391→  if (status && ['active', 'expired', 'false_positive', 'under_review'].includes(status)) {
+   392→    result = result.filter(i => i.status === status);
+   393→  }
+   394→
+   395→  // Filter by TLP level
+   396→  const tlp = params.get('tlp');
+   397→  if (tlp && ['WHITE', 'GREEN', 'AMBER', 'RED'].includes(tlp)) {
+   398→    result = result.filter(i => i.tlp === tlp);
+   399→  }
+   400→
+   401→  // Search query
+   402→  const search = params.get('search');
+   403→  if (search) {
+   404→    const query = search.toLowerCase();
+   405→    result = result.filter(i =>
+   406→      i.value.toLowerCase().includes(query) ||
+   407→      i.description.toLowerCase().includes(query) ||
+   408→      i.source.toLowerCase().includes(query) ||
+   409→      i.tags.some(t => t.toLowerCase().includes(query))
+   410→    );
+   411→  }
+   412→
+   413→  // Filter by related actor
+   414→  const actor = params.get('actor');
+   415→  if (actor) {
+   416→    result = result.filter(i =>
+   417→      i.relatedActors.some(a => a.toLowerCase().includes(actor.toLowerCase()))
+   418→    );
+   419→  }
+   420→
+   421→  // Filter by related CVE
+   422→  const cve = params.get('cve');
+   423→  if (cve) {
+   424→    result = result.filter(i =>
+   425→      i.relatedCVEs.some(c => c.toLowerCase().includes(cve.toLowerCase()))
+   426→    );
+   427→  }
+   428→
+   429→  return result;
+   430→}
+   431→
+   432→function sortIOCs(iocs: IOC[], sortBy: string, sortOrder: string): IOC[] {
+   433→  return [...iocs].sort((a, b) => {
+   434→    let comparison = 0;
+   435→
+   436→    switch (sortBy) {
+   437→      case 'confidence':
+   438→        comparison = a.confidence - b.confidence;
+   439→        break;
+   440→      case 'lastSeen':
+   441→        comparison = new Date(a.lastSeen).getTime() - new Date(b.lastSeen).getTime();
+   442→        break;
+   443→      case 'firstSeen':
+   444→        comparison = new Date(a.firstSeen).getTime() - new Date(b.firstSeen).getTime();
+   445→        break;
+   446→      case 'threatLevel':
+   447→        const levelOrder = { critical: 4, high: 3, medium: 2, low: 1 };
+   448→        comparison = (levelOrder[a.threatLevel] || 0) - (levelOrder[b.threatLevel] || 0);
+   449→        break;
+   450→      case 'value':
+   451→      default:
+   452→        comparison = a.value.localeCompare(b.value);
+   453→        break;
+   454→    }
+   455→
+   456→    return sortOrder === 'desc' ? -comparison : comparison;
+   457→  });
+   458→}
+   459→
+   460→function paginate<T>(items: T[], page: number, limit: number): { data: T[]; total: number; page: number; totalPages: number; limit: number } {
+   461→  const total = items.length;
+   462→  const totalPages = Math.ceil(total / limit);
+   463→  const startIndex = (page - 1) * limit;
+   464→  const data = items.slice(startIndex, startIndex + limit);
+   465→
+   466→  return { data, total, page, totalPages, limit };
+   467→}
+   468→
+   469→function generateId(): string {
+   470→  return `ioc-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`;
+   471→}
+   472→
+   473→// Validate IOC value based on type
+   474→function validateIOCValue(type: IOC['type'], value: string): { valid: boolean; error?: string } {
+   475→  switch (type) {
+   476→    case 'ip':
+   477→      // Basic IPv4 format check (allow bracket notation for obfuscation)
+   478→      if (!/^(\d{1,3}\.){3}\d{1,3}(\[\.\]\d+)*$/.test(value.replace('[.]', '.'))) {
+   479→        return { valid: false, error: 'Invalid IP address format' };
+   480→      }
+   481→      break;
+   482→    case 'domain':
+   483→      if (!/^([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$/.test(value.replace('[.]', '.'))) {
+   484→        return { valid: false, error: 'Invalid domain name format' };
+   485→      }
+   486→      break;
+   487→    case 'hash':
+   488→      if (!/^[a-fA-F0-9]{32,128}$/.test(value)) {
+   489→        return { valid: false, error: 'Invalid hash format (expected hex string)' };
+   490→      }
+   491→      break;
+   492→    case 'url':
+   493→      try {
+   494→        new URL(value.replace('hxxp', 'http').replace('[.]', '.'));
+   495→      } catch {
+   496→        return { valid: false, error: 'Invalid URL format' };
+   497→      }
+   498→      break;
+   499→    case 'email':
+   500→      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.replace('[.]', '.'))) {
+   501→        return { valid: false, error: 'Invalid email format' };
+   502→      }
+   503→      break;
+   504→    default:
+   505→      break;
+   506→  }
+   507→
+   508→  return { valid: true };
+   509→}
+   510→
+   511→// ============================================================================
+   512→// API Handlers
+   513→// ============================================================================
+   514→
+   515→/**
+   516→ * GET /api/threat-intel/iocs
+   517→ * 
+   518→ * Query parameters:
+   519→ * - search: Search query for value, description, source, or tags
+   520→ * - type: Filter by IOC type (ip, domain, hash, url, email, mutex, registry)
+   521→ * - threatLevel: Filter by severity (critical, high, medium, low)
+   522→ * - status: Filter by status (active, expired, false_positive, under_review)
+   523→ * - tlp: Filter by TLP level (WHITE, GREEN, AMBER, RED)
+   524→ * - actor: Filter by related actor name
+   525→ * - cve: Filter by related CVE ID
+   526→ * - sortBy: Sort field (value, confidence, firstSeen, lastSeen, threatLevel)
+   527→ * - sortOrder: Sort direction (asc, desc)
+   528→ * - page: Page number (default: 1)
+   529→ * - limit: Items per page (default: 20, max: 100)
+   530→ */
+   531→export async function GET(request: NextRequest) {
+   532→  try {
+   533→    const { searchParams } = new URL(request.url);
+   534→
+   535→    // Parse pagination parameters
+   536→    const page = Math.max(1, parseInt(searchParams.get('page') || '1'));
+   537→    const limit = Math.min(100, Math.max(1, parseInt(searchParams.get('limit') || '20')));
+   538→    
+   539→    // Parse sort parameters
+   540→    const sortBy = searchParams.get('sortBy') || 'lastSeen';
+   541→    const sortOrder = searchParams.get('sortOrder') || 'desc';
+   542→
+   543→    // Filter IOCs
+   544→    const filteredIOCs = filterIOCs(mockIOCs, searchParams);
+   545→
+   546→    // Sort results
+   547→    const sortedIOCs = sortIOCs(filteredIOCs, sortBy, sortOrder);
+   548→
+   549→    // Paginate
+   550→    const paginatedResult = paginate(sortedIOCs, page, limit);
+   551→
+   552→    // Calculate statistics
+   553→    const stats = {
+   554→      totalIOCs: mockIOCs.length,
+   555→      activeCount: mockIOCs.filter(i => i.status === 'active').length,
+   556→      criticalCount: mockIOCs.filter(i => i.threatLevel === 'critical').length,
+   557→      highCount: mockIOCs.filter(i => i.threatLevel === 'high').length,
+   558→      types: {
+   559→        ip: mockIOCs.filter(i => i.type === 'ip').length,
+   560→        domain: mockIOCs.filter(i => i.type === 'domain').length,
+   561→        hash: mockIOCs.filter(i => i.type === 'hash').length,
+   562→        url: mockIOCs.filter(i => i.type === 'url').length,
+   563→        email: mockIOCs.filter(i => i.type === 'email').length,
+   564→        mutex: mockIOCs.filter(i => i.type === 'mutex').length,
+   565→        registry: mockIOCs.filter(i => i.type === 'registry').length,
+   566→      },
+   567→      sources: [...new Set(mockIOCs.map(i => i.source))],
+   568→      topTags: Object.entries(
+   569→        mockIOCs.flatMap(i => i.tags).reduce((acc, tag) => {
+   570→          acc[tag] = (acc[tag] || 0) + 1;
+   571→          return acc;
+   572→        }, {} as Record<string, number>)
+   573→      )
+   574→        .sort(([, a], [, b]) => b - a)
+   575→        .slice(0, 10)
+   576→        .map(([tag, count]) => ({ tag, count })),
+   577→    };
+   578→
+   579→    return NextResponse.json({
+   580→      success: true,
+   581→      data: paginatedResult.data,
+   582→      pagination: {
+   583→        total: paginatedResult.total,
+   584→        page: paginatedResult.page,
+   585→        totalPages: paginatedResult.totalPages,
+   586→        limit: paginatedResult.limit,
+   587→      },
+   588→      stats,
+   589→      timestamp: new Date().toISOString(),
+   590→    });
+   591→  } catch (error) {
+   592→    console.error('Error fetching IOCs:', error);
+   593→    return NextResponse.json(
+   594→      {
+   595→        success: false,
+   596→        error: 'Failed to fetch IOCs',
+   597→        message: error instanceof Error ? error.message : 'Unknown error',
+   598→      },
+   599→      { status: 500 }
+   600→    );
+   601→  }
+   602→}
+   603→
+   604→/**
+   605→ * POST /api/threat-intel/iocs
+   606→ * 
+   607→ * Create a new IOC entry.
+   608→ */
+   609→export async function POST(request: NextRequest) {
+   610→  try {
+   611→    const body: CreateIOCRequest = await request.json();
+   612→
+   613→    // Validate required fields
+   614→    if (!body.type || !body.value) {
+   615→      return NextResponse.json(
+   616→        {
+   617→          success: false,
+   618→          error: 'Missing required fields: type and value are required',
+   619→        },
+   620→        { status: 400 }
+   621→      );
+   622→    }
+   623→
+   624→    // Validate IOC value format
+   625→    const validation = validateIOCValue(body.type, body.value);
+   626→    if (!validation.valid) {
+   627→      return NextResponse.json(
+   628→        {
+   629→          success: false,
+   630→          error: validation.error || 'Invalid IOC value',
+   631→        },
+   632→        { status: 400 }
+   633→      );
+   634→    }
+   635→
+   636→    // Check for duplicates
+   637→    const existing = mockIOCs.find(
+   638→      i => i.type === body.type && i.value.toLowerCase() === body.value.toLowerCase()
+   639→    );
+   640→
+   641→    if (existing) {
+   642→      return NextResponse.json(
+   643→        {
+   644→          success: false,
+   645→          error: 'IOC already exists',
+   646→          existingId: existing.id,
+   647→        },
+   648→        { status: 409 }
+   649→      );
+   650→    }
+   651→
+   652→    // Create new IOC
+   653→    const now = new Date().toISOString();
+   654→    const newIOC: IOC = {
+   655→      id: generateId(),
+   656→      type: body.type,
+   657→      value: body.value,
+   658→      threatLevel: body.threatLevel || 'medium',
+   659→      confidence: Math.min(100, Math.max(0, body.confidence || 50)),
+   660→      source: body.source || 'Manual Entry',
+   661→      description: body.description || '',
+   662→      firstSeen: now,
+   663→      lastSeen: now,
+   664→      tags: body.tags || [],
+   665→      tlp: body.tlp || 'WHITE',
+   666→      status: 'active',
+   667→      relatedCVEs: body.relatedCVEs || [],
+   668→      relatedActors: body.relatedActors || [],
+   669→      campaigns: [],
+   670→    };
+   671→
+   672→    // In production, this would save to database
+   673→    mockIOCs.push(newIOC);
+   674→
+   675→    return NextResponse.json({
+   676→      success: true,
+   677→      data: newIOC,
+   678→      message: 'IOC created successfully',
+   679→      timestamp: now,
+   680→    }, { status: 201 });
+   681→  } catch (error) {
+   682→    console.error('Error creating IOC:', error);
+   683→    return NextResponse.json(
+   684→      {
+   685→        success: false,
+   686→        error: 'Failed to create IOC',
+   687→        message: error instanceof Error ? error.message : 'Unknown error',
+   688→      },
+   689→      { status: 500 }
+   690→    );
+   691→  }
+   692→}
+   693→
+   694→/**
+   695→ * PUT /api/threat-intel/iocs
+   696→ * 
+   697→ * Bulk update multiple IOCs.
+   698→ */
+   699→export async function PUT(request: NextRequest) {
+   700→  try {
+   701→    const body = await request.json();
+   702→    const { ids, updates }: { ids: string[]; updates: UpdateIOCRequest } = body;
+   703→
+   704→    if (!ids || !Array.isArray(ids) || ids.length === 0) {
+   705→      return NextResponse.json(
+   706→        {
+   707→          success: false,
+   708→          error: 'ids array is required',
+   709→        },
+   710→        { status: 400 }
+   711→      );
+   712→    }
+   713→
+   714→    if (!updates || typeof updates !== 'object') {
+   715→      return NextResponse.json(
+   716→        {
+   717→          success: false,
+   718→          error: 'updates object is required',
+   719→        },
+   720→        { status: 400 }
+   721→      );
+   722→    }
+   723→
+   724→    // Find and update matching IOCs
+   725→    const updatedIds: string[] = [];
+   726→    for (const id of ids) {
+   727→      const index = mockIOCs.findIndex(i => i.id === id);
+   728→      if (index !== -1) {
+   729→        // Apply updates
+   730→        if (updates.threatLevel) mockIOCs[index].threatLevel = updates.threatLevel;
+   731→        if (updates.confidence !== undefined) mockIOCs[index].confidence = updates.confidence;
+   732→        if (updates.status) mockIOCs[index].status = updates.status;
+   733→        if (updates.tlp) mockIOCs[index].tlp = updates.tlp;
+   734→        if (updates.description !== undefined) mockIOCs[index].description = updates.description;
+   735→        if (updates.tags) mockIOCs[index].tags = updates.tags;
+   736→        if (updates.relatedCVEs) mockIOCs[index].relatedCVEs = updates.relatedCVEs;
+   737→        if (updates.relatedActors) mockIOCs[index].relatedActors = updates.relatedActors;
+   738→        mockIOCs[index].lastSeen = new Date().toISOString();
+   739→        updatedIds.push(id);
+   740→      }
+   741→    }
+   742→
+   743→    return NextResponse.json({
+   744→      success: true,
+   745→      message: `${updatedIds.length} IOCs updated`,
+   746→      updatedIds,
+   747→      timestamp: new Date().toISOString(),
+   748→    });
+   749→  } catch (error) {
+   750→    console.error('Error updating IOCs:', error);
+   751→    return NextResponse.json(
+   752→      {
+   753→        success: false,
+   754→        error: 'Failed to update IOCs',
+   755→        message: error instanceof Error ? error.message : 'Unknown error',
+   756→      },
+   757→      { status: 500 }
+   758→    );
+   759→  }
+   760→}
+   761→
+   762→/**
+   763→ * DELETE /api/threat-intel/iocs
+   764→ * 
+   765→ * Delete one or more IOCs.
+   766→ */
+   767→export async function DELETE(request: NextRequest) {
+   768→  try {
+   769→    const { searchParams } = new URL(request.url);
+   770→    const idsParam = searchParams.get('ids');
+   771→
+   772→    if (!idsParam) {
+   773→      return NextResponse.json(
+   774→        {
+   775→          success: false,
+   776→          error: 'ids parameter is required (comma-separated list)',
+   777→        },
+   778→        { status: 400 }
+   779→      );
+   780→    }
+   781→
+   782→    const idsToDelete = idsParam.split(',').map(id => id.trim());
+   783→    const initialLength = mockIOCs.length;
+   784→
+   785→    // Remove IOCs
+   786→    const deletedIds: string[] = [];
+   787→    for (const id of idsToDelete) {
+   788→      const index = mockIOCs.findIndex(i => i.id === id);
+   789→      if (index !== -1) {
+   790→        mockIOCs.splice(index, 1);
+   791→        deletedIds.push(id);
+   792→      }
+   793→    }
+   794→
+   795→    return NextResponse.json({
+   796→      success: true,
+   797→      message: `${deletedIds.length} IOCs deleted`,
+   798→      deletedIds,
+   799→      remainingCount: mockIOCs.length,
+   800→      timestamp: new Date().toISOString(),
+   801→    });
+   802→  } catch (error) {
+   803→    console.error('Error deleting IOCs:', error);
+   804→    return NextResponse.json(
+   805→      {
+   806→        success: false,
+   807→        error: 'Failed to delete IOCs',
+   808→        message: error instanceof Error ? error.message : 'Unknown error',
+   809→      },
+   810→      { status: 500 }
+   811→    );
+   812→  }
+   813→}
+   814→

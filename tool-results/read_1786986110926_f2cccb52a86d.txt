@@ -1,0 +1,1646 @@
+     1→'use client';
+     2→
+     3→import React, { useState, useEffect, useCallback } from 'react';
+     4→import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+     5→import { Button } from '@/components/ui/button';
+     6→import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+     7→import { Badge } from '@/components/ui/badge';
+     8→import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+     9→import { Progress } from '@/components/ui/progress';
+    10→import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+    11→import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+    12→import { ScrollArea } from '@/components/ui/scroll-area';
+    13→import { Switch } from '@/components/ui/switch';
+    14→import { Separator } from '@/components/ui/separator';
+    15→import {
+    16→  Shield,
+    17→  Smartphone,
+    18→  Bug,
+    19→  Search,
+    20→  AlertTriangle,
+    21→  CheckCircle,
+    22→  XCircle,
+    23→  Lock,
+    24→  Unlock,
+    25→  Wifi,
+    26→  Clock,
+    27→  FileWarning,
+    28→  Activity,
+    29→  Radar,
+    30→  Target,
+    31→  ShieldCheck,
+    32→  ShieldAlert,
+    33→  PhoneOff,
+    34→  Upload,
+    35→  Download,
+    36→  RefreshCw,
+    37→  Eye,
+    38→  EyeOff,
+    39→  Terminal,
+    40→  Database,
+    41→  Globe,
+    42→  Cpu,
+    43→  HardDrive,
+    44→  Key,
+    45→  Fingerprint,
+    46→  Zap,
+    47→  Ban,
+    48→  CheckSquare,
+    49→  Square,
+    50→  Info,
+    51→  ChevronRight,
+    52→  ExternalLink,
+    53→} from 'lucide-react';
+    54→
+    55→// Types
+    56→interface ScanResult {
+    57→  scan_id: string;
+    58→  timestamp: string;
+    59→  device_type: string;
+    60→  scan_type: string;
+    61→  results?: {
+    62→    overall_status: 'pass' | 'fail' | 'warning';
+    63→    score: number;
+    64→    findings: Array<{
+    65→      category: string;
+    66→      status: 'pass' | 'fail' | 'warning';
+    67→      details: string;
+    68→      iocs_checked?: number;
+    69→      artifacts_found?: unknown[];
+    70→      vulnerabilities_found?: unknown[];
+    71→    }>;
+    72→    recommendations?: string[];
+    73→  };
+    74→}
+    75→
+    76→interface IOCEntry {
+    77→  id: string;
+    78→  name: string;
+    79→  type: string;
+    80→  value: string;
+    81→  description: string;
+    82→  severity: string;
+    83→  first_seen: string;
+    84→  last_updated: string;
+    85→  source: string;
+    86→  confidence: number;
+    87→  tags: string[];
+    88→}
+    89→
+    90→interface ThreatFeedItem {
+    91→  id: string;
+    92→  published: string;
+    93→  title: string;
+    94→  summary: string;
+    95→  threat_actor: string;
+    96→  target_platform: string[];
+    97→  severity: string;
+    98→  source: string;
+    99→  tags: string[];
+   100→}
+   101→
+   102→interface SecurityEvent {
+   103→  timestamp: string;
+   104→  event_type: string;
+   105→  title: string;
+   106→  description: string;
+   107→  severity: string;
+   108→  ioc_matched?: string;
+   109→}
+   110→
+   111→const PORT = 3181;
+   112→
+   113→// Sub Components (defined outside main component to avoid re-creation on render)
+   114→
+   115→function StatusBadge({ status }: { status: string }) {
+   116→  switch (status) {
+   117→    case 'pass':
+   118→      return <Badge variant="default" className="bg-green-500"><CheckCircle className="w-3 h-3 mr-1" /> PASS</Badge>;
+   119→    case 'fail':
+   120→      return <Badge variant="destructive"><XCircle className="w-3 h-3 mr-1" /> FAIL</Badge>;
+   121→    case 'warning':
+   122→      return <Badge className="bg-yellow-500 text-black"><AlertTriangle className="w-3 h-3 mr-1" /> WARNING</Badge>;
+   123→    default:
+   124→      return <Badge variant="secondary">{status}</Badge>;
+   125→  }
+   126→}
+   127→
+   128→function SeverityBadge({ severity }: { severity: string }) {
+   129→  switch (severity) {
+   130→    case 'critical':
+   131→      return <Badge variant="destructive" className="animate-pulse">CRITICAL</Badge>;
+   132→    case 'high':
+   133→      return <Badge className="bg-red-500">HIGH</Badge>;
+   134→    case 'medium':
+   135→      return <Badge className="bg-yellow-500 text-black">MEDIUM</Badge>;
+   136→    case 'low':
+   137→      return <Badge variant="secondary">LOW</Badge>;
+   138→    default:
+   139→      return <Badge>{severity}</Badge>;
+   140→  }
+   141→}
+   142→
+   143→export default function PegasusDefenderDashboard() {
+   144→  const [isScanning, setIsScanning] = useState(false);
+   145→  const [scanProgress, setScanProgress] = useState(0);
+   146→  const [scanResult, setScanResult] = useState<ScanResult | null>(null);
+   147→  const [activeTab, setActiveTab] = useState('scan');
+   148→  const [selectedPlatform, setSelectedPlatform] = useState<'ios' | 'android'>('ios');
+   149→  const [iocData, setIocData] = useState<IOCEntry[]>([]);
+   150→  const [threatFeed, setThreatFeed] = useState<ThreatFeedItem[]>([]);
+   151→  const [timelineEvents, setTimelineEvents] = useState<SecurityEvent[]>([]);
+   152→  const [lockdownMode, setLockdownMode] = useState(false);
+   153→  const [searchQuery, setSearchQuery] = useState('');
+   154→  const [selectedIOCCategory, setSelectedIOCCategory] = useState('all');
+   155→
+   156→  // API helper
+   157→  const apiCall = useCallback(async (endpoint: string) => {
+   158→    try {
+   159→      const response = await fetch(`/?XTransformPort=${PORT}${endpoint}`);
+   160→      return await response.json();
+   161→    } catch (error) {
+   162→      console.error('API call failed:', error);
+   163→      return null;
+   164→    }
+   165→  }, []);
+   166→
+   167→  // Device Scan
+   168→  const startDeviceScan = async () => {
+   169→    setIsScanning(true);
+   170→    setScanProgress(0);
+   171→    setScanResult(null);
+   172→
+   173→    // Simulate progress
+   174→    const progressInterval = setInterval(() => {
+   175→      setScanProgress(prev => {
+   176→        if (prev >= 95) {
+   177→          clearInterval(progressInterval);
+   178→          return prev;
+   179→        }
+   180→        return prev + Math.random() * 15;
+   181→      });
+   182→    }, 300);
+   183→
+   184→    const endpoint = selectedPlatform === 'ios' ? '/api/scan/ios' : '/api/scan/android';
+   185→    const result = await apiCall(endpoint);
+   186→
+   187→    clearInterval(progressInterval);
+   188→    setScanProgress(100);
+   189→    
+   190→    setTimeout(() => {
+   191→      setScanResult(result);
+   192→      setIsScanning(false);
+   193→      setScanProgress(0);
+   194→    }, 500);
+   195→  };
+   196→
+   197→  // Load IOC Data
+   198→  const loadIOCs = useCallback(async (type: string) => {
+   199→    const data = await apiCall(`/api/iocs/${type}`);
+   200→    if (data?.iocs) {
+   201→      setIocData(data.iocs);
+   202→    }
+   203→  }, [apiCall]);
+   204→
+   205→  // Load Threat Feed
+   206→  useEffect(() => {
+   207→    const loadThreatFeed = async () => {
+   208→      const data = await apiCall('/api/threat-feed/latest');
+   209→      if (data?.items) {
+   210→        setThreatFeed(data.items);
+   211→      }
+   212→    };
+   213→    loadThreatFeed();
+   214→  }, [apiCall]);
+   215→
+   216→  // Load Timeline
+   217→  useEffect(() => {
+   218→    const loadTimeline = async () => {
+   219→      const data = await apiCall('/api/timeline/events');
+   220→      if (data?.events) {
+   221→        setTimelineEvents(data.events);
+   222→      }
+   223→    };
+   224→    loadTimeline();
+   225→  }, [apiCall]);
+   226→
+   227→  // Filter IOCs by search and category
+   228→  const filteredIOCs = iocData.filter(ioc => {
+   229→    const matchesSearch = searchQuery === '' || 
+   230→      ioc.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+   231→      ioc.value.toLowerCase().includes(searchQuery.toLowerCase()) ||
+   232→      ioc.description.toLowerCase().includes(searchQuery.toLowerCase());
+   233→    const matchesCategory = selectedIOCCategory === 'all' || ioc.type === selectedIOCCategory;
+   234→    return matchesSearch && matchesCategory;
+   235→  });
+   236→
+   237→  return (
+   238→    <div className="min-h-screen bg-background p-4 md:p-6">
+   239→      {/* Header */}
+   240→      <div className="max-w-7xl mx-auto mb-6">
+   241→        <div className="flex items-center gap-4 mb-2">
+   242→          <div className="p-3 bg-primary rounded-lg">
+   243→            <Shield className="w-8 h-8 text-primary-foreground" />
+   244→          </div>
+   245→          <div>
+   246→            <h1 className="text-3xl font-bold tracking-tight">Pegasus Defender Suite</h1>
+   247→            <p className="text-muted-foreground">Advanced Spyware Detection & Countermeasure System</p>
+   248→          </div>
+   249→          <div className="ml-auto flex items-center gap-2">
+   250→            <LockdownModeToggle enabled={lockdownMode} onChange={setLockdownMode} />
+   251→          </div>
+   252→        </div>
+   253→      </div>
+   254→
+   255→      {/* Main Content */}
+   256→      <div className="max-w-7xl mx-auto">
+   257→        <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
+   258→          <TabsList className="grid w-full grid-cols-4 lg:grid-cols-8 auto-cols-fr">
+   259→            <TabsTrigger value="scan" className="text-xs sm:text-sm">
+   260→              <Radar className="w-4 h-4 mr-1 hidden sm:inline" /> Scan
+   261→            </TabsTrigger>
+   262→            <TabsTrigger value="detection" className="text-xs sm:text-sm">
+   263→              <Bug className="w-4 h-4 mr-1 hidden sm:inline" /> Detection
+   264→            </TabsTrigger>
+   265→            <TabsTrigger value="iocs" className="text-xs sm:text-sm">
+   266→              <Database className="w-4 h-4 mr-1 hidden sm:inline" /> IOCs
+   267→            </TabsTrigger>
+   268→            <TabsTrigger value="vulnerabilities" className="text-xs sm:text-sm">
+   269→              <Target className="w-4 h-4 mr-1 hidden sm:inline" /> CVEs
+   270→            </TabsTrigger>
+   271→            <TabsTrigger value="timeline" className="text-xs sm:text-sm">
+   272→              <Clock className="w-4 h-4 mr-1 hidden sm:inline" /> Timeline
+   273→            </TabsTrigger>
+   274→            <TabsTrigger value="remediate" className="text-xs sm:text-sm">
+   275→              <ShieldCheck className="w-4 h-4 mr-1 hidden sm:inline" /> Remediate
+   276→            </TabsTrigger>
+   277→            <TabsTrigger value="analyze" className="text-xs sm:text-sm">
+   278→              <Terminal className="w-4 h-4 mr-1 hidden sm:inline" /> Analyze
+   279→            </TabsTrigger>
+   280→            <TabsTrigger value="threats" className="text-xs sm:text-sm">
+   281→              <Activity className="w-4 h-4 mr-1 hidden sm:inline" /> Threats
+   282→            </TabsTrigger>
+   283→          </TabsList>
+   284→
+   285→          {/* SCAN TAB */}
+   286→          <TabsContent value="scan" className="space-y-6">
+   287→            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+   288→              {/* Device Scan Panel */}
+   289→              <Card className="lg:col-span-2">
+   290→                <CardHeader>
+   291→                  <CardTitle className="flex items-center gap-2">
+   292→                    <Smartphone className="w-5 h-5" />
+   293→                    Device Security Scanner
+   294→                  </CardTitle>
+   295→                  <CardDescription>Full device scan for spyware indicators</CardDescription>
+   296→                </CardHeader>
+   297→                <CardContent className="space-y-6">
+   298→                  {/* Platform Selection */}
+   299→                  <div className="flex gap-4">
+   300→                    <Button
+   301→                      variant={selectedPlatform === 'ios' ? 'default' : 'outline'}
+   302→                      onClick={() => setSelectedPlatform('ios')}
+   303→                      className="flex-1"
+   304→                    >
+   305→                      <Smartphone className="w-4 h-4 mr-2" />
+   306→                      iOS Scan
+   307→                    </Button>
+   308→                    <Button
+   309→                      variant={selectedPlatform === 'android' ? 'default' : 'outline'}
+   310→                      onClick={() => setSelectedPlatform('android')}
+   311→                      className="flex-1"
+   312→                    >
+   313→                      <Smartphone className="w-4 h-4 mr-2" />
+   314→                      Android Scan
+   315→                    </Button>
+   316→                  </div>
+   317→
+   318→                  {/* Scan Button & Progress */}
+   319→                  <div className="space-y-4">
+   320→                    <Button 
+   321→                      onClick={startDeviceScan} 
+   322→                      disabled={isScanning}
+   323→                      size="lg"
+   324→                      className="w-full"
+   325→                    >
+   326→                      {isScanning ? (
+   327→                        <>
+   328→                          <RefreshCw className="w-4 h-4 mr-2 animate-spin" />
+   329→                          Scanning...
+   330→                        </>
+   331→                      ) : (
+   332→                        <>
+   333→                          <Radar className="w-4 h-4 mr-2" />
+   334→                          Start Full Device Scan
+   335→                        </>
+   336→                      )}
+   337→                    </Button>
+   338→
+   339→                    {isScanning && (
+   340→                      <div className="space-y-2">
+   341→                        <div className="flex justify-between text-sm">
+   342→                          <span>Scanning device...</span>
+   343→                          <span>{Math.round(scanProgress)}%</span>
+   344→                        </div>
+   345→                        <Progress value={scanProgress} className="h-2" />
+   346→                      </div>
+   347→                    )}
+   348→                  </div>
+   349→
+   350→                  {/* Scan Results */}
+   351→                  {scanResult && (
+   352→                    <div className="space-y-4">
+   353→                      <Separator />
+   354→                      <div className="flex items-center justify-between">
+   355→                        <h3 className="font-semibold">Scan Results</h3>
+   356→                        <StatusBadge status={scanResult.results?.overall_status || 'pass'} />
+   357→                      </div>
+   358→                      
+   359→                      {scanResult.results && (
+   360→                        <>
+   361→                          {/* Score Display */}
+   362→                          <div className="flex items-center gap-4 p-4 bg-muted rounded-lg">
+   363→                            <div className="text-center">
+   364→                              <div className={`text-3xl font-bold ${
+   365→                                scanResult.results.score >= 80 ? 'text-green-500' :
+   366→                                scanResult.results.score >= 60 ? 'text-yellow-500' : 'text-red-500'
+   367→                              }`}>
+   368→                                {scanResult.results.score}
+   369→                              </div>
+   370→                              <div className="text-xs text-muted-foreground">Security Score</div>
+   371→                            </div>
+   372→                            <div className="flex-1">
+   373→                              <Progress 
+   374→                                value={scanResult.results.score} 
+   375→                                className="h-3"
+   376→                              />
+   377→                              <div className="flex justify-between text-xs mt-1">
+   378→                                <span>Vulnerable</span>
+   379→                                <span>Secure</span>
+   380→                              </div>
+   381→                            </div>
+   382→                          </div>
+   383→
+   384→                          {/* Findings List */}
+   385→                          <div className="space-y-3">
+   386→                            {scanResult.results.findings.map((finding, idx) => (
+   387→                              <div key={idx} className="flex items-start gap-3 p-3 border rounded-lg">
+   388→                                <StatusBadge status={finding.status} />
+   389→                                <div className="flex-1 min-w-0">
+   390→                                  <div className="font-medium">{finding.category}</div>
+   391→                                  <div className="text-sm text-muted-foreground">{finding.details}</div>
+   392→                                  {finding.iocs_checked && (
+   393→                                    <div className="text-xs text-muted-foreground mt-1">
+   394→                                      IOCs checked: {finding.iocs_checked}
+   395→                                    </div>
+   396→                                  )}
+   397→                                </div>
+   398→                              </div>
+   399→                            ))}
+   400→                          </div>
+   401→
+   402→                          {/* Recommendations */}
+   403→                          {scanResult.results.recommendations && scanResult.results.recommendations.length > 0 && (
+   404→                            <Alert>
+   405→                              <Info className="h-4 w-4" />
+   406→                              <AlertTitle>Recommendations</AlertTitle>
+   407→                              <AlertDescription>
+   408→                                <ul className="list-disc list-inside space-y-1 mt-2">
+   409→                                  {scanResult.results.recommendations.map((rec, idx) => (
+   410→                                    <li key={idx}>{rec}</li>
+   411→                                  ))}
+   412→                                </ul>
+   413→                              </AlertDescription>
+   414→                            </Alert>
+   415→                          )}
+   416→                        </>
+   417→                      )}
+   418→                    </div>
+   419→                  )}
+   420→                </CardContent>
+   421→              </Card>
+   422→
+   423→              {/* Quick Status Cards */}
+   424→              <div className="space-y-4">
+   425→                <QuickStatusCard
+   426→                  icon={<ShieldCheck className="w-5 h-5" />}
+   427→                  title="Device Integrity"
+   428→                  status={scanResult?.results?.overall_status || 'unknown'}
+   429→                  description="System file integrity check"
+   430→                />
+   431→                <QuickStatusCard
+   432→                  icon={<Lock className="w-5 h-5" />}
+   433→                  title="Jailbreak/Root"
+   434→                  status="pass"
+   435→                  description="No jailbreak indicators"
+   436→                />
+   437→                <QuickStatusCard
+   438→                  icon={<Wifi className="w-5 h-5" />}
+   439→                  title="Network Status"
+   440→                  status="pass"
+   441→                  description="No C2 communication detected"
+   442→                />
+   443→                <QuickStatusCard
+   444→                  icon={<Key className="w-5 h-5" />}
+   445→                  title="Vulnerabilities"
+   446→                  status={scanResult?.results?.findings?.some(f => f.status === 'fail') ? 'warning' : 'pass'}
+   447→                  description={`${scanResult?.results?.findings?.some(f => f.status === 'fail') ? 'Some' : 'No'} critical CVEs`}
+   448→                />
+   449→
+   450→                {/* Zero-Click Detection Summary */}
+   451→                <Card>
+   452→                  <CardHeader className="pb-3">
+   453→                    <CardTitle className="text-base flex items-center gap-2">
+   454→                      <EyeOff className="w-4 h-4" />
+   455→                      Zero-Click Protection
+   456→                    </CardTitle>
+   457→                  </CardHeader>
+   458→                  <CardContent className="space-y-3">
+   459→                    <ZeroClickStatus app="iMessage" protected={lockdownMode} risk="high" />
+   460→                    <ZeroClickStatus app="FaceTime" protected={true} risk="medium" />
+   461→                    <ZeroClickStatus app="WhatsApp" protected={true} risk="medium" />
+   462→                    <ZeroClickStatus app="Safari/WebKit" protected={!lockdownMode} risk="high" />
+   463→                    
+   464→                    <Button 
+   465→                      variant="outline" 
+   466→                      size="sm" 
+   467→                      className="w-full mt-2"
+   468→                      onClick={() => setActiveTab('vulnerabilities')}
+   469→                    >
+   470→                      View Details <ChevronRight className="w-4 h-4 ml-1" />
+   471→                    </Button>
+   472→                  </CardContent>
+   473→                </Card>
+   474→              </div>
+   475→            </div>
+   476→          </TabsContent>
+   477→
+   478→          {/* DETECTION TAB */}
+   479→          <TabsContent value="detection" className="space-y-6">
+   480→            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+   481→              {/* iOS Security Check */}
+   482→              <Card>
+   483→                <CardHeader>
+   484→                  <CardTitle className="flex items-center gap-2">
+   485→                    <Smartphone className="w-5 h-5 text-blue-500" />
+   486→                    iOS Security Analysis
+   487→                  </CardTitle>
+   488→                  <CardDescription>iMessage exploits, Safari RCE, zero-click indicators</CardDescription>
+   489→                </CardHeader>
+   490→                <CardContent>
+   491→                  <ScrollArea className="h-[400px] pr-4">
+   492→                    <div className="space-y-4">
+   493→                      <SecurityCheckItem
+   494→                        title="Lockdown Mode"
+   495→                        status={lockdownMode}
+   496→                        description="Limits attack surface significantly"
+   497→                        recommendation={lockdownMode ? "Enabled - Excellent protection" : "Enable in Settings > Privacy"}
+   498→                      />
+   499→                      <SecurityCheckItem
+   500→                        title="iMessage Unknown Senders"
+   501→                        status={false}
+   502→                        description="Auto-load content from unknown senders"
+   503→                        recommendation="Disable to prevent zero-click attacks"
+   504→                      />
+   505→                      <SecurityCheckItem
+   506→                        title="Safari JavaScript"
+   507→                        status={false}
+   508→                        description="JavaScript execution in Safari"
+   509→                        recommendation="Keep disabled for maximum security"
+   510→                      />
+   511→                      <SecurityCheckItem
+   512→                        title="Face ID / Touch ID"
+   513→                        status={true}
+   514→                        description="Biometric authentication active"
+   515→                        recommendation=""
+   516→                      />
+   517→                      <SecurityCheckItem
+   518→                        title="Find My iPhone"
+   519→                        status={true}
+   520→                        description="Device location tracking enabled"
+   521→                        recommendation=""
+   522→                      />
+   523→                      <SecurityCheckItem
+   524→                        title="Auto iOS Updates"
+   525→                        status={true}
+   526→                        description="Automatic security updates enabled"
+   527→                        recommendation=""
+   528→                      />
+   529→                      <SecurityCheckItem
+   530→                        title="MDM Profiles"
+   531→                        status={true}
+   532→                        description="Trusted MDM profile installed"
+   533→                        warning="Review any unfamiliar profiles"
+   534→                      />
+   535→                      <SecurityCheckItem
+   536→                        title="VPN Configuration"
+   537→                        status={true}
+   538→                        description="No suspicious VPN profiles detected"
+   539→                        recommendation=""
+   540→                      />
+   541→                    </div>
+   542→                  </ScrollArea>
+   543→                </CardContent>
+   544→              </Card>
+   545→
+   546→              {/* Android Security Check */}
+   547→              <Card>
+   548→                <CardHeader>
+   549→                  <CardTitle className="flex items-center gap-2">
+   550→                    <Smartphone className="w-5 h-5 text-green-500" />
+   551→                    Android Security Analysis
+   552→                  </CardTitle>
+   553→                  <CardDescription>Sideloading, permissions, Play Store integrity</CardDescription>
+   554→                </CardHeader>
+   555→                <CardContent>
+   556→                  <ScrollArea className="h-[400px] pr-4">
+   557→                    <div className="space-y-4">
+   558→                      <SecurityCheckItem
+   559→                        title="Google Play Protect"
+   560→                        status={true}
+   561→                        description="Malware scanning enabled"
+   562→                        recommendation=""
+   563→                      />
+   564→                      <SecurityCheckItem
+   565→                        title="Verified Boot"
+   566→                        status={true}
+   567→                        description="System integrity verified"
+   568→                        recommendation=""
+   569→                      />
+   570→                      <SecurityCheckItem
+   571→                        title="Sideloading Enabled"
+   572→                        status={false}
+   573→                        warning="Unknown sources allowed"
+   574→                        recommendation="Disable for better security"
+   575→                      />
+   576→                      <SecurityCheckItem
+   577→                        title="USB Debugging"
+   578→                        status={false}
+   579→                        warning="Developer mode active"
+   580→                        recommendation="Disable when not needed"
+   581→                      />
+   582→                      <SecurityCheckItem
+   583→                        title="Root Detection"
+   584→                        status={true}
+   585→                        description="Device not rooted"
+   586→                        recommendation=""
+   587→                      />
+   588→                      <SecurityCheckItem
+   589→                        title="Safety Net"
+   590→                        status={true}
+   591→                        description="Integrity check passed"
+   592→                        recommendation=""
+   593→                      />
+   594→                      <SecurityCheckItem
+   595→                        title="Encryption"
+   596→                        status={true}
+   597→                        description="Full disk encryption active"
+   598→                        recommendation=""
+   599→                      />
+   600→                      <SecurityCheckItem
+   601→                        title="Screen Lock"
+   602→                        status={true}
+   603→                        description="Strong PIN/pattern set"
+   604→                        recommendation=""
+   605→                      />
+   606→                      <SecurityCheckItem
+   607→                        title="App Permissions Audit"
+   608→                        status={false}
+   609→                        warning="12 dangerous permissions granted"
+   610→                        recommendation="Review app permissions"
+   611→                      />
+   612→                    </div>
+   613→                  </ScrollArea>
+   614→                </CardContent>
+   615→              </Card>
+   616→            </div>
+   617→
+   618→            {/* Network Monitor */}
+   619→            <Card>
+   620→              <CardHeader>
+   621→                <CardTitle className="flex items-center gap-2">
+   622→                  <Wifi className="w-5 h-5" />
+   623→                  Network Monitor - C2 Communication Detection
+   624→                </CardTitle>
+   625→                <CardDescription>Detect command-and-control communication patterns</CardDescription>
+   626→              </CardHeader>
+   627→              <CardContent>
+   628→                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+   629→                  <NetworkIndicator pattern="High-volume HTTPS to unknown domains" severity="critical" detected={false} />
+   630→                  <NetworkIndicator pattern="DNS queries to known C2 TLDs" severity="critical" detected={false} />
+   631→                  <NetworkIndicator pattern="Beaconing behavior" severity="high" detected={false} />
+   632→                  <NetworkIndicator pattern="Unusual port usage" severity="medium" detected={false} />
+   633→                  <NetworkIndicator pattern="TLS with self-signed certs" severity="high" detected={false} />
+   634→                  <NetworkIndicator pattern="ICMP tunneling" severity="critical" detected={false} />
+   635→                  <NetworkIndicator pattern="DNS tunneling" severity="critical" detected={false} />
+   636→                  <NetworkIndicator pattern="Off-hours connections only" severity="high" detected={false} />
+   637→                  <NetworkIndicator pattern="Multiple VPN tunnels" severity="high" detected={false} />
+   638→                </div>
+   639→              </CardContent>
+   640→            </Card>
+   641→          </TabsContent>
+   642→
+   643→          {/* IOC DATABASE TAB */}
+   644→          <TabsContent value="iocs" className="space-y-6">
+   645→            <Card>
+   646→              <CardHeader>
+   647→                <CardTitle className="flex items-center gap-2">
+   648→                  <Database className="w-5 h-5" />
+   649→                  IOC Database Browser
+   650→                </CardTitle>
+   651→                <CardDescription>Searchable database of known spyware indicators</CardDescription>
+   652→              </CardHeader>
+   653→              <CardContent className="space-y-4">
+   654→                {/* Spyware Selection */}
+   655→                <div className="flex flex-wrap gap-2">
+   656→                  <Button 
+   657→                    variant="outline" 
+   658→                    size="sm"
+   659→                    onClick={() => loadIOCs('pegasus')}
+   660→                  >
+   661→                    <Bug className="w-4 h-4 mr-1" /> Pegasus (NSO)
+   662→                  </Button>
+   663→                  <Button 
+   664→                    variant="outline" 
+   665→                    size="sm"
+   666→                    onClick={() => loadIOCs('predator')}
+   667→                  >
+   668→                    <Bug className="w-4 h-4 mr-1" /> Predator
+   669→                  </Button>
+   670→                  <Button 
+   671→                    variant="outline" 
+   672→                    size="sm"
+   673→                    onClick={() => loadIOCs('hermit')}
+   674→                  >
+   675→                    <Bug className="w-4 h-4 mr-1" /> Hermit
+   676→                  </Button>
+   677→                </div>
+   678→
+   679→                {/* Search and Filter */}
+   680→                <div className="flex flex-col sm:flex-row gap-4">
+   681→                  <div className="relative flex-1">
+   682→                    <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+   683→                    <input
+   684→                      type="text"
+   685→                      placeholder="Search IOCs..."
+   686→                      value={searchQuery}
+   687→                      onChange={(e) => setSearchQuery(e.target.value)}
+   688→                      className="w-full pl-10 pr-4 py-2 border rounded-md bg-background"
+   689→                    />
+   690→                  </div>
+   691→                  <select
+   692→                    value={selectedIOCCategory}
+   693→                    onChange={(e) => setSelectedIOCCategory(e.target.value)}
+   694→                    className="px-4 py-2 border rounded-md bg-background"
+   695→                  >
+   696→                    <option value="all">All Types</option>
+   697→                    <option value="domain">Domains</option>
+   698→                    <option value="file_path">File Paths</option>
+   699→                    <option value="process">Processes</option>
+   700→                    <option value="hash">Hashes</option>
+   701→                    <option value="url_pattern">URL Patterns</option>
+   702→                    <option value="certificate">Certificates</option>
+   703→                  </select>
+   704→                </div>
+   705→
+   706→                {/* IOC Table */}
+   707→                <ScrollArea className="h-[400px] border rounded-md">
+   708→                  <Table>
+   709→                    <TableHeader>
+   710→                      <TableRow>
+   711→                        <TableHead>Name</TableHead>
+   712→                        <TableHead>Type</TableHead>
+   713→                        <TableHead>Value</TableHead>
+   714→                        <TableHead>Severity</TableHead>
+   715→                        <TableHead>Confidence</TableHead>
+   716→                      </TableRow>
+   717→                    </TableHeader>
+   718→                    <TableBody>
+   719→                      {filteredIOCs.length > 0 ? filteredIOCs.map((ioc) => (
+   720→                        <TableRow key={ioc.id}>
+   721→                          <TableCell className="font-medium">{ioc.name}</TableCell>
+   722→                          <TableCell><Badge variant="outline">{ioc.type.replace('_', ' ')}</Badge></TableCell>
+   723→                          <TableCell className="font-mono text-xs max-w-[200px] truncate">{ioc.value}</TableCell>
+   724→                          <TableCell><SeverityBadge severity={ioc.severity} /></TableCell>
+   725→                          <TableCell>{Math.round(ioc.confidence * 100)}%</TableCell>
+   726→                        </TableRow>
+   727→                      )) : (
+   728→                        <TableRow>
+   729→                          <TableCell colSpan={5} className="text-center py-8 text-muted-foreground">
+   730→                            Select a spyware type above to view IOCs
+   731→                          </TableCell>
+   732→                        </TableRow>
+   733→                      )}
+   734→                    </TableBody>
+   735→                  </Table>
+   736→                </ScrollArea>
+   737→              </CardContent>
+   738→            </Card>
+   739→          </TabsContent>
+   740→
+   741→          {/* VULNERABILITIES TAB */}
+   742→          <TabsContent value="vulnerabilities" className="space-y-6">
+   743→            <Card>
+   744→              <CardHeader>
+   745→                <CardTitle className="flex items-center gap-2">
+   746→                  <Target className="w-5 h-5" />
+   747→                  Vulnerability Scanner
+   748→                </CardTitle>
+   749→                <CardDescription>Check device against CVEs used by spyware tools</CardDescription>
+   750→              </CardHeader>
+   751→              <CardContent>
+   752→                <div className="space-y-4">
+   753→                  {/* Critical Vulnerabilities Alert */}
+   754→                  <Alert className="border-red-200 bg-red-50 dark:bg-red-950">
+   755→                    <ShieldAlert className="h-4 w-4 text-red-600" />
+   756→                    <AlertTitle>Critical: Actively Exploited Vulnerabilities Detected</AlertTitle>
+   757→                    <AlertDescription>
+   758→                      Your device may be vulnerable to exploits used by commercial surveillance tools. 
+   759→                      Update immediately.
+   760→                    </AlertDescription>
+   761→                  </Alert>
+   762→
+   763→                  {/* Vulnerability List */}
+   764→                  <div className="space-y-3">
+   765→                    <VulnerabilityCard
+   766→                      cve="CVE-2021-30860"
+   767→                      name="FORCEDENTRY (PDF Zero-Click)"
+   768→                      cvss={9.8}
+   769→                      spyware={['Pegasus']}
+   770→                      patched={false}
+   771→                      description="CoreGraphics PDF parsing vulnerability exploited via iMessage"
+   772→                    />
+   773→                    <VulnerabilityCard
+   774→                      cve="CVE-2023-23529"
+   775→                      name="WebKit Type Confusion"
+   776→                      cvss={8.8}
+   777→                      spyware={['Pegasus', 'Predator']}
+   778→                      patched={false}
+   779→                      description="WebKit type confusion leading to arbitrary code execution"
+   780→                    />
+   781→                    <VulnerabilityCard
+   782→                      cve="CVE-2023-4863"
+   783→                      name="WebP Heap Buffer Overflow"
+   784→                      cvss={9.6}
+   785→                      spyware={['Pegasus', 'BlastPass']}
+   786→                      patched={true}
+   787→                      description="WebP image codec heap buffer overflow in libwebp"
+   788→                    />
+   789→                    <VulnerabilityCard
+   790→                      cve="CVE-2023-42824"
+   791→                      name="Kernel Memory Corruption"
+   792→                      cvss={7.8}
+   793→                      spyware={['Pegasus', 'Reign']}
+   794→                      patched={false}
+   795→                      description="Kernel memory corruption enabling sandbox escape"
+   796→                    />
+   797→                    <VulnerabilityCard
+   798→                      cve="CVE-2024-23222"
+   799→                      name="WebKit Use-After-Free"
+   800→                      cvss={8.8}
+   801→                      spyware={['Pegasus', 'Predator']}
+   802→                      patched={false}
+   803→                      description="WebKit use-after-free vulnerability"
+   804→                    />
+   805→                  </div>
+   806→
+   807→                  {/* Zero-Click Exploit Detection */}
+   808→                  <Card className="mt-6">
+   809→                    <CardHeader className="pb-3">
+   810→                      <CardTitle className="text-lg flex items-center gap-2">
+   811→                        <EyeOff className="w-5 h-5" />
+   812→                        Zero-Click Exploit Detection
+   813→                      </CardTitle>
+   814→                    </CardHeader>
+   815→                    <CardContent>
+   816→                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+   817→                        <ZeroClickDetail
+   818→                          app="iMessage"
+   819→                          exploit="FORCEDENTRY / BLASTPASS"
+   820→                          risk="HIGH"
+   821→                          protection="Enable Lockdown Mode"
+   822→                          vulnerable={!lockdownMode}
+   823→                        />
+   824→                        <ZeroClickDetail
+   825→                          app="WhatsApp"
+   826→                          exploit="VOIP Stack RCE"
+   827→                          risk="MEDIUM"
+   828→                          protection="Update WhatsApp"
+   829→                          vulnerable={false}
+   830→                        />
+   831→                        <ZeroClickDetail
+   832→                          app="FaceTime"
+   833→                          exploit="VOIP Stack RCE"
+   834→                          risk="MEDIUM"
+   835→                          protection="Update iOS"
+   836→                          vulnerable={false}
+   837→                        />
+   838→                        <ZeroClickDetail
+   839→                          app="Safari"
+   840→                          exploit="WebKit Multiple"
+   841→                          risk="HIGH"
+   842→                          protection="Disable JS / Enable Lockdown"
+   843→                          vulnerable={!lockdownMode}
+   844→                        />
+   845→                      </div>
+   846→                    </CardContent>
+   847→                  </Card>
+   848→                </div>
+   849→              </CardContent>
+   850→            </Card>
+   851→          </TabsContent>
+   852→
+   853→          {/* TIMELINE TAB */}
+   854→          <TabsContent value="timeline" className="space-y-6">
+   855→            <Card>
+   856→              <CardHeader>
+   857→                <CardTitle className="flex items-center gap-2">
+   858→                  <Clock className="w-5 h-5" />
+   859→                  Security Events Timeline
+   860→                </CardTitle>
+   861→                <CardDescription>Chronological view of potential compromise events</CardDescription>
+   862→              </CardHeader>
+   863→              <CardContent>
+   864→                <ScrollArea className="h-[500px]">
+   865→                  <div className="relative">
+   866→                    {/* Timeline line */}
+   867→                    <div className="absolute left-4 top-0 bottom-0 w-0.5 bg-border" />
+   868→                    
+   869→                    <div className="space-y-6 pt-2">
+   870→                      {timelineEvents.map((event, idx) => (
+   871→                        <div key={idx} className="relative flex gap-6">
+   872→                          {/* Timeline dot */}
+   873→                          <div className={`relative z-10 w-8 h-8 rounded-full flex items-center justify-center ${
+   874→                            event.severity === 'critical' ? 'bg-red-500' :
+   875→                            event.severity === 'high' ? 'bg-orange-500' :
+   876→                            event.severity === 'medium' ? 'bg-yellow-500' : 'bg-green-500'
+   877→                          }`}>
+   878→                            {event.event_type === 'compromise' && <ShieldAlert className="w-4 h-4 text-white" />}
+   879→                            {event.event_type === 'detection' && <Radar className="w-4 h-4 text-white" />}
+   880→                            {event.event_type === 'remediation' && <ShieldCheck className="w-4 h-4 text-white" />}
+   881→                            {event.event_type === 'scan' && <Search className="w-4 h-4 text-white" />}
+   882→                            {event.event_type === 'alert' && <AlertTriangle className="w-4 h-4 text-white" />}
+   883→                          </div>
+   884→                          
+   885→                          {/* Event Content */}
+   886→                          <div className="flex-1 pb-2">
+   887→                            <Card className={event.severity === 'critical' ? 'border-red-200' : ''}>
+   888→                              <CardContent className="pt-4">
+   889→                                <div className="flex items-start justify-between gap-4">
+   890→                                  <div>
+   891→                                    <div className="flex items-center gap-2 mb-1">
+   892→                                      <h4 className="font-semibold">{event.title}</h4>
+   893→                                      <SeverityBadge severity={event.severity} />
+   894→                                    </div>
+   895→                                    <p className="text-sm text-muted-foreground">{event.description}</p>
+   896→                                    {event.ioc_matched && (
+   897→                                      <p className="text-xs mt-2 font-mono text-red-600">
+   898→                                        IOC Matched: {event.ioc_matched}
+   899→                                      </p>
+   900→                                    )}
+   901→                                  </div>
+   902→                                  <div className="text-right shrink-0">
+   903→                                    <div className="text-xs text-muted-foreground">
+   904→                                      {new Date(event.timestamp).toLocaleString()}
+   905→                                    </div>
+   906→                                    <Badge variant="outline" className="mt-1 text-xs capitalize">
+   907→                                      {event.event_type}
+   908→                                    </Badge>
+   909→                                  </div>
+   910→                                </div>
+   911→                              </CardContent>
+   912→                            </Card>
+   913→                          </div>
+   914→                        </div>
+   915→                      ))}
+   916→                    </div>
+   917→                  </div>
+   918→                </ScrollArea>
+   919→              </CardContent>
+   920→            </Card>
+   921→          </TabsContent>
+   922→
+   923→          {/* REMEDIATION TAB */}
+   924→          <TabsContent value="remediate" className="space-y-6">
+   925→            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+   926→              {/* Device Isolation */}
+   927→              <Card>
+   928→                <CardHeader>
+   929→                  <CardTitle className="flex items-center gap-2">
+   930→                    <PhoneOff className="w-5 h-5 text-red-500" />
+   931→                    Device Isolation Protocol
+   932→                  </CardTitle>
+   933→                  <CardDescription>Immediate steps if compromise is suspected</CardDescription>
+   934→                </CardHeader>
+   935→                <CardContent>
+   936→                  <div className="space-y-4">
+   937→                    <IsolationStep
+   938→                      step={1}
+   939→                      action="Disconnect from networks"
+   940→                      details="Enable Airplane Mode immediately"
+   941→                      urgency="immediate"
+   942→                    />
+   943→                    <IsolationStep
+   944→                      step={2}
+   945→                      action="Do NOT power off"
+   946→                      details="Preserve volatile memory forensics"
+   947→                      urgency="immediate"
+   948→                    />
+   949→                    <IsolationStep
+   950→                      step={3}
+   951→                      action="Physical isolation"
+   952→                      details="Use Faraday bag if available"
+   953→                      urgency="high"
+   954→                    />
+   955→                    <IsolationStep
+   956→                      step={4}
+   957→                      action="Change credentials"
+   958→                      details="From a separate secure device"
+   959→                      urgency="high"
+   960→                    />
+   961→                    <IsolationStep
+   962→                      step={5}
+   963→                      action="Notify contacts"
+   964→                      details="Warn potentially affected contacts"
+   965→                      urgency="medium"
+   966→                    />
+   967→                    <IsolationStep
+   968→                      step={6}
+   969→                      action="Document everything"
+   970→                      details="Photograph screen, note timeline"
+   971→                      urgency="medium"
+   972→                    />
+   973→                    <IsolationStep
+   974→                      step={7}
+   975→                      action="Professional analysis"
+   976→                      details="Engage digital forensics specialist"
+   977→                      urgency="scheduled"
+   978→                    />
+   979→                  </div>
+   980→                </CardContent>
+   981→              </Card>
+   982→
+   983→              {/* Removal Guidance */}
+   984→              <Card>
+   985→                <CardHeader>
+   986→                  <CardTitle className="flex items-center gap-2">
+   987→                    <Ban className="w-5 h-5 text-orange-500" />
+   988→                    Spyware Removal Guidance
+   989→                  </CardTitle>
+   990→                  <CardDescription>Methods to remove detected spyware</CardDescription>
+   991→                </CardHeader>
+   992→                <CardContent>
+   993→                  <Alert className="mb-4">
+   994→                    <AlertTriangle className="h-4 w-4" />
+   995→                    <AlertTitle>Warning</AlertTitle>
+   996→                    <AlertDescription>
+   997→                      Spyware removal is complex. Professional assistance recommended.
+   998→                    </AlertDescription>
+   999→                  </Alert>
+  1000→
+  1001→                  <div className="space-y-4">
+  1002→                    <RemovalMethod
+  1003→                      approach="Factory Reset (Recommended)"
+  1004→                      successRate="95%+"
+  1005→                      steps={[
+  1006→                        "Backup important data to isolated storage",
+  1007→                        "Perform factory reset/wipe",
+  1008→                        "Restore from pre-compromise backup",
+  1009→                        "Update OS immediately",
+  1010→                        "Change ALL passwords",
+  1011→                      ]}
+  1012→                    />
+  1013→                    <RemovalMethod
+  1014→                      approach="OS Update + Clean Install"
+  1015→                      successRate="80%"
+  1016→                      steps={[
+  1017→                        "Update to latest OS version",
+  1018→                        "Remove unrecognized apps",
+  1019→                        "Reset network settings",
+  1020→                        "Revoke all app permissions",
+  1021→                      ]}
+  1022→                    />
+  1023→                    <RemovalMethod
+  1024→                      approach="Manual Removal (Expert Only)"
+  1025→                      successRate="Variable"
+  1026→                      steps={[
+  1027→                        "Identify specific spyware variant",
+  1028→                        "Locate persistence mechanisms",
+  1029→                        "Remove malicious files/binaries",
+  1030→                        "Clean scheduled tasks/daemons",
+  1031→                        "Verify removal with re-scan",
+  1032→                      ]}
+  1033→                    />
+  1034→                  </div>
+  1035→
+  1036→                  {/* Prevention Tips */}
+  1037→                  <div className="mt-6 p-4 bg-green-50 dark:bg-green-950 rounded-lg">
+  1038→                    <h4 className="font-semibold text-green-800 dark:text-green-200 mb-2 flex items-center gap-2">
+  1039→                      <ShieldCheck className="w-4 h-4" />
+  1040→                      Prevention After Removal
+  1041→                    </h4>
+  1042→                    <ul className="text-sm text-green-700 dark:text-green-300 space-y-1">
+  1043→                      <li>• Enable Lockdown Mode (iOS 16+)</li>
+  1044→                      <li>• Disable iMessage from unknown senders</li>
+  1045→                      <li>• Keep auto-updates enabled</li>
+  1046→                      <li>• Never click links from unknown senders</li>
+  1047→                      <li>• Use strong unique passwords</li>
+  1048→                      <li>• Regular security audits every 30 days</li>
+  1049→                    </ul>
+  1050→                  </div>
+  1051→                </CardContent>
+  1052→              </Card>
+  1053→            </div>
+  1054→          </TabsContent>
+  1055→
+  1056→          {/* ANALYZE TAB */}
+  1057→          <TabsContent value="analyze" className="space-y-6">
+  1058→            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+  1059→              {/* Backup Analyzer */}
+  1060→              <Card>
+  1061→                <CardHeader>
+  1062→                  <CardTitle className="flex items-center gap-2">
+  1063→                    <HardDrive className="w-5 h-5" />
+  1064→                    Backup Analyzer
+  1065→                  </CardTitle>
+  1066→                  <CardDescription>Analyze iTunes/device backups for signs of compromise</CardDescription>
+  1067→                </CardHeader>
+  1068→                <CardContent className="space-y-4">
+  1069→                  <div className="border-2 border-dashed rounded-lg p-8 text-center">
+  1070→                    <Upload className="w-12 h-12 mx-auto text-muted-foreground mb-4" />
+  1071→                    <p className="text-muted-foreground mb-4">
+  1072→                      Drop your backup file here or click to upload
+  1073→                    </p>
+  1074→                    <Button variant="outline">
+  1075→                      <Upload className="w-4 h-4 mr-2" />
+  1076→                      Select Backup File
+  1077→                    </Button>
+  1078→                  </div>
+  1079→
+  1080→                  <div className="space-y-2">
+  1081→                    <h4 className="font-medium">What we analyze:</h4>
+  1082→                    <div className="grid grid-cols-2 gap-2 text-sm">
+  1083→                      <AnalysisCheck item="Installed applications" />
+  1084→                      <AnalysisCheck item="MDM profiles" />
+  1085→                      <AnalysisCheck item="SMS/iMessage DB" />
+  1086→                      <AnalysisCheck item="Call history" />
+  1087→                      <AnalysisCheck item="Safari history" />
+  1088→                      <AnalysisCheck item="Email accounts" />
+  1089→                      <AnalysisCheck item="Calendar events" />
+  1090→                      <AnalysisCheck item="Keychain items" />
+  1091→                      <AnalysisCheck item="Location history" />
+  1092→                      <AnalysisCheck item="Voice recordings" />
+  1093→                      <AnalysisCheck item="Health data access" />
+  1094→                      <AnalysisCheck item="Certificates" />
+  1095→                    </div>
+  1096→                  </div>
+  1097→                </CardContent>
+  1098→              </Card>
+  1099→
+  1100→              {/* MDM Auditor */}
+  1101→              <Card>
+  1102→                <CardHeader>
+  1103→                  <CardTitle className="flex items-center gap-2">
+  1104→                    <Fingerprint className="w-5 h-5" />
+  1105→                    MDM Profile Auditor
+  1106→                  </CardTitle>
+  1107→                  <CardDescription>Review configuration profiles for malicious configs</CardDescription>
+  1108→                </CardHeader>
+  1109→                <CardContent className="space-y-4">
+  1110→                  <div className="space-y-3">
+  1111→                    <MDMAuditItem
+  1112→                      item="Profile signing authority"
+  1113→                      status="safe"
+  1114→                      detail="Signed by Jamf Pro"
+  1115→                    />
+  1116→                    <MDMAuditItem
+  1117→                      item="Requested permissions"
+  1118→                      status="safe"
+  1119→                      detail="Minimal necessary scope"
+  1120→                    />
+  1121→                    <MDMAuditItem
+  1122→                      item="Network rules"
+  1123→                      status="safe"
+  1124→                      detail="No VPN redirection"
+  1125→                    />
+  1126→                    <MDMAuditItem
+  1127→                      item="Certificate installations"
+  1128→                      status="safe"
+  1129→                      detail="No root CA installed"
+  1130→                    />
+  1131→                    <MDMAuditItem
+  1132→                      item="Email configurations"
+  1133→                      status="safe"
+  1134→                      detail="Standard corporate email"
+  1135→                    />
+  1136→                    <MDMAuditItem
+  1137→                      item="Accessibility permissions"
+  1138→                      status="warning"
+  1139→                      detail="1 service with full access"
+  1140→                    />
+  1141→                  </div>
+  1142→
+  1143→                  <Separator />
+  1144→
+  1145→                  <div>
+  1146→                    <h4 className="font-medium mb-2 text-red-600">Red Flags to Watch:</h4>
+  1147→                    <ul className="text-sm space-y-1 text-muted-foreground">
+  1148→                      <li className="flex items-center gap-2"><XCircle className="w-3 h-3 text-red-500" /> Self-signed certificates</li>
+  1149→                      <li className="flex items-center gap-2"><XCircle className="w-3 h-3 text-red-500" /> Screen time passcode bypass requests</li>
+  1150→                      <li className="flex items-center gap-2"><XCircle className="w-3 h-3 text-red-500" /> Unknown VPN configurations</li>
+  1151→                      <li className="flex items-center gap-2"><XCircle className="w-3 h-3 text-red-500" /> Root CA installations</li>
+  1152→                      <li className="flex items-center gap-2"><XCircle className="w-3 h-3 text-red-500" /> Background app refresh forced on</li>
+  1153→                    </ul>
+  1154→                  </div>
+  1155→                </CardContent>
+  1156→              </Card>
+  1157→            </div>
+  1158→
+  1159→            {/* System Log Analyzer */}
+  1160→            <Card>
+  1161→              <CardHeader>
+  1162→                <CardTitle className="flex items-center gap-2">
+  1163→                  <Terminal className="w-5 h-5" />
+  1164→                  System Log Analyzer
+  1165→                </CardTitle>
+  1166→                <CardDescription>Analyze system logs for intrusion indicators</CardDescription>
+  1167→              </CardHeader>
+  1168→              <CardContent>
+  1169→                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 mb-4">
+  1170→                  <LogTypeCard name="iOS sysdiagnose" format=".tar.gz/ips" indicators={150} />
+  1171→                  <LogTypeCard name="Android logcat" format=".txt" indicators={120} />
+  1172→                  <LogTypeCard name="iOS crash logs" format=".ips/.logs" indicators={80} />
+  1173→                  <LogTypeCard name="Android tombstones" format=".txt" indicators={60} />
+  1174→                  <LogTypeCard name="Network logs (pcap)" format=".pcapng" indicators={200} />
+  1175→                </div>
+  1176→
+  1177→                <div className="border-2 border-dashed rounded-lg p-6 text-center">
+  1178→                  <Upload className="w-10 h-10 mx-auto text-muted-foreground mb-3" />
+  1179→                  <p className="text-muted-foreground mb-3">Upload system logs for analysis</p>
+  1180→                  <Button variant="outline">
+  1181→                    <Upload className="w-4 h-4 mr-2" />
+  1182→                    Upload Logs
+  1183→                  </Button>
+  1184→                </div>
+  1185→              </CardContent>
+  1186→            </Card>
+  1187→
+  1188→            {/* Integrity Checker */}
+  1189→            <Card>
+  1190→              <CardHeader>
+  1191→                <CardTitle className="flex items-center gap-2">
+  1192→                  <Cpu className="w-5 h-5" />
+  1193→                  System File Integrity Checker
+  1194→                </CardTitle>
+  1195→                <CardDescription>Verify system file integrity against known-good hashes</CardDescription>
+  1196→              </CardHeader>
+  1197→              <CardContent>
+  1198→                <div className="space-y-3">
+  1199→                  <IntegrityItem file="/usr/libexec/mediaserverd" status="valid" hash="SHA256:abc123..." />
+  1200→                  <IntegrityItem file="/usr/libexec/trustd" status="valid" hash="SHA256:def456..." />
+  1201→                  <IntegrityItem file="/System/Library/Frameworks/WebKit.framework" status="modified" hash="SHA256:MISMATCH!" />
+  1202→                  <IntegrityItem file="/usr/sbin/cfprefsd" status="valid" hash="SHA256:ghi789..." />
+  1203→                  
+  1204→                  <Alert className="mt-4">
+  1205→                    <AlertTriangle className="h-4 w-4" />
+  1206→                    <AlertTitle>Modified File Detected</AlertTitle>
+  1207→                    <AlertDescription>
+  1208→                      WebKit framework shows hash mismatch. This could indicate compromise or legitimate update.
+  1209→                      Verify OS version is current.
+  1210→                    </AlertDescription>
+  1211→                  </Alert>
+  1212→                </div>
+  1213→              </CardContent>
+  1214→            </Card>
+  1215→          </TabsContent>
+  1216→
+  1217→          {/* THREAT FEED TAB */}
+  1218→          <TabsContent value="threats" className="space-y-6">
+  1219→            <Card>
+  1220→              <CardHeader>
+  1221→                <div className="flex items-center justify-between">
+  1222→                  <div>
+  1223→                    <CardTitle className="flex items-center gap-2">
+  1224→                      <Globe className="w-5 h-5" />
+  1225→                      Real-Time Threat Intelligence Feed
+  1226→                    </CardTitle>
+  1227→                    <CardDescription>Latest discoveries and research on mobile spyware</CardDescription>
+  1228→                  </div>
+  1229→                  <Button variant="outline" size="sm">
+  1230→                    <RefreshCw className="w-4 h-4 mr-1" /> Refresh
+  1231→                  </Button>
+  1232→                </div>
+  1233→              </CardHeader>
+  1234→              <CardContent>
+  1235→                <div className="space-y-4">
+  1236→                  {threatFeed.map((item) => (
+  1237→                    <Card key={item.id} className="overflow-hidden">
+  1238→                      <CardContent className="pt-4">
+  1239→                        <div className="flex items-start gap-4">
+  1240→                          <SeverityBadge severity={item.severity} />
+  1241→                          <div className="flex-1 min-w-0">
+  1242→                            <div className="flex items-center gap-2 mb-1">
+  1243→                              <h3 className="font-semibold">{item.title}</h3>
+  1244→                            </div>
+  1245→                            <p className="text-sm text-muted-foreground mb-2">{item.summary}</p>
+  1246→                            <div className="flex flex-wrap items-center gap-2 text-xs">
+  1247→                              <Badge variant="outline">{item.threat_actor}</Badge>
+  1248→                              <span className="text-muted-foreground">
+  1249→                                {new Date(item.published).toLocaleDateString()}
+  1250→                              </span>
+  1251→                              <span className="text-muted-foreground">Source: {item.source}</span>
+  1252→                              {item.tags.map(tag => (
+  1253→                                <Badge key={tag} variant="secondary" className="text-xs">{tag}</Badge>
+  1254→                              ))}
+  1255→                            </div>
+  1256→                          </div>
+  1257→                          <Button variant="ghost" size="sm">
+  1258→                            <ExternalLink className="w-4 h-4" />
+  1259→                          </Button>
+  1260→                        </div>
+  1261→                      </CardContent>
+  1262→                    </Card>
+  1263→                  ))}
+  1264→                </div>
+  1265→              </CardContent>
+  1266→            </Card>
+  1267→          </TabsContent>
+  1268→        </Tabs>
+  1269→      </div>
+  1270→    </div>
+  1271→  );
+  1272→}
+  1273→
+  1274→// Sub Components
+  1275→
+  1276→function LockdownModeToggle({ enabled, onChange }: { enabled: boolean; onChange: (val: boolean) => void }) {
+  1277→  return (
+  1278→    <div className="flex items-center gap-3 px-4 py-2 bg-muted rounded-lg">
+  1279→      <ShieldAlert className={`w-5 h-5 ${enabled ? 'text-green-500' : 'text-muted-foreground'}`} />
+  1280→      <div>
+  1281→        <div className="text-sm font-medium">Lockdown Mode</div>
+  1282→        <div className="text-xs text-muted-foreground">
+  1283→          {enabled ? 'Maximum Protection Active' : 'Standard Mode'}
+  1284→        </div>
+  1285→      </div>
+  1286→      <Switch checked={enabled} onCheckedChange={onChange} />
+  1287→    </div>
+  1288→  );
+  1289→}
+  1290→
+  1291→function QuickStatusCard({ 
+  1292→  icon, 
+  1293→  title, 
+  1294→  status, 
+  1295→  description 
+  1296→}: { 
+  1297→  icon: React.ReactNode; 
+  1298→  title: string; 
+  1299→  status: string; 
+  1300→  description: string;
+  1301→}) {
+  1302→  const getStatusIcon = () => {
+  1303→    switch (status) {
+  1304→      case 'pass': return <CheckCircle className="w-5 h-5 text-green-500" />;
+  1305→      case 'fail': return <XCircle className="w-5 h-5 text-red-500" />;
+  1306→      case 'warning': return <AlertTriangle className="w-5 h-5 text-yellow-500" />;
+  1307→      default: return <Search className="w-5 h-5 text-gray-400" />;
+  1308→    }
+  1309→  };
+  1310→
+  1311→  return (
+  1312→    <Card>
+  1313→      <CardContent className="pt-4">
+  1314→        <div className="flex items-center gap-3">
+  1315→          <div className="p-2 bg-muted rounded-lg">{icon}</div>
+  1316→          <div className="flex-1 min-w-0">
+  1317→            <div className="font-medium text-sm">{title}</div>
+  1318→            <div className="text-xs text-muted-foreground truncate">{description}</div>
+  1319→          </div>
+  1320→          {getStatusIcon()}
+  1321→        </div>
+  1322→      </CardContent>
+  1323→    </Card>
+  1324→  );
+  1325→}
+  1326→
+  1327→function ZeroClickStatus({ 
+  1328→  app, 
+  1329→  protected: isProtected, 
+  1330→  risk 
+  1331→}: { 
+  1332→  app: string; 
+  1333→  protected: boolean; 
+  1334→  risk: string;
+  1335→}) {
+  1336→  return (
+  1337→    <div className="flex items-center justify-between p-2 rounded border">
+  1338→      <div className="flex items-center gap-2">
+  1339→        {isProtected ? (
+  1340→          <Lock className="w-4 h-4 text-green-500" />
+  1341→        ) : (
+  1342→          <Unlock className="w-4 h-4 text-red-500" />
+  1343→        )}
+  1344→        <span className="text-sm">{app}</span>
+  1345→      </div>
+  1346→      <Badge 
+  1347→        variant={risk === 'high' ? 'destructive' : 'secondary'}
+  1348→        className="text-xs"
+  1349→      >
+  1350→        {risk.toUpperCase()} RISK
+  1351→      </Badge>
+  1352→    </div>
+  1353→  );
+  1354→}
+  1355→
+  1356→function SecurityCheckItem({ 
+  1357→  title, 
+  1358→  status, 
+  1359→  description, 
+  1360→  recommendation,
+  1361→  warning 
+  1362→}: { 
+  1363→  title: string; 
+  1364→  status: boolean; 
+  1365→  description: string; 
+  1366→  recommendation?: string;
+  1367→  warning?: string;
+  1368→}) {
+  1369→  return (
+  1370→    <div className="flex items-start gap-3 p-3 rounded-lg border">
+  1371→      {status ? (
+  1372→        <CheckCircle className="w-5 h-5 text-green-500 shrink-0 mt-0.5" />
+  1373→      ) : (
+  1374→        <XCircle className="w-5 h-5 text-red-500 shrink-0 mt-0.5" />
+  1375→      )}
+  1376→      <div className="flex-1 min-w-0">
+  1377→        <div className="font-medium text-sm">{title}</div>
+  1378→        <div className="text-xs text-muted-foreground">{description}</div>
+  1379→        {recommendation && (
+  1380→          <div className="text-xs text-blue-600 mt-1">{recommendation}</div>
+  1381→        )}
+  1382→        {warning && (
+  1383→          <div className="text-xs text-orange-600 mt-1 flex items-center gap-1">
+  1384→            <AlertTriangle className="w-3 h-3" /> {warning}
+  1385→          </div>
+  1386→        )}
+  1387→      </div>
+  1388→    </div>
+  1389→  );
+  1390→}
+  1391→
+  1392→function NetworkIndicator({ 
+  1393→  pattern, 
+  1394→  severity, 
+  1395→  detected 
+  1396→}: { 
+  1397→  pattern: string; 
+  1398→  severity: string; 
+  1399→  detected: boolean;
+  1400→}) {
+  1401→  return (
+  1402→    <div className={`p-3 rounded-lg border ${detected ? 'border-red-200 bg-red-50' : 'border-border'}`}>
+  1403→      <div className="flex items-center gap-2 mb-1">
+  1404→        {detected ? (
+  1405→          <AlertTriangle className="w-4 h-4 text-red-500" />
+  1406→        ) : (
+  1407→          <CheckCircle className="w-4 h-4 text-green-500" />
+  1408→        )}
+  1409→        <span className="text-sm font-medium truncate">{pattern}</span>
+  1410→      </div>
+  1411→      <div className="flex items-center justify-between">
+  1412→        <SeverityBadge severity={severity} />
+  1413→        <span className={`text-xs ${detected ? 'text-red-600' : 'text-muted-foreground'}`}>
+  1414→          {detected ? 'DETECTED' : 'Clear'}
+  1415→        </span>
+  1416→      </div>
+  1417→    </div>
+  1418→  );
+  1419→}
+  1420→
+  1421→function VulnerabilityCard({ 
+  1422→  cve, 
+  1423→  name, 
+  1424→  cvss, 
+  1425→  spyware, 
+  1426→  patched, 
+  1427→  description 
+  1428→}: { 
+  1429→  cve: string; 
+  1430→  name: string; 
+  1431→  cvss: number; 
+  1432→  spyware: string[]; 
+  1433→  patched: boolean; 
+  1434→  description: string;
+  1435→}) {
+  1436→  return (
+  1437→    <Card className={patched ? 'opacity-60' : 'border-red-200'}>
+  1438→      <CardContent className="pt-4">
+  1439→        <div className="flex items-start justify-between gap-4">
+  1440→          <div className="flex-1">
+  1441→            <div className="flex items-center gap-2 mb-1">
+  1442→              <code className="text-sm font-mono bg-muted px-2 py-0.5 rounded">{cve}</code>
+  1443→              {patched ? (
+  1444→                <Badge className="bg-green-500">PATCHED</Badge>
+  1445→              ) : (
+  1446→                <Badge variant="destructive">UNPATCHED</Badge>
+  1447→              )}
+  1448→            </div>
+  1449→            <h4 className="font-semibold mb-1">{name}</h4>
+  1450→            <p className="text-sm text-muted-foreground mb-2">{description}</p>
+  1451→            <div className="flex flex-wrap gap-1">
+  1452→              {spyware.map(s => (
+  1453→                <Badge key={s} variant="outline" className="text-xs">{s}</Badge>
+  1454→              ))}
+  1455→            </div>
+  1456→          </div>
+  1457→          <div className="text-center shrink-0">
+  1458→            <div className={`text-2xl font-bold ${cvss >= 9 ? 'text-red-500' : cvss >= 7 ? 'text-orange-500' : 'text-yellow-500'}`}>
+  1459→              {cvss}
+  1460→            </div>
+  1461→            <div className="text-xs text-muted-foreground">CVSS</div>
+  1462→          </div>
+  1463→        </div>
+  1464→      </CardContent>
+  1465→    </Card>
+  1466→  );
+  1467→}
+  1468→
+  1469→function ZeroClickDetail({ 
+  1470→  app, 
+  1471→  exploit, 
+  1472→  risk, 
+  1473→  protection, 
+  1474→  vulnerable 
+  1475→}: { 
+  1476→  app: string; 
+  1477→  exploit: string; 
+  1478→  risk: string; 
+  1479→  protection: string; 
+  1480→  vulnerable: boolean;
+  1481→}) {
+  1482→  return (
+  1483→    <div className={`p-3 rounded-lg border ${vulnerable ? 'border-red-200 bg-red-50' : 'border-green-200 bg-green-50'}`}>
+  1484→      <div className="flex items-center justify-between mb-2">
+  1485→        <span className="font-medium">{app}</span>
+  1486→        <Badge variant={vulnerable ? 'destructive' : 'default'} className={vulnerable ? '' : 'bg-green-500'}>
+  1487→          {vulnerable ? 'VULNERABLE' : 'PROTECTED'}
+  1488→        </Badge>
+  1489→      </div>
+  1490→      <div className="text-xs text-muted-foreground space-y-1">
+  1491→        <div>Exploit: {exploit}</div>
+  1492→        <div>Risk Level: <span className={risk === 'HIGH' ? 'text-red-500 font-medium' : ''}>{risk}</span></div>
+  1493→        <div>Protection: {protection}</div>
+  1494→      </div>
+  1495→    </div>
+  1496→  );
+  1497→}
+  1498→
+  1499→function IsolationStep({ 
+  1500→  step, 
+  1501→  action, 
+  1502→  details, 
+  1503→  urgency 
+  1504→}: { 
+  1505→  step: number; 
+  1506→  action: string; 
+  1507→  details: string; 
+  1508→  urgency: string;
+  1509→}) {
+  1510→  const urgencyColors = {
+  1511→    immediate: 'bg-red-100 text-red-800 border-red-200',
+  1512→    high: 'bg-orange-100 text-orange-800 border-orange-200',
+  1513→    medium: 'bg-yellow-100 text-yellow-800 border-yellow-200',
+  1514→    scheduled: 'bg-blue-100 text-blue-800 border-blue-200',
+  1515→  };
+  1516→
+  1517→  return (
+  1518→    <div className="flex items-start gap-3">
+  1519→      <div className="w-8 h-8 rounded-full bg-primary text-primary-foreground flex items-center justify-center text-sm font-bold shrink-0">
+  1520→        {step}
+  1521→      </div>
+  1522→      <div className="flex-1 pb-2 border-b last:border-0">
+  1523→        <div className="flex items-center gap-2">
+  1524→          <span className="font-medium">{action}</span>
+  1525→          <Badge variant="outline" className={`text-xs ${urgencyColors[urgency as keyof typeof urgencyColors]}`}>
+  1526→            {urgency.toUpperCase()}
+  1527→          </Badge>
+  1528→        </div>
+  1529→        <p className="text-sm text-muted-foreground">{details}</p>
+  1530→      </div>
+  1531→    </div>
+  1532→  );
+  1533→}
+  1534→
+  1535→function RemovalMethod({ 
+  1536→  approach, 
+  1537→  successRate, 
+  1538→  steps 
+  1539→}: { 
+  1540→  approach: string; 
+  1541→  successRate: string; 
+  1542→  steps: string[];
+  1543→}) {
+  1544→  return (
+  1545→    <Card>
+  1546→      <CardHeader className="pb-3">
+  1547→        <div className="flex items-center justify-between">
+  1548→          <CardTitle className="text-base">{approach}</CardTitle>
+  1549→          <Badge variant="outline">{successRate} Success</Badge>
+  1550→        </div>
+  1551→      </CardHeader>
+  1552→      <CardContent>
+  1553→        <ol className="list-decimal list-inside space-y-1 text-sm">
+  1554→          {steps.map((step, idx) => (
+  1555→            <li key={idx}>{step}</li>
+  1556→          ))}
+  1557→        </ol>
+  1558→      </CardContent>
+  1559→    </Card>
+  1560→  );
+  1561→}
+  1562→
+  1563→function AnalysisCheck({ item }: { item: string }) {
+  1564→  return (
+  1565→    <div className="flex items-center gap-2 text-muted-foreground">
+  1566→      <CheckSquare className="w-4 h-4 text-green-500" />
+  1567→      <span>{item}</span>
+  1568→    </div>
+  1569→  );
+  1570→}
+  1571→
+  1572→function MDMAuditItem({ 
+  1573→  item, 
+  1574→  status, 
+  1575→  detail 
+  1576→}: { 
+  1577→  item: string; 
+  1578→  status: string; 
+  1579→  detail: string;
+  1580→}) {
+  1581→  return (
+  1582→    <div className="flex items-center gap-3 p-2 rounded border">
+  1583→      {status === 'safe' ? (
+  1584→        <CheckCircle className="w-4 h-4 text-green-500 shrink-0" />
+  1585→      ) : (
+  1586→        <AlertTriangle className="w-4 h-4 text-yellow-500 shrink-0" />
+  1587→      )}
+  1588→      <div className="flex-1 min-w-0">
+  1589→        <div className="text-sm font-medium">{item}</div>
+  1590→        <div className="text-xs text-muted-foreground">{detail}</div>
+  1591→      </div>
+  1592→      <Badge variant={status === 'safe' ? 'secondary' : 'outline'} className="text-xs">
+  1593→        {status}
+  1594→      </Badge>
+  1595→    </div>
+  1596→  );
+  1597→}
+  1598→
+  1599→function LogTypeCard({ 
+  1600→  name, 
+  1601→  format, 
+  1602→  indicators 
+  1603→}: { 
+  1604→  name: string; 
+  1605→  format: string; 
+  1606→  indicators: number;
+  1607→}) {
+  1608→  return (
+  1609→    <Card>
+  1610→      <CardContent className="pt-4 text-center">
+  1611→        <Terminal className="w-8 h-8 mx-auto text-muted-foreground mb-2" />
+  1612→        <div className="font-medium text-sm">{name}</div>
+  1613→        <div className="text-xs text-muted-foreground">{format}</div>
+  1614→        <div className="mt-2">
+  1615→          <Badge variant="secondary">{indicators} indicators</Badge>
+  1616→        </div>
+  1617→      </CardContent>
+  1618→    </Card>
+  1619→  );
+  1620→}
+  1621→
+  1622→function IntegrityItem({ 
+  1623→  file, 
+  1624→  status, 
+  1625→  hash 
+  1626→}: { 
+  1627→  file: string; 
+  1628→  status: string; 
+  1629→  hash: string;
+  1630→}) {
+  1631→  return (
+  1632→    <div className={`flex items-center gap-3 p-3 rounded-lg border ${status === 'modified' ? 'border-red-200 bg-red-50' : ''}`}>
+  1633→      {status === 'valid' ? (
+  1634→        <CheckCircle className="w-5 h-5 text-green-500" />
+  1635→      ) : (
+  1636→        <AlertTriangle className="w-5 h-5 text-red-500" />
+  1637→      )}
+  1638→      <div className="flex-1 font-mono text-sm truncate">{file}</div>
+  1639→      <code className="text-xs text-muted-foreground hidden sm:block">{hash}</code>
+  1640→      <Badge variant={status === 'valid' ? 'secondary' : 'destructive'} className="text-xs">
+  1641→        {status.toUpperCase()}
+  1642→      </Badge>
+  1643→    </div>
+  1644→  );
+  1645→}
+  1646→

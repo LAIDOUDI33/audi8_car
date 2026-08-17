@@ -1,0 +1,1435 @@
+     1→'use client';
+     2→
+     3→import React, { useState, useEffect, useCallback } from 'react';
+     4→import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+     5→import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+     6→import { Badge } from '@/components/ui/badge';
+     7→import { Button } from '@/components/ui/button';
+     8→import { Input } from '@/components/ui/input';
+     9→import { 
+    10→  Users, UserCheck, UserX, AlertTriangle, Eye, Search, Shield, FileText, Mail, Download,
+    11→  Clock, TrendingUp, Activity, Lock, Ban, CheckCircle, Warning, ChevronDown, ChevronUp,
+    12→  AlertCircle, Database, Globe, Terminal, Target, Zap, BarChart3, Settings, RefreshCw
+    13→} from 'lucide-react';
+    14→
+    15→// Types
+    16→interface UserProfile {
+    17→  id: string;
+    18→  name: string;
+    19→  email: string;
+    20→  department: string;
+    21→  role: string;
+    22→  riskScore: number;
+    23→  riskLevel: 'critical' | 'high' | 'medium' | 'low';
+    24→  status: 'active' | 'suspended' | 'under-investigation' | 'terminated';
+    25→  lastActivity: string;
+    26→}
+    27→
+    28→interface Alert {
+    29→  id: string;
+    30→  userId: string;
+    31→  userName: string;
+    32→  type: string;
+    33→  severity: 'critical' | 'high' | 'medium' | 'low';
+    34→  title: string;
+    35→  description: string;
+    36→  status: string;
+    37→  createdAt: string;
+    38→  riskScore: number;
+    39→  mitreId?: string;
+    40→}
+    41→
+    42→interface Anomaly {
+    43→  id: string;
+    44→  userId: string;
+    45→  userName: string;
+    46→  type: string;
+    47→  severity: string;
+    48→  description: string;
+    49→  deviationPercent: number;
+    50→  mlConfidence: number;
+    51→  category: string;
+    52→  detectedAt: string;
+    53→}
+    54→
+    55→interface DLPPolicy {
+    56→  id: string;
+    57→  name: string;
+    58→  type: string;
+    59→  status: string;
+    60→  sensitivity: string;
+    61→  violationCount: number;
+    62→  lastTriggered?: string;
+    63→}
+    64→
+    65→interface DLPViolation {
+    66→  id: string;
+    67→  policyName: string;
+    68→  userName: string;
+    69→  fileName: string;
+    70→  action: string;
+    71→  severity: string;
+    72→  status: string;
+    73→  timestamp: string;
+    74→  riskScore: number;
+    75→}
+    76→
+    77→interface ExfiltrationAttempt {
+    78→  id: string;
+    79→  userName: string;
+    80→  method: string;
+    81→  dataSize: number;
+    82→  destination: string;
+    83→  status: string;
+    84→  riskScore: number;
+    85→  timestamp: string;
+    86→}
+    87→
+    88→interface TimelineEvent {
+    89→  id: string;
+    90→  timestamp: string;
+    91→  type: string;
+    92→  description: string;
+    93→  severity: string;
+    94→  riskScore: number;
+    95→}
+    96→
+    97→// API helper
+    98→const API_BASE = '';
+    99→
+   100→const fetchData = async <T,>(endpoint: string): Promise<T> => {
+   101→  try {
+   102→    const response = await fetch(`${API_BASE}/api${endpoint}?XTransformPort=3191`);
+   103→    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+   104→    return response.json();
+   105→  } catch (error) {
+   106→    console.error(`Error fetching ${endpoint}:`, error);
+   107→    throw error;
+   108→  }
+   109→};
+   110→
+   111→// Utility functions
+   112→const formatBytes = (bytes: number): string => {
+   113→  if (bytes === 0) return '0 B';
+   114→  const k = 1024;
+   115→  const sizes = ['B', 'KB', 'MB', 'GB'];
+   116→  const i = Math.floor(Math.log(bytes) / Math.log(k));
+   117→  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(2))} ${sizes[i]}`;
+   118→};
+   119→
+   120→const formatTime = (dateStr: string): string => {
+   121→  const date = new Date(dateStr);
+   122→  return date.toLocaleString();
+   123→};
+   124→
+   125→const getRiskColor = (score: number): string => {
+   126→  if (score >= 80) return 'text-red-600 bg-red-50 border-red-200';
+   127→  if (score >= 60) return 'text-orange-600 bg-orange-50 border-orange-200';
+   128→  if (score >= 40) return 'text-yellow-600 bg-yellow-50 border-yellow-200';
+   129→  return 'text-green-600 bg-green-50 border-green-200';
+   130→};
+   131→
+   132→const getSeverityColor = (severity: string): string => {
+   133→  switch (severity) {
+   134→    case 'critical': return 'bg-red-100 text-red-800 border-red-300';
+   135→    case 'high': return 'bg-orange-100 text-orange-800 border-orange-300';
+   136→    case 'medium': return 'bg-yellow-100 text-yellow-800 border-yellow-300';
+   137→    case 'low': return 'bg-blue-100 text-blue-800 border-blue-300';
+   138→    default: return 'bg-gray-100 text-gray-800 border-gray-300';
+   139→  }
+   140→};
+   141→
+   142→const getStatusIcon = (status: string) => {
+   143→  switch (status) {
+   144→    case 'active':
+   145→    case 'resolved':
+   146→      return <CheckCircle className="h-4 w-4 text-green-500" />;
+   147→    case 'investigating':
+   148→    case 'under-investigation':
+   149→      return <Eye className="h-4 w-4 text-blue-500" />;
+   150→    case 'open':
+   151→      return <AlertTriangle className="h-4 w-4 text-orange-500" />;
+   152→    case 'blocked':
+   153→    case 'suspended':
+   154→    case 'terminated':
+   155→      return <Ban className="h-4 w-4 text-red-500" />;
+   156→    default:
+   157→      return <AlertCircle className="h-4 w-4 text-gray-500" />;
+   158→  }
+   159→};
+   160→
+   161→// Main Component
+   162→export function InsiderThreatDashboard() {
+   163→  const [activeTab, setActiveTab] = useState('overview');
+   164→  const [loading, setLoading] = useState(true);
+   165→  const [error, setError] = useState<string | null>(null);
+   166→  
+   167→  // Data states
+   168→  const [users, setUsers] = useState<UserProfile[]>([]);
+   169→  const [alerts, setAlerts] = useState<Alert[]>([]);
+   170→  const [anomalies, setAnomalies] = useState<Anomaly[]>([]);
+   171→  const [dlpPolicies, setDlpPolicies] = useState<DLPPolicy[]>([]);
+   172→  const [dlpViolations, setDlpViolations] = useState<DLPViolation[]>([]);
+   173→  const [exfiltrationAttempts, setExfiltrationAttempts] = useState<ExfiltrationAttempt[]>([]);
+   174→  const [timelineEvents, setTimelineEvents] = useState<TimelineEvent[]>([]);
+   175→  const [dashboardMetrics, setDashboardMetrics] = useState<any>(null);
+   176→
+   177→  // Fetch all data
+   178→  const fetchAllData = useCallback(async () => {
+   179→    setLoading(true);
+   180→    setError(null);
+   181→    
+   182→    try {
+   183→      const [
+   184→        usersData,
+   185→        alertsData,
+   186→        anomaliesData,
+   187→        policiesData,
+   188→        violationsData,
+   189→        exfilData,
+   190→        timelineData,
+   191→        metricsData
+   192→      ] = await Promise.all([
+   193→        fetchData<any>('/users'),
+   194→        fetchData<any>('/alerts'),
+   195→        fetchData<any>('/behavior/anomaly'),
+   196→        fetchData<any>('/policies/dlp'),
+   197→        fetchData<any>('/policies/dlp/violations'),
+   198→        fetchData<any>('/data/exfiltration'),
+   199→        fetchData<any>('/users/USR-001/timeline'),
+   200→        fetchData<any>('/dashboard/metrics')
+   201→      ]);
+   202→
+   203→      setUsers(usersData.users || []);
+   204→      setAlerts(alertsData.alerts || []);
+   205→      setAnomalies(anomaliesData.results?.anomalies || anomaliesData.anomalies || []);
+   206→      setDlpPolicies(policiesData.policies || []);
+   207→      setDlpViolations(violationsData.violations || []);
+   208→      setExfiltrationAttempts(exfilData.attempts || []);
+   209→      setTimelineEvents(timelineData.events || []);
+   210→      setDashboardMetrics(metricsData);
+   211→    } catch (err) {
+   212→      setError('Failed to load data. Please ensure the insider-threat service is running.');
+   213→      console.error(err);
+   214→    } finally {
+   215→      setLoading(false);
+   216→    }
+   217→  }, []);
+   218→
+   219→  useEffect(() => {
+   220→    fetchAllData();
+   221→  }, [fetchAllData]);
+   222→
+   223→  // Loading state
+   224→  if (loading && users.length === 0) {
+   225→    return (
+   226→      <div className="flex items-center justify-center min-h-[400px]">
+   227→        <div className="text-center space-y-4">
+   228→          <RefreshCw className="h-8 w-8 animate-spin mx-auto text-primary" />
+   229→          <p className="text-muted-foreground">Loading Insider Threat Dashboard...</p>
+   230→        </div>
+   231→      </div>
+   232→    );
+   233→  }
+   234→
+   235→  // Error state
+   236→  if (error && users.length === 0) {
+   237→    return (
+   238→      <div className="flex items-center justify-center min-h-[400px]">
+   239→        <Card className="max-w-md">
+   240→          <CardContent className="pt-6 text-center space-y-4">
+   241→            <AlertTriangle className="h-12 w-12 text-orange-500 mx-auto" />
+   242→            <div>
+   243→              <h3 className="font-semibold">Connection Error</h3>
+   244→              <p className="text-sm text-muted-foreground">{error}</p>
+   245→            </div>
+   246→            <Button onClick={fetchAllData} variant="outline" size="sm">
+   247→              <RefreshCw className="h-4 w-4 mr-2" />
+   248→              Retry Connection
+   249→            </Button>
+   250→          </CardContent>
+   251→        </Card>
+   252→      </div>
+   253→    );
+   254→  }
+   255→
+   256→  return (
+   257→    <div className="space-y-6 p-4 md:p-6">
+   258→      {/* Header */}
+   259→      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+   260→        <div className="space-y-1">
+   261→          <div className="flex items-center gap-3">
+   262→            <Shield className="h-8 w-8 text-primary" />
+   263→            <div>
+   264→              <h1 className="text-2xl md:text-3xl font-bold tracking-tight">
+   265→                Insider Threat Detector
+   266→              </h1>
+   267→              <p className="text-muted-foreground text-sm">
+   268→                UEBA & DLP Monitoring System • MITRE ATT&CK Coverage
+   269→              </p>
+   270→            </div>
+   271→          </div>
+   272→        </div>
+   273→        <div className="flex items-center gap-2">
+   274→          <Badge variant="outline" className="gap-1">
+   275→            <Activity className="h-3 w-3" />
+   276→            Live Monitoring
+   277→          </Badge>
+   278→          <Button variant="outline" size="sm" onClick={fetchAllData}>
+   279→            <RefreshCw className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
+   280→            Refresh
+   281→          </Button>
+   282→        </div>
+   283→      </div>
+   284→
+   285→      {/* Quick Stats */}
+   286→      {dashboardMetrics && (
+   287→        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-4">
+   288→          <StatCard 
+   289→            icon={<Users className="h-4 w-4" />} 
+   290→            label="Monitored" 
+   291→            value={dashboardMetrics.overview.totalUsers?.toLocaleString()} 
+   292→            color="blue"
+   293→          />
+   294→          <StatCard 
+   295→            icon={<UserX className="h-4 w-4" />} 
+   296→            label="High Risk" 
+   297→            value={dashboardMetrics.overview.highRiskUsers} 
+   298→            color="red"
+   299→          />
+   300→          <StatCard 
+   301→            icon={<AlertTriangle className="h-4 w-4" />} 
+   302→            label="Critical" 
+   303→            value={dashboardMetrics.overview.criticalAlerts} 
+   304→            color="red"
+   305→          />
+   306→          <StatCard 
+   307→            icon={<Eye className="h-4 w-4" />} 
+   308→            label="Investigating" 
+   309→            value={dashboardMetrics.overview.openInvestigations} 
+   310→            color="orange"
+   311→          />
+   312→          <StatCard 
+   313→            icon={<Lock className="h-4 w-4" />} 
+   314→            label="DLP Policies" 
+   315→            value={dashboardMetrics.overview.policiesActive} 
+   316→            color="purple"
+   317→          />
+   318→          <StatCard 
+   319→            icon={<Warning className="h-4 w-4" />} 
+   320→            label="Violations" 
+   321→            value={dashboardMetrics.overview.violationsToday} 
+   322→            color="yellow"
+   323→          />
+   324→          <StatCard 
+   325→            icon={<Zap className="h-4 w-4" />} 
+   326→            label="Anomalies" 
+   327→            value={dashboardMetrics.overview.anomaliesDetected} 
+   328→            color="orange"
+   329→          />
+   330→          <StatCard 
+   331→            icon={<CheckCircle className="h-4 w-4" />} 
+   332→            label="Active Users" 
+   333→            value={dashboardMetrics.overview.activeUsers?.toLocaleString()} 
+   334→            color="green"
+   335→          />
+   336→        </div>
+   337→      )}
+   338→
+   339→      {/* Main Content Tabs */}
+   340→      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
+   341→        <TabsList className="grid grid-cols-4 lg:grid-cols-7 w-full h-auto flex-wrap">
+   342→          <TabsTrigger value="overview" className="gap-1.5 text-xs sm:text-sm">
+   343→            <BarChart3 className="h-4 w-4" />
+   344→            <span className="hidden sm:inline">Overview</span>
+   345→          </TabsTrigger>
+   346→          <TabsTrigger value="users" className="gap-1.5 text-xs sm:text-sm">
+   347→            <Users className="h-4 w-4" />
+   348→            <span className="hidden sm:inline">Users</span>
+   349→          </TabsTrigger>
+   350→          <TabsTrigger value="alerts" className="gap-1.5 text-xs sm:text-sm">
+   351→            <AlertTriangle className="h-4 w-4" />
+   352→            <span className="hidden sm:inline">Alerts</span>
+   353→          </TabsTrigger>
+   354→          <TabsTrigger value="dlp" className="gap-1.5 text-xs sm:text-sm">
+   355→            <Shield className="h-4 w-4" />
+   356→            <span className="hidden sm:inline">DLP</span>
+   357→          </TabsTrigger>
+   358→          <TabsTrigger value="anomalies" className="gap-1.5 text-xs sm:text-sm">
+   359→            <Activity className="h-4 w-4" />
+   360→            <span className="hidden sm:inline">Anomalies</span>
+   361→          </TabsTrigger>
+   362→          <TabsTrigger value="exfil" className="gap-1.5 text-xs sm:text-sm">
+   363→            <Download className="h-4 w-4" />
+   364→            <span className="hidden sm:inline">Exfil</span>
+   365→          </TabsTrigger>
+   366→          <TabsTrigger value="timeline" className="gap-1.5 text-xs sm:text-sm">
+   367→            <Clock className="h-4 w-4" />
+   368→            <span className="hidden sm:inline">Timeline</span>
+   369→          </TabsTrigger>
+   370→        </TabsList>
+   371→
+   372→        {/* Overview Tab */}
+   373→        <TabsContent value="overview" className="space-y-6">
+   374→          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+   375→            {/* Risk Distribution */}
+   376→            <Card>
+   377→              <CardHeader className="pb-3">
+   378→                <CardTitle className="text-lg flex items-center gap-2">
+   379→                  <TrendingUp className="h-5 w-5 text-orange-500" />
+   380→                  Risk Overview
+   381→                </CardTitle>
+   382→                <CardDescription>User risk distribution and trends</CardDescription>
+   383→              </CardHeader>
+   384→              <CardContent>
+   385→                <RiskDistribution users={users} />
+   386→                {dashboardMetrics?.topThreatActors && (
+   387→                  <div className="mt-6 space-y-3">
+   388→                    <h4 className="text-sm font-medium text-muted-foreground">Top Threat Actors</h4>
+   389→                    {dashboardMetrics.topThreatActors.slice(0, 5).map((actor: any, idx: number) => (
+   390→                      <div key={idx} className="flex items-center justify-between p-2 rounded-md bg-muted/50">
+   391→                        <div className="flex items-center gap-3">
+   392→                          <span className="text-sm font-medium text-muted-foreground">#{idx + 1}</span>
+   393→                          <div>
+   394→                            <p className="text-sm font-medium">{actor.name}</p>
+   395→                            <p className="text-xs text-muted-foreground">{actor.department}</p>
+   396→                          </div>
+   397→                        </div>
+   398→                        <div className="text-right">
+   399→                          <Badge className={getRiskColor(actor.riskScore)}>
+   400→                            {actor.riskScore}
+   401→                          </Badge>
+   402→                          <p className="text-xs text-muted-foreground mt-1">{actor.alerts} alerts</p>
+   403→                        </div>
+   404→                      </div>
+   405→                    ))}
+   406→                  </div>
+   407→                )}
+   408→              </CardContent>
+   409→            </Card>
+   410→
+   411→            {/* Recent Alerts */}
+   412→            <Card>
+   413→              <CardHeader className="pb-3">
+   414→                <CardTitle className="text-lg flex items-center gap-2">
+   415→                  <AlertTriangle className="h-5 w-5 text-red-500" />
+   416→                  Critical Alerts
+   417→                </CardTitle>
+   418→                <CardDescription>Most recent high-priority alerts</CardDescription>
+   419→              </CardHeader>
+   420→              <CardContent>
+   421→                <div className="space-y-3 max-h-[350px] overflow-y-auto">
+   422→                  {alerts.slice(0, 6).map((alert) => (
+   423→                    <div key={alert.id} className="flex items-start gap-3 p-3 rounded-lg border bg-card hover:bg-muted/30 transition-colors">
+   424→                      <div className="mt-0.5">{getStatusIcon(alert.status)}</div>
+   425→                      <div className="flex-1 min-w-0">
+   426→                        <div className="flex items-center justify-between gap-2">
+   427→                          <p className="text-sm font-medium truncate">{alert.title}</p>
+   428→                          <Badge className={`${getSeverityColor(alert.severity)} text-xs`}>
+   429→                            {alert.severity}
+   430→                          </Badge>
+   431→                        </div>
+   432→                        <p className="text-xs text-muted-foreground mt-1 line-clamp-2">{alert.description}</p>
+   433→                        <div className="flex items-center gap-3 mt-2 text-xs text-muted-foreground">
+   434→                          <span>{alert.userName}</span>
+   435→                          {alert.mitreId && (
+   436→                            <Badge variant="outline" className="text-xs px-1.5 py-0">
+   437→                              {alert.mitreId}
+   438→                            </Badge>
+   439→                          )}
+   440→                          <span>{formatTime(alert.createdAt)}</span>
+   441→                        </div>
+   442→                      </div>
+   443→                    </div>
+   444→                  ))}
+   445→                </div>
+   446→              </CardContent>
+   447→            </Card>
+   448→
+   449→            {/* Threat Types */}
+   450→            <Card>
+   451→              <CardHeader className="pb-3">
+   452→                <CardTitle className="text-lg flex items-center gap-2">
+   453→                  <Target className="h-5 w-5 text-purple-500" />
+   454→                  Threat Categories
+   455→                </CardTitle>
+   456→                <CardDescription>Distribution of detected threat types</CardDescription>
+   457→              </CardHeader>
+   458→              <CardContent>
+   459→                {dashboardMetrics?.threatTypes && (
+   460→                  <div className="space-y-3">
+   461→                    {dashboardMetrics.threatTypes.map((type: any, idx: number) => (
+   462→                      <div key={idx} className="space-y-1">
+   463→                        <div className="flex justify-between text-sm">
+   464→                          <span>{type.type}</span>
+   465→                          <span className="text-muted-foreground">{type.count} ({type.percentage}%)</span>
+   466→                        </div>
+   467→                        <div className="h-2 bg-muted rounded-full overflow-hidden">
+   468→                          <div 
+   469→                            className="h-full rounded-full transition-all duration-500"
+   470→                            style={{ 
+   471→                              width: `${type.percentage}%`,
+   472→                              backgroundColor: type.percentage > 20 ? '#ef4444' : type.percentage > 15 ? '#f97316' : '#eab308'
+   473→                            }}
+   474→                          />
+   475→                        </div>
+   476→                      </div>
+   477→                    ))}
+   478→                  </div>
+   479→                )}
+   480→              </CardContent>
+   481→            </Card>
+   482→
+   483→            {/* System Health */}
+   484→            <Card>
+   485→              <CardHeader className="pb-3">
+   486→                <CardTitle className="text-lg flex items-center gap-2">
+   487→                  <Activity className="h-5 w-5 text-green-500" />
+   488→                  System Health
+   489→                </CardTitle>
+   490→                <CardDescription>UEBA/DLP system performance metrics</CardDescription>
+   491→              </CardHeader>
+   492→              <CardContent>
+   493→                {dashboardMetrics?.systemHealth && (
+   494→                  <div className="grid grid-cols-2 gap-4">
+   495→                    <MetricItem 
+   496→                      label="ML Model Accuracy" 
+   497→                      value={`${dashboardMetrics.systemHealth.mlModelAccuracy}%`} 
+   498→                      status="good"
+   499→                    />
+   500→                    <MetricItem 
+   501→                      label="API Latency" 
+   502→                      value={`${dashboardMetrics.systemHealth.apiLatency}ms`} 
+   503→                      status="good"
+   504→                    />
+   505→                    <MetricItem 
+   506→                      label="Uptime" 
+   507→                      value={`${dashboardMetrics.systemHealth.uptime}%`} 
+   508→                      status="good"
+   509→                    />
+   510→                    <MetricItem 
+   511→                      label="Data Processed" 
+   512→                      value={formatBytes(dashboardMetrics.systemHealth.dataProcessedToday)} 
+   513→                      status="info"
+   514→                    />
+   515→                  </div>
+   516→                )}
+   517→              </CardContent>
+   518→            </Card>
+   519→          </div>
+   520→        </TabsContent>
+   521→
+   522→        {/* Users Tab */}
+   523→        <TabsContent value="users" className="space-y-6">
+   524→          <UserBehaviorPanel users={users} />
+   525→        </TabsContent>
+   526→
+   527→        {/* Alerts Tab */}
+   528→        <TabsContent value="alerts" className="space-y-6">
+   529→          <AlertManagementPanel alerts={alerts} />
+   530→        </TabsContent>
+   531→
+   532→        {/* DLP Tab */}
+   533→        <TabsContent value="dlp" className="space-y-6">
+   534→          <DLPPolicyCenter 
+   535→            policies={dlpPolicies} 
+   536→            violations={dlpViolations} 
+   537→          />
+   538→        </TabsContent>
+   539→
+   540→        {/* Anomalies Tab */}
+   541→        <TabsContent value="anomalies" className="space-y-6">
+   542→          <AnomalyDetectionPanel anomalies={anomalies} />
+   543→        </TabsContent>
+   544→
+   545→        {/* Exfiltration Tab */}
+   546→        <TabsContent value="exfil" className="space-y-6">
+   547→          <ExfiltrationMonitor attempts={exfiltrationAttempts} />
+   548→        </TabsContent>
+   549→
+   550→        {/* Timeline Tab */}
+   551→        <TabsContent value="timeline" className="space-y-6">
+   552→          <ActivityTimeline events={timelineEvents} />
+   553→        </TabsContent>
+   554→      </Tabs>
+   555→    </div>
+   556→  );
+   557→}
+   558→
+   559→// Sub-components
+   560→
+   561→function StatCard({ icon, label, value, color }: { icon: React.ReactNode; label: string; value: number | string; color: string }) {
+   562→  const colors: Record<string, string> = {
+   563→    blue: 'border-blue-200 bg-blue-50',
+   564→    red: 'border-red-200 bg-red-50',
+   565→    orange: 'border-orange-200 bg-orange-50',
+   566→    purple: 'border-purple-200 bg-purple-50',
+   567→    yellow: 'border-yellow-200 bg-yellow-50',
+   568→    green: 'border-green-200 bg-green-50'
+   569→  };
+   570→
+   571→  return (
+   572→    <Card className={`border ${colors[color] || colors.blue}`}>
+   573→      <CardContent className="p-3 flex flex-col items-center text-center">
+   574→        <div className="text-muted-foreground mb-1">{icon}</div>
+   575→        <p className="text-xl font-bold">{value}</p>
+   576→        <p className="text-xs text-muted-foreground">{label}</p>
+   577→      </CardContent>
+   578→    </Card>
+   579→  );
+   580→}
+   581→
+   582→function MetricItem({ label, value, status }: { label: string; value: string; status: 'good' | 'warning' | 'info' }) {
+   583→  const statusColors = {
+   584→    good: 'text-green-600',
+   585→    warning: 'text-yellow-600',
+   586→    info: 'text-blue-600'
+   587→  };
+   588→
+   589→  return (
+   590→    <div className="p-3 rounded-lg bg-muted/50">
+   591→      <p className="text-xs text-muted-foreground">{label}</p>
+   592→      <p className={`text-lg font-semibold ${statusColors[status]}`}>{value}</p>
+   593→    </div>
+   594→  );
+   595→}
+   596→
+   597→function RiskDistribution({ users }: { users: UserProfile[] }) {
+   598→  const distribution = {
+   599→    critical: users.filter(u => u.riskLevel === 'critical').length,
+   600→    high: users.filter(u => u.riskLevel === 'high').length,
+   601→    medium: users.filter(u => u.riskLevel === 'medium').length,
+   602→    low: users.filter(u => u.riskLevel === 'low').length
+   603→  };
+   604→  const total = users.length;
+   605→
+   606→  return (
+   607→    <div className="space-y-4">
+   608→      <div className="grid grid-cols-4 gap-2">
+   609→        {Object.entries(distribution).map(([level, count]) => (
+   610→          <div key={level} className={`p-3 rounded-lg text-center border ${
+   611→            level === 'critical' ? 'bg-red-50 border-red-200' :
+   612→            level === 'high' ? 'bg-orange-50 border-orange-200' :
+   613→            level === 'medium' ? 'bg-yellow-50 border-yellow-200' :
+   614→            'bg-green-50 border-green-200'
+   615→          }`}>
+   616→            <p className="text-2xl font-bold">{count}</p>
+   617→            <p className="text-xs capitalize text-muted-foreground">{level}</p>
+   618→          </div>
+   619→        ))}
+   620→      </div>
+   621→      
+   622→      {/* Visual bar */}
+   623→      <div className="h-4 bg-muted rounded-full overflow-hidden flex">
+   624→        {distribution.critical > 0 && (
+   625→          <div 
+   626→            className="bg-red-500 transition-all" 
+   627→            style={{ width: `${(distribution.critical / total) * 100}%` }}
+   628→            title={`Critical: ${distribution.critical}`}
+   629→          />
+   630→        )}
+   631→        {distribution.high > 0 && (
+   632→          <div 
+   633→            className="bg-orange-500 transition-all" 
+   634→            style={{ width: `${(distribution.high / total) * 100}%` }}
+   635→            title={`High: ${distribution.high}`}
+   636→          />
+   637→        )}
+   638→        {distribution.medium > 0 && (
+   639→          <div 
+   640→            className="bg-yellow-500 transition-all" 
+   641→            style={{ width: `${(distribution.medium / total) * 100}%` }}
+   642→            title={`Medium: ${distribution.medium}`}
+   643→          />
+   644→        )}
+   645→        {distribution.low > 0 && (
+   646→          <div 
+   647→            className="bg-green-500 transition-all" 
+   648→            style={{ width: `${(distribution.low / total) * 100}%` }}
+   649→            title={`Low: ${distribution.low}`}
+   650→          />
+   651→        )}
+   652→      </div>
+   653→    </div>
+   654→  );
+   655→}
+   656→
+   657→function UserBehaviorPanel({ users }: { users: UserProfile[] }) {
+   658→  const [selectedUser, setSelectedUser] = useState<UserProfile | null>(null);
+   659→  const [searchTerm, setSearchTerm] = useState('');
+   660→
+   661→  const filteredUsers = users.filter(u => 
+   662→    u.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+   663→    u.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
+   664→    u.department.toLowerCase().includes(searchTerm.toLowerCase())
+   665→  );
+   666→
+   667→  const sortedUsers = [...filteredUsers].sort((a, b) => b.riskScore - a.riskScore);
+   668→
+   669→  return (
+   670→    <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+   671→      {/* User List */}
+   672→      <Card className="lg:col-span-1">
+   673→        <CardHeader className="pb-3">
+   674→          <CardTitle className="text-lg flex items-center gap-2">
+   675→            <Users className="h-5 w-5" />
+   676→            Monitored Users
+   677→          </CardTitle>
+   678→          <div className="relative">
+   679→            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+   680→            <Input 
+   681→              placeholder="Search users..." 
+   682→              className="pl-9"
+   683→              value={searchTerm}
+   684→              onChange={(e) => setSearchTerm(e.target.value)}
+   685→            />
+   686→          </div>
+   687→        </CardHeader>
+   688→        <CardContent>
+   689→          <div className="space-y-2 max-h-[500px] overflow-y-auto">
+   690→            {sortedUsers.map(user => (
+   691→              <div 
+   692→                key={user.id}
+   693→                className={`p-3 rounded-lg border cursor-pointer transition-colors ${
+   694→                  selectedUser?.id === user.id ? 'border-primary bg-primary/5' : 'hover:bg-muted/50'
+   695→                }`}
+   696→                onClick={() => setSelectedUser(user)}
+   697→              >
+   698→                <div className="flex items-center justify-between">
+   699→                  <div className="flex items-center gap-3">
+   700→                    {user.riskLevel === 'critical' || user.riskLevel === 'high' ? 
+   701→                      <UserX className="h-5 w-5 text-red-500" /> :
+   702→                      <UserCheck className="h-5 w-5 text-green-500" />
+   703→                    }
+   704→                    <div>
+   705→                      <p className="text-sm font-medium">{user.name}</p>
+   706→                      <p className="text-xs text-muted-foreground">{user.department}</p>
+   707→                    </div>
+   708→                  </div>
+   709→                  <Badge className={getRiskColor(user.riskScore)} variant="outline">
+   710→                    {user.riskScore}
+   711→                  </Badge>
+   712→                </div>
+   713→              </div>
+   714→            ))}
+   715→          </div>
+   716→        </CardContent>
+   717→      </Card>
+   718→
+   719→      {/* User Details */}
+   720→      <Card className="lg:col-span-2">
+   721→        <CardHeader className="pb-3">
+   722→          {selectedUser ? (
+   723→            <>
+   724→              <CardTitle className="text-lg flex items-center gap-2">
+   725→                {selectedUser.riskLevel === 'critical' ? 
+   726→                  <UserX className="h-5 w-5 text-red-500" /> :
+   727→                  <UserCheck className="h-5 w-5 text-blue-500" />
+   728→                }
+   729→                {selectedUser.name}
+   730→              </CardTitle>
+   731→              <CardDescription>{selectedUser.role} • {selectedUser.department}</CardDescription>
+   732→            </>
+   733→          ) : (
+   734→            <>
+   735→              <CardTitle className="text-lg">User Profile</CardTitle>
+   736→              <CardDescription>Select a user to view details</CardDescription>
+   737→            </>
+   738→          )}
+   739→        </CardHeader>
+   740→        <CardContent>
+   741→          {selectedUser ? (
+   742→            <div className="space-y-6">
+   743→              {/* Risk Score Display */}
+   744→              <div className="flex items-center justify-between p-4 rounded-lg bg-gradient-to-r from-red-50 to-orange-50 border">
+   745→                <div>
+   746→                  <p className="text-sm text-muted-foreground">Current Risk Score</p>
+   747→                  <p className="text-4xl font-bold text-red-600">{selectedUser.riskScore}</p>
+   748→                </div>
+   749→                <div className="text-right">
+   750→                  <Badge className={`${getSeverityColor(selectedUser.riskLevel)} text-base px-3 py-1`}>
+   751→                    {selectedUser.riskLevel.toUpperCase()}
+   752→                  </Badge>
+   753→                  <p className="text-xs text-muted-foreground mt-2 capitalize">{selectedUser.status.replace('-', ' ')}</p>
+   754→                </div>
+   755→              </div>
+   756→
+   757→              {/* Quick Stats Grid */}
+   758→              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+   759→                <MiniStat icon={<Clock className="h-4 w-4" />} label="Last Activity" value={formatTime(selectedUser.lastActivity)} />
+   760→                <MiniStat icon={<Terminal className="h-4 w-4" />} label="Logins (24h)" value={String(selectedUser.loginCount24h)} />
+   761→                <MiniStat icon={<FileText className="h-4 w-4" />} label="Files (24h)" value={String(selectedUser.filesAccessed24h)} />
+   762→                <MiniStat icon={<Download className="h-4 w-4" />} label="Downloaded" value={formatBytes(selectedUser.dataDownloadedMB * 1024 * 1024)} />
+   763→              </div>
+   764→
+   765→              {/* Status Info */}
+   766→              <div className="grid grid-cols-2 gap-4">
+   767→                <div className="p-3 rounded-lg border bg-muted/30">
+   768→                  <p className="text-xs text-muted-foreground mb-1">Anomalies Detected</p>
+   769→                  <p className="text-2xl font-semibold text-orange-600">{selectedUser.anomalyCount}</p>
+   770→                </div>
+   771→                <div className="p-3 rounded-lg border bg-muted/30">
+   772→                  <p className="text-xs text-muted-foreground mb-1">Baseline Deviation</p>
+   773→                  <p className="text-2xl font-semibold text-red-600">{selectedUser.baselineDeviation}%</p>
+   774→                </div>
+   775→              </div>
+   776→
+   777→              {/* Threat Indicators */}
+   778→              <div>
+   779→                <h4 className="text-sm font-medium mb-3 flex items-center gap-2">
+   780→                  <AlertTriangle className="h-4 w-4 text-orange-500" />
+   781→                  Threat Indicators
+   782→                </h4>
+   783→                <div className="space-y-2">
+   784→                  {(selectedUser as any).threatIndicators?.map((indicator: any, idx: number) => (
+   785→                    <div key={idx} className="p-3 rounded-lg border bg-card">
+   786→                      <div className="flex items-center justify-between mb-1">
+   787→                        <Badge className={`${getSeverityColor(indicator.severity)} text-xs`}>
+   788→                          {indicator.type.replace('-', ' ').toUpperCase()}
+   789→                        </Badge>
+   790→                        <span className="text-xs text-muted-foreground">
+   791→                          Confidence: {indicator.confidence}%
+   792→                        </span>
+   793→                      </div>
+   794→                      <p className="text-sm">{indicator.description}</p>
+   795→                      <p className="text-xs text-muted-foreground mt-1">
+   796→                        Detected: {formatTime(indicator.detectedAt)}
+   797→                      </p>
+   798→                    </div>
+   799→                  ))}
+   800→                </div>
+   801→              </div>
+   802→
+   803→              {/* MITRE ATT&CK Techniques */}
+   804→              {(selectedUser as any).mitreTechniques?.length > 0 && (
+   805→                <div>
+   806→                  <h4 className="text-sm font-medium mb-3 flex items-center gap-2">
+   807→                    <Target className="h-4 w-4 text-purple-500" />
+   808→                    MITRE ATT&CK Techniques
+   809→                  </h4>
+   810→                  <div className="space-y-2">
+   811→                    {(selectedUser as any).mitreTechniques.map((tech: any, idx: number) => (
+   812→                      <div key={idx} className={`p-3 rounded-lg border ${tech.detected ? 'border-red-200 bg-red-50' : 'border-gray-200 bg-gray-50'}`}>
+   813→                        <div className="flex items-center gap-2 mb-1">
+   814→                          <Badge variant="outline" className="font-mono text-xs">
+   815→                            {tech.id}
+   816→                          </Badge>
+   817→                          <span className="text-sm font-medium">{tech.name}</span>
+   818→                          {tech.detected && (
+   819→                            <Badge className="bg-red-100 text-red-700 text-xs ml-auto">DETECTED</Badge>
+   820→                          )}
+   821→                        </div>
+   822→                        <p className="text-xs text-muted-foreground">{tech.description}</p>
+   823→                        <p className="text-xs text-muted-foreground mt-1">
+   824→                          Tactic: {tech.tactic} • Evidence: {tech.evidenceCount} items
+   825→                        </p>
+   826→                      </div>
+   827→                    ))}
+   828→                  </div>
+   829→                </div>
+   830→              )}
+   831→            </div>
+   832→          ) : (
+   833→            <div className="flex items-center justify-center h-64 text-muted-foreground">
+   834→              <div className="text-center">
+   835→                <Users className="h-12 w-12 mx-auto mb-3 opacity-50" />
+   836→                <p>Select a user to view their behavior profile</p>
+   837→              </div>
+   838→            </div>
+   839→          )}
+   840→        </CardContent>
+   841→      </Card>
+   842→    </div>
+   843→  );
+   844→}
+   845→
+   846→function MiniStat({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
+   847→  return (
+   848→    <div className="p-3 rounded-lg border bg-muted/30">
+   849→      <div className="flex items-center gap-2 text-muted-foreground mb-1">
+   850→        {icon}
+   851→        <span className="text-xs">{label}</span>
+   852→      </div>
+   853→      <p className="text-sm font-medium truncate">{value}</p>
+   854→    </div>
+   855→  );
+   856→}
+   857→
+   858→function AlertManagementPanel({ alerts }: { alerts: Alert[] }) {
+   859→  const [filterSeverity, setFilterSeverity] = useState<string>('all');
+   860→  const [filterStatus, setFilterStatus] = useState<string>('all');
+   861→
+   862→  const filteredAlerts = alerts.filter(a => {
+   863→    if (filterSeverity !== 'all' && a.severity !== filterSeverity) return false;
+   864→    if (filterStatus !== 'all' && a.status !== filterStatus) return false;
+   865→    return true;
+   866→  });
+   867→
+   868→  const handleUpdateStatus = async (alertId: string, newStatus: string) => {
+   869→    try {
+   870→      await fetch(`/api/alerts/${alertId}/status?XTransformPort=3191`, {
+   871→        method: 'PUT',
+   872→        headers: { 'Content-Type': 'application/json' },
+   873→        body: JSON.stringify({ status: newStatus })
+   874→      });
+   875→    } catch (error) {
+   876→      console.error('Error updating alert:', error);
+   877→    }
+   878→  };
+   879→
+   880→  const handleInvestigate = async (alertId: string) => {
+   881→    try {
+   882→      await fetch(`/api/alerts/${alertId}/investigate?XTransformPort=3191`, {
+   883→        method: 'POST',
+   884→        headers: { 'Content-Type': 'application/json' },
+   885→        body: JSON.stringify({})
+   886→      });
+   887→    } catch (error) {
+   888→      console.error('Error starting investigation:', error);
+   889→    }
+   890→  };
+   891→
+   892→  return (
+   893→    <div className="space-y-6">
+   894→      {/* Filters */}
+   895→      <Card>
+   896→        <CardContent className="pt-6">
+   897→          <div className="flex flex-wrap gap-4">
+   898→            <div className="space-y-1">
+   899→              <label className="text-xs text-muted-foreground">Severity</label>
+   900→              <select 
+   901→                className="text-sm border rounded-md px-3 py-1.5 bg-background"
+   902→                value={filterSeverity}
+   903→                onChange={(e) => setFilterSeverity(e.target.value)}
+   904→              >
+   905→                <option value="all">All Severities</option>
+   906→                <option value="critical">Critical</option>
+   907→                <option value="high">High</option>
+   908→                <option value="medium">Medium</option>
+   909→                <option value="low">Low</option>
+   910→              </select>
+   911→            </div>
+   912→            <div className="space-y-1">
+   913→              <label className="text-xs text-muted-foreground">Status</label>
+   914→              <select 
+   915→                className="text-sm border rounded-md px-3 py-1.5 bg-background"
+   916→                value={filterStatus}
+   917→                onChange={(e) => setFilterStatus(e.target.value)}
+   918→              >
+   919→                <option value="all">All Statuses</option>
+   920→                <option value="open">Open</option>
+   921→                <option value="investigating">Investigating</option>
+   922→                <option value="resolved">Resolved</option>
+   923→                <option value="escalated">Escalated</option>
+   924→              </select>
+   925→            </div>
+   926→            <div className="ml-auto flex items-end gap-2 text-sm text-muted-foreground">
+   927→              Showing {filteredAlerts.length} of {alerts.length} alerts
+   928→            </div>
+   929→          </div>
+   930→        </CardContent>
+   931→      </Card>
+   932→
+   933→      {/* Alert List */}
+   934→      <div className="space-y-4">
+   935→        {filteredAlerts.map(alert => (
+   936→          <Card key={alert.id} className={`border-l-4 ${
+   937→            alert.severity === 'critical' ? 'border-l-red-500' :
+   938→            alert.severity === 'high' ? 'border-l-orange-500' :
+   939→            alert.severity === 'medium' ? 'border-l-yellow-500' :
+   940→            'border-l-blue-500'
+   941→          }`}>
+   942→            <CardContent className="pt-4">
+   943→              <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
+   944→                <div className="flex-1 space-y-2">
+   945→                  <div className="flex items-center gap-3 flex-wrap">
+   946→                    {getStatusIcon(alert.status)}
+   947→                    <h3 className="font-semibold">{alert.title}</h3>
+   948→                    <Badge className={`${getSeverityColor(alert.severity)} text-xs`}>
+   949→                      {alert.severity}
+   950→                    </Badge>
+   951→                    <Badge variant="outline" className="text-xs">
+   952→                      {alert.type.replace('-', ' ')}
+   953→                    </Badge>
+   954→                    {alert.mitreId && (
+   955→                      <Badge variant="outline" className="font-mono text-xs">
+   956→                        {alert.mitreId}
+   957→                      </Badge>
+   958→                    )}
+   959→                  </div>
+   960→                  <p className="text-sm text-muted-foreground">{alert.description}</p>
+   961→                  <div className="flex items-center gap-4 text-xs text-muted-foreground">
+   962→                    <span className="flex items-center gap-1">
+   963→                      <Users className="h-3 w-3" /> {alert.userName}
+   964→                    </span>
+   965→                    <span className="flex items-center gap-1">
+   966→                      <Clock className="h-3 w-3" /> {formatTime(alert.createdAt)}
+   967→                    </span>
+   968→                    <span>Risk Score: <strong className={alert.riskScore > 70 ? 'text-red-600' : ''}>{alert.riskScore}</strong></span>
+   969→                  </div>
+   970→                </div>
+   971→                
+   972→                <div className="flex items-center gap-2 shrink-0">
+   973→                  {alert.status === 'open' && (
+   974→                    <>
+   975→                      <Button 
+   976→                        size="sm" 
+   977→                        variant="outline"
+   978→                        onClick={() => handleInvestigate(alert.id)}
+   979→                      >
+   980→                        <Eye className="h-3 w-3 mr-1" />
+   981→                        Investigate
+   982→                      </Button>
+   983→                      <select 
+   984→                        className="text-xs border rounded px-2 py-1 bg-background"
+   985→                        onChange={(e) => e.target.value && handleUpdateStatus(alert.id, e.target.value)}
+   986→                        defaultValue=""
+   987→                      >
+   988→                        <option value="" disabled>Update Status</option>
+   989→                        <option value="investigating">Investigating</option>
+   990→                        <option value="resolved">Resolved</option>
+   991→                        <option value="false-positive">False Positive</option>
+   992→                        <option value="escalated">Escalate</option>
+   993→                      </select>
+   994→                    </>
+   995→                  )}
+   996→                  {alert.status === 'investigating' && (
+   997→                    <select 
+   998→                      className="text-xs border rounded px-2 py-1 bg-background"
+   999→                      onChange={(e) => e.target.value && handleUpdateStatus(alert.id, e.target.value)}
+  1000→                      defaultValue=""
+  1001→                    >
+  1002→                      <option value="" disabled>Update Status</option>
+  1003→                      <option value="resolved">Resolve</option>
+  1004→                      <option value="escalated">Escalate</option>
+  1005→                    </select>
+  1006→                  )}
+  1007→                </div>
+  1008→              </div>
+  1009→            </CardContent>
+  1010→          </Card>
+  1011→        ))}
+  1012→        
+  1013→        {filteredAlerts.length === 0 && (
+  1014→          <Card>
+  1015→            <CardContent className="py-12 text-center text-muted-foreground">
+  1016→              <AlertCircle className="h-12 w-12 mx-auto mb-3 opacity-50" />
+  1017→              <p>No alerts match the current filters</p>
+  1018→            </CardContent>
+  1019→          </Card>
+  1020→        )}
+  1021→      </div>
+  1022→    </div>
+  1023→  );
+  1024→}
+  1025→
+  1026→function DLPPolicyCenter({ policies, violations }: { policies: DLPPolicy[]; violations: DLPViolation[] }) {
+  1027→  const [showViolations, setShowViolations] = useState(false);
+  1028→
+  1029→  return (
+  1030→    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+  1031→      {/* Policies */}
+  1032→      <Card>
+  1033→        <CardHeader className="pb-3">
+  1034→          <CardTitle className="text-lg flex items-center gap-2">
+  1035→            <Shield className="h-5 w-5 text-purple-500" />
+  1036→            DLP Policies
+  1037→          </CardTitle>
+  1038→          <CardDescription>Data loss prevention rules and configurations</CardDescription>
+  1039→        </CardHeader>
+  1040→        <CardContent>
+  1041→          <div className="space-y-3 max-h-[500px] overflow-y-auto">
+  1042→            {policies.map(policy => (
+  1043→              <div key={policy.id} className="p-3 rounded-lg border bg-card">
+  1044→                <div className="flex items-center justify-between mb-2">
+  1045→                  <div className="flex items-center gap-2">
+  1046→                    <Badge className={
+  1047→                      policy.status === 'active' ? 'bg-green-100 text-green-800' :
+  1048→                      policy.status === 'draft' ? 'bg-gray-100 text-gray-800' :
+  1049→                      'bg-red-100 text-red-800'
+  1050→                    }>
+  1051→                      {policy.status}
+  1052→                    </Badge>
+  1053→                    <span className="font-medium text-sm">{policy.name}</span>
+  1054→                  </div>
+  1055→                  <Badge variant="outline" className="text-xs">
+  1056→                    {policy.sensitivity}
+  1057→                  </Badge>
+  1058→                </div>
+  1059→                <p className="text-xs text-muted-foreground mb-2 line-clamp-2">{policy.description}</p>
+  1060→                <div className="flex items-center justify-between text-xs text-muted-foreground">
+  1061→                  <span>Type: {policy.type.replace('-', ' ')}</span>
+  1062→                  <span className="text-orange-600 font-medium">
+  1063→                    {policy.violationCount} violations
+  1064→                  </span>
+  1065→                </div>
+  1066→                {policy.lastTriggered && (
+  1067→                  <p className="text-xs text-muted-foreground mt-1">
+  1068→                    Last triggered: {formatTime(policy.lastTriggered)}
+  1069→                  </p>
+  1070→                )}
+  1071→              </div>
+  1072→            ))}
+  1073→          </div>
+  1074→        </CardContent>
+  1075→      </Card>
+  1076→
+  1077→      {/* Violations */}
+  1078→      <Card>
+  1079→        <CardHeader className="pb-3">
+  1080→          <CardTitle className="text-lg flex items-center gap-2">
+  1081→            <Warning className="h-5 w-5 text-orange-500" />
+  1082→            Policy Violations
+  1083→          </CardTitle>
+  1084→          <CardDescription>Recent DLP policy violations detected</CardDescription>
+  1085→        </CardHeader>
+  1086→        <CardContent>
+  1087→          <div className="space-y-3 max-h-[500px] overflow-y-auto">
+  1088→            {violations.map(violation => (
+  1089→              <div key={violation.id} className={`p-3 rounded-lg border ${
+  1090→                violation.status === 'blocked' ? 'border-red-200 bg-red-50' :
+  1091→                violation.status === 'quarantined' ? 'border-orange-200 bg-orange-50' :
+  1092→                'border-gray-200'
+  1093→              }`}>
+  1094→                <div className="flex items-center justify-between mb-2">
+  1095→                  <div className="flex items-center gap-2">
+  1096→                    {violation.status === 'blocked' ? 
+  1097→                      <Ban className="h-4 w-4 text-red-500" /> :
+  1098→                      <AlertCircle className="h-4 w-4 text-orange-500" />
+  1099→                    }
+  1100→                    <span className="font-medium text-sm truncate max-w-[150px]">{violation.fileName}</span>
+  1101→                  </div>
+  1102→                  <Badge className={`${getSeverityColor(violation.severity)} text-xs`}>
+  1103→                    {violation.severity}
+  1104→                  </Badge>
+  1105→                </div>
+  1106→                <p className="text-xs text-muted-foreground mb-2">
+  1107→                  <span className="capitalize">{violation.action.replace('-', ' ')}</span> by {violation.userName}
+  1108→                </p>
+  1109→                <div className="flex items-center justify-between text-xs">
+  1110→                  <span className="text-muted-foreground">
+  1111→                    {formatBytes(violation.fileSize)} → {violation.destination}
+  1112→                  </span>
+  1113→                  <Badge variant="outline" className="text-xs capitalize">
+  1114→                    {violation.status.replace('-', ' ')}
+  1115→                  </Badge>
+  1116→                </div>
+  1117→                <div className="mt-2 pt-2 border-t">
+  1118→                  <div className="flex items-center justify-between">
+  1119→                    <span className="text-xs text-muted-foreground">Policy: {violation.policyName}</span>
+  1120→                    <span className="text-xs font-medium text-red-600">Risk: {violation.riskScore}</span>
+  1121→                  </div>
+  1122→                </div>
+  1123→              </div>
+  1124→            ))}
+  1125→          </div>
+  1126→        </CardContent>
+  1127→      </Card>
+  1128→    </div>
+  1129→  );
+  1130→}
+  1131→
+  1132→function AnomalyDetectionPanel({ anomalies }: { anomalies: Anomaly[] }) {
+  1133→  return (
+  1134→    <div className="space-y-6">
+  1135→      {/* Summary Cards */}
+  1136→      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+  1137→        <Card>
+  1138→          <CardContent className="pt-4 text-center">
+  1139→            <p className="text-3xl font-bold text-red-600">{anomalies.filter(a => a.severity === 'critical').length}</p>
+  1140→            <p className="text-xs text-muted-foreground">Critical</p>
+  1141→          </CardContent>
+  1142→        </Card>
+  1143→        <Card>
+  1144→          <CardContent className="pt-4 text-center">
+  1145→            <p className="text-3xl font-bold text-orange-600">{anomalies.filter(a => a.severity === 'high').length}</p>
+  1146→            <p className="text-xs text-muted-foreground">High</p>
+  1147→          </CardContent>
+  1148→        </Card>
+  1149→        <Card>
+  1150→          <CardContent className="pt-4 text-center">
+  1151→            <p className="text-3xl font-bold text-yellow-600">{anomalies.filter(a => a.severity === 'medium').length}</p>
+  1152→            <p className="text-xs text-muted-foreground">Medium</p>
+  1153→          </CardContent>
+  1154→        </Card>
+  1155→        <Card>
+  1156→          <CardContent className="pt-4 text-center">
+  1157→            <p className="text-3xl font-bold text-blue-600">{anomalies.length}</p>
+  1158→            <p className="text-xs text-muted-foreground">Total Anomalies</p>
+  1159→          </CardContent>
+  1160→        </Card>
+  1161→      </div>
+  1162→
+  1163→      {/* Anomaly List */}
+  1164→      <div className="space-y-4">
+  1165→        {anomalies.map(anomaly => (
+  1166→          <Card key={anomaly.id} className={`border-l-4 ${
+  1167→            anomaly.severity === 'critical' ? 'border-l-red-500' :
+  1168→            anomaly.severity === 'high' ? 'border-l-orange-500' :
+  1169→            anomaly.severity === 'medium' ? 'border-l-yellow-500' :
+  1170→            'border-l-blue-500'
+  1171→          }`}>
+  1172→            <CardContent className="pt-4">
+  1173→              <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
+  1174→                <div className="flex-1 space-y-3">
+  1175→                  <div className="flex items-center gap-3 flex-wrap">
+  1176→                    <Badge className={`${getSeverityColor(anomaly.severity)} text-xs`}>
+  1177→                      {anomaly.severity}
+  1178→                    </Badge>
+  1179→                    <Badge variant="outline" className="text-xs">
+  1180→                      {anomaly.category}
+  1181→                    </Badge>
+  1182→                    <Badge variant="outline" className="text-xs">
+  1183→                      {anomaly.type.replace('-', ' ')}
+  1184→                    </Badge>
+  1185→                  </div>
+  1186→                  
+  1187→                  <h3 className="font-semibold">{anomaly.description}</h3>
+  1188→                  
+  1189→                  <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+  1190→                    <div>
+  1191→                      <p className="text-xs text-muted-foreground">Baseline Value</p>
+  1192→                      <p className="font-medium">{anomaly.baselineValue}</p>
+  1193→                    </div>
+  1194→                    <div>
+  1195→                      <p className="text-xs text-muted-foreground">Actual Value</p>
+  1196→                      <p className="font-medium text-red-600">{anomaly.actualValue}</p>
+  1197→                    </div>
+  1198→                    <div>
+  1199→                      <p className="text-xs text-muted-foreground">Deviation</p>
+  1200→                      <p className="font-medium text-orange-600">
+  1201→                        {isFinite(anomaly.deviationPercent) ? `${anomaly.deviationPercent}%` : '∞'}
+  1202→                      </p>
+  1203→                    </div>
+  1204→                    <div>
+  1205→                      <p className="text-xs text-muted-foreground">ML Confidence</p>
+  1206→                      <p className="font-medium">{anomaly.mlConfidence}%</p>
+  1207→                    </div>
+  1208→                  </div>
+  1209→
+  1210→                  <div className="p-3 rounded bg-muted/50">
+  1211→                    <p className="text-xs text-muted-foreground"><strong>Risk Impact:</strong> {anomaly.riskImpact}</p>
+  1212→                  </div>
+  1213→
+  1214→                  <div className="flex items-center gap-4 text-xs text-muted-foreground">
+  1215→                    <span className="flex items-center gap-1">
+  1216→                      <Users className="h-3 w-3" /> {anomaly.userName}
+  1217→                    </span>
+  1218→                    <span className="flex items-center gap-1">
+  1219→                      <Clock className="h-3 w-3" /> {formatTime(anomaly.detectedAt)}
+  1220→                    </span>
+  1221→                  </div>
+  1222→                </div>
+  1223→              </div>
+  1224→            </CardContent>
+  1225→          </Card>
+  1226→        ))}
+  1227→      </div>
+  1228→    </div>
+  1229→  );
+  1230→}
+  1231→
+  1232→function ExfiltrationMonitor({ attempts }: { attempts: ExfiltrationAttempt[] }) {
+  1233→  const methodIcons: Record<string, React.ReactNode> = {
+  1234→    'email-attachment': <Mail className="h-4 w-4" />,
+  1235→    'cloud-upload': <Globe className="h-4 w-4" />,
+  1236→    'usb-transfer': <Database className="h-4 w-4" />,
+  1237→    'download': <Download className="h-4 w-4" />,
+  1238→    'encrypted-archive': <Lock className="h-4 w-4" />,
+  1239→    'web-upload': <Globe className="h-4 w-4" />
+  1240→  };
+  1241→
+  1242→  const totalDataAtRisk = attempts.reduce((sum, a) => sum + a.dataSize, 0);
+  1243→
+  1244→  return (
+  1245→    <div className="space-y-6">
+  1246→      {/* Summary */}
+  1247→      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+  1248→        <Card>
+  1249→          <CardContent className="pt-4 text-center">
+  1250→            <Download className="h-6 w-6 mx-auto text-red-500 mb-2" />
+  1251→            <p className="text-2xl font-bold">{attempts.length}</p>
+  1252→            <p className="text-xs text-muted-foreground">Total Attempts</p>
+  1253→          </CardContent>
+  1254→        </Card>
+  1255→        <Card>
+  1256→          <CardContent className="pt-4 text-center">
+  1257→            <Ban className="h-6 w-6 mx-auto text-green-500 mb-2" />
+  1258→            <p className="text-2xl font-bold">{attempts.filter(a => a.status === 'blocked').length}</p>
+  1259→            <p className="text-xs text-muted-foreground">Blocked</p>
+  1260→          </CardContent>
+  1261→        </Card>
+  1262→        <Card>
+  1263→          <CardContent className="pt-4 text-center">
+  1264→            <Eye className="h-6 w-6 mx-auto text-orange-500 mb-2" />
+  1265→            <p className="text-2xl font-bold">{attempts.filter(a => a.status === 'detected' || a.status === 'investigating').length}</p>
+  1266→            <p className="text-xs text-muted-foreground">Under Review</p>
+  1267→          </CardContent>
+  1268→        </Card>
+  1269→        <Card>
+  1270→          <CardContent className="pt-4 text-center">
+  1271→            <AlertTriangle className="h-6 w-6 mx-auto text-red-500 mb-2" />
+  1272→            <p className="text-2xl font-bold">{formatBytes(totalDataAtRisk)}</p>
+  1273→            <p className="text-xs text-muted-foreground">Data at Risk</p>
+  1274→          </CardContent>
+  1275→        </Card>
+  1276→      </div>
+  1277→
+  1278→      {/* Attempts List */}
+  1279→      <Card>
+  1280→        <CardHeader>
+  1281→          <CardTitle className="text-lg flex items-center gap-2">
+  1282→            <Download className="h-5 w-5" />
+  1283→            Exfiltration Attempts
+  1284→          </CardTitle>
+  1285→          <CardDescription>Potential data theft incidents requiring review</CardDescription>
+  1286→        </CardHeader>
+  1287→        <CardContent>
+  1288→          <div className="space-y-4">
+  1289→            {attempts.map(attempt => (
+  1290→              <div key={attempt.id} className={`p-4 rounded-lg border ${
+  1291→                attempt.status === 'blocked' ? 'border-green-200 bg-green-50' :
+  1292→                attempt.status === 'detected' ? 'border-red-200 bg-red-50' :
+  1293→                'border-orange-200 bg-orange-50'
+  1294→              }`}>
+  1295→                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+  1296→                  <div className="flex items-start gap-3">
+  1297→                    <div className="mt-1 p-2 rounded bg-white">
+  1298→                      {methodIcons[attempt.method] || <Download className="h-4 w-4" />}
+  1299→                    </div>
+  1300→                    <div>
+  1301→                      <div className="flex items-center gap-2 mb-1">
+  1302→                        <span className="font-medium">{attempt.userName}</span>
+  1303→                        <Badge variant="outline" className="text-xs capitalize">
+  1304→                          {attempt.method.replace('-', ' ')}
+  1305→                        </Badge>
+  1306→                        <Badge className={`${
+  1307→                          attempt.status === 'blocked' ? 'bg-green-100 text-green-800' :
+  1308→                          attempt.status === 'detected' ? 'bg-red-100 text-red-800' :
+  1309→                          'bg-orange-100 text-orange-800'
+  1310→                        } text-xs`}>
+  1311→                          {attempt.status}
+  1312→                        </Badge>
+  1313→                      </div>
+  1314→                      <p className="text-sm text-muted-foreground">
+  1315→                        {formatBytes(attempt.dataSize)} → {attempt.destination}
+  1316→                      </p>
+  1317→                      <p className="text-xs text-muted-foreground mt-1">
+  1318→                        {formatTime(attempt.timestamp)}
+  1319→                      </p>
+  1320→                    </div>
+  1321→                  </div>
+  1322→                  
+  1323→                  <div className="text-right shrink-0">
+  1324→                    <p className="text-2xl font-bold text-red-600">{attempt.riskScore}</p>
+  1325→                    <p className="text-xs text-muted-foreground">Risk Score</p>
+  1326→                  </div>
+  1327→                </div>
+  1328→              </div>
+  1329→            ))}
+  1330→          </div>
+  1331→        </CardContent>
+  1332→      </Card>
+  1333→    </div>
+  1334→  );
+  1335→}
+  1336→
+  1337→function ActivityTimeline({ events }: { events: TimelineEvent[] }) {
+  1338→  const typeIcons: Record<string, React.ReactNode> = {
+  1339→    'login': <Lock className="h-4 w-4" />,
+  1340→    'logout': <Lock className="h-4 w-4" />,
+  1341→    'file-access': <FileText className="h-4 w-4" />,
+  1342→    'email-sent': <Mail className="h-4 w-4" />,
+  1343→    'download': <Download className="h-4 w-4" />,
+  1344→    'upload': <UploadIcon className="h-4 w-4" />,
+  1345→    'permission-change': <Settings className="h-4 w-4" />,
+  1346→    'alert-triggered': <AlertTriangle className="h-4 w-4" />
+  1347→  };
+  1348→
+  1349→  const typeColors: Record<string, string> = {
+  1350→    'login': 'bg-blue-100 text-blue-700',
+  1351→    'logout': 'bg-gray-100 text-gray-700',
+  1352→    'file-access': 'bg-purple-100 text-purple-700',
+  1353→    'email-sent': 'bg-cyan-100 text-cyan-700',
+  1354→    'download': 'bg-orange-100 text-orange-700',
+  1355→    'upload': 'bg-teal-100 text-teal-700',
+  1356→    'permission-change': 'bg-indigo-100 text-indigo-700',
+  1357→    'alert-triggered': 'bg-red-100 text-red-700'
+  1358→  };
+  1359→
+  1360→  return (
+  1361→    <Card>
+  1362→      <CardHeader>
+  1363→        <CardTitle className="text-lg flex items-center gap-2">
+  1364→          <Clock className="h-5 w-5" />
+  1365→          Activity Timeline
+  1366→        </CardTitle>
+  1367→        <CardDescription>Chronological view of user activities and events</CardDescription>
+  1368→      </CardHeader>
+  1369→      <CardContent>
+  1370→        <div className="relative">
+  1371→          {/* Timeline line */}
+  1372→          <div className="absolute left-6 top-0 bottom-0 w-0.5 bg-border" />
+  1373→          
+  1374→          <div className="space-y-6">
+  1375→            {events.map((event, idx) => (
+  1376→              <div key={event.id} className="relative flex gap-4">
+  1377→                {/* Timeline dot */}
+  1378→                <div className={`relative z-10 w-12 h-12 rounded-full flex items-center justify-center border-2 border-background ${
+  1379→                  event.severity === 'danger' ? 'bg-red-500' :
+  1380→                  event.severity === 'warning' ? 'bg-yellow-500' :
+  1381→                  'bg-blue-500'
+  1382→                }`}>
+  1383→                  <span className="text-white">
+  1384→                    {typeIcons[event.type] || <Activity className="h-4 w-4" />}
+  1385→                  </span>
+  1386→                </div>
+  1387→                
+  1388→                {/* Event content */}
+  1389→                <div className={`flex-1 p-4 rounded-lg border ${
+  1390→                  event.severity === 'danger' ? 'border-red-200 bg-red-50' :
+  1391→                  event.severity === 'warning' ? 'border-yellow-200 bg-yellow-50' :
+  1392→                  'border-gray-200 bg-white'
+  1393→                }`}>
+  1394→                  <div className="flex items-center gap-2 flex-wrap mb-2">
+  1395→                    <Badge className={`${typeColors[event.type] || 'bg-gray-100'} text-xs`}>
+  1396→                      {event.type.replace('-', ' ')}
+  1397→                    </Badge>
+  1398→                    {event.severity !== 'info' && (
+  1399→                      <Badge className={`${getSeverityColor(event.severity === 'danger' ? 'high' : event.severity)} text-xs`}>
+  1400→                        {event.severity}
+  1401→                      </Badge>
+  1402→                    )}
+  1403→                    <span className="text-xs text-muted-foreground ml-auto">
+  1404→                      {formatTime(event.timestamp)}
+  1405→                    </span>
+  1406→                  </div>
+  1407→                  <p className="text-sm font-medium">{event.description}</p>
+  1408→                  {event.riskScore > 50 && (
+  1409→                    <p className="text-xs text-red-600 mt-2">
+  1410→                      Risk Score: {event.riskScore}
+  1411→                    </p>
+  1412→                  )}
+  1413→                </div>
+  1414→              </div>
+  1415→            ))}
+  1416→          </div>
+  1417→        </div>
+  1418→      </CardContent>
+  1419→    </Card>
+  1420→  );
+  1421→}
+  1422→
+  1423→// Custom Upload Icon component
+  1424→function UploadIcon(props: React.SVGProps<SVGSVGElement>) {
+  1425→  return (
+  1426→    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
+  1427→      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+  1428→      <polyline points="17 8 12 3 7 8" />
+  1429→      <line x1="12" y1="3" x2="12" y2="15" />
+  1430→    </svg>
+  1431→  );
+  1432→}
+  1433→
+  1434→export default InsiderThreatDashboard;
+  1435→

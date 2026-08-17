@@ -1,0 +1,1652 @@
+     1→'use client';
+     2→
+     3→import React, { useState, useEffect, useCallback } from 'react';
+     4→import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+     5→import { Button } from '@/components/ui/button';
+     6→import { Badge } from '@/components/ui/badge';
+     7→import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+     8→import { Input } from '@/components/ui/input';
+     9→import { Label } from '@/components/ui/label';
+    10→import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+    11→import { Progress } from '@/components/ui/progress';
+    12→import { Separator } from '@/components/ui/separator';
+    13→import { ScrollArea } from '@/components/ui/scroll-area';
+    14→import {
+    15→  GitBranch,
+    16→  Network,
+    17→  ShieldAlert,
+    18→  Lock,
+    19→  Server,
+    20→  Users,
+    21→  ArrowRight,
+    22→  Search,
+    23→  BarChart3,
+    24→  AlertTriangle,
+    25→  CheckCircle,
+    26→  Zap,
+    27→  Eye,
+    28→  Download,
+    29→  Settings,
+    30→  Target,
+    31→  Route,
+    32→  Puzzle,
+    33→  TreePine,
+    34→  Activity,
+    35→  TrendingUp,
+    36→  TrendingDown,
+    37→  Clock,
+    38→  FileText,
+    39→  Play,
+    40→  RefreshCw,
+    41→  ChevronRight,
+    42→  ChevronDown,
+    43→  Info
+    44→} from 'lucide-react';
+    45→
+    46→// ============================================================================
+    47→// TYPE DEFINITIONS
+    48→// ============================================================================
+    49→
+    50→interface GraphNode {
+    51→  id: string;
+    52→  name: string;
+    53→  type: string;
+    54→  criticality: string;
+    55→  riskScore: number;
+    56→  vulnerabilities: number;
+    57→  exposed: boolean;
+    58→  position?: { x: number; y: number };
+    59→}
+    60→
+    61→interface GraphEdge {
+    62→  id: string;
+    63→  source: string;
+    64→  target: string;
+    65→  type: string;
+    66→  label: string;
+    67→  weight: number;
+    68→  exploitability: number;
+    69→  cvssScore?: number;
+    70→  cveIds?: string[];
+    71→}
+    72→
+    73→interface AttackPath {
+    74→  id: string;
+    75→  name: string;
+    76→  description: string;
+    77→  nodes: string[];
+    78→  edges: string[];
+    79→  riskScore: number;
+    80→  likelihood: number;
+    81→  impact: number;
+    82→  status: string;
+    83→  category: string;
+    84→  mitreTactics: string[];
+    85→  remediationSteps: string[];
+    86→}
+    87→
+    88→interface Asset {
+    89→  id: string;
+    90→  name: string;
+    91→  type: string;
+    92→  ip?: string;
+    93→  os?: string;
+    94→  criticality: string;
+    95→  owner: string;
+    96→  riskScore: number;
+    97→  vulnerabilities: any[];
+    98→}
+    99→
+   100→interface Vulnerability {
+   101→  id: string;
+   102→  cveId: string;
+   103→  title: string;
+   104→  severity: string;
+   105→  cvssScore: number;
+   106→  exploitAvailable: boolean;
+   107→  affectedAssets: string[];
+   108→  attackPaths?: string[];
+   109→}
+   110→
+   111→interface ExploitChain {
+   112→  id: string;
+   113→  name: string;
+   114→  steps: ExploitStep[];
+   115→  totalRiskScore: number;
+   116→  feasible: boolean;
+   117→  feasibilityScore: number;
+   118→}
+   119→
+   120→interface ExploitStep {
+   121→  order: number;
+   122→  targetId: string;
+   123→  technique: string;
+   124→  cveId?: string;
+   125→  description: string;
+   126→  successRate: number;
+   127→  timeEstimate: string;
+   128→}
+   129→
+   130→interface RemediationStep {
+   131→  id: string;
+   132→  priority: number;
+   133→  title: string;
+   134→  description: string;
+   135→  riskReduction: number;
+   136→  effort: string;
+   137→  cost: string;
+   138→  status: string;
+   139→  relatedCVEs: string[];
+   140→}
+   141→
+   142→interface Scenario {
+   143→  id: string;
+   144→  name: string;
+   145→  description: string;
+   146→  category: string;
+   147→  difficulty: string;
+   148→  estimatedTime: string;
+   149→  mitreCoverage: string[];
+   150→}
+   151→
+   152→interface DashboardData {
+   153→  riskGauge: { current: number; previous: number; trend: string };
+   154→  threatFeed: { activeThreats: number; newThisWeek: number; mitigatedThisMonth: number };
+   155→  assetHealth: { total: number; healthy: number; atRisk: number; critical: number };
+   156→  vulnerabilityTrends: { critical: number; high: number; patchedThisMonth: number; newThisMonth: number };
+   157→  recentActivity: Array<{ event: string; time: string; severity: string }>;
+   158→  topAttackedAssets: Array<{ id: string; name: string; riskScore: number; type: string }>;
+   159→}
+   160→
+   161→// ============================================================================
+   162→// MAIN COMPONENT
+   163→// ============================================================================
+   164→
+   165→export default function AttackPathAnalysisDashboard() {
+   166→  const [activeTab, setActiveTab] = useState('overview');
+   167→  const [loading, setLoading] = useState(true);
+   168→  const [dashboardData, setDashboardData] = useState<DashboardData | null>(null);
+   169→  const [nodes, setNodes] = useState<GraphNode[]>([]);
+   170→  const [edges, setEdges] = useState<GraphEdge[]>([]);
+   171→  const [attackPaths, setAttackPaths] = useState<AttackPath[]>([]);
+   172→  const [assets, setAssets] = useState<Asset[]>([]);
+   173→  const [vulnerabilities, setVulnerabilities] = useState<Vulnerability[]>([]);
+   174→  const [exploitChains, setExploitChains] = useState<ExploitChain[]>([]);
+   175→  const [remediationSteps, setRemediationSteps] = useState<RemediationStep[]>([]);
+   176→  const [scenarios, setScenarios] = useState<Scenario[]>([]);
+   177→  const [selectedPath, setSelectedPath] = useState<AttackPath | null>(null);
+   178→  const [selectedNode, setSelectedNode] = useState<GraphNode | null>(null);
+   179→  const [simulationRunning, setSimulationRunning] = useState(false);
+   180→  const [simulationResult, setSimulationResult] = useState<any>(null);
+   181→
+   182→  // API helper
+   183→  const apiCall = useCallback(async (endpoint: string) => {
+   184→    try {
+   185→      const response = await fetch(`/api/attack-path?XTransformPort=3197${endpoint}`);
+   186→      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+   187→      return await response.json();
+   188→    } catch (error) {
+   189→      console.error(`API call failed for ${endpoint}:`, error);
+   190→      return null;
+   191→    }
+   192→  }, []);
+   193→
+   194→  // Load dashboard data
+   195→  useEffect(() => {
+   196→    const loadInitialData = async () => {
+   197→      setLoading(true);
+   198→      
+   199→      // Load data in parallel
+   200→      const [
+   201→        dashData,
+   202→        graphData,
+   203→        pathsData,
+   204→        assetsData,
+   205→        vulnsData,
+   206→        chainsData,
+   207→        remedData,
+   208→        scenariosData
+   209→      ] = await Promise.all([
+   210→        apiCall('/api/dashboard/overview'),
+   211→        apiCall('/api/graph/full'),
+   212→        apiCall('/api/attacks'),
+   213→        apiCall('/api/assets'),
+   214→        apiCall('/api/vulnerabilities'),
+   215→        apiCall('/api/chains/exploit'),
+   216→        apiCall('/api/remediation/steps'),
+   217→        apiCall('/api/scenarios/prebuilt')
+   218→      ]);
+   219→
+   220→      if (dashData) setDashboardData(dashData);
+   221→      if (graphData) {
+   222→        setNodes(graphData.nodes || []);
+   223→        setEdges(graphData.edges || []);
+   224→      }
+   225→      if (pathsData) setAttackPaths(pathsData.paths || []);
+   226→      if (assetsData) setAssets(assetsData.assets || []);
+   227→      if (vulnsData) setVulnerabilities(vulnsData.vulnerabilities || []);
+   228→      if (chainsData) setExploitChains(chainsData.chains || []);
+   229→      if (remedData) setRemediationSteps(remedData.steps || []);
+   230→      if (scenariosData) setScenarios(scenariosData.scenarios || []);
+   231→      
+   232→      setLoading(false);
+   233→    };
+   234→
+   235→    loadInitialData();
+   236→  }, [apiCall]);
+   237→
+   238→  // Run simulation
+   239→  const runSimulation = async () => {
+   240→    setSimulationRunning(true);
+   241→    setSimulationResult(null);
+   242→    
+   243→    const result = await apiCall('/api/attacks/simulate');
+   244→    
+   245→    if (result) {
+   246→      setSimulationResult(result.simulation);
+   247→    }
+   248→    setSimulationRunning(false);
+   249→  };
+   250→
+   251→  // Get severity color
+   252→  const getSeverityColor = (severity: string) => {
+   253→    switch (severity.toLowerCase()) {
+   254→      case 'critical': return 'bg-red-500 text-white';
+   255→      case 'high': return 'bg-orange-500 text-white';
+   256→      case 'medium': return 'bg-yellow-500 text-black';
+   257→      case 'low': return 'bg-blue-500 text-white';
+   258→      default: return 'bg-gray-500 text-white';
+   259→    }
+   260→  };
+   261→
+   262→  // Get risk score color
+   263→  const getRiskColor = (score: number) => {
+   264→    if (score >= 85) return 'text-red-500';
+   265→    if (score >= 70) return 'text-orange-500';
+   266→    if (score >= 50) return 'text-yellow-500';
+   267→    return 'text-green-500';
+   268→  };
+   269→
+   270→  // Get status badge variant
+   271→  const getStatusBadge = (status: string) => {
+   272→    switch (status.toLowerCase()) {
+   273→      case 'active':
+   274→        return <Badge variant="destructive" className="gap-1"><AlertTriangle className="w-3 h-3" /> Active</Badge>;
+   275→      case 'mitigated':
+   276→        return <Badge variant="default" className="gap-1 bg-green-600"><CheckCircle className="w-3 h-3" /> Mitigated</Badge>;
+   277→      case 'potential':
+   278→        return <Badge variant="secondary" className="gap-1"><Eye className="w-3 h-3" /> Potential</Badge>;
+   279→      case 'completed':
+   280→        return <Badge variant="default" className="gap-1 bg-green-600"><CheckCircle className="w-3 h-3" /> Completed</Badge>;
+   281→      case 'in_progress':
+   282→        return <Badge className="gap-1 bg-blue-600 text-white"><RefreshCw className="w-3 h-3" /> In Progress</Badge>;
+   283→      case 'pending':
+   284→        return <Badge variant="outline" className="gap-1"><Clock className="w-3 h-3" /> Pending</Badge>;
+   285→      default:
+   286→        return <Badge>{status}</Badge>;
+   287→    }
+   288→  };
+   289→
+   290→  // Render mini graph visualization
+   291→  const renderMiniGraph = (pathNodes: string[], pathEdges: string[] = []) => {
+   292→    const pathNodeSet = new Set(pathNodes);
+   293→    const pathEdgeSet = new Set(pathEdges);
+   294→    
+   295→    return (
+   296→      <div className="relative w-full h-64 bg-slate-900 rounded-lg overflow-hidden">
+   297→        <svg width="100%" height="100%" viewBox="0 0 1000 500">
+   298→          {/* Edges */}
+   299→          {edges.filter(e => pathEdgeSet.size === 0 || pathEdgeSet.has(e.id)).map(edge => {
+   300→            const source = nodes.find(n => n.id === edge.source);
+   301→            const target = nodes.find(n => n.id === edge.target);
+   302→            if (!source?.position || !target?.position) return null;
+   303→            
+   304→            const isHighlighted = pathEdgeSet.has(edge.id);
+   305→            return (
+   306→              <g key={edge.id}>
+   307→                <line
+   308→                  x1={source.position.x}
+   309→                  y1={source.position.y}
+   310→                  x2={target.position.x}
+   311→                  y2={target.position.y}
+   312→                  stroke={isHighlighted ? '#ef4444' : '#475569'}
+   313→                  strokeWidth={isHighlighted ? 2 : 1}
+   314→                  strokeDasharray={isHighlighted ? 'none' : '5,5'}
+   315→                />
+   316→                <text
+   317→                  x={(source.position.x + target.position.x) / 2}
+   318→                  y={(source.position.y + target.position.y) / 2 - 5}
+   319→                  fill={isHighlighted ? '#fca5a5' : '#94a3b8'}
+   320→                  fontSize="9"
+   321→                  textAnchor="middle"
+   322→                >
+   323→                  {edge.label.length > 15 ? edge.label.substring(0, 12) + '...' : edge.label}
+   324→                </text>
+   325→              </g>
+   326→            );
+   327→          })}
+   328→          
+   329→          {/* Nodes */}
+   330→          {(pathNodes.length > 0 ? nodes.filter(n => pathNodeSet.has(n.id)) : nodes).map(node => (
+   331→            <g key={node.id} onClick={() => setSelectedNode(node)} style={{ cursor: 'pointer' }}>
+   332→              <circle
+   333→                cx={node.position?.x || 0}
+   334→                cy={node.position?.y || 0}
+   335→                r={node.criticality === 'critical' ? 20 : node.criticality === 'high' ? 16 : 12}
+   336→                fill={
+   337→                  node.criticality === 'critical' ? '#dc2626' :
+   338→                  node.criticality === 'high' ? '#f97316' :
+   339→                  node.criticality === 'medium' ? '#eab308' : '#22c55e'
+   340→                }
+   341→                opacity={0.9}
+   342→              />
+   343→              <text
+   344→                x={node.position?.x || 0}
+   345→                y={(node.position?.y || 0) + (node.criticality === 'critical' ? 35 : 28)}
+   346→                fill="#e2e8f0"
+   347→                fontSize="10"
+   348→                textAnchor="middle"
+   349→              >
+   350→                {node.name.length > 12 ? node.name.substring(0, 10) + '...' : node.name}
+   351→              </text>
+   352→              {/* Risk score badge */}
+   353→              <rect
+   354→                x={(node.position?.x || 0) - 15}
+   355→                y={(node.position?.y || 0) - 8}
+   356→                width="30"
+   357→                height="16"
+   358→                rx="4"
+   359→                fill="#1e293b"
+   360→              />
+   361→              <text
+   362→                x={node.position?.x || 0}
+   363→                y={(node.position?.y || 0) + 3}
+   364→                fill="#fff"
+   365→                fontSize="9"
+   366→                textAnchor="middle"
+   367→                fontWeight="bold"
+   368→              >
+   369→                {node.riskScore}
+   370→              </text>
+   371→            </g>
+   372→          ))}
+   373→        </svg>
+   374→        
+   375→        {/* Legend */}
+   376→        <div className="absolute bottom-2 left-2 flex gap-3 text-xs">
+   377→          <span className="flex items-center gap-1"><span className="w-3 h-3 rounded-full bg-red-500"></span> Critical</span>
+   378→          <span className="flex items-center gap-1"><span className="w-3 h-3 rounded-full bg-orange-500"></span> High</span>
+   379→          <span className="flex items-center gap-1"><span className="w-3 h-3 rounded-full bg-yellow-500"></span> Medium</span>
+   380→          <span className="flex items-center gap-1"><span className="w-3 h-3 rounded-full bg-green-500"></span> Low</span>
+   381→        </div>
+   382→      </div>
+   383→    );
+   384→  };
+   385→
+   386→  if (loading) {
+   387→    return (
+   388→      <div className="flex items-center justify-center min-h-[400px]">
+   389→        <div className="flex flex-col items-center gap-4">
+   390→          <RefreshCw className="w-8 h-8 animate-spin text-primary" />
+   391→          <p className="text-muted-foreground">Loading Attack Path Analysis...</p>
+   392→        </div>
+   393→      </div>
+   394→    );
+   395→  }
+   396→
+   397→  return (
+   398→    <div className="space-y-6 p-6">
+   399→      {/* Header */}
+   400→      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+   401→        <div>
+   402→          <h1 className="text-3xl font-bold flex items-center gap-3">
+   403→            <ShieldAlert className="w-8 h-8 text-red-500" />
+   404→            Attack Path Analysis & Breach Simulation
+   405→          </h1>
+   406→          <p className="text-muted-foreground mt-1">
+   407→            Identify critical exposure paths, simulate breaches, and prioritize remediation
+   408→          </p>
+   409→        </div>
+   410→        <div className="flex gap-2">
+   411→          <Button onClick={() => window.location.reload()} variant="outline" size="sm">
+   412→            <RefreshCw className="w-4 h-4 mr-2" />
+   413→            Refresh
+   414→          </Button>
+   415→          <Button onClick={runSimulation} disabled={simulationRunning} size="sm">
+   416→            {simulationRunning ? (
+   417→              <>
+   418→                <RefreshCw className="w-4 h-4 mr-2 animate-spin" />
+   419→                Running...
+   420→              </>
+   421→            ) : (
+   422→              <>
+   423→                <Play className="w-4 h-4 mr-2" />
+   424→                Run Simulation
+   425→              </>
+   426→            )}
+   427→          </Button>
+   428→        </div>
+   429→      </div>
+   430→
+   431→      {/* Main Tabs */}
+   432→      <Tabs value={activeTab} onValueChange={setActiveTab}>
+   433→        <TabsList className="grid grid-cols-4 lg:grid-cols-8 w-full">
+   434→          <TabsTrigger value="overview" className="text-xs sm:text-sm">
+   435→            <BarChart3 className="w-4 h-4 mr-1 hidden sm:inline" />
+   436→            Overview
+   437→          </TabsTrigger>
+   438→          <TabsTrigger value="graph" className="text-xs sm:text-sm">
+   439→            <Network className="w-4 h-4 mr-1 hidden sm:inline" />
+   440→            Graph
+   441→          </TabsTrigger>
+   442→          <TabsTrigger value="paths" className="text-xs sm:text-sm">
+   443→            <Route className="w-4 h-4 mr-1 hidden sm:inline" />
+   444→            Paths
+   445→          </TabsTrigger>
+   446→          <TabsTrigger value="simulate" className="text-xs sm:text-sm">
+   447→            <Zap className="w-4 h-4 mr-1 hidden sm:inline" />
+   448→            Simulate
+   449→          </TabsTrigger>
+   450→          <TabsTrigger value="assets" className="text-xs sm:text-sm">
+   451→            <Server className="w-4 h-4 mr-1 hidden sm:inline" />
+   452→            Assets
+   453→          </TabsTrigger>
+   454→          <TabsTrigger value="vulnerabilities" className="text-xs sm:text-sm">
+   455→            <AlertTriangle className="w-4 h-4 mr-1 hidden sm:inline" />
+   456→            Vulns
+   457→          </TabsTrigger>
+   458→          <TabsTrigger value="remediate" className="text-xs sm:text-sm">
+   459→            <CheckCircle className="w-4 h-4 mr-1 hidden sm:inline" />
+   460→            Fix
+   461→          </TabsTrigger>
+   462→          <TabsTrigger value="reports" className="text-xs sm:text-sm">
+   463→            <FileText className="w-4 h-4 mr-1 hidden sm:inline" />
+   464→            Reports
+   465→          </TabsTrigger>
+   466→        </TabsList>
+   467→
+   468→        {/* ======================================== */}
+   469→        {/* OVERVIEW TAB */}
+   470→        {/* ======================================== */}
+   471→        <TabsContent value="overview" className="space-y-6">
+   472→          {/* Key Metrics Row */}
+   473→          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+   474→            <Card>
+   475→              <CardHeader className="pb-2">
+   476→                <CardDescription>Overall Risk Score</CardDescription>
+   477→              </CardHeader>
+   478→              <CardContent>
+   479→                <div className={`text-4xl font-bold ${getRiskColor(dashboardData?.riskGauge.current || 0)}`}>
+   480→                  {dashboardData?.riskGauge.current || 0}
+   481→                </div>
+   482→                <div className="flex items-center gap-1 mt-2 text-sm">
+   483→                  {dashboardData?.riskGauge.trend === 'up' ? (
+   484→                    <TrendingUp className="w-4 h-4 text-red-500" />
+   485→                  ) : (
+   486→                    <TrendingDown className="w-4 h-4 text-green-500" />
+   487→                  )}
+   488→                  <span className={dashboardData?.riskGauge.trend === 'up' ? 'text-red-500' : 'text-green-500'}>
+   489→                    {Math.abs((dashboardData?.riskGauge.current || 0) - (dashboardData?.riskGauge.previous || 0))} points from last scan
+   490→                  </span>
+   491→                </div>
+   492→              </CardContent>
+   493→            </Card>
+   494→
+   495→            <Card>
+   496→              <CardHeader className="pb-2">
+   497→                <CardDescription>Active Threat Paths</CardDescription>
+   498→              </CardHeader>
+   499→              <CardContent>
+   500→                <div className="text-4xl font-bold text-red-500">
+   501→                  {dashboardData?.threatFeed.activeThreats || 0}
+   502→                </div>
+   503→                <div className="text-sm text-muted-foreground mt-2">
+   504→                  +{dashboardData?.threatFeed.newThisWeek || 0} this week
+   505→                </div>
+   506→              </CardContent>
+   507→            </Card>
+   508→
+   509→            <Card>
+   510→              <CardHeader className="pb-2">
+   511→                <CardDescription>Critical Assets at Risk</CardDescription>
+   512→              </CardHeader>
+   513→              <CardContent>
+   514→                <div className="text-4xl font-bold text-orange-500">
+   515→                  {dashboardData?.assetHealth.critical || 0}
+   516→                </div>
+   517→                <div className="text-sm text-muted-foreground mt-2">
+   518→                  of {dashboardData?.assetHealth.total || 0} total assets
+   519→                </div>
+   520→              </CardContent>
+   521→            </Card>
+   522→
+   523→            <Card>
+   524→              <CardHeader className="pb-2">
+   525→                <CardDescription>Critical Vulnerabilities</CardDescription>
+   526→              </CardHeader>
+   527→              <CardContent>
+   528→                <div className="text-4xl font-bold text-red-600">
+   529→                  {dashboardData?.vulnerabilityTrends.critical || 0}
+   530→                </div>
+   531→                <div className="text-sm text-muted-foreground mt-2">
+   532→                  {dashboardData?.vulnerabilityTrends.patchedThisMonth || 0} patched this month
+   533→                </div>
+   534→              </CardContent>
+   535→            </Card>
+   536→          </div>
+   537→
+   538→          {/* Recent Activity & Top Risks */}
+   539→          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+   540→            <Card>
+   541→              <CardHeader>
+   542→                <CardTitle className="flex items-center gap-2">
+   543→                  <Activity className="w-5 h-5" />
+   544→                  Recent Activity
+   545→                </CardTitle>
+   546→              </CardHeader>
+   547→              <CardContent>
+   548→                <ScrollArea className="h-[300px]">
+   549→                  <div className="space-y-3">
+   550→                    {dashboardData?.recentActivity.map((activity, idx) => (
+   551→                      <div key={idx} className="flex items-start gap-3 p-2 rounded-lg hover:bg-muted">
+   552→                        <Badge 
+   553→                          variant={
+   554→                            activity.severity === 'critical' ? 'destructive' :
+   555→                            activity.severity === 'high' ? 'default' :
+   556→                            activity.severity === 'success' ? 'secondary' : 'outline'
+   557→                          }
+   558→                          className="mt-0.5 shrink-0"
+   559→                        >
+   560→                          {activity.severity === 'critical' && <AlertTriangle className="w-3 h-3" />}
+   561→                          {activity.severity === 'info' && <Info className="w-3 h-3" />}
+   562→                          {activity.severity === 'success' && <CheckCircle className="w-3 h-3" />}
+   563→                        </Badge>
+   564→                        <div className="min-w-0">
+   565→                          <p className="text-sm">{activity.event}</p>
+   566→                          <p className="text-xs text-muted-foreground">{activity.time}</p>
+   567→                        </div>
+   568→                      </div>
+   569→                    ))}
+   570→                  </div>
+   571→                </ScrollArea>
+   572→              </CardContent>
+   573→            </Card>
+   574→
+   575→            <Card>
+   576→              <CardHeader>
+   577→                <CardTitle className="flex items-center gap-2">
+   578→                  <Target className="w-5 h-5" />
+   579→                  Top Attacked Assets
+   580→                </CardTitle>
+   581→              </CardHeader>
+   582→              <CardContent>
+   583→                <ScrollArea className="h-[300px]">
+   584→                  <div className="space-y-3">
+   585→                    {dashboardData?.topAttackedAssets.map((asset, idx) => (
+   586→                      <div key={asset.id} className="flex items-center gap-3 p-2 rounded-lg hover:bg-muted cursor-pointer"
+   587→                           onClick={() => { setActiveTab('assets'); }}>
+   588→                        <div className="w-8 h-8 rounded-full bg-red-100 dark:bg-red-900 flex items-center justify-center text-red-600 dark:text-red-300 font-bold shrink-0">
+   589→                          {idx + 1}
+   590→                        </div>
+   591→                        <div className="flex-1 min-w-0">
+   592→                          <p className="text-sm font-medium truncate">{asset.name}</p>
+   593→                          <p className="text-xs text-muted-foreground capitalize">{asset.type.replace('_', ' ')}</p>
+   594→                        </div>
+   595→                        <div className={`text-right ${getRiskColor(asset.riskScore)}`}>
+   596→                          <p className="font-bold">{asset.riskScore}</p>
+   597→                        </div>
+   598→                      </div>
+   599→                    ))}
+   600→                  </div>
+   601→                </ScrollArea>
+   602→              </CardContent>
+   603→            </Card>
+   604→          </div>
+   605→
+   606→          {/* Mini Graph Preview */}
+   607→          <Card>
+   608→            <CardHeader>
+   609→              <div className="flex items-center justify-between">
+   610→                <CardTitle className="flex items-center gap-2">
+   611→                  <GitBranch className="w-5 h-5" />
+   612→                  Attack Graph Overview
+   613→                </CardTitle>
+   614→                <Button variant="outline" size="sm" onClick={() => setActiveTab('graph')}>
+   615→                  View Full Graph <ArrowRight className="w-4 h-4 ml-1" />
+   616→                </Button>
+   617→              </div>
+   618→            </CardHeader>
+   619→            <CardContent>
+   620→              {renderMiniGraph([], [])}
+   621→            </CardContent>
+   622→          </Card>
+   623→        </TabsContent>
+   624→
+   625→        {/* ======================================== */}
+   626→        {/* GRAPH TAB */}
+   627→        {/* ======================================== */}
+   628→        <TabsContent value="graph" className="space-y-6">
+   629→          <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
+   630→            {/* Graph Visualization */}
+   631→            <Card className="lg:col-span-3">
+   632→              <CardHeader>
+   633→                <div className="flex items-center justify-between flex-wrap gap-2">
+   634→                  <CardTitle className="flex items-center gap-2">
+   635→                    <Network className="w-5 h-5" />
+   636→                    Interactive Attack Graph
+   637→                  </CardTitle>
+   638→                  <div className="flex gap-2">
+   639→                    <Select defaultValue="all">
+   640→                      <SelectTrigger className="w-[140px] h-8 text-xs">
+   641→                        <SelectValue placeholder="Filter by type" />
+   642→                      </SelectTrigger>
+   643→                      <SelectContent>
+   644→                        <SelectItem value="all">All Types</SelectItem>
+   645→                        <SelectItem value="server">Servers</SelectItem>
+   646→                        <SelectItem value="computer">Computers</SelectItem>
+   647→                        <SelectItem value="user">Users</SelectItem>
+   648→                        <SelectItem value="cloud_resource">Cloud</SelectItem>
+   649→                        <SelectItem value="database">Databases</SelectItem>
+   650→                      </SelectContent>
+   651→                    </Select>
+   652→                    <Button variant="outline" size="sm" className="h-8">
+   653→                      <Download className="w-4 h-4 mr-1" />
+   654→                      Export
+   655→                    </Button>
+   656→                  </div>
+   657→                </div>
+   658→              </CardHeader>
+   659→              <CardContent>
+   660→                {renderMiniGraph([], [])}
+   661→                
+   662→                {selectedNode && (
+   663→                  <div className="mt-4 p-4 bg-muted rounded-lg">
+   664→                    <div className="flex items-center justify-between mb-2">
+   665→                      <h4 className="font-semibold flex items-center gap-2">
+   666→                        <Server className="w-4 h-4" />
+   667→                        {selectedNode.name}
+   668→                      </h4>
+   669→                      <Button variant="ghost" size="sm" onClick={() => setSelectedNode(null)}>
+   670→                        ✕
+   671→                      </Button>
+   672→                    </div>
+   673→                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+   674→                      <div><span className="text-muted-foreground">Type:</span> <span className="capitalize">{selectedNode.type.replace('_', ' ')}</span></div>
+   675→                      <div><span className="text-muted-foreground">Criticality:</span> <Badge variant={selectedNode.criticality === 'critical' ? 'destructive' : 'secondary'}>{selectedNode.criticality}</Badge></div>
+   676→                      <div><span className="text-muted-foreground">Risk Score:</span> <span className={`font-bold ${getRiskColor(selectedNode.riskScore)}`}>{selectedNode.riskScore}</span></div>
+   677→                      <div><span className="text-muted-foreground">Vulns:</span> {selectedNode.vulnerabilities}</div>
+   678→                    </div>
+   679→                  </div>
+   680→                )}
+   681→              </CardContent>
+   682→            </Card>
+   683→
+   684→            {/* Graph Stats Panel */}
+   685→            <div className="space-y-4">
+   686→              <Card>
+   687→                <CardHeader className="pb-2">
+   688→                  <CardTitle className="text-base">Graph Statistics</CardTitle>
+   689→                </CardHeader>
+   690→                <CardContent className="space-y-3">
+   691→                  <div className="flex justify-between text-sm">
+   692→                    <span>Total Nodes</span>
+   693→                    <Badge variant="secondary">{nodes.length}</Badge>
+   694→                  </div>
+   695→                  <div className="flex justify-between text-sm">
+   696→                    <span>Total Edges</span>
+   697→                    <Badge variant="secondary">{edges.length}</Badge>
+   698→                  </div>
+   699→                  <Separator />
+   700→                  <div className="text-sm space-y-2">
+   701→                    <p className="font-medium">By Type:</p>
+   702→                    {Object.entries(nodes.reduce((acc, n) => {
+   703→                      acc[n.type] = (acc[n.type] || 0) + 1;
+   704→                      return acc;
+   705→                    }, {} as Record<string, number>)).map(([type, count]) => (
+   706→                      <div key={type} className="flex justify-between">
+   707→                        <span className="capitalize text-muted-foreground">{type.replace('_', ' ')}</span>
+   708→                        <span>{count}</span>
+   709→                      </div>
+   710→                    ))}
+   711→                  </div>
+   712→                </CardContent>
+   713→              </Card>
+   714→
+   715→              <Card>
+   716→                <CardHeader className="pb-2">
+   717→                  <CardTitle className="text-base">Edge Types</CardTitle>
+   718→                </CardHeader>
+   719→                <CardContent className="space-y-2">
+   720→                  {Object.entries(edges.reduce((acc, e) => {
+   721→                    acc[e.type] = (acc[e.type] || 0) + 1;
+   722→                    return acc;
+   723→                  }, {} as Record<string, number>)).map(([type, count]) => (
+   724→                    <div key={type} className="flex items-center gap-2">
+   725→                      <Progress value={(count / edges.length) * 100} className="flex-1 h-2" />
+   726→                      <span className="text-xs text-muted-foreground w-24 truncate capitalize">{type.replace('_', ' ')}</span>
+   727→                      <Badge variant="outline" className="text-xs">{count}</Badge>
+   728→                    </div>
+   729→                  ))}
+   730→                </CardContent>
+   731→              </Card>
+   732→
+   733→              <Card>
+   734→                <CardHeader className="pb-2">
+   735→                  <CardTitle className="text-base">Exposed Assets</CardTitle>
+   736→                </CardHeader>
+   737→                <CardContent>
+   738→                  <div className="space-y-2">
+   739→                    {nodes.filter(n => n.exposed).slice(0, 5).map(node => (
+   740→                      <div key={node.id} className="flex items-center gap-2 text-sm p-2 rounded bg-red-50 dark:bg-red-950">
+   741→                        <div className="w-2 h-2 rounded-full bg-red-500"></div>
+   742→                        <span className="truncate flex-1">{node.name}</span>
+   743→                        <span className={`font-mono text-xs ${getRiskColor(node.riskScore)}`}>{node.riskScore}</span>
+   744→                      </div>
+   745→                    ))}
+   746→                  </div>
+   747→                </CardContent>
+   748→              </Card>
+   749→            </div>
+   750→          </div>
+   751→        </TabsContent>
+   752→
+   753→        {/* ======================================== */}
+   754→        {/* PATHS TAB */}
+   755→        {/* ======================================== */}
+   756→        <TabsContent value="paths" className="space-y-6">
+   757→          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+   758→            {/* Path List */}
+   759→            <Card className="lg:col-span-1">
+   760→              <CardHeader>
+   761→                <CardTitle className="flex items-center gap-2">
+   762→                  <Route className="w-5 h-5" />
+   763→                  Attack Paths ({attackPaths.length})
+   764→                </CardTitle>
+   765→                <CardDescription>Click to view path details</CardDescription>
+   766→              </CardHeader>
+   767→              <CardContent>
+   768→                <ScrollArea className="h-[500px]">
+   769→                  <div className="space-y-2">
+   770→                    {[...attackPaths].sort((a, b) => b.riskScore - a.riskScore).map(path => (
+   771→                      <div
+   772→                        key={path.id}
+   773→                        className={`p-3 rounded-lg border cursor-pointer transition-colors ${
+   774→                          selectedPath?.id === path.id ? 'border-primary bg-primary/5' : 'hover:bg-muted'
+   775→                        }`}
+   776→                        onClick={() => setSelectedPath(path)}
+   777→                      >
+   778→                        <div className="flex items-start justify-between gap-2 mb-2">
+   779→                          <h4 className="font-medium text-sm line-clamp-2">{path.name}</h4>
+   780→                          {getStatusBadge(path.status)}
+   781→                        </div>
+   782→                        <div className="flex items-center gap-3 text-xs text-muted-foreground">
+   783→                          <span>Risk: <span className={`font-bold ${getRiskColor(path.riskScore)}`}>{path.riskScore}</span></span>
+   784→                          <span>Hops: {path.nodes.length}</span>
+   785→                          <span className="capitalize">{path.category}</span>
+   786→                        </div>
+   787→                        <Progress value={path.riskScore} className="h-1 mt-2" />
+   788→                      </div>
+   789→                    ))}
+   790→                  </div>
+   791→                </ScrollArea>
+   792→              </CardContent>
+   793→            </Card>
+   794→
+   795→            {/* Path Details */}
+   796→            <Card className="lg:col-span-2">
+   797→              <CardHeader>
+   798→                {selectedPath ? (
+   799→                  <>
+   800→                    <div className="flex items-center justify-between">
+   801→                      <CardTitle className="flex items-center gap-2">
+   802→                        <GitBranch className="w-5 h-5" />
+   803→                        {selectedPath.name}
+   804→                      </CardTitle>
+   805→                      {getStatusBadge(selectedPath.status)}
+   806→                    </div>
+   807→                    <CardDescription>{selectedPath.description}</CardDescription>
+   808→                  </>
+   809→                ) : (
+   810→                  <>
+   811→                    <CardTitle>Select an Attack Path</CardTitle>
+   812→                    <CardDescription>Choose a path from the list to view details and visualization</CardDescription>
+   813→                  </>
+   814→                )}
+   815→              </CardHeader>
+   816→              <CardContent>
+   817→                {selectedPath ? (
+   818→                  <div className="space-y-6">
+   819→                    {/* Path Metrics */}
+   820→                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+   821→                      <div className="text-center p-3 rounded-lg bg-red-50 dark:bg-red-950">
+   822→                        <p className="text-2xl font-bold text-red-600">{selectedPath.riskScore}</p>
+   823→                        <p className="text-xs text-muted-foreground">Risk Score</p>
+   824→                      </div>
+   825→                      <div className="text-center p-3 rounded-lg bg-orange-50 dark:bg-orange-950">
+   826→                        <p className="text-2xl font-bold text-orange-600">{Math.round(selectedPath.likelihood * 100)}%</p>
+   827→                        <p className="text-xs text-muted-foreground">Likelihood</p>
+   828→                      </div>
+   829→                      <div className="text-center p-3 rounded-lg bg-purple-50 dark:bg-purple-950">
+   830→                        <p className="text-2xl font-bold text-purple-600">{selectedPath.impact}/10</p>
+   831→                        <p className="text-xs text-muted-foreground">Impact</p>
+   832→                      </div>
+   833→                      <div className="text-center p-3 rounded-lg bg-blue-50 dark:bg-blue-950">
+   834→                        <p className="text-2xl font-bold text-blue-600">{selectedPath.nodes.length}</p>
+   835→                        <p className="text-xs text-muted-foreground">Hops to Compromise</p>
+   836→                      </div>
+   837→                    </div>
+   838→
+   839→                    {/* Path Visualization */}
+   840→                    <div>
+   841→                      <h4 className="font-semibold mb-3 flex items-center gap-2">
+   842→                        <Eye className="w-4 h-4" />
+   843→                        Path Visualization
+   844→                      </h4>
+   845→                      {renderMiniGraph(selectedPath.nodes, selectedPath.edges)}
+   846→                    </div>
+   847→
+   848→                    {/* MITRE Tactics */}
+   849→                    <div>
+   850→                      <h4 className="font-semibold mb-2">MITRE ATT&CK Tactics</h4>
+   851→                      <div className="flex flex-wrap gap-2">
+   852→                        {selectedPath.mitreTactics.map(tactic => (
+   853→                          <Badge key={tactic} variant="outline" className="font-mono">{tactic}</Badge>
+   854→                        ))}
+   855→                      </div>
+   856→                    </div>
+   857→
+   858→                    {/* Remediation Steps */}
+   859→                    <div>
+   860→                      <h4 className="font-semibold mb-2 flex items-center gap-2">
+   861→                        <CheckCircle className="w-4 h-4" />
+   862→                        Recommended Remediations
+   863→                      </h4>
+   864→                      <div className="space-y-2">
+   865→                        {selectedPath.remediationSteps.map((step, idx) => (
+   866→                          <div key={idx} className="flex items-start gap-2 p-2 rounded bg-muted text-sm">
+   867→                            <Badge variant="outline" className="shrink-0 mt-0.5">{idx + 1}</Badge>
+   868→                            <span>{step}</span>
+   869→                          </div>
+   870→                        ))}
+   871→                      </div>
+   872→                    </div>
+   873→                  </div>
+   874→                ) : (
+   875→                  <div className="flex items-center justify-center h-[400px] text-muted-foreground">
+   876→                    <div className="text-center">
+   877→                      <Route className="w-12 h-12 mx-auto mb-3 opacity-30" />
+   878→                      <p>Select an attack path to view details</p>
+   879→                    </div>
+   880→                  </div>
+   881→                )}
+   882→              </CardContent>
+   883→            </Card>
+   884→          </div>
+   885→        </TabsContent>
+   886→
+   887→        {/* ======================================== */}
+   888→        {/* SIMULATE TAB */}
+   889→        {/* ======================================== */}
+   890→        <TabsContent value="simulate" className="space-y-6">
+   891→          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+   892→            {/* Simulation Controls */}
+   893→            <Card>
+   894→              <CardHeader>
+   895→                <CardTitle className="flex items-center gap-2">
+   896→                  <Zap className="w-5 h-5" />
+   897→                  Breach Simulation Engine
+   898→                </CardTitle>
+   899→                <CardDescription>Run automated breach and attack simulations</CardDescription>
+   900→              </CardHeader>
+   901→              <CardContent className="space-y-6">
+   902→                <div className="space-y-4">
+   903→                  <div className="space-y-2">
+   904→                    <Label>Scenario Type</Label>
+   905→                    <Select defaultValue="full-chain">
+   906→                      <SelectTrigger>
+   907→                        <SelectValue />
+   908→                      </SelectTrigger>
+   909→                      <SelectContent>
+   910→                        <SelectItem value="full-chain">Full Attack Chain</SelectItem>
+   911→                        <SelectItem value="external">External Penetration</SelectItem>
+   912→                        <SelectItem value="insider">Insider Threat</SelectItem>
+   913→                        <SelectItem value="ransomware">Ransomware Propagation</SelectItem>
+   914→                        <SelectItem value="cloud">Cloud Environment</SelectItem>
+   915→                        <SelectItem value="supply-chain">Supply Chain Attack</SelectItem>
+   916→                      </SelectContent>
+   917→                    </Select>
+   918→                  </div>
+   919→
+   920→                  <div className="space-y-2">
+   921→                    <Label>Target Scope</Label>
+   922→                    <Select defaultValue="all">
+   923→                      <SelectTrigger>
+   924→                        <SelectValue />
+   925→                      </SelectTrigger>
+   926→                      <SelectContent>
+   927→                        <SelectItem value="all">All Infrastructure</SelectItem>
+   928→                        <SelectItem value="dmz">DMZ Only</SelectItem>
+   929→                        <SelectItem value="internal">Internal Network</SelectItem>
+   930→                        <SelectItem value="cloud">Cloud Resources</SelectItem>
+   931→                        <SelectItem value="ad">Active Directory</SelectItem>
+   932→                      </SelectContent>
+   933→                    </Select>
+   934→                  </div>
+   935→
+   936→                  <div className="space-y-2">
+   937→                    <Label>Aggression Level</Label>
+   938→                    <Select defaultValue="moderate">
+   939→                      <SelectTrigger>
+   940→                        <SelectValue />
+   941→                      </SelectTrigger>
+   942→                      <SelectContent>
+   943→                        <SelectItem value="passive">Passive (Recon Only)</SelectItem>
+   944→                        <SelectItem value="moderate">Moderate (Safe Exploits)</SelectItem>
+   945→                        <SelectItem value="aggressive">Aggressive (All Techniques)</SelectItem>
+   946→                      </SelectContent>
+   947→                    </Select>
+   948→                  </div>
+   949→
+   950→                  <Button onClick={runSimulation} disabled={simulationRunning} className="w-full" size="lg">
+   951→                    {simulationRunning ? (
+   952→                      <>
+   953→                        <RefreshCw className="w-4 h-4 mr-2 animate-spin" />
+   954→                        Simulation Running...
+   955→                      </>
+   956→                    ) : (
+   957→                      <>
+   958→                        <Play className="w-4 h-4 mr-2" />
+   959→                        Start Simulation
+   960→                      </>
+   961→                    )}
+   962→                  </Button>
+   963→                </div>
+   964→
+   965→                {/* Pre-built Scenarios */}
+   966→                <Separator />
+   967→                <div>
+   968→                  <h4 className="font-semibold mb-3 flex items-center gap-2">
+   969→                    <Puzzle className="w-4 h-4" />
+   970→                    Pre-built Scenarios
+   971→                  </h4>
+   972→                  <div className="space-y-2">
+   973→                    {scenarios.slice(0, 4).map(scenario => (
+   974→                      <div key={scenario.id} className="p-3 rounded-lg border hover:bg-muted cursor-pointer transition-colors">
+   975→                        <div className="flex items-center justify-between mb-1">
+   976→                          <h5 className="font-medium text-sm">{scenario.name}</h5>
+   977→                          <Badge variant="outline" className="text-xs capitalize">{scenario.difficulty}</Badge>
+   978→                        </div>
+   979→                        <p className="text-xs text-muted-foreground line-clamp-2">{scenario.description}</p>
+   980→                        <div className="flex items-center gap-2 mt-2">
+   981→                          <Badge variant="secondary" className="text-xs">{scenario.category}</Badge>
+   982→                          <span className="text-xs text-muted-foreground">{scenario.estimatedTime}</span>
+   983→                        </div>
+   984→                      </div>
+   985→                    ))}
+   986→                  </div>
+   987→                </div>
+   988→              </CardContent>
+   989→            </Card>
+   990→
+   991→            {/* Simulation Results */}
+   992→            <Card>
+   993→              <CardHeader>
+   994→                <CardTitle className="flex items-center gap-2">
+   995→                  <Activity className="w-5 h-5" />
+   996→                  Simulation Results
+   997→                </CardTitle>
+   998→              </CardHeader>
+   999→              <CardContent>
+  1000→                {simulationResult ? (
+  1001→                  <div className="space-y-6">
+  1002→                    {/* Result Summary */}
+  1003→                    <div className="grid grid-cols-2 gap-4">
+  1004→                      <div className="text-center p-4 rounded-lg bg-muted">
+  1005→                        <p className="text-3xl font-bold">{simulationResult.pathsExplored}</p>
+  1006→                        <p className="text-sm text-muted-foreground">Paths Explored</p>
+  1007→                      </div>
+  1008→                      <div className="text-center p-4 rounded-lg bg-red-50 dark:bg-red-950">
+  1009→                        <p className="text-3xl font-bold text-red-600">{simulationResult.successfulPaths?.length || 0}</p>
+  1010→                        <p className="text-sm text-muted-foreground">Successful Breaches</p>
+  1011→                      </div>
+  1012→                      <div className="text-center p-4 rounded-lg bg-orange-50 dark:bg-orange-950">
+  1013→                        <p className="text-3xl font-bold text-orange-600">{simulationResult.compromisedAssets?.length || 0}</p>
+  1014→                        <p className="text-sm text-muted-foreground">Assets Compromised</p>
+  1015→                      </div>
+  1016→                      <div className="text-center p-4 rounded-lg bg-blue-50 dark:bg-blue-950">
+  1017→                        <p className="text-3xl font-bold text-blue-600">{simulationResult.dwellTime}</p>
+  1018→                        <p className="text-sm text-muted-foreground">Avg Dwell Time</p>
+  1019→                      </div>
+  1020→                    </div>
+  1021→
+  1022→                    {/* Detection Likelihood */}
+  1023→                    <div>
+  1024→                      <div className="flex items-center justify-between mb-2">
+  1025→                        <span className="text-sm font-medium">Detection Likelihood</span>
+  1026→                        <span className="text-sm font-bold">{simulationResult.detectionLikelihood}%</span>
+  1027→                      </div>
+  1028→                      <Progress value={simulationResult.detectionLikelihood} className="h-3" />
+  1029→                    </div>
+  1030→
+  1031→                    {/* Data Exfiltration Risk */}
+  1032→                    <div className={`p-4 rounded-lg ${simulationResult.dataExfiltrated ? 'bg-red-50 dark:bg-red-950 border border-red-200 dark:border-red-800' : 'bg-green-50 dark:bg-green-950 border border-green-200 dark:border-green-800'}`}>
+  1033→                      <div className="flex items-center gap-2">
+  1034→                        {simulationResult.dataExfiltrated ? (
+  1035→                          <AlertTriangle className="w-5 h-5 text-red-600" />
+  1036→                        ) : (
+  1037→                          <CheckCircle className="w-5 h-5 text-green-600" />
+  1038→                        )}
+  1039→                        <span className="font-medium">
+  1040→                          {simulationResult.dataExfiltrated ? 'Data Exfiltration Possible' : 'No Data Exfiltration Detected'}
+  1041→                        </span>
+  1042→                      </div>
+  1043→                    </div>
+  1044→
+  1045→                    {/* Recommendations */}
+  1046→                    <div>
+  1047→                      <h4 className="font-semibold mb-2">Recommendations</h4>
+  1048→                      <div className="space-y-2">
+  1049→                        {simulationResult.recommendations?.slice(0, 5).map((rec: string, idx: number) => (
+  1050→                          <div key={idx} className="flex items-start gap-2 text-sm">
+  1051→                            <ChevronRight className="w-4 h-4 mt-0.5 text-muted-foreground shrink-0" />
+  1052→                            <span>{rec}</span>
+  1053→                          </div>
+  1054→                        ))}
+  1055→                      </div>
+  1056→                    </div>
+  1057→                  </div>
+  1058→                ) : (
+  1059→                  <div className="flex items-center justify-center h-[400px] text-muted-foreground">
+  1060→                    <div className="text-center">
+  1061→                      <Play className="w-12 h-12 mx-auto mb-3 opacity-30" />
+  1062→                      <p>Run a simulation to see results</p>
+  1063→                    </div>
+  1064→                  </div>
+  1065→                )}
+  1066→              </CardContent>
+  1067→            </Card>
+  1068→          </div>
+  1069→
+  1070→          {/* Exploit Chains Section */}
+  1071→          <Card>
+  1072→            <CardHeader>
+  1073→              <CardTitle className="flex items-center gap-2">
+  1074→                <Puzzle className="w-5 h-5" />
+  1075→                Exploit Chain Library
+  1076→              </CardTitle>
+  1077→              <CardDescription>Pre-built exploit chains for common attack patterns</CardDescription>
+  1078→            </CardHeader>
+  1079→            <CardContent>
+  1080→              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+  1081→                {exploitChains.map(chain => (
+  1082→                  <Card key={chain.id} className="overflow-hidden">
+  1083→                    <CardHeader className="pb-2">
+  1084→                      <div className="flex items-center justify-between">
+  1085→                        <CardTitle className="text-base">{chain.name}</CardTitle>
+  1086→                        <Badge variant={chain.feasible ? 'destructive' : 'secondary'}>
+  1087→                          {chain.feasibilityScore * 100}% Feasible
+  1088→                        </Badge>
+  1089→                      </div>
+  1090→                    </CardHeader>
+  1091→                    <CardContent className="space-y-3">
+  1092→                      <div className="flex items-center gap-2 text-sm">
+  1093→                        <span className="text-muted-foreground">Risk Score:</span>
+  1094→                        <span className={`font-bold ${getRiskColor(chain.totalRiskScore)}`}>{chain.totalRiskScore}</span>
+  1095→                      </div>
+  1096→                      
+  1097→                      <div className="space-y-2">
+  1098→                        {chain.steps.map((step, idx) => (
+  1099→                          <div key={idx} className="flex items-center gap-2 text-xs">
+  1100→                            <div className="w-6 h-6 rounded-full bg-primary text-primary-foreground flex items-center justify-center text-xs font-bold">
+  1101→                              {step.order}
+  1102→                            </div>
+  1103→                            <div className="flex-1 min-w-0">
+  1104→                              <p className="truncate">{step.description}</p>
+  1105→                              <p className="text-muted-foreground">{step.technique} • ~{step.timeEstimate}</p>
+  1106→                            </div>
+  1107→                            <span className={`${step.successRate > 0.7 ? 'text-green-600' : step.successRate > 0.4 ? 'text-yellow-600' : 'text-red-600'}`}>
+  1108→                              {Math.round(step.successRate * 100)}%
+  1109→                            </span>
+  1110→                          </div>
+  1111→                        ))}
+  1112→                      </div>
+  1113→
+  1114→                      <Button variant="outline" size="sm" className="w-full">
+  1115→                        <Eye className="w-4 h-4 mr-1" />
+  1116→                        Validate Chain
+  1117→                      </Button>
+  1118→                    </CardContent>
+  1119→                  </Card>
+  1120→                ))}
+  1121→              </div>
+  1122→            </CardContent>
+  1123→          </Card>
+  1124→        </TabsContent>
+  1125→
+  1126→        {/* ======================================== */}
+  1127→        {/* ASSETS TAB */}
+  1128→        {/* ======================================== */}
+  1129→        <TabsContent value="assets" className="space-y-6">
+  1130→          {/* Asset Summary Cards */}
+  1131→          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+  1132→            <Card>
+  1133→              <CardContent className="pt-6">
+  1134→                <div className="flex items-center gap-3">
+  1135→                  <div className="w-10 h-10 rounded-lg bg-blue-100 dark:bg-blue-900 flex items-center justify-center">
+  1136→                    <Server className="w-5 h-5 text-blue-600" />
+  1137→                  </div>
+  1138→                  <div>
+  1139→                    <p className="text-2xl font-bold">{assets.length}</p>
+  1140→                    <p className="text-sm text-muted-foreground">Total Assets</p>
+  1141→                  </div>
+  1142→                </div>
+  1143→              </CardContent>
+  1144→            </Card>
+  1145→            <Card>
+  1146→              <CardContent className="pt-6">
+  1147→                <div className="flex items-center gap-3">
+  1148→                  <div className="w-10 h-10 rounded-lg bg-red-100 dark:bg-red-900 flex items-center justify-center">
+  1149→                    <AlertTriangle className="w-5 h-5 text-red-600" />
+  1150→                  </div>
+  1151→                  <div>
+  1152→                    <p className="text-2xl font-bold">{assets.filter(a => a.criticality === 'critical').length}</p>
+  1153→                    <p className="text-sm text-muted-foreground">Critical Assets</p>
+  1154→                  </div>
+  1155→                </div>
+  1156→              </CardContent>
+  1157→            </Card>
+  1158→            <Card>
+  1159→              <CardContent className="pt-6">
+  1160→                <div className="flex items-center gap-3">
+  1161→                  <div className="w-10 h-10 rounded-lg bg-orange-100 dark:bg-orange-900 flex items-center justify-center">
+  1162→                    <ShieldAlert className="w-5 h-5 text-orange-600" />
+  1163→                  </div>
+  1164→                  <div>
+  1165→                    <p className="text-2xl font-bold">{assets.reduce((sum, a) => sum + a.vulnerabilities.length, 0)}</p>
+  1166→                    <p className="text-sm text-muted-foreground">Total Vulns</p>
+  1167→                  </div>
+  1168→                </div>
+  1169→              </CardContent>
+  1170→            </Card>
+  1171→            <Card>
+  1172→              <CardContent className="pt-6">
+  1173→                <div className="flex items-center gap-3">
+  1174→                  <div className="w-10 h-10 rounded-lg bg-purple-100 dark:bg-purple-900 flex items-center justify-center">
+  1175→                    <BarChart3 className="w-5 h-5 text-purple-600" />
+  1176→                  </div>
+  1177→                  <div>
+  1178→                    <p className="text-2xl font-bold">{Math.round(assets.reduce((sum, a) => sum + a.riskScore, 0) / assets.length)}</p>
+  1179→                    <p className="text-sm text-muted-foreground">Avg Risk Score</p>
+  1180→                  </div>
+  1181→                </div>
+  1182→              </CardContent>
+  1183→            </Card>
+  1184→          </div>
+  1185→
+  1186→          {/* Asset Table */}
+  1187→          <Card>
+  1188→            <CardHeader>
+  1189→              <div className="flex items-center justify-between flex-wrap gap-2">
+  1190→                <CardTitle className="flex items-center gap-2">
+  1191→                  <Server className="w-5 h-5" />
+  1192→                  Asset Inventory
+  1193→                </CardTitle>
+  1194→                <div className="flex gap-2">
+  1195→                  <div className="relative">
+  1196→                    <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+  1197→                    <Input placeholder="Search assets..." className="pl-9 w-[200px]" />
+  1198→                  </div>
+  1199→                  <Select defaultValue="all">
+  1200→                    <SelectTrigger className="w-[130px]">
+  1201→                      <SelectValue />
+  1202→                    </SelectTrigger>
+  1203→                    <SelectContent>
+  1204→                      <SelectItem value="all">All Types</SelectItem>
+  1205→                      <SelectItem value="Server">Server</SelectItem>
+  1206→                      <SelectItem value="Workstation">Workstation</SelectItem>
+  1207→                      <SelectItem value="Database">Database</SelectItem>
+  1208→                      <SelectItem value="Cloud">Cloud</SelectItem>
+  1209→                    </SelectContent>
+  1210→                  </Select>
+  1211→                </div>
+  1212→              </div>
+  1213→            </CardHeader>
+  1214→            <CardContent>
+  1215→              <div className="overflow-x-auto">
+  1216→                <table className="w-full text-sm">
+  1217→                  <thead>
+  1218→                    <tr className="border-b">
+  1219→                      <th className="text-left py-3 px-2 font-medium">Asset Name</th>
+  1220→                      <th className="text-left py-3 px-2 font-medium">Type</th>
+  1221→                      <th className="text-left py-3 px-2 font-medium">IP / Hostname</th>
+  1222→                      <th className="text-left py-3 px-2 font-medium">Criticality</th>
+  1223→                      <th className="text-left py-3 px-2 font-medium">Owner</th>
+  1224→                      <th className="text-left py-3 px-2 font-medium">Vulns</th>
+  1225→                      <th className="text-left py-3 px-2 font-medium">Risk Score</th>
+  1226→                    </tr>
+  1227→                  </thead>
+  1228→                  <tbody>
+  1229→                    {assets.sort((a, b) => b.riskScore - a.riskScore).map(asset => (
+  1230→                      <tr key={asset.id} className="border-b hover:bg-muted cursor-pointer">
+  1231→                        <td className="py-3 px-2 font-medium">{asset.name}</td>
+  1232→                        <td className="py-3 px-2">{asset.type}</td>
+  1233→                        <td className="py-3 px-2 font-mono text-xs">{asset.ip || asset.hostname || '-'}</td>
+  1234→                        <td className="py-3 px-2">
+  1235→                          <Badge variant={asset.criticality === 'critical' ? 'destructive' : asset.criticality === 'high' ? 'default' : 'secondary'}>
+  1236→                            {asset.criticality}
+  1237→                          </Badge>
+  1238→                        </td>
+  1239→                        <td className="py-3 px-2">{asset.owner}</td>
+  1240→                        <td className="py-3 px-2">
+  1241→                          <Badge variant="outline" className={asset.vulnerabilities.some(v => v.severity === 'critical') ? 'border-red-500 text-red-500' : ''}>
+  1242→                            {asset.vulnerabilities.length}
+  1243→                          </Badge>
+  1244→                        </td>
+  1245→                        <td className="py-3 px-2">
+  1246→                          <span className={`font-bold ${getRiskColor(asset.riskScore)}`}>{asset.riskScore}</span>
+  1247→                        </td>
+  1248→                      </tr>
+  1249→                    ))}
+  1250→                  </tbody>
+  1251→                </table>
+  1252→              </div>
+  1253→            </CardContent>
+  1254→          </Card>
+  1255→        </TabsContent>
+  1256→
+  1257→        {/* ======================================== */}
+  1258→        {/* VULNERABILITIES TAB */}
+  1259→        {/* ======================================== */}
+  1260→        <TabsContent value="vulnerabilities" className="space-y-6">
+  1261→          {/* Vuln Summary */}
+  1262→          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+  1263→            <Card className="border-red-200 dark:border-red-800">
+  1264→              <CardContent className="pt-6">
+  1265→                <div className="flex items-center gap-3">
+  1266→                  <div className="w-10 h-10 rounded-lg bg-red-500 flex items-center justify-center">
+  1267→                    <AlertTriangle className="w-5 h-5 text-white" />
+  1268→                  </div>
+  1269→                  <div>
+  1270→                    <p className="text-2xl font-bold text-red-600">{vulnerabilities.filter(v => v.severity === 'critical').length}</p>
+  1271→                    <p className="text-sm text-muted-foreground">Critical</p>
+  1272→                  </div>
+  1273→                </div>
+  1274→              </CardContent>
+  1275→            </Card>
+  1276→            <Card className="border-orange-200 dark:border-orange-800">
+  1277→              <CardContent className="pt-6">
+  1278→                <div className="flex items-center gap-3">
+  1279→                  <div className="w-10 h-10 rounded-lg bg-orange-500 flex items-center justify-center">
+  1280→                    <AlertTriangle className="w-5 h-5 text-white" />
+  1281→                  </div>
+  1282→                  <div>
+  1283→                    <p className="text-2xl font-bold text-orange-600">{vulnerabilities.filter(v => v.severity === 'high').length}</p>
+  1284→                    <p className="text-sm text-muted-foreground">High</p>
+  1285→                  </div>
+  1286→                </div>
+  1287→              </CardContent>
+  1288→            </Card>
+  1289→            <Card className="border-blue-200 dark:border-blue-800">
+  1290→              <CardContent className="pt-6">
+  1291→                <div className="flex items-center gap-3">
+  1292→                  <div className="w-10 h-10 rounded-lg bg-blue-500 flex items-center justify-center">
+  1293→                    <ShieldAlert className="w-5 h-5 text-white" />
+  1294→                  </div>
+  1295→                  <div>
+  1296→                    <p className="text-2xl font-bold text-blue-600">{vulnerabilities.filter(v => v.exploitAvailable).length}</p>
+  1297→                    <p className="text-sm text-muted-foreground">With Exploits</p>
+  1298→                  </div>
+  1299→                </div>
+  1300→              </CardContent>
+  1301→            </Card>
+  1302→            <Card className="border-purple-200 dark:border-purple-800">
+  1303→              <CardContent className="pt-6">
+  1304→                <div className="flex items-center gap-3">
+  1305→                  <div className="w-10 h-10 rounded-lg bg-purple-500 flex items-center justify-center">
+  1306→                    <BarChart3 className="w-5 h-5 text-white" />
+  1307→                  </div>
+  1308→                  <div>
+  1309→                    <p className="text-2xl font-bold text-purple-600">
+  1310→                      {Math.round(vulnerabilities.reduce((sum, v) => sum + v.cvssScore, 0) / vulnerabilities.length * 10) / 10}
+  1311→                    </p>
+  1312→                    <p className="text-sm text-muted-foreground">Avg CVSS</p>
+  1313→                  </div>
+  1314→                </div>
+  1315→              </CardContent>
+  1316→            </Card>
+  1317→          </div>
+  1318→
+  1319→          {/* Vulnerability List */}
+  1320→          <Card>
+  1321→            <CardHeader>
+  1322→              <CardTitle className="flex items-center gap-2">
+  1323→                <AlertTriangle className="w-5 h-5" />
+  1324→                Vulnerability Inventory ({vulnerabilities.length})
+  1325→              </CardTitle>
+  1326→            </CardHeader>
+  1327→            <CardContent>
+  1328→              <div className="space-y-3">
+  1329→                {vulnerabilities.sort((a, b) => b.cvssScore - a.cvssScore).map(vuln => (
+  1330→                  <div key={vuln.id} className="p-4 rounded-lg border hover:bg-muted transition-colors">
+  1331→                    <div className="flex items-start justify-between gap-4 flex-wrap">
+  1332→                      <div className="space-y-1">
+  1333→                        <div className="flex items-center gap-2">
+  1334→                          <Badge className={getSeverityColor(vuln.severity)}>{vuln.severity.toUpperCase()}</Badge>
+  1335→                          <span className="font-mono font-bold">{vuln.cveId}</span>
+  1336→                          {vuln.exploitAvailable && (
+  1337→                            <Badge variant="destructive" className="gap-1 text-xs">
+  1338→                              <Zap className="w-3 h-3" />
+  1339→                              Exploit Available
+  1340→                            </Badge>
+  1341→                          )}
+  1342→                        </div>
+  1343→                        <p className="font-medium">{vuln.title}</p>
+  1344→                      </div>
+  1345→                      <div className="text-right space-y-1">
+  1346→                        <p className={`text-2xl font-bold ${getRiskColor(Math.round(vuln.cvssScore))}`}>
+  1347→                          {vuln.cvssScore}
+  1348→                        </p>
+  1349→                        <p className="text-xs text-muted-foreground">CVSS Score</p>
+  1350→                      </div>
+  1351→                    </div>
+  1352→                    
+  1353→                    <div className="flex flex-wrap gap-4 mt-3 text-sm text-muted-foreground">
+  1354→                      <span>Affected Assets: {vuln.affectedAssets.length}</span>
+  1355→                      <span>Attack Paths: {vuln.attackPaths?.length || 0}</span>
+  1356→                      <span>Maturity: {vuln.exploitMaturity || 'Unknown'}</span>
+  1357→                    </div>
+  1358→
+  1359→                    {/* Affected Assets Preview */}
+  1360→                    <div className="mt-3 flex flex-wrap gap-1">
+  1361→                      {vuln.affectedAssets.slice(0, 5).map(assetId => {
+  1362→                        const node = nodes.find(n => n.id === assetId);
+  1363→                        return node ? (
+  1364→                          <Badge key={assetId} variant="outline" className="text-xs">
+  1365→                            {node.name}
+  1366→                          </Badge>
+  1367→                        ) : null;
+  1368→                      })}
+  1369→                      {vuln.affectedAssets.length > 5 && (
+  1370→                        <Badge variant="outline" className="text-xs">
+  1371→                          +{vuln.affectedAssets.length - 5} more
+  1372→                        </Badge>
+  1373→                      )}
+  1374→                    </div>
+  1375→                  </div>
+  1376→                ))}
+  1377→              </div>
+  1378→            </CardContent>
+  1379→          </Card>
+  1380→        </TabsContent>
+  1381→
+  1382→        {/* ======================================== */}
+  1383→        {/* REMEDIATION TAB */}
+  1384→        {/* ======================================== */}
+  1385→        <TabsContent value="remediate" className="space-y-6">
+  1386→          {/* Remediation Summary */}
+  1387→          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+  1388→            <Card>
+  1389→              <CardContent className="pt-6">
+  1390→                <div className="flex items-center gap-3">
+  1391→                  <div className="w-10 h-10 rounded-lg bg-green-100 dark:bg-green-900 flex items-center justify-center">
+  1392→                    <CheckCircle className="w-5 h-5 text-green-600" />
+  1393→                  </div>
+  1394→                  <div>
+  1395→                    <p className="text-2xl font-bold">{remediationSteps.filter(r => r.status === 'completed').length}</p>
+  1396→                    <p className="text-sm text-muted-foreground">Completed</p>
+  1397→                  </div>
+  1398→                </div>
+  1399→              </CardContent>
+  1400→            </Card>
+  1401→            <Card>
+  1402→              <CardContent className="pt-6">
+  1403→                <div className="flex items-center gap-3">
+  1404→                  <div className="w-10 h-10 rounded-lg bg-blue-100 dark:bg-blue-900 flex items-center justify-center">
+  1405→                    <RefreshCw className="w-5 h-5 text-blue-600" />
+  1406→                  </div>
+  1407→                  <div>
+  1408→                    <p className="text-2xl font-bold">{remediationSteps.filter(r => r.status === 'in_progress').length}</p>
+  1409→                    <p className="text-sm text-muted-foreground">In Progress</p>
+  1410→                  </div>
+  1411→                </div>
+  1412→              </CardContent>
+  1413→            </Card>
+  1414→            <Card>
+  1415→              <CardContent className="pt-6">
+  1416→                <div className="flex items-center gap-3">
+  1417→                  <div className="w-10 h-10 rounded-lg bg-yellow-100 dark:bg-yellow-900 flex items-center justify-center">
+  1418→                    <Clock className="w-5 h-5 text-yellow-600" />
+  1419→                  </div>
+  1420→                  <div>
+  1421→                    <p className="text-2xl font-bold">{remediationSteps.filter(r => r.status === 'pending').length}</p>
+  1422→                    <p className="text-sm text-muted-foreground">Pending</p>
+  1423→                  </div>
+  1424→                </div>
+  1425→              </CardContent>
+  1426→            </Card>
+  1427→          </div>
+  1428→
+  1429→          {/* Remediation Steps */}
+  1430→          <Card>
+  1431→            <CardHeader>
+  1432→              <div className="flex items-center justify-between flex-wrap gap-2">
+  1433→                <CardTitle className="flex items-center gap-2">
+  1434→                  <CheckCircle className="w-5 h-5" />
+  1435→                  Remediation Priority Queue
+  1436→                </CardTitle>
+  1437→                <Button variant="outline" size="sm">
+  1438→                  <Settings className="w-4 h-4 mr-1" />
+  1439→                  Prioritize by Budget
+  1440→                </Button>
+  1441→              </div>
+  1442→            </CardHeader>
+  1443→            <CardContent>
+  1444→              <div className="space-y-3">
+  1445→                {remediationSteps.sort((a, b) => a.priority - b.priority).map(step => (
+  1446→                  <div key={step.id} className="p-4 rounded-lg border hover:bg-muted transition-colors">
+  1447→                    <div className="flex items-start gap-4">
+  1448→                      <div className="w-8 h-8 rounded-full bg-primary text-primary-foreground flex items-center justify-center font-bold shrink-0">
+  1449→                        {step.priority}
+  1450→                      </div>
+  1451→                      <div className="flex-1 min-w-0">
+  1452→                        <div className="flex items-center gap-2 mb-1">
+  1453→                          <h4 className="font-medium">{step.title}</h4>
+  1454→                          {getStatusBadge(step.status)}
+  1455→                        </div>
+  1456→                        <p className="text-sm text-muted-foreground mb-2">{step.description}</p>
+  1457→                        
+  1458→                        <div className="flex flex-wrap gap-2 items-center">
+  1459→                          <Badge variant="outline" className="text-xs">
+  1460→                            Risk Reduction: -{step.riskReduction}%
+  1461→                          </Badge>
+  1462→                          <Badge variant="outline" className="text-xs capitalize">
+  1463→                            Effort: {step.effort}
+  1464→                          </Badge>
+  1465→                          <Badge variant="outline" className="text-xs capitalize">
+  1466→                            Cost: {step.cost}
+  1467→                          </Badge>
+  1468→                          <span className="text-xs text-muted-foreground">
+  1469→                            Deadline: {new Date(step.deadline).toLocaleDateString()}
+  1470→                          </span>
+  1471→                        </div>
+  1472→
+  1473→                        {step.relatedCVEs.length > 0 && (
+  1474→                          <div className="flex flex-wrap gap-1 mt-2">
+  1475→                            {step.relatedCVEs.map(cve => (
+  1476→                              <Badge key={cve} variant="secondary" className="text-xs font-mono">{cve}</Badge>
+  1477→                            ))}
+  1478→                          </div>
+  1479→                        )}
+  1480→                      </div>
+  1481→                      <div className="shrink-0">
+  1482→                        <Progress value={step.riskReduction} className="w-20 h-2" />
+  1483→                        <p className="text-xs text-center mt-1 text-muted-foreground">{step.riskReduction}%</p>
+  1484→                      </div>
+  1485→                    </div>
+  1486→                  </div>
+  1487→                ))}
+  1488→              </div>
+  1489→            </CardContent>
+  1490→          </Card>
+  1491→        </TabsContent>
+  1492→
+  1493→        {/* ======================================== */}
+  1494→        {/* REPORTS TAB */}
+  1495→        {/* ======================================== */}
+  1496→        <TabsContent value="reports" className="space-y-6">
+  1497→          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+  1498→            {/* BAS Report */}
+  1499→            <Card>
+  1500→              <CardHeader>
+  1501→                <CardTitle className="flex items-center gap-2">
+  1502→                  <FileText className="w-5 h-5" />
+  1503→                  Breach & Attack Simulation Report
+  1504→                </CardTitle>
+  1505→                <CardDescription>Comprehensive BAS assessment report</CardDescription>
+  1506→              </CardHeader>
+  1507→              <CardContent className="space-y-4">
+  1508→                <div className="grid grid-cols-2 gap-4">
+  1509→                  <div className="p-4 rounded-lg bg-muted text-center">
+  1510→                    <p className="text-3xl font-bold text-red-600">{attackPaths.filter(p => p.status === 'active').length}</p>
+  1511→                    <p className="text-sm text-muted-foreground">Active Threat Paths</p>
+  1512→                  </div>
+  1513→                  <div className="p-4 rounded-lg bg-muted text-center">
+  1514→                    <p className="text-3xl font-bold text-orange-600">{vulnerabilities.filter(v => v.severity === 'critical').length}</p>
+  1515→                    <p className="text-sm text-muted-foreground">Critical Vulns</p>
+  1516→                  </div>
+  1517→                  <div className="p-4 rounded-lg bg-muted text-center">
+  1518→                    <p className="text-3xl font-bold text-blue-600">{nodes.filter(n => n.exposed).length}</p>
+  1519→                    <p className="text-sm text-muted-foreground">Exposed Assets</p>
+  1520→                  </div>
+  1521→                  <div className="p-4 rounded-lg bg-muted text-center">
+  1522→                    <p className="text-3xl font-bold text-purple-600">{exploitChains.filter(c => c.feasible).length}</p>
+  1523→                    <p className="text-sm text-muted-foreground">Feasible Chains</p>
+  1524→                  </div>
+  1525→                </div>
+  1526→
+  1527→                <div className="space-y-2">
+  1528→                  <h4 className="font-semibold">Key Findings</h4>
+  1529→                  {[
+  1530→                    `${vulnerabilities.filter(v => v.severity === 'critical').length} critical vulnerabilities require immediate patching`,
+  1531→                    `Domain controllers have highest compromise risk (${nodes.find(n => n.id === 'dc-01')?.riskScore || 92})`,
+  1532→                    `${nodes.filter(n => n.exposed).length} internet-facing assets increase attack surface`,
+  1533→                    `Redis cache allows unauthenticated access`
+  1534→                  ].map((finding, idx) => (
+  1535→                    <div key={idx} className="flex items-start gap-2 text-sm p-2 rounded bg-muted">
+  1536→                      <AlertTriangle className="w-4 h-4 text-orange-500 mt-0.5 shrink-0" />
+  1537→                      <span>{finding}</span>
+  1538→                    </div>
+  1539→                  ))}
+  1540→                </div>
+  1541→
+  1542→                <Button className="w-full">
+  1543→                  <Download className="w-4 h-4 mr-2" />
+  1544→                  Generate Full BAS Report
+  1545→                </Button>
+  1546→              </CardContent>
+  1547→            </Card>
+  1548→
+  1549→            {/* Scenario Library */}
+  1550→            <Card>
+  1551→              <CardHeader>
+  1552→                <CardTitle className="flex items-center gap-2">
+  1553→                  <TreePine className="w-5 h-5" />
+  1554→                  Scenario Library
+  1555→                </CardTitle>
+  1556→                <CardDescription>Pre-built attack simulation scenarios</CardDescription>
+  1557→              </CardHeader>
+  1558→              <CardContent>
+  1559→                <div className="space-y-3 max-h-[450px] overflow-y-auto">
+  1560→                  {scenarios.map(scenario => (
+  1561→                    <div key={scenario.id} className="p-4 rounded-lg border hover:bg-muted cursor-pointer transition-colors">
+  1562→                      <div className="flex items-center justify-between mb-2">
+  1563→                        <h4 className="font-medium">{scenario.name}</h4>
+  1564→                        <div className="flex gap-1">
+  1565→                          <Badge variant="outline" className="text-xs capitalize">{scenario.difficulty}</Badge>
+  1566→                          <Badge variant="secondary" className="text-xs">{scenario.category}</Badge>
+  1567→                        </div>
+  1568→                      </div>
+  1569→                      <p className="text-sm text-muted-foreground line-clamp-2 mb-2">{scenario.description}</p>
+  1570→                      <div className="flex items-center justify-between text-xs text-muted-foreground">
+  1571→                        <span className="flex items-center gap-1">
+  1572→                          <Clock className="w-3 h-3" />
+  1573→                          {scenario.estimatedTime}
+  1574→                        </span>
+  1575→                        <span>{scenario.mitreCoverage.length} MITRE techniques</span>
+  1576→                      </div>
+  1577→                    </div>
+  1578→                  ))}
+  1579→                </div>
+  1580→              </CardContent>
+  1581→            </Card>
+  1582→          </div>
+  1583→
+  1584→          {/* Timeline Analysis */}
+  1585→          <Card>
+  1586→            <CardHeader>
+  1587→              <CardTitle className="flex items-center gap-2">
+  1588→                <Activity className="w-5 h-5" />
+  1589→                Attack Path Timeline Analysis
+  1590→              </CardTitle>
+  1591→              <CardDescription>Visual timeline of potential attack progression</CardDescription>
+  1592→            </CardHeader>
+  1593→            <CardContent>
+  1594→              <div className="relative">
+  1595→                {/* Timeline Header */}
+  1596→                <div className="flex items-center gap-2 mb-6 overflow-x-auto pb-2">
+  1597→                  <div className="text-sm font-medium min-w-[80px]">Phase</div>
+  1598→                  {['Recon', 'Initial Access', 'Lateral', 'Priv Esc', 'Exfil'].map(phase => (
+  1599→                    <div key={phase} className="text-xs text-center min-w-[120px] px-2 py-1 rounded bg-muted font-medium">
+  1600→                      {phase}
+  1601→                    </div>
+  1602→                  ))}
+  1603→                </div>
+  1604→
+  1605→                {/* Timeline Rows for each critical path */}
+  1606→                {attackPaths.filter(p => p.riskScore >= 80).slice(0, 3).map(path => (
+  1607→                  <div key={path.id} className="flex items-center gap-2 mb-4">
+  1608→                    <div className="text-sm min-w-[80px] truncate font-medium" title={path.name}>
+  1609→                      {path.name.split(' ').slice(0, 2).join(' ')}...
+  1610→                    </div>
+  1611→                    <div className="flex-1 relative h-8 bg-muted rounded overflow-hidden">
+  1612→                      {/* Progress bar showing attack phases */}
+  1613→                      <div 
+  1614→                        className="absolute inset-y-0 left-0 bg-gradient-to-r from-yellow-500 via-orange-500 to-red-500 rounded"
+  1615→                        style={{ width: `${(path.nodes.length / 8) * 100}%` }}
+  1616→                      ></div>
+  1617→                      {/* Phase markers */}
+  1618→                      {path.nodes.slice(0, 5).map((_, idx) => (
+  1619→                        <div 
+  1620→                          key={idx}
+  1621→                          className="absolute top-1/2 transform -translate-y-1/2 w-3 h-3 rounded-full bg-white border-2 border-primary"
+  1622→                          style={{ left: `${(idx / 5) * 100}%` }}
+  1623→                        ></div>
+  1624→                      ))}
+  1625→                      {/* Risk label */}
+  1626→                      <div className="absolute right-2 top-1/2 transform -translate-y-1/2 text-xs font-bold text-white drop-shadow">
+  1627→                        {path.riskScore}
+  1628→                      </div>
+  1629→                    </div>
+  1630→                  </div>
+  1631→                ))}
+  1632→
+  1633→                {/* Legend */}
+  1634→                <div className="flex items-center gap-4 mt-4 text-xs text-muted-foreground">
+  1635→                  <span className="flex items-center gap-1">
+  1636→                    <div className="w-4 h-2 rounded bg-gradient-to-r from-yellow-500 via-orange-500 to-red-500"></div>
+  1637→                    Attack Progression
+  1638→                  </span>
+  1639→                  <span className="flex items-center gap-1">
+  1640→                    <div className="w-2 h-2 rounded-full bg-white border"></div>
+  1641→                    Compromise Point
+  1642→                  </span>
+  1643→                </div>
+  1644→              </div>
+  1645→            </CardContent>
+  1646→          </Card>
+  1647→        </TabsContent>
+  1648→      </Tabs>
+  1649→    </div>
+  1650→  );
+  1651→}
+  1652→

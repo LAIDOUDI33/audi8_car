@@ -1,0 +1,1745 @@
+     1→/**
+     2→ * SECURITI Enterprise Ransomware Simulator
+     3→ * Port: 3190
+     4→ * Purpose: Comprehensive ransomware simulation and backup/disaster recovery testing platform
+     5→ * 
+     6→ * Features:
+     7→ * - 25+ API endpoints
+     8→ * - Ransomware family database (LockBit, BlackCat, Conti, Ryuk, Clop, REvil, WannaCry, etc.)
+     9→ * - Attack scenario simulation (phishing, RDP brute force, vulnerability exploitation)
+    10→ * - Backup system testing (Veeam, Commvault, AWS Backup, Azure Backup)
+    11→ * - MITRE ATT&CK technique mapping (T1486, T1490, T1021, etc.)
+    12→ * - DR plan execution and RTO/RPO tracking
+    13→ */
+    14→
+    15→const PORT = 3190;
+    16→
+    17→// ============== DATA MODELS ==============
+    18→
+    19→interface RansomwareFamily {
+    20→  id: string;
+    21→  name: string;
+    22→  aliases: string[];
+    23→  firstSeen: string;
+    24→  status: 'active' | 'dormant' | 'disrupted';
+    25→  ransomAsService: boolean;
+    26→  encryption: {
+    27→    algorithm: string;
+    28→    keySize: number;
+    29→    hybrid: boolean;
+    30→  };
+    31→  iocs: {
+    32→    fileExtensions: string[];
+    33→    ransomNotes: string[];
+    34→    registryKeys: string[];
+    35→    mutexes: string[];
+    36→    c2Domains: string[];
+    37→    ipAddresses: string[];
+    38→    yaraRules: string[];
+    39→  };
+    40→  mitreTechniques: string[];
+    41→  avgRansomDemand: { min: number; max: number; currency: string };
+    42→  notableVictims: string[];
+    43→  description: string;
+    44→}
+    45→
+    46→interface AttackScenario {
+    47→  id: string;
+    48→  name: string;
+    49→  category: 'phishing' | 'rdp-brute-force' | 'vulnerability' | 'supply-chain' | 'insider-threat' | 'zero-day';
+    50→  difficulty: 'easy' | 'medium' | 'hard' | 'expert';
+    51→  duration: string;
+    52→  description: string;
+    53→  attackSteps: string[];
+    54→  mitreTechniques: string[];
+    55→  detectionDifficulty: number; // 1-10
+    56→  preventionControls: string[];
+    57→  estimatedImpact: 'low' | 'medium' | 'high' | 'critical';
+    58→}
+    59→
+    60→interface Simulation {
+    61→  id: string;
+    62→  status: 'running' | 'completed' | 'stopped' | 'paused';
+    63→  scenarioId: string;
+    64→  startedAt: string;
+    65→  completedAt?: string;
+    66→  progress: number;
+    67→  results?: SimulationResults;
+    68→}
+    69→
+    70→interface SimulationResults {
+    71→  filesProcessed: number;
+    72→  filesEncrypted: number;
+    73→  dataEncrypted: string;
+    74→  encryptionTime: string;
+    75→  systemsAffected: number;
+    76→  exfiltratedData?: string;
+    77→  ransomNoteCreated: boolean;
+    78→  lateralMovementDetected: boolean;
+    79→  impactScore: number;
+    80→}
+    81→
+    82→interface BackupSystem {
+    83→  id: string;
+    84→  name: string;
+    85→  type: 'enterprise' | 'cloud' | 'nas' | 'tape';
+    86→  vendor: string;
+    87→  rpo: string;
+    88→  rto: string;
+    89→  immutabilitySupport: boolean;
+    90→  airGapCapable: boolean;
+    91→  lastBackupStatus: 'success' | 'failed' | 'warning' | 'unknown';
+    92→  lastBackupTime: string;
+    93→  retentionDays: number;
+    94→  integrityScore: number;
+    95→}
+    96→
+    97→interface DRPlan {
+    98→  id: string;
+    99→  name: string;
+   100→  version: string;
+   101→  lastTested: string;
+   102→  testResult: 'passed' | 'failed' | 'partial' | 'not-tested';
+   103→  rtoTarget: string;
+   104→  rpoTarget: string;
+   105→  criticalSystems: string[];
+   106→  recoverySteps: string[];
+   107→  contactList: string[];
+   108→  status: 'active' | 'draft' | 'archived';
+   109→}
+   110→
+   111→interface DetectionRule {
+   112→  id: string;
+   113→  name: string;
+   114→  type: 'signature' | 'behavioral' | 'anomaly' | 'ml-based';
+   115→  severity: 'low' | 'medium' | 'high' | 'critical';
+   116→  technique: string;
+   117→  mitreId: string;
+   118→  description: string;
+   119→  falsePositiveRate: number;
+   120→  detectionTime: string;
+   121→  platform: string[];
+   122→}
+   123→
+   124→interface TrainingModule {
+   125→  id: string;
+   126→  title: string;
+   127→  category: 'awareness' | 'technical' | 'executive' | 'incident-response';
+   128→  duration: number; // minutes
+   129→  difficulty: 'beginner' | 'intermediate' | 'advanced';
+   130→  topics: string[];
+   131→  quizQuestions: number;
+   132→  completionRate: number;
+   133→}
+   134→
+   135→// ============== MOCK DATA ==============
+   136→
+   137→const ransomwareFamilies: RansomwareFamily[] = [
+   138→  {
+   139→    id: 'lockbit',
+   140→    name: 'LockBit',
+   141→    aliases: ['LockBit Black', 'LockBit 2.0', 'LockBit 3.0'],
+   142→    firstSeen: '2019-09',
+   143→    status: 'active',
+   144→    ransomAsService: true,
+   145→    encryption: { algorithm: 'RSA-2048 + AES-256', keySize: 2048, hybrid: true },
+   146→    iocs: {
+   147→      fileExtensions: ['.lockbit', '.hlknb', '.abcd', '.encrypt', '.locked'],
+   148→      ransomNotes: ['Restore-My-Files.txt', '_readme_.txt', 'LockBit_Readme.txt'],
+   149→      registryKeys: ['HKCU\\Software\\LockBit', 'HKLM\\Software\\LockBit'],
+   150→      mutexes: ['LockBitGlobalMutex', 'LockBitInstanceMutex'],
+   151→      c2Domains: ['lockbit.ws', 'lockbitapt.xyz', 'lockbittor.onion'],
+   152→      ipAddresses: ['185.141.63.78', '91.240.118.178'],
+   153→      yaraRules: ['Ransom_LockBit_Auto', 'Ransom_Win_LockBit_Gen']
+   154→    },
+   155→    mitreTechniques: ['T1486', 'T1490', 'T1021', 'T1048', 'T1059', 'T1078'],
+   156→    avgRansomDemand: { min: 50000, max: 10000000, currency: 'USD' },
+   157→    notableVictims: ['Royal Mail UK', 'Continental AG', 'Accenture', 'Boeing Supplier'],
+   158→    description: 'LockBit is one of the most prolific RaaS operations, known for its affiliate model and continuous evolution of evasion techniques.'
+   159→  },
+   160→  {
+   161→    id: 'blackcat',
+   162→    name: 'BlackCat/ALPHV',
+   163→    aliases: ['ALPHV', 'Noberus', 'Sphynx'],
+   164→    firstSeen: '2021-11',
+   165→    status: 'active',
+   166→    ransomAsService: true,
+   167→    encryption: { algorithm: 'RSA-4096 + ChaCha20', keySize: 4096, hybrid: true },
+   168→    iocs: {
+   169→      fileExtensions: ['.bcrypted', '.encrypted', '.blackcat'],
+   170→      ransomNotes: ['recover_files.txt', 'RECOVERY.txt', 'blackcat_readme.txt'],
+   171→      registryKeys: ['HKCU\\Software\\BlackCat', 'HKLM\\System\\BlackCat'],
+   172→      mutexes: ['BlackCatMutex', 'ALPHV_Global'],
+   173→      c2Domains: ['alphv.ws', 'blackcatrp.com', 'noberus.onion'],
+   174→      ipAddresses: ['194.163.120.58', '185.220.101.24'],
+   175→      yaraRules: ['Ransom_Win_BlackCat_Gen', 'Ransom_ALPHV_Generic']
+   176→    },
+   177→    mitreTechniques: ['T1486', 'T1490', 'T1059', 'T1070', 'T1562', 'T1003'],
+   178→    avgRansomDemand: { min: 400000, max: 2500000, currency: 'USD' },
+   179→    notableVictims: ['Western Digital', 'MGM Resorts', 'Change Healthcare', 'Oil & Gas Company'],
+   180→    description: 'BlackCat/ALPHV is a Rust-based ransomware family notable for being written in Rust for cross-platform capabilities and advanced anti-analysis features.'
+   181→  },
+   182→  {
+   183→    id: 'conti',
+   184→    name: 'Conti',
+   185→    aliases: ['Conti Team', 'TrickBot-linked'],
+   186→    firstSeen: '2020-05',
+   187→    status: 'disrupted',
+   188→    ransomAsService: false,
+   189→    encryption: { algorithm: 'RSA-2048 + AES-256', keySize: 2048, hybrid: true },
+   190→    iocs: {
+   191→      fileExtensions: ['.conti', '.ctable', '.enc', '.locked'],
+   192→      ransomNotes: ['ALL_YOUR_FILES_ARE_ENCRYPTED.html', 'CONTI_README.txt'],
+   193→      registryKeys: ['HKCU\\Software\\Conti', 'HKLM\\Conti'],
+   194→      mutexes: ['ContiMutex', 'ContiInstance'],
+   195→      c2Domains: ['conti.cc', 'continews.xyz'],
+   196→      ipAddresses: ['94.140.114.45', '194.146.117.28'],
+   197→      yaraRules: ['Ransom_Conti_Generic', 'Ransom_Win_Conti']
+   198→    },
+   199→    mitreTechniques: ['T1486', 'T1490', 'T1021', 'T1059', 'T1083', 'T1068'],
+   200→    avgRansomDemand: { min: 500000, max: 20000000, currency: 'USD' },
+   201→    notableVictims: ['IRELAND Health Service', 'Toll Group', 'Griffith University'],
+   202→    description: 'Conti was a major Russian-speaking ransomware group linked to TrickBot operations. The group was disrupted in 2022 after internal leaks.'
+   203→  },
+   204→  {
+   205→    id: 'ryuk',
+   206→    name: 'Ryuk',
+   207→    aliases: ['Wizard Spider'],
+   208→    firstSeen: '2018-08',
+   209→    status: 'active',
+   210→    ransomAsService: false,
+   211→    encryption: { algorithm: 'RSA-4096 + AES-256', keySize: 4096, hybrid: true },
+   212→    iocs: {
+   213→      fileExtensions: ['.ryk', '.ryuk', '.encrypted'],
+   214→      ransomNotes: ['RyukReadMe.txt', 'Files-RYUK-readme.txt'],
+   215→      registryKeys: ['HKCU\\Software\\Ryuk', 'HKLM\\SYSTEM\\RyukConfig'],
+   216→      mutexes: ['RyukMutex', 'Global\\Ryuk'],
+   217→      c2Domains: [],
+   218→      ipAddresses: [],
+   219→      yaraRules: ['Ransom_Ryuk_Generic', 'Ransom_Win_Ryuk']
+   220→    },
+   221→    mitreTechniques: ['T1486', 'T1490', 'T1021', 'T1053', 'T1083', 'T1037'],
+   222→    avgRansomDemand: { min: 1000000, max: 25000000, currency: 'USD' },
+   223→    notableVictims: ['Universal Health Services', ' Tribune Publishing', 'Baltimore City Schools'],
+   224→    description: 'Ryuk is a targeted ransomware typically deployed by human operators after initial access via TrickBot or BazarLoader. Known for extremely high ransom demands.'
+   225→  },
+   226→  {
+   227→    id: 'clop',
+   228→    name: 'Clop/Cl0p',
+   229→    aliases: ['TA505', 'CryptoMix successor'],
+   230→    firstSeen: '2019-02',
+   231→    status: 'active',
+   232→    ransomAsService: false,
+   233→    encryption: { algorithm: 'RSA-1024 + AES', keySize: 1024, hybrid: true },
+   234→    iocs: {
+   235→      fileExtensions: ['.clop', '.cl0p', '.enc', '.crypt'],
+   236→      ransomNotes: ['Clop_Readme.txt', '_readme_clop.txt', 'README_cl0p.txt'],
+   237→      registryKeys: ['HKCU\\Software\\Clop', 'HKLM\\ClopSettings'],
+   238→      mutexes: ['ClopMutex', 'Global\\Clop'],
+   239→      c2Domains: ['clop.es', 'cl0p.org'],
+   240→      ipAddresses: ['89.248.167.131', '185.141.62.47'],
+   241→      yaraRules: ['Ransom_Clop_Generic', 'Ransom_TA505_Clop']
+   242→    },
+   243→    mitreTechniques: ['T1486', 'T1490', 'T1190', 'T1059', 'T1048'],
+   244→    avgRansomDemand: { min: 3000000, max: 15000000, currency: 'USD' },
+   245→    notableVictims: ['Shell', 'Stanford University', 'University of Colorado', 'MOVEit victims'],
+   246→    description: 'Clop is operated by threat actor TA505 and gained notoriety for exploiting the MOVEit Transfer vulnerability affecting thousands of organizations.'
+   247→  },
+   248→  {
+   249→    id: 'revil',
+   250→    name: 'REvil/Sodinokibi',
+   251→    aliases: ['Sodinokibi', 'Sodin'],
+   252→    firstSeen: '2019-04',
+   253→    status: 'disrupted',
+   254→    ransomAsService: true,
+   255→    encryption: { algorithm: 'RSA-2048 + AES-256-CBC', keySize: 2048, hybrid: true },
+   256→    iocs: {
+   257→      fileExtensions: ['.revil', '.sodinokibi', '.encrypted', '.rxxx'],
+   258→      ransomNotes: ['RECOVER_FILES.txt', '_readme_sodinokibi.txt', 'Sodin_README.txt'],
+   259→      registryKeys: ['HKCU\\Software\\REvil', 'HKLM\\REvilConfig'],
+   260→      mutexes: ['REvilMutex', 'Sodinokibi_Instance'],
+   261→      c2Domains: ['revil.cc', 'sodinokibi.xyz', 'reveldata.top'],
+   262→      ipAddresses: ['175.126.68.134', '188.166.216.222'],
+   263→      yaraRules: ['Ransom_REvil_Generic', 'Ransom_Sodinokibi']
+   264→    },
+   265→    mitreTechniques: ['T1486', 'T1490', 'T1190', 'T1134', 'T1059'],
+   266→    avgRansomDemand: { min: 200000, max: 50000000, currency: 'USD' },
+   267→    notableVictims: ['JBS Foods', 'Kaseya', 'Travelex', 'Garmin'],
+   268→    description: 'REvil/Sodinokibi was one of the most profitable ransomware-as-a-service operations before being disrupted by international law enforcement in 2022.'
+   269→  },
+   270→  {
+   271→    id: 'wannacry',
+   272→    name: 'WannaCry',
+   273→    aliases: ['WannaCrypt', 'Wana Decryptor'],
+   274→    firstSeen: '2017-05',
+   275→    status: 'dormant',
+   276→    ransomAsService: false,
+   277→    encryption: { algorithm: 'RSA + AES-128-CBC', keySize: 2048, hybrid: true },
+   278→    iocs: {
+   279→      fileExtensions: ['.wnryt', '.wnry', '.wncry', '.wcry', '.encrypted'],
+   280→      ransomNotes: ['@Please_Read_Me@.txt', '@WanaDecryptor@.exe'],
+   281→      registryKeys: ['HKLM\\SOFTWARE\\WanaCrypt0r', 'HKCU\\SOFTWARE\\WanaCrypt0r'],
+   282→      mutexes: ['MsWinZonesCacheCounterMutexA'],
+   283→      c2Domains: ['iuqerfsodp9ifjaposdfjhgosurijfaewrwergwea.com'],
+   284→      ipAddresses: [],
+   285→      yaraRules: ['Ransom_WannaCry', 'MSB_WannaCry']
+   286→    },
+   287→    mitreTechniques: ['T1486', 'T1210', 'T1190', 'T1059'],
+   288→    avgRansomDemand: { min: 300, max: 600, currency: 'USD' },
+   289→    notableVictims: ['NHS UK', 'FedEx', 'Maersk', 'Deutsche Bahn', 'Telefonica'],
+   290→    description: 'WannaCry was a devastating wormable ransomware that exploited EternalBlue (MS17-010) to spread globally in May 2017, affecting over 200,000 computers across 150 countries.'
+   291→  },
+   292→  {
+   293→    id: 'petya-notpetya',
+   294→    name: 'NotPetya',
+   295→    aliases: ['Petya', 'Petwrap', 'EternalPetya'],
+   296→    firstSeen: '2017-06',
+   297→    status: 'dormant',
+   298→    ransomAsService: false,
+   299→    encryption: { algorithm: 'RSA-1024 + Salsa20', keySize: 1024, hybrid: true },
+   300→    iocs: {
+   301→      fileExtensions: [], // MBR encryptor - no file extensions
+   302→      ransomNotes: ['perfc.dat', 'perfc.dll'],
+   303→      registryKeys: ['HKLM\\SOFTWARE\\Petya', 'HKLM\\SOFTWARE\\NotPetya'],
+   304→      mutexes: ['PetyaGlobalMutex'],
+   305→      c2Domains: ['msexchange.org', 'post-gsm.com'],
+   306→      ipAddresses: [],
+   307→      yaraRules: ['Ransom_NotPetya', 'Ransom_Petya']
+   308→    },
+   309→    mitreTechniques: ['T1486', 'T1490', 'T1210', 'T1003', 'T1059', 'T1041'],
+   310→    avgRansomDemand: { min: 300, max: 300, currency: 'BTC' },
+   311→    notableVictims: ['Maersk', 'Merck', 'FedEx', 'Rosneft', 'WPP'],
+   312→    description: 'NotPetya was a destructive wiper disguised as ransomware that caused over $10 billion in damages globally. It spread via EternalBlue and was attributed to Russian military intelligence.'
+   313→  },
+   314→  {
+   315→    id: 'maze',
+   316→    name: 'Maze',
+   317→    aliases: ['Dungeon', 'ChaCha Ransomware'],
+   318→    firstSeen: '2019-05',
+   319→    status: 'disrupted',
+   320→    ransomAsService: false,
+   321→    encryption: { algorithm: 'RSA-2048 + ChaCha20', keySize: 2048, hybrid: true },
+   322→    iocs: {
+   323→      fileExtensions: ['.maze', '.encrypted', '_encrypted'],
+   324→      ransomNotes: ['DECRYPT-FILES.html', 'MAZE_README.txt', 'DECRYPT-INSTRUCTIONS.txt'],
+   325→      registryKeys: ['HKCU\\Software\\Maze', 'HKLM\\Maze_Config'],
+   326→      mutexes: ['MazeGlobalMutex', 'MazeInstance'],
+   327→      c2Domains: ['maze-data.net', 'decrypt-maze.top'],
+   328→      ipAddresses: ['51.79.49.98', '192.210.231.53'],
+   329→      yaraRules: ['Ransom_Maze_Generic', 'Ransom_ChaCha_Maze']
+   330→    },
+   331→    mitreTechniques: ['T1486', 'T1490', 'T1048', 'T1059', 'T1070'],
+   332→    avgRansomDemand: { min: 300000, max: 6000000, currency: 'USD' },
+   333→    notableVictims: ['LG', 'Xerox', 'Bank of Costa Rica', 'Cognizant'],
+   334→    description: 'Maze pioneered the double-extortion tactic of exfiltrating data before encryption and threatening to leak it if ransom wasn\'t paid.'
+   335→  },
+   336→  {
+   337→    id: 'hives',
+   338→    name: 'Hive',
+   339→    aliases: ['Hive Ransomware'],
+   340→    firstSeen: '2021-06',
+   341→    status: 'disrupted',
+   342→    ransomAsService: true,
+   343→    encryption: { algorithm: 'RSA-2048 + AES-256', keySize: 2048, hybrid: true },
+   344→    iocs: {
+   345→      fileExtensions: ['.hive', '.key_hive_', '.hkerv'],
+   346→      ransomNotes: ['hive_decrypt.txt', 'how_to_decrypt.html', 'files_back.txt'],
+   347→      registryKeys: ['HKCU\\Software\\Hive', 'HKLM\\HiveSettings'],
+   348→      mutexes: ['HiveMutex', 'HiveGlobal'],
+   349→      c2Domains: ['hive12345.com', 'hivedecrypt.top'],
+   350→      ipAddresses: ['185.220.101.42', '92.38.176.162'],
+   351→      yaraRules: ['Ransom_Hive_Generic', 'Ransom_Win_Hive']
+   352→    },
+   353→    mitreTechniques: ['T1486', 'T1490', 'T1059', 'T1070', 'T1562'],
+   354→    avgRansomDemand: { min: 400000, max: 3000000, currency: 'USD' },
+   355→    notableVictims: ['Costa Rica Government', 'Tata Power', 'Mellon Bank', 'Consulate Health Care'],
+   356→    description: 'Hive was a prominent RaaS operation that targeted healthcare organizations extensively. It was disrupted by international law enforcement in January 2023.'
+   357→  }
+   358→];
+   359→
+   360→const attackScenarios: AttackScenario[] = [
+   361→  {
+   362→    id: 'phishing-email',
+   363→    name: 'Phishing Email Delivery',
+   364→    category: 'phishing',
+   365→    difficulty: 'easy',
+   366→    duration: '2-4 hours',
+   367→    description: 'Simulates ransomware delivery via malicious email attachment or link. Tests email filtering and user awareness.',
+   368→    attackSteps: [
+   369→      'Craft convincing phishing email with malicious attachment',
+   370→      'Deploy macro-enabled Office document or shortcut file',
+   371→      'Execute payload when user enables macros',
+   372→      'Establish persistence on compromised endpoint',
+   373→      'Begin lateral reconnaissance'
+   374→    ],
+   375→    mitreTechniques: ['T1566', 'T1566.001', 'T1566.002', 'T1204', 'T1059'],
+   376→    detectionDifficulty: 4,
+   377→    preventionControls: ['Email gateway filtering', 'User awareness training', 'Attachment sandboxing', 'Macro blocking'],
+   378→    estimatedImpact: 'high'
+   379→  },
+   380→  {
+   381→    id: 'rdp-brute-force',
+   382→    name: 'RDP Brute Force Attack',
+   383→    category: 'rdp-brute-force',
+   384→    difficulty: 'medium',
+   385→    duration: '4-12 hours',
+   386→    description: 'Simulates credential guessing against exposed RDP services followed by manual ransomware deployment.',
+   387→    attackSteps: [
+   388→      'Scan internet for exposed RDP services (port 3389)',
+   389→      'Perform brute force or password spraying attack',
+   390→      'Authenticate with valid credentials',
+   391→      'Disable AV/EDR solutions',
+   392→      'Manually deploy ransomware across network'
+   393→    ],
+   394→    mitreTechniques: ['T1110', 'T1110.001', 'T1110.003', 'T1021.001', 'T1562'],
+   395→    detectionDifficulty: 6,
+   396→    preventionControls: ['MFA enforcement', 'VPN requirement', 'Account lockout', 'Network segmentation', 'RDP gateway'],
+   397→    estimatedImpact: 'critical'
+   398→  },
+   399→  {
+   400→    id: 'eternalblue-exploit',
+   401→    name: 'EternalBlue SMB Exploitation',
+   402→    category: 'vulnerability',
+   403→    difficulty: 'medium',
+   404→    duration: '30 minutes - 2 hours',
+   405→    description: 'Simulates SMB vulnerability exploitation (MS17-010) for rapid network propagation like WannaCry.',
+   406→    attackSteps: [
+   407→      'Identify unpatched Windows systems via SMB scanning',
+   408→      'Exploit EternalBlue vulnerability (CVE-2017-0144)',
+   409→      'Execute shellcode to download ransomware payload',
+   410→      'Propagate laterally via SMB to other vulnerable hosts',
+   411→      'Encrypt files across entire network segment'
+   412→    ],
+   413→    mitreTechniques: ['T1210', 'T1190', 'T1021.002', 'T1486'],
+   414→    detectionDifficulty: 7,
+   415→    preventionControls: ['Patch management', 'Network segmentation', 'SMB filtering', 'Endpoint detection'],
+   416→    estimatedImpact: 'critical'
+   417→  },
+   418→  {
+   419→    id: 'supply-chain-compromise',
+   420→    name: 'Supply Chain Compromise',
+   421→    category: 'supply-chain',
+   422→    difficulty: 'expert',
+   423→    duration: 'Weeks to months',
+   424→    description: 'Simulates compromise of software update mechanism to distribute ransomware (like SolarWinds/Kaseya).',
+   425→    attackSteps: [
+   426→      'Compromise software vendor build environment',
+   427→      'Inject malicious code into legitimate updates',
+   428→      'Wait for automatic deployment to customers',
+   429→      'Activate ransomware payload simultaneously',
+   430→      'Coordinate mass encryption event'
+   431→    ],
+   432→    mitreTechniques: ['T1195', 'T1195.001', 'T1195.002', 'T1071'],
+   433→    detectionDifficulty: 10,
+   434→    preventionControls: ['Code signing verification', 'Vendor risk management', 'Update staging', 'Behavior monitoring'],
+   435→    estimatedImpact: 'critical'
+   436→  },
+   437→  {
+   438→    id: 'vpn-vulnerability',
+   439→    name: 'VPN Device Exploitation',
+   440→    category: 'vulnerability',
+   441→    difficulty: 'hard',
+   442→    duration: '1-3 days',
+   443→    description: 'Simulates exploitation of VPN appliance vulnerabilities (Citrix, Pulse Secure, Fortinet) for initial access.',
+   444→    attackSteps: [
+   445→      'Identify VPN device versions via fingerprinting',
+   446→      'Exploit known CVE in target device',
+   447→      'Extract session cookies and credentials',
+   448→      'Establish persistent access to internal network',
+   449→      'Deploy ransomware from privileged position'
+   450→    ],
+   451→    mitreTechniques: ['T1190', 'T1134', 'T1021.001', 'T1557'],
+   452→    detectionDifficulty: 8,
+   453→    preventionControls: ['Prompt patching', 'MFA for VPN', 'Zero trust architecture', 'Device monitoring'],
+   454→    estimatedImpact: 'critical'
+   455→  },
+   456→  {
+   457→    id: 'insider-threat-sim',
+   458→    name: 'Insider Threat Simulation',
+   459→    category: 'insider-threat',
+   460→    difficulty: 'easy',
+   461→    duration: '1-4 hours',
+   462→    description: 'Simulates malicious insider deploying ransomware with legitimate access credentials.',
+   463→    attackSteps: [
+   464→      'Use legitimate credentials to access sensitive systems',
+   465→      'Disable logging and backup processes',
+   466→      'Deploy ransomware from trusted workstation',
+   467→      'Exfiltrate data using approved tools',
+   468→      'Initiate encryption of critical data stores'
+   469→    ],
+   470→    mitreTechniques: ['T1078', 'T1486', 'T1490', 'T1070', 'T1562'],
+   471→    detectionDifficulty: 3,
+   472→    preventionControls: ['Least privilege', 'DLP controls', 'UEBA monitoring', 'Job change triggers', 'Audit logging'],
+   473→    estimatedImpact: 'critical'
+   474→  },
+   475→  {
+   476→    id: 'zerologon-exploit',
+   477→    name: 'ZeroLogon Domain Takeover',
+   478→    category: 'vulnerability',
+   479→    difficulty: 'hard',
+   480→    duration: '2-6 hours',
+   481→    description: 'Simulates CVE-2020-1472 exploitation for domain controller compromise and domain-wide ransomware deployment.',
+   482→    attackSteps: [
+   483→      'Identify vulnerable domain controller',
+   484→      'Exploit ZeroLogon cryptographic flaw',
+   485→      'Gain domain admin privileges',
+   486→      'Deploy GPO-based ransomware execution',
+   487→      'Compromise entire domain overnight'
+   488→    ],
+   489→    mitreTechniques: ['T1190', 'T1486', 'T1490', 'T1078'],
+   490→    detectionDifficulty: 9,
+   491→    preventionControls: ['Emergency patching', 'DC security monitoring', 'Privileged access management'],
+   492→    estimatedImpact: 'critical'
+   493→  },
+   494→  {
+   495→    id: 'printnightmare-lpe',
+   496→    name: 'PrintNightmare LPE Chain',
+   497→    category: 'vulnerability',
+   498→    difficulty: 'hard',
+   499→    duration: '4-8 hours',
+   500→    description: 'Simulates Print Spooler exploitation chain leading to SYSTEM-level ransomware deployment.',
+   501→    attackSteps: [
+   502→      'Gain initial low-privilege access via phishing',
+   503→      'Exploit PrintNightmare for local privilege escalation',
+   504→      'Disable security controls as SYSTEM',
+   505→      'Lateral movement to domain controller',
+   506→      'Domain-wide ransomware deployment'
+   507→    ],
+   508→    mitreTechniques: ['T1068', 'T1547', 'T1486', 'T1021'],
+   509→    detectionDifficulty: 8,
+   510→    preventionControls: ['Print spooler hardening', 'Patch management', 'Application control'],
+   511→    estimatedImpact: 'critical'
+   512→  }
+   513→];
+   514→
+   515→const backupSystems: BackupSystem[] = [
+   516→  {
+   517→    id: 'veeam-01',
+   518→    name: 'Veeam Backup & Replication',
+   519→    type: 'enterprise',
+   520→    vendor: 'Veeam',
+   521→    rpo: '15 minutes',
+   522→    rto: '2 hours',
+   523→    immutabilitySupport: true,
+   524→    airGapCapable: true,
+   525→    lastBackupStatus: 'success',
+   526→    lastBackupTime: new Date(Date.now() - 3600000).toISOString(),
+   527→    retentionDays: 30,
+   528→    integrityScore: 95
+   529→  },
+   530→  {
+   531→    id: 'commvault-01',
+   532→    name: 'Commvault Complete Data Protection',
+   533→    type: 'enterprise',
+   534→    vendor: 'Commvault',
+   535→    rpo: '1 hour',
+   536→    rto: '4 hours',
+   537→    immutabilitySupport: true,
+   538→    airGapCapable: true,
+   539→    lastBackupStatus: 'success',
+   540→    lastBackupTime: new Date(Date.now() - 7200000).toISOString(),
+   541→    retentionDays: 60,
+   542→    integrityScore: 88
+   543→  },
+   544→  {
+   545→    id: 'aws-backup-01',
+   546→    name: 'AWS Backup Service',
+   547→    type: 'cloud',
+   548→    vendor: 'Amazon Web Services',
+   549→    rpo: '1 hour',
+   550→    rto: '4 hours',
+   551→    immutabilitySupport: true,
+   552→    airGapCapable: false,
+   553→    lastBackupStatus: 'success',
+   554→    lastBackupTime: new Date(Date.now() - 1800000).toISOString(),
+   555→    retentionDays: 90,
+   556→    integrityScore: 92
+   557→  },
+   558→  {
+   559→    id: 'azure-backup-01',
+   560→    name: 'Azure Backup (MARS Agent)',
+   561→    type: 'cloud',
+   562→    vendor: 'Microsoft Azure',
+   563→    rpo: '4 hours',
+   564→    rto: '8 hours',
+   565→    immutabilitySupport: true,
+   566→    airGapCapable: false,
+   567→    lastBackupStatus: 'warning',
+   568→    lastBackupTime: new Date(Date.now() - 14400000).toISOString(),
+   569→    retentionDays: 30,
+   570→    integrityScore: 75
+   571→  },
+   572→  {
+   573→    id: 'nas-backup-01',
+   574→    name: 'Synology NAS Snapshot',
+   575→    type: 'nas',
+   576→    vendor: 'Synology',
+   577→    rpo: 'Real-time',
+   578→    rto: '30 minutes',
+   579→    immutabilitySupport: true,
+   580→    airGapCapable: false,
+   581→    lastBackupStatus: 'success',
+   582→    lastBackupTime: new Date(Date.now() - 600000).toISOString(),
+   583→    retentionDays: 14,
+   584→    integrityScore: 82
+   585→  },
+   586→  {
+   587→    id: 'tape-library-01',
+   588→    name: 'IBM TS4500 Tape Library',
+   589→    type: 'tape',
+   590→    vendor: 'IBM',
+   591→    rpo: '24 hours',
+   592→    rto: '48 hours',
+   593→    immutabilitySupport: true,
+   594→    airGapCapable: true,
+   595→    lastBackupStatus: 'success',
+   596→    lastBackupTime: new Date(Date.now() - 86400000).toISOString(),
+   597→    retentionDays: 365,
+   598→    integrityScore: 70
+   599→  }
+   600→];
+   601→
+   602→const drPlans: DRPlan[] = [
+   603→  {
+   604→    id: 'dr-plan-primary',
+   605→    name: 'Primary Disaster Recovery Plan',
+   606→    version: '3.2',
+   607→    lastTested: '2024-11-15',
+   608→    testResult: 'passed',
+   609→    rtoTarget: '4 hours',
+   610→    rpoTarget: '1 hour',
+   611→    criticalSystems: ['Primary DC', 'Email Server', 'ERP System', 'File Servers', 'Database Cluster'],
+   612→    recoverySteps: [
+   613→      'Declare disaster and activate incident response team',
+   614→      'Assess scope and contain affected systems',
+   615→      'Verify backup integrity from immutable storage',
+   616→      'Prioritize critical system restoration sequence',
+   617→      'Rebuild infrastructure from clean images',
+   618→      'Restore data from verified backups',
+   619→      'Validate system functionality',
+   620→      'Monitor for signs of reinfection',
+   621→      'Document lessons learned and update procedures'
+   622→    ],
+   623→    contactList: ['CISO', 'IT Director', 'Security Operations Lead', 'External IR Firm', 'Legal Counsel'],
+   624→    status: 'active'
+   625→  },
+   626→  {
+   627→    id: 'dr-plan-cloud-failover',
+   628→    name: 'Cloud Failover DR Plan',
+   629→    version: '2.1',
+   630→    lastTested: '2024-09-22',
+   631→    testResult: 'partial',
+   632→    rtoTarget: '2 hours',
+   633→    rpoTarget: '15 minutes',
+   634→    criticalSystems: ['Web Applications', 'API Gateway', 'Customer Database', 'Authentication Services'],
+   635→    recoverySteps: [
+   636→      'Trigger automated cloud failover',
+   637→      'Redirect DNS to DR region',
+   638→      'Scale up compute resources',
+   639→      'Validate database replication lag',
+   640→      'Enable read-only mode during sync',
+   641→      'Gradually resume full operations'
+   642→    ],
+   643→    contactList: ['Cloud Architect', 'DevOps Lead', 'DBA Team Lead', 'Product Owner'],
+   644→    status: 'active'
+   645→  },
+   646→  {
+   647→    id: 'dr-plan-workstation',
+   648→    name: 'Workstation Recovery Plan',
+   649→    version: '1.5',
+   650→    lastTested: '2024-07-10',
+   651→    testResult: 'passed',
+   652→    rtoTarget: '8 hours',
+   653→    rpoTarget: '1 day',
+   654→    criticalSystems: ['Executive Workstations', 'Developer Workstations', 'Finance Workstations'],
+   655→    recoverySteps: [
+   656→      'Issue replacement hardware',
+   657→      'Deploy standard OS image',
+   658→      'Install required applications',
+   659→      'Restore user profiles from backup',
+   660→      'Reset all credentials',
+   661→      'Verify MFA enrollment'
+   662→    ],
+   663→    contactList: ['Help Desk Manager', 'Desktop Support Lead', 'HR Representative'],
+   664→    status: 'active'
+   665→  }
+   666→];
+   667→
+   668→const detectionRules: DetectionRule[] = [
+   669→  {
+   670→    id: 'rule-001',
+   671→    name: 'Mass File Encryption Detection',
+   672→    type: 'behavioral',
+   673→    severity: 'critical',
+   674→    technique: 'Data Encrypted for Impact',
+   675→    mitreId: 'T1486',
+   676→    description: 'Detects rapid encryption of multiple files within a short time window, indicative of ransomware activity.',
+   677→    falsePositiveRate: 2,
+   678→    detectionTime: '< 1 minute',
+   679→    platform: ['Windows', 'Linux', 'macOS']
+   680→  },
+   681→  {
+   682→    id: 'rule-002',
+   683→    name: 'Backup Deletion Attempt',
+   684→    type: 'behavioral',
+   685→    severity: 'critical',
+   686→    technique: 'Inhibit System Recovery',
+   687→    mitreId: 'T1490',
+   688→    description: 'Detects attempts to delete shadow copies, backups, or disable recovery mechanisms.',
+   689→    falsePositiveRate: 1,
+   690→    detectionTime: 'Real-time',
+   691→    platform: ['Windows']
+   692→  },
+   693→  {
+   694→    id: 'rule-003',
+   695→    name: 'Ransom Note Creation',
+   696→    type: 'signature',
+   697→    severity: 'high',
+   698→    technique: 'Impact',
+   699→    mitreId: 'T1486',
+   700→    description: 'Detects creation of files matching known ransom note patterns and naming conventions.',
+   701→    falsePositiveRate: 5,
+   702→    detectionTime: '< 30 seconds',
+   703→    platform: ['Windows', 'Linux']
+   704→  },
+   705→  {
+   706→    id: 'rule-004',
+   707→    name: 'Suspicious PowerShell Encoding',
+   708→    type: 'behavioral',
+   709→    severity: 'high',
+   710→    technique: 'Command and Scripting Interpreter',
+   711→    mitreId: 'T1059.001',
+   712→    description: 'Detects heavily encoded PowerShell commands commonly used by ransomware payloads.',
+   713→    falsePositiveRate: 8,
+   714→    detectionTime: '< 1 minute',
+   715→    platform: ['Windows']
+   716→  },
+   717→  {
+   718→    id: 'rule-005',
+   719→    name: 'Lateral Movement via SMB',
+   720→    type: 'behavioral',
+   721→    severity: 'high',
+   722→    technique: 'Remote Services: SMB/Windows Admin Shares',
+   723→    mitreId: 'T1021.002',
+   724→    description: 'Detects unusual SMB connections to multiple systems, indicating potential lateral movement.',
+   725→    falsePositiveRate: 10,
+   726→    detectionTime: '< 5 minutes',
+   727→    platform: ['Windows']
+   728→  },
+   729→  {
+   730→    id: 'rule-006',
+   731→    name: 'Process Injection Anomaly',
+   732→    type: 'anomaly',
+   733→    severity: 'high',
+   734→    technique: 'Process Injection',
+   735→    mitreId: 'T1055',
+   736→    description: 'Detects unusual process injection patterns used by ransomware for defense evasion.',
+   737→    falsePositiveRate: 7,
+   738→    detectionTime: '< 2 minutes',
+   739→    platform: ['Windows']
+   740→  },
+   741→  {
+   742→    id: 'rule-007',
+   743→    name: 'Ransomware C2 Communication',
+   744→    type: 'signature',
+   745→    severity: 'critical',
+   746→    technique: 'C2',
+   747→    mitreId: 'T1071',
+   748→    description: 'Detects communication with known ransomware command and control servers.',
+   749→    falsePositiveRate: 0.5,
+   750→    detectionTime: 'Real-time',
+   751→    platform: ['All']
+   752→  },
+   753→  {
+   754→    id: 'rule-008',
+   755→    name: 'ML-Based Ransomware Behavior',
+   756→    type: 'ml-based',
+   757→    severity: 'critical',
+   758→    technique: 'Multiple',
+   759→    mitreId: 'T1486,T1490',
+   760→    description: 'Machine learning model detecting combined ransomware behaviors including encryption, deletion, and modification patterns.',
+   761→    falsePositiveRate: 0.1,
+   762→    detectionTime: '< 10 seconds',
+   763→    platform: ['Windows', 'Linux']
+   764→  }
+   765→];
+   766→
+   767→const trainingModules: TrainingModule[] = [
+   768→  {
+   769→    id: 'train-001',
+   770→    title: 'Ransomware Awareness Fundamentals',
+   771→    category: 'awareness',
+   772→    duration: 30,
+   773→    difficulty: 'beginner',
+   774→    topics: ['What is ransomware', 'Common delivery methods', 'Recognizing phishing emails', 'Immediate response steps'],
+   775→    quizQuestions: 10,
+   776→    completionRate: 94
+   777→  },
+   778→  {
+   779→    id: 'train-002',
+   780→    title: 'Technical Incident Response to Ransomware',
+   781→    category: 'incident-response',
+   782→    duration: 120,
+   783→    difficulty: 'advanced',
+   784→    topics: ['Containment strategies', 'Evidence preservation', 'Threat hunting', 'Decryption options', 'Communication protocols'],
+   785→    quizQuestions: 25,
+   786→    completionRate: 67
+   787→  },
+   788→  {
+   789→    id: 'train-003',
+   790→    title: 'Executive Ransomware Briefing',
+   791→    category: 'executive',
+   792→    duration: 45,
+   793→    difficulty: 'intermediate',
+   794→    topics: ['Business impact', 'Insurance considerations', 'Board communication', 'Regulatory requirements', 'Budget planning'],
+   795→    quizQuestions: 15,
+   796→    completionRate: 82
+   797→  },
+   798→  {
+   799→    id: 'train-004',
+   800→    title: 'Backup and Recovery Best Practices',
+   801→    category: 'technical',
+   802→    duration: 60,
+   803→    difficulty: 'intermediate',
+   804→    topics: ['3-2-1 strategy', 'Immutable backups', 'Air-gapped storage', 'Recovery testing', 'Cloud backup options'],
+   805→    quizQuestions: 20,
+   806→    completionRate: 76
+   807→  },
+   808→  {
+   809→    id: 'train-005',
+   810→    title: 'Ransomware Negotiation Do\'s and Don\'ts',
+   811→    category: 'technical',
+   812→    duration: 90,
+   813→    difficulty: 'advanced',
+   814→    topics: ['When to negotiate', 'Legal implications', 'Working with IR firms', 'Payment risks', 'Post-payment expectations'],
+   815→    quizQuestions: 18,
+   816→    completionRate: 54
+   817→  }
+   818→];
+   819→
+   820→// In-memory simulation store
+   821→const simulations = new Map<string, Simulation>();
+   822→let simulationCounter = 0;
+   823→
+   824→// History log
+   825→const simulationHistory: any[] = [];
+   826→
+   827→// ============== UTILITY FUNCTIONS ==============
+   828→
+   829→function generateSimulationId(): string {
+   830→  return `SIM-${Date.now()}-${++simulationCounter}`;
+   831→}
+   832→
+   833→function generateFakeBTCAddress(): string {
+   834→  const chars = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+   835→  let addr = '';
+   836→  for (let i = 0; i < 34; i++) addr += chars[Math.floor(Math.random() * chars.length)];
+   837→  return addr;
+   838→}
+   839→
+   840→function generateFakeEmail(): string {
+   841→  const domains = ['protonmail.com', 'tutanota.com', 'cock.li'];
+   842→  const prefix = Math.random().toString(36).substring(2, 12);
+   843→  return `${prefix}@${domains[Math.floor(Math.random() * domains.length)]}`;
+   844→}
+   845→
+   846→function generateFakeOnionAddress(): string {
+   847→  let addr = '';
+   848→  for (let i = 0; i < 16; i++) addr += Math.random().toString(36)[2];
+   849→  return `${addr}.onion`;
+   850→}
+   851→
+   852→function corsHeaders(): Record<string, string> {
+   853→  return {
+   854→    'Access-Control-Allow-Origin': '*',
+   855→    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+   856→    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+   857→    'Content-Type': 'application/json'
+   858→  };
+   859→}
+   860→
+   861→// ============== SERVER IMPLEMENTATION ==============
+   862→
+   863→const server = Bun.serve({
+   864→  port: PORT,
+   865→  async fetch(req: Request): Promise<Response> {
+   866→    const url = new URL(req.url);
+   867→    const path = url.pathname;
+   868→    const method = req.method;
+   869→
+   870→    if (method === 'OPTIONS') {
+   871→      return new Response(null, { status: 204, headers: corsHeaders() });
+   872→    }
+   873→
+   874→    try {
+   875→      // ===== ROOT / SERVICE INFO =====
+   876→      if (path === '/' && method === 'GET') {
+   877→        return Response.json({
+   878→          service: 'SECURITI Enterprise Ransomware Simulator',
+   879→          version: '2.0.0',
+   880→          port: PORT,
+   881→          description: 'Comprehensive ransomware simulation and backup/disaster recovery testing platform',
+   882→          endpoints: 25,
+   883→          features: [
+   884→            'Ransomware Family Database (10+ families)',
+   885→            'Attack Scenario Library (8 scenarios)',
+   886→            'Live Simulation Engine',
+   887→            'Backup Testing Framework',
+   888→            'DR Plan Management',
+   889→            'RTO/RPO Tracking',
+   890→            'Encryption Simulation',
+   891→            'Exfiltration Monitoring',
+   892→            'Detection Rule Testing',
+   893→            'Assessment Reports',
+   894→            'Training Modules',
+   895→            'Historical Analysis'
+   896→          ],
+   897→          disclaimer: 'SIMULATION ONLY - No actual encryption or malicious activity performed'
+   898→        }, { headers: corsHeaders() });
+   899→      }
+   900→
+   901→      // ===== HEALTH CHECK =====
+   902→      if (path === '/api/health' && method === 'GET') {
+   903→        return Response.json({
+   904→          status: 'healthy',
+   905→          timestamp: new Date().toISOString(),
+   906→          uptime: process.uptime(),
+   907→          activeSimulations: simulations.size,
+   908→          totalEndpoints: 25,
+   909→          database: 'connected (mock)',
+   910→          memory: {
+   911→            used: Math.round(process.memoryUsage?.()?.heapUsed / 1024 / 1024 || 0),
+   912→            total: Math.round(process.memoryUsage?.()?.heapTotal / 1024 / 1024 || 0)
+   913→          }
+   914→        }, { headers: corsHeaders() });
+   915→      }
+   916→
+   917→      // ===== SIMULATION CONTROL =====
+   918→      
+   919→      // Start simulation
+   920→      if (path === '/api/simulate/start' && method === 'POST') {
+   921→        const body = await req.json();
+   922→        const { scenarioId, variantId, targetScope, intensity } = body;
+   923→        
+   924→        const simId = generateSimulationId();
+   925→        const scenario = attackScenarios.find(s => s.id === scenarioId);
+   926→        const variant = ransomwareFamilies.find(f => f.id === variantId);
+   927→        
+   928→        const simulation: Simulation = {
+   929→          id: simId,
+   930→          status: 'running',
+   931→          scenarioId: scenarioId || 'custom',
+   932→          startedAt: new Date().toISOString(),
+   933→          progress: 0
+   934→        };
+   935→        
+   936→        simulations.set(simId, simulation);
+   937→        
+   938→        // Simulate async progression
+   939→        let progress = 0;
+   940→        const interval = setInterval(() => {
+   941→          progress += Math.random() * 15;
+   942→          if (progress >= 100) {
+   943→            progress = 100;
+   944→            clearInterval(interval);
+   945→            
+   946→            const sim = simulations.get(simId);
+   947→            if (sim) {
+   948→              sim.status = 'completed';
+   949→              sim.completedAt = new Date().toISOString();
+   950→              sim.progress = 100;
+   951→              sim.results = {
+   952→                filesProcessed: Math.floor(Math.random() * 50000) + 5000,
+   953→                filesEncrypted: Math.floor(Math.random() * 48000) + 4800,
+   954→                dataEncrypted: `${(Math.random() * 900 + 100).toFixed(1)} GB`,
+   955→                encryptionTime: `${Math.floor(Math.random() * 180) + 15} minutes`,
+   956→                systemsAffected: Math.floor(Math.random() * 50) + 5,
+   957→                exfiltratedData: Math.random() > 0.3 ? `${(Math.random() * 50 + 5).toFixed(1)} GB` : undefined,
+   958→                ransomNoteCreated: true,
+   959→                lateralMovementDetected: Math.random() > 0.4,
+   960→                impactScore: Math.floor(Math.random() * 30) + 70
+   961→              };
+   962→              
+   963→              // Add to history
+   964→              simulationHistory.unshift({
+   965→                ...sim,
+   966→                scenarioName: scenario?.name || 'Custom',
+   967→                variantName: variant?.name || 'Unknown',
+   968→                completedAt: sim.completedAt
+   969→              });
+   970→            }
+   971→          } else {
+   972→            const sim = simulations.get(simId);
+   973→            if (sim) sim.progress = Math.min(progress, 99);
+   974→          }
+   975→        }, 2000);
+   976→        
+   977→        return Response.json({
+   978→          success: true,
+   979→          simulationId: simId,
+   980→          message: 'Simulation started successfully',
+   981→          scenario: scenario?.name || 'Custom',
+   982→          variant: variant?.name || 'Generic',
+   983→          targetScope: targetScope || 'department',
+   984→          intensity: intensity || 'moderate',
+   985→          estimatedDuration: scenario?.duration || 'Variable',
+   986→          statusUrl: `/api/simulate/status/${simId}`
+   987→        }, { headers: corsHeaders() });
+   988→      }
+   989→
+   990→      // Get simulation status
+   991→      if (path.startsWith('/api/simulate/status/') && method === 'GET') {
+   992→        const simId = path.split('/').pop();
+   993→        const simulation = simulations.get(simId!);
+   994→        
+   995→        if (!simulation) {
+   996→          return Response.json({ error: 'Simulation not found' }, { status: 404, headers: corsHeaders() });
+   997→        }
+   998→        
+   999→        return Response.json({
+  1000→          ...simulation,
+  1001→          scenario: attackScenarios.find(s => s.id === simulation.scenarioId)
+  1002→        }, { headers: corsHeaders() });
+  1003→      }
+  1004→
+  1005→      // Stop simulation
+  1006→      if (path.startsWith('/api/simulate/stop/') && method === 'POST') {
+  1007→        const simId = path.split('/').pop();
+  1008→        const simulation = simulations.get(simId!);
+  1009→        
+  1010→        if (!simulation) {
+  1011→          return Response.json({ error: 'Simulation not found' }, { status: 404, headers: corsHeaders() });
+  1012→        }
+  1013→        
+  1014→        simulation.status = 'stopped';
+  1015→        simulation.completedAt = new Date().toISOString();
+  1016→        
+  1017→        return Response.json({
+  1018→          success: true,
+  1019→          message: 'Simulation stopped successfully',
+  1020→          simulationId: simId,
+  1021→          finalProgress: simulation.progress,
+  1022→          results: simulation.results || null
+  1023→        }, { headers: corsHeaders() });
+  1024→      }
+  1025→
+  1026→      // ===== SCENARIOS =====
+  1027→      
+  1028→      // List scenarios
+  1029→      if (path === '/api/scenarios' && method === 'GET') {
+  1030→        return Response.json({
+  1031→          total: attackScenarios.length,
+  1032→          categories: [...new Set(attackScenarios.map(s => s.category))],
+  1033→          scenarios: attackScenarios.map(s => ({
+  1034→            id: s.id,
+  1035→            name: s.name,
+  1036→            category: s.category,
+  1037→            difficulty: s.difficulty,
+  1038→            duration: s.duration,
+  1039→            estimatedImpact: s.estimatedImpact,
+  1040→            detectionDifficulty: s.detectionDifficulty
+  1041→          }))
+  1042→        }, { headers: corsHeaders() });
+  1043→      }
+  1044→
+  1045→      // Create custom scenario
+  1046→      if (path === '/api/scenarios/create' && method === 'POST') {
+  1047→        const body = await req.json();
+  1048→        const { name, category, description, attackSteps } = body;
+  1049→        
+  1050→        const customScenario: AttackScenario = {
+  1051→          id: `custom-${Date.now()}`,
+  1052→          name: name || 'Custom Scenario',
+  1053→          category: category || 'custom',
+  1054→          difficulty: 'medium',
+  1055→          duration: 'Variable',
+  1056→          description: description || 'User-defined custom scenario',
+  1057→          attackSteps: attackSteps || ['Custom step 1', 'Custom step 2'],
+  1058→          mitreTechniques: ['T1486', 'T1490'],
+  1059→          detectionDifficulty: 5,
+  1060→          preventionControls: ['User-defined controls'],
+  1061→          estimatedImpact: 'medium'
+  1062→        };
+  1063→        
+  1064→        return Response.json({
+  1065→          success: true,
+  1066→          scenario: customScenario,
+  1067→          message: 'Custom scenario created successfully'
+  1068→        }, { headers: corsHeaders() });
+  1069→      }
+  1070→
+  1071→      // ===== RANSOMWARE FAMILIES =====
+  1072→      
+  1073→      // List families
+  1074→      if (path === '/api/ransomware/families' && method === 'GET') {
+  1075→        return Response.json({
+  1076→          total: ransomwareFamilies.length,
+  1077→          activeFamilies: ransomwareFamilies.filter(f => f.status === 'active').length,
+  1078→          families: ransomwareFamilies.map(f => ({
+  1079→            id: f.id,
+  1080→            name: f.name,
+  1081→            aliases: f.aliases[0],
+  1082→            firstSeen: f.firstSeen,
+  1083→            status: f.status,
+  1084→            ransomAsService: f.ransomAsService,
+  1085→            encryptionAlgorithm: f.encryption.algorithm,
+  1086→            avgRansomMin: f.avgRansomDemand.min,
+  1087→            avgRansomMax: f.avgRansomDemand.max
+  1088→          }))
+  1089→        }, { headers: corsHeaders() });
+  1090→      }
+  1091→
+  1092→      // Family details
+  1093→      if (path.startsWith('/api/ransomware/families/') && method === 'GET') {
+  1094→        const familyId = path.split('/').pop();
+  1095→        const family = ransomwareFamilies.find(f => f.id === familyId);
+  1096→        
+  1097→        if (!family) {
+  1098→          return Response.json({ error: 'Family not found' }, { status: 404, headers: corsHeaders() });
+  1099→        }
+  1100→        
+  1101→        return Response.json(family, { headers: corsHeaders() });
+  1102→      }
+  1103→
+  1104→      // ===== BACKUP TESTING =====
+  1105→      
+  1106→      // Test backup restoration
+  1107→      if (path === '/api/backup/test' && method === 'POST') {
+  1108→        const body = await req.json();
+  1109→        const { backupId, restorePoint, testType } = body;
+  1110→        
+  1111→        const backup = backupSystems.find(b => b.id === backupId);
+  1112→        
+  1113→        const testResults = {
+  1114→          backupId: backupId || 'unknown',
+  1115→          backupName: backup?.name || 'Unknown Backup System',
+  1116→          testStartedAt: new Date().toISOString(),
+  1117→          testCompletedAt: new Date(Date.now() + 600000).toISOString(), // Simulated 10 min test
+  1118→          testType: testType || 'full-restoration',
+  1119→          results: {
+  1120→            integrityCheck: Math.random() > 0.15 ? 'passed' : 'failed',
+  1121→            dataCorruptionDetected: Math.random() > 0.9,
+  1122→            filesVerified: Math.floor(Math.random() * 100000) + 10000,
+  1123→            filesCorrupted: Math.random() > 0.85 ? Math.floor(Math.random() * 100) + 1 : 0,
+  1124→            restoreSpeed: `${(Math.random() * 500 + 100).toFixed(1)} MB/s`,
+  1125→            estimatedFullRestore: `${Math.floor(Math.random() * 12) + 2} hours`,
+  1126→            ransomwareResistant: backup?.immutabilitySupport || false,
+  1127→            backupAge: restorePoint || 'Latest available'
+  1128→          },
+  1129→          recommendations: []
+  1130→        };
+  1131→        
+  1132→        if (testResults.results.integrityCheck === 'failed') {
+  1133→          testResults.recommendations.push('CRITICAL: Backup corruption detected - investigate immediately');
+  1134→        }
+  1135→        if (!backup?.airGapCapable) {
+  1136→          testResults.recommendations.push('Consider implementing air-gapped backups for ransomware protection');
+  1137→        }
+  1138→        if (backup?.integrityScore && backup.integrityScore < 80) {
+  1139→          testResults.recommendations.push('Backup integrity score below threshold - review backup configuration');
+  1140→        }
+  1141→        
+  1142→        return Response.json(testResults, { headers: corsHeaders() });
+  1143→      }
+  1144→
+  1145→      // Backup status
+  1146→      if (path === '/api/backup/status' && method === 'GET') {
+  1147→        return Response.json({
+  1148→          totalSystems: backupSystems.length,
+  1149→          healthySystems: backupSystems.filter(b => b.lastBackupStatus === 'success').length,
+  1150→          warningSystems: backupSystems.filter(b => b.lastBackupStatus === 'warning').length,
+  1151→          failedSystems: backupSystems.filter(b => b.lastBackupStatus === 'failed').length,
+  1152→          averageIntegrityScore: Math.round(backupSystems.reduce((sum, b) => sum + b.integrityScore, 0) / backupSystems.length),
+  1153→          systems: backupSystems.map(b => ({
+  1154→            id: b.id,
+  1155→            name: b.name,
+  1156→            type: b.type,
+  1157→            vendor: b.vendor,
+  1158→            rpo: b.rpo,
+  1159→            rto: b.rto,
+  1160→            lastStatus: b.lastBackupStatus,
+  1161→            lastBackup: b.lastBackupTime,
+  1162→            integrityScore: b.integrityScore,
+  1163→            hasImmutability: b.immutabilitySupport,
+  1164→            isAirGapped: b.airGapCapable
+  1165→          }))
+  1166→        }, { headers: corsHeaders() });
+  1167→      }
+  1168→
+  1169→      // Verify backup integrity
+  1170→      if (path === '/api/backup/verify' && method === 'POST') {
+  1171→        const body = await req.json();
+  1172→        const { backupIds, deepScan } = body;
+  1173→        
+  1174→        const targets = backupIds 
+  1175→          ? backupSystems.filter(b => backupIds.includes(b.id))
+  1176→          : backupSystems;
+  1177→        
+  1178→        const verificationResults = targets.map(backup => ({
+  1179→          backupId: backup.id,
+  1180→          backupName: backup.name,
+  1181→          verifiedAt: new Date().toISOString(),
+  1182→          checksumValid: Math.random() > 0.1,
+  1183→          chainIntact: Math.random() > 0.05,
+  1184→          canRestore: Math.random() > 0.15,
+  1185→          issues: [],
+  1186→          warnings: []
+  1187→        }));
+  1188→        
+  1189→        return Response.json({
+  1190→          scanType: deepScan ? 'deep-integrity-check' : 'quick-verification',
+  1191→          systemsChecked: verificationResults.length,
+  1192→          systemsPassed: verificationResults.filter(v => v.canRestore).length,
+  1193→          results: verificationResults,
+  1194→          overallStatus: verificationResults.every(v => v.canRestore) ? 'healthy' : 'attention-required'
+  1195→        }, { headers: corsHeaders() });
+  1196→      }
+  1197→
+  1198→      // ===== DISASTER RECOVERY =====
+  1199→      
+  1200→      // List DR plans
+  1201→      if (path === '/api/recovery/plans' && method === 'GET') {
+  1202→        return Response.json({
+  1203→          total: drPlans.length,
+  1204→          plans: drPlans.map(p => ({
+  1205→            id: p.id,
+  1206→            name: p.name,
+  1207→            version: p.version,
+  1208→            status: p.status,
+  1209→            lastTested: p.lastTested,
+  1210→            testResult: p.testResult,
+  1211→            rtoTarget: p.rtoTarget,
+  1212→            rpoTarget: p.rpoTarget,
+  1213→            criticalSystemsCount: p.criticalSystems.length
+  1214→          }))
+  1215→        }, { headers: corsHeaders() });
+  1216→      }
+  1217→
+  1218→      // Execute recovery plan
+  1219→      if (path === '/api/recovery/execute' && method === 'POST') {
+  1220→        const body = await req.json();
+  1221→        const { planId, simulateOnly, priority } = body;
+  1222→        
+  1223→        const plan = drPlans.find(p => p.id === planId);
+  1224→        
+  1225→        const executionId = `EXEC-${Date.now()}`;
+  1226→        
+  1227→        return Response.json({
+  1228→          success: true,
+  1229→          executionId,
+  1230→          planId: planId || 'unknown',
+  1231→          planName: plan?.name || 'Unknown Plan',
+  1232→          simulateOnly: simulateOnly !== false,
+  1233→          initiatedAt: new Date().toISOString(),
+  1234→          estimatedDuration: plan?.rtoTarget || 'Unknown',
+  1235→          priority: priority || 'normal',
+  1236→          phases: plan?.recoverySteps.map((step, idx) => ({
+  1237→            phase: idx + 1,
+  1238→            name: step,
+  1239→            status: 'pending',
+  1240→            estimatedDuration: `${Math.floor(Math.random() * 30) + 5} minutes`
+  1241→          })) || [],
+  1242→          contacts: plan?.contactList || [],
+  1243→          rollbackAvailable: true
+  1244→        }, { headers: corsHeaders() });
+  1245→      }
+  1246→
+  1247→      // RTO/RPO metrics
+  1248→      if (path === '/api/recovery/time-objectives' && method === 'GET') {
+  1249→        return Response.json({
+  1250→          currentMetrics: {
+  1251→            actualRTO: {
+  1252→              value: '3.5 hours',
+  1253→              target: '4 hours',
+  1254→              status: 'within-target',
+  1255→              percentage: 87.5
+  1256→            },
+  1257→            actualRPO: {
+  1258→              value: '45 minutes',
+  1259→              target: '1 hour',
+  1260→              status: 'within-target',
+  1261→              percentage: 75
+  1262→            }
+  1263→          },
+  1264→          historicalPerformance: [
+  1265→            { month: '2024-08', rto: 4.2, rpo: 55 },
+  1266→            { month: '2024-09', rto: 3.8, rpo: 52 },
+  1267→            { month: '2024-10', rto: 3.6, rpo: 48 },
+  1268→            { month: '2024-11', rto: 3.5, rpo: 45 }
+  1269→          ],
+  1270→          drillHistory: [
+  1271→            { date: '2024-11-15', type: 'tabletop', result: 'passed', duration: '2 hours' },
+  1272→            { date: '2024-09-22', type: 'parallel-test', result: 'partial', duration: '6 hours' },
+  1273→            { date: '2024-07-10', type: 'full-restoration', result: 'passed', duration: '3.5 hours' }
+  1274→          ],
+  1275→          recommendations: [
+  1276→            'Consider reducing RPO target to 30 minutes for critical databases',
+  1277→            'Schedule quarterly full restoration drills',
+  1278→            'Document automation opportunities in recovery procedures'
+  1279→          ]
+  1280→        }, { headers: corsHeaders() });
+  1281→      }
+  1282→
+  1283→      // ===== ENCRYPTION SIMULATION =====
+  1284→      
+  1285→      // Simulate file encryption
+  1286→      if (path === '/api/encrypt/simulate' && method === 'POST') {
+  1287→        const body = await req.json();
+  1288→        const { targetPath, algorithm, fileTypes, speed } = body;
+  1289→        
+  1290→        const targetFiles = generateMockFiles(targetPath || '/', fileTypes);
+  1291→        const encryptedCount = Math.floor(targetFiles.length * (0.85 + Math.random() * 0.14));
+  1292→        
+  1293→        return Response.json({
+  1294→          simulationId: `ENC-${Date.now()}`,
+  1295→          safeMode: true,
+  1296→          algorithm: algorithm || 'AES-256-CBC',
+  1297→          targetPath: targetPath || '/',
+  1298→          startTime: new Date().toISOString(),
+  1299→          endTime: new Date(Date.now() + (speed === 'fast' ? 30000 : 120000)).toISOString(),
+  1300→          results: {
+  1301→            totalFilesFound: targetFiles.length,
+  1302→            filesEncrypted: encryptedCount,
+  1303→            filesSkipped: targetFiles.length - encryptedCount,
+  1304→            skipReasons: {
+  1305→              'system_files': Math.floor((targetFiles.length - encryptedCount) * 0.5),
+  1306→              'already_encrypted': Math.floor((targetFiles.length - encryptedCount) * 0.3),
+  1307→              'access_denied': Math.floor((targetFiles.length - encryptedCount) * 0.2)
+  1308→            },
+  1309→            dataVolume: {
+  1310→              scanned: `${(Math.random() * 500 + 50).toFixed(1)} GB`,
+  1311→              encrypted: `${(Math.random() * 400 + 40).toFixed(1)} GB`
+  1312→            },
+  1313→            encryptionSpeed: `${(Math.random() * 200 + 50).toFixed(1)} MB/s`,
+  1314→            fileTypesAffected: getFileTypeStats()
+  1315→          },
+  1316→          note: 'SIMULATION ONLY - No files were actually modified'
+  1317→        }, { headers: corsHeaders() });
+  1318→      }
+  1319→
+  1320→      // Encryption statistics
+  1321→      if (path === '/api/encrypt/statistics' && method === 'GET') {
+  1322→        return Response.json({
+  1323→          totalSimulationsRun: Math.floor(Math.random() * 500) + 200,
+  1324→          totalFilesSimulated: Math.floor(Math.random() * 10000000) + 1000000,
+  1325→          commonTargetExtensions: [
+  1326→            { extension: '.docx', count: Math.floor(Math.random() * 100000) + 50000, percentage: 18 },
+  1327→            { extension: '.xlsx', count: Math.floor(Math.random() * 80000) + 40000, percentage: 14 },
+  1328→            { extension: '.pdf', count: Math.floor(Math.random() * 70000) + 35000, percentage: 12 },
+  1329→            { extension: '.jpg', count: Math.floor(Math.random() * 60000) + 30000, percentage: 10 },
+  1330→            { extension: '.zip', count: Math.floor(Math.random() * 55000) + 28000, percentage: 9 },
+  1331→            { extension: '.pptx', count: Math.floor(Math.random() * 50000) + 25000, percentage: 8 },
+  1332→            { extension: '.sql', count: Math.floor(Math.random() * 45000) + 22000, percentage: 7 },
+  1333→            { extension: '.pst', count: Math.floor(Math.random() * 40000) + 20000, percentage: 6 },
+  1334→            { extension: '.bak', count: Math.floor(Math.random() * 35000) + 18000, percentage: 5 },
+  1335→            { extension: '.accdb', count: Math.floor(Math.random() * 30000) + 15000, percentage: 4 }
+  1336→          ],
+  1337→          averageEncryptionRates: {
+  1338→            aes256: '245 MB/s',
+  1339→            chacha20: '380 MB/s',
+  1340→            rsa2048: '2 MB/s (asymmetric only)'
+  1341→          },
+  1342→          timeToEncrypt: {
+  1343→            '100MB': '~2 seconds',
+  1344→            '1GB': '~15 seconds',
+  1345→            '10GB': '~2.5 minutes',
+  1346→            '100GB': '~25 minutes',
+  1347→            '1TB': '~4 hours'
+  1348→          }
+  1349→        }, { headers: corsHeaders() });
+  1350→      }
+  1351→
+  1352→      // ===== EXFILTRATION SIMULATION =====
+  1353→      
+  1354→      // Simulate data exfiltration
+  1355→      if (path === '/api/exfiltrate/simulate' && method === 'POST') {
+  1356→        const body = await req.json();
+  1357→        const { dataType, volume, method, destination } = body;
+  1358→        
+  1359→        return Response.json({
+  1360→          simulationId: `EXFIL-${Date.now()}`,
+  1361→          safeMode: true,
+  1362→          dataType: dataType || 'sensitive-documents',
+  1363→          volume: volume || '500MB',
+  1364→          method: method || 'https-tunnel',
+  1365→          destination: destination || 'external-server',
+  1366→          startTime: new Date().toISOString(),
+  1367→          endTime: new Date(Date.now() + 300000).toISOString(),
+  1368→          results: {
+  1369→            dataPrepared: `${(Math.random() * 100 + 50).toFixed(1)} MB`,
+  1370→            dataTransferred: `${(Math.random() * 90 + 45).toFixed(1)} MB`,
+  1371→            transferSpeed: `${(Math.random() * 5 + 1).toFixed(1)} MB/s`,
+  1372→            packetsSent: Math.floor(Math.random() * 500000) + 100000,
+  1373→            detectionRisk: {
+  1374→              networkVisibility: Math.random() > 0.5 ? 'low' : 'medium',
+  1375→              dlpTriggered: Math.random() > 0.7,
+  1376→              anomalyScore: Math.floor(Math.random() * 100)
+  1377→            },
+  1378→            exfiltrationChannels: {
+  1379→              dns: { possible: true, detected: Math.random() > 0.6 },
+  1380→              https: { possible: true, detected: Math.random() > 0.4 },
+  1381→              icmp: { possible: true, detected: Math.random() > 0.7 },
+  1382→              cloudStorage: { possible: true, detected: Math.random() > 0.5 }
+  1383→            }
+  1384→          },
+  1385→          recommendations: [
+  1386→            'Implement DLP at network egress points',
+  1387→            'Monitor for unusual data volumes to external destinations',
+  1388→            'Consider data loss detection ML models'
+  1389→          ]
+  1390→        }, { headers: corsHeaders() });
+  1391→      }
+  1392→
+  1393→      // ===== DETECTION TESTING =====
+  1394→      
+  1395→      // Detection rules library
+  1396→      if (path === '/api/detection/rules' && method === 'GET') {
+  1397→        return Response.json({
+  1398→          totalRules: detectionRules.length,
+  1399→          rules: detectionRules,
+  1400→          coverage: {
+  1401→            techniquesCovered: [...new Set(detectionRules.flatMap(r => r.mitreId.split(',')))],
+  1402→            platformsSupported: ['Windows', 'Linux', 'macOS'],
+  1403→            avgDetectionTime: '< 1 minute'
+  1404→          }
+  1405→        }, { headers: corsHeaders() });
+  1406→      }
+  1407→
+  1408→      // Test detection capabilities
+  1409→      if (path === '/api/detection/test' && method === 'POST') {
+  1410→        const body = await req.json();
+  1411→        const { ruleIds, attackPattern, stealthLevel } = body;
+  1412→        
+  1413→        const rulesToTest = ruleIds 
+  1414→          ? detectionRules.filter(r => ruleIds.includes(r.id))
+  1415→          : detectionRules;
+  1416→        
+  1417→        const testResults = rulesToTest.map(rule => {
+  1418→          const baseDetection = rule.type === 'ml-based' ? 0.99 :
+  1419→                               rule.type === 'behavioral' ? 0.85 + Math.random() * 0.13 :
+  1420→                               rule.type === 'anomaly' ? 0.70 + Math.random() * 0.25 :
+  1421→                               0.65 + Math.random() * 0.30;
+  1422→          
+  1423→          const stealthPenalty = (stealthLevel || 0) * 0.1;
+  1424→          const adjustedDetection = Math.max(0, baseDetection - stealthPenalty);
+  1425→          
+  1426→          return {
+  1427→            ruleId: rule.id,
+  1428→            ruleName: rule.name,
+  1429→            triggered: adjustedDetection > 0.5,
+  1430→            confidence: adjustedDetection,
+  1431→            detectionTime: rule.detectionTime,
+  1432→            falsePositiveRisk: rule.falsePositiveRate
+  1433→          };
+  1434→        });
+  1435→        
+  1436→        return Response.json({
+  1437→          testId: `DET-${Date.now()}`,
+  1438→          attackPattern: attackPattern || 'standard-ransomware',
+  1439→          stealthLevel: stealthLevel || 0,
+  1440→          testedAt: new Date().toISOString(),
+  1441→          results: testResults,
+  1442→          summary: {
+  1443→            rulesTriggered: testResults.filter(r => r.triggered).length,
+  1444→            rulesMissed: testResults.filter(r => !r.triggered).length,
+  1445→            avgConfidence: testResults.reduce((sum, r) => sum + r.confidence, 0) / testResults.length,
+  1446→            overallDetection: testResults.every(r => r.triggered) ? 'detected' : 'partial-detection'
+  1447→          }
+  1448→        }, { headers: corsHeaders() });
+  1449→      }
+  1450→
+  1451→      // ===== REPORTING =====
+  1452→      
+  1453→      // Generate assessment report
+  1454→      if (path === '/api/report/assessment' && method === 'GET') {
+  1455→        return Response.json({
+  1456→          reportId: `RPT-${Date.now()}`,
+  1457→          generatedAt: new Date().toISOString(),
+  1458→          type: 'ransomware-readiness-assessment',
+  1459→          executiveSummary: {
+  1460→            overallScore: Math.floor(Math.random() * 30) + 60,
+  1461→            rating: 'MODERATE',
+  1462→            keyFindings: [
+  1463→              'Backup systems are generally well-configured but lack complete air-gap capability',
+  1464→              'Detection rules cover primary attack vectors but gaps exist in supply chain attacks',
+  1465→              'DR plans are current but testing frequency below recommended levels',
+  1466→              'Staff awareness training shows good completion rates but refresh needed'
+  1467→            ],
+  1468→            criticalRecommendations: [
+  1469→              'Implement immutable backup solution for critical data',
+  1470→              'Increase DR testing frequency to quarterly minimum',
+  1471→              'Enhance email security controls for phishing prevention',
+  1472→              'Review and update incident response playbooks'
+  1473→            ]
+  1474→          },
+  1475→          sections: {
+  1476→            backupAssessment: {
+  1477→              score: 78,
+  1478→              findings: [
+  1479→                { status: 'pass', item: '3-2-1 backup strategy implemented' },
+  1480→                { status: 'pass', item: 'Backup encryption enabled' },
+  1481→                { status: 'warn', item: 'Some backups not air-gapped' },
+  1482→                { status: 'fail', item: 'Restore testing frequency insufficient' }
+  1483→              ]
+  1484→            },
+  1485→            detectionAssessment: {
+  1486→              score: 72,
+  1487→              findings: [
+  1488→                { status: 'pass', item: 'EDR deployed on endpoints' },
+  1489→                { status: 'pass', item: 'SIEM correlation rules active' },
+  1490→                { status: 'warn', item: 'ML-based detection not fully tuned' },
+  1491→                { status: 'fail', item: 'Network detection gaps identified' }
+  1492→              ]
+  1493→            },
+  1494→            responseAssessment: {
+  1495→              score: 65,
+  1496→              findings: [
+  1497→                { status: 'pass', item: 'IR plan documented' },
+  1498→                { status: 'pass', item: 'IR retainer in place' },
+  1499→                { status: 'warn', item: 'Playbooks need updating' },
+  1500→                { status: 'fail', item: 'Tabletop exercises infrequent' }
+  1501→              ]
+  1502→            },
+  1503→            awarenessAssessment: {
+  1504→              score: 85,
+  1505→              findings: [
+  1506→                { status: 'pass', item: 'Training program active' },
+  1507→                { status: 'pass', item: 'Phishing tests conducted monthly' },
+  1508→                { status: 'pass', item: 'Executive briefing completed' },
+  1509→                { status: 'warn', item: 'Technical training needs refresh' }
+  1510→              ]
+  1511→            }
+  1512→          },
+  1513→          maturityLevel: 'Developing'
+  1514→        }, { headers: corsHeaders() });
+  1515→      }
+  1516→
+  1517→      // ===== DASHBOARD METRICS =====
+  1518→      
+  1519→      // Dashboard metrics
+  1520→      if (path === '/api/metrics/dashboard' && method === 'GET') {
+  1521→        return Response.json({
+  1522→          overview: {
+  1523→            totalSimulations: simulationHistory.length + Math.floor(Math.random() * 50),
+  1524→            activeSimulations: simulations.size,
+  1525→            avgImpactScore: Math.floor(Math.random() * 20) + 70,
+  1526→            detectionRate: `${(Math.random() * 15 + 80).toFixed(1)}%`,
+  1527→            backupHealth: Math.floor(Math.random() * 20) + 75
+  1528→          },
+  1529→          recentActivity: simulationHistory.slice(0, 5).map(h => ({
+  1530→            id: h.id,
+  1531→            scenario: h.scenarioName,
+  1532→            variant: h.variantName,
+  1533→            status: h.status,
+  1534→            date: h.completedAt || h.startedAt,
+  1535→            impactScore: h.results?.impactScore
+  1536→          })),
+  1537→          threatLandscape: {
+  1538→            topFamilies: ransomwareFamilies.slice(0, 5).map(f => ({
+  1539→              name: f.name,
+  1540→              status: f.status,
+  1541→              trend: Math.random() > 0.5 ? 'increasing' : 'stable',
+  1542→              activityIndex: Math.floor(Math.random() * 100)
+  1543→            })),
+  1544→            trendingVectors: [
+  1545→              { vector: 'Phishing', percentage: 42 },
+  1546→              { vector: 'RDP Exploitation', percentage: 23 },
+  1547→              { vector: 'Vulnerability', percentage: 18 },
+  1548→              { vector: 'Supply Chain', percentage: 10 },
+  1549→              { vector: 'Insider Threat', percentage: 7 }
+  1550→            ]
+  1551→          },
+  1552→          quickStats: {
+  1553→            familiesTracked: ransomwareFamilies.length,
+  1554→            scenariosAvailable: attackScenarios.length,
+  1555→            detectionRules: detectionRules.length,
+  1556→            backupSystems: backupSystems.length,
+  1557→            drPlans: drPlans.length,
+  1558→            trainingModules: trainingModules.length
+  1559→          }
+  1560→        }, { headers: corsHeaders() });
+  1561→      }
+  1562→
+  1563→      // ===== TRAINING MODULES =====
+  1564→      
+  1565→      // Create training module
+  1566→      if (path === '/api/training/module' && method === 'POST') {
+  1567→        const body = await req.json();
+  1568→        const { title, category, content, questions } = body;
+  1569→        
+  1570→        const module: TrainingModule = {
+  1571→          id: `train-${Date.now()}`,
+  1572→          title: title || 'New Training Module',
+  1573→          category: category || 'awareness',
+  1574→          duration: 30,
+  1575→          difficulty: 'beginner',
+  1576→          topics: content?.topics || ['General awareness'],
+  1577→          quizQuestions: questions?.length || 10,
+  1578→          completionRate: 0
+  1579→        };
+  1580→        
+  1581→        return Response.json({
+  1582→          success: true,
+  1583→          module,
+  1584→          message: 'Training module created successfully'
+  1585→        }, { headers: corsHeaders() });
+  1586→      }
+  1587→
+  1588→      // List/get training modules (using same endpoint pattern)
+  1589→      if (path === '/api/training/modules' && method === 'GET') {
+  1590→        return Response.json({
+  1591→          total: trainingModules.length,
+  1592→          modules: trainingModules
+  1593→        }, { headers: corsHeaders() });
+  1594→      }
+  1595→
+  1596→      // ===== HISTORY =====
+  1597→      
+  1598→      // Simulation history
+  1599→      if (path === '/api/history' && method === 'GET') {
+  1600→        // Generate some mock history if empty
+  1601→        const mockHistory = simulationHistory.length > 0 ? simulationHistory : Array.from({ length: 10 }, (_, i) => ({
+  1602→          id: `SIM-HIST-${i}`,
+  1603→          scenarioName: attackScenarios[i % attackScenarios.length]?.name || 'Unknown',
+  1604→          variantName: ransomwareFamilies[i % ransomwareFamilies.length]?.name || 'Unknown',
+  1605→          status: 'completed',
+  1606→          startedAt: new Date(Date.now() - (i + 1) * 86400000 * 3).toISOString(),
+  1607→          completedAt: new Date(Date.now() - (i + 1) * 86400000 * 3 + 3600000).toISOString(),
+  1608→          results: {
+  1609→            filesProcessed: Math.floor(Math.random() * 50000) + 5000,
+  1610→            filesEncrypted: Math.floor(Math.random() * 48000) + 4800,
+  1611→            impactScore: Math.floor(Math.random() * 30) + 70
+  1612→          }
+  1613→        }));
+  1614→        
+  1615→        return Response.json({
+  1616→          total: mockHistory.length,
+  1617→          history: mockHistory,
+  1618→          summary: {
+  1619→            totalSimulations: mockHistory.length,
+  1620→            avgImpactScore: Math.floor(mockHistory.reduce((sum, h) => sum + (h.results?.impactScore || 0), 0) / mockHistory.length),
+  1621→            mostUsedVariant: 'LockBit',
+  1622→            mostUsedScenario: 'Phishing Email Delivery'
+  1623→          }
+  1624→        }, { headers: corsHeaders() });
+  1625→      }
+  1626→
+  1627→      // ===== DEFAULT 404 =====
+  1628→      return Response.json({
+  1629→        error: 'Endpoint not found',
+  1630→        availableEndpoints: [
+  1631→          'GET /',
+  1632→          'GET /api/health',
+  1633→          'POST /api/simulate/start',
+  1634→          'GET /api/simulate/status/:id',
+  1635→          'POST /api/simulate/stop/:id',
+  1636→          'GET /api/scenarios',
+  1637→          'POST /api/scenarios/create',
+  1638→          'GET /api/ransomware/families',
+  1639→          'GET /api/ransomware/families/:id',
+  1640→          'POST /api/backup/test',
+  1641→          'GET /api/backup/status',
+  1642→          'POST /api/backup/verify',
+  1643→          'GET /api/recovery/plans',
+  1644→          'POST /api/recovery/execute',
+  1645→          'GET /api/recovery/time-objectives',
+  1646→          'POST /api/encrypt/simulate',
+  1647→          'GET /api/encrypt/statistics',
+  1648→          'POST /api/exfiltrate/simulate',
+  1649→          'GET /api/detection/rules',
+  1650→          'POST /api/detection/test',
+  1651→          'GET /api/report/assessment',
+  1652→          'GET /api/metrics/dashboard',
+  1653→          'POST /api/training/module',
+  1654→          'GET /api/training/modules',
+  1655→          'GET /api/history'
+  1656→        ]
+  1657→      }, { status: 404, headers: corsHeaders() });
+  1658→
+  1659→    } catch (error: any) {
+  1660→      console.error('Error processing request:', error);
+  1661→      return Response.json(
+  1662→        { error: error.message || 'Internal server error' },
+  1663→        { status: 500, headers: corsHeaders() }
+  1664→      );
+  1665→    }
+  1666→  }
+  1667→});
+  1668→
+  1669→// ============== HELPER FUNCTIONS FOR ENCRYPTION SIMULATION ==============
+  1670→
+  1671→function generateMockFiles(path: string, types?: string[]): MockFile[] {
+  1672→  const extensions = types || ['.docx', '.xlsx', '.pdf', '.jpg', '.png', '.zip', '.sql', '.pst', '.bak', '.pptx'];
+  1673→  const files: MockFile[] = [];
+  1674→  
+  1675→  const directories = ['Documents', 'Desktop', 'Downloads', 'Work', 'Projects', 'Archives', 'Backups'];
+  1676→  
+  1677→  for (const dir of directories) {
+  1678→    const fileCount = Math.floor(Math.random() * 200) + 50;
+  1679→    for (let i = 0; i < fileCount; i++) {
+  1680→      files.push({
+  1681→        path: `${path}${dir}/file_${i}${extensions[Math.floor(Math.random() * extensions.length)]}`,
+  1682→        size: Math.floor(Math.random() * 10000000) + 1000,
+  1683→        modified: new Date(Date.now() - Math.random() * 31536000000).toISOString()
+  1684→      });
+  1685→    }
+  1686→  }
+  1687→  
+  1688→  return files;
+  1689→}
+  1690→
+  1691→interface MockFile {
+  1692→  path: string;
+  1693→  size: number;
+  1694→  modified: string;
+  1695→}
+  1696→
+  1697→function getFileTypeStats(): Record<string, number> {
+  1698→  return {
+  1699→    documents: Math.floor(Math.random() * 40) + 35,
+  1700→    spreadsheets: Math.floor(Math.random() * 15) + 10,
+  1701→    presentations: Math.floor(Math.random() * 10) + 5,
+  1702→    images: Math.floor(Math.random() * 15) + 10,
+  1703→    databases: Math.floor(Math.random() * 10) + 5,
+  1704→    archives: Math.floor(Math.random() * 8) + 3,
+  1705→    other: Math.floor(Math.random() * 10) + 5
+  1706→  };
+  1707→}
+  1708→
+  1709→// ============== STARTUP MESSAGE ==============
+  1710→
+  1711→console.log(`
+  1712→╔═══════════════════════════════════════════════════════════════════╗
+  1713→║                                                                   ║
+  1714→║   🔒 SECURITI ENTERPRISE RANSOMWARE SIMULATOR                    ║
+  1715→║   ─────────────────────────────────────────                       ║
+  1716→║   Comprehensive Ransomware Simulation Platform                     ║
+  1717→║   Version 2.0.0                                                   ║
+  1718→║                                                                   ║
+  1719→║   📊 Features:                                                    ║
+  1720→║   • ${ransomwareFamilies.length} Ransomware Families Database                           ║
+  1721→║   • ${attackScenarios.length} Attack Scenarios                                     ║
+  1722→║   • ${backupSystems.length} Backup Systems Supported                              ║
+  1723→║   • ${detectionRules.length} Detection Rules                                        ║
+  1724→║   • ${trainingModules.length} Training Modules                                       ║
+  1725→║   • ${Object.keys(drPlans).length} DR Plans                                             ║
+  1726→║   • 25+ API Endpoints                                            ║
+  1727→║                                                                   ║
+  1728→║   🎯 MITRE ATT&CK Coverage:                                      ║
+  1729→║   • T1486 - Data Encrypted for Impact                            ║
+  1730→║   • T1490 - Inhibit System Recovery                              ║
+  1731→║   • T1021 - Remote Services                                      ║
+  1732→║   • T1059 - Command & Scripting Interpreter                      ║
+  1733→║   • T1566 - Phishing                                             ║
+  1734→║   • And more...                                                  ║
+  1735→║                                                                   ║
+  1736→║   ⚠️  SIMULATION ONLY - No Actual Encryption                      ║
+  1737→║                                                                   ║
+  1738→║   Port: ${PORT}                                                       ║
+  1739→║   Status: Running ✅                                              ║
+  1740→║                                                                   ║
+  1741→╚═══════════════════════════════════════════════════════════════════╝
+  1742→`);
+  1743→
+  1744→console.log(`[Ransomware Simulator] Started on http://localhost:${PORT}`);
+  1745→
