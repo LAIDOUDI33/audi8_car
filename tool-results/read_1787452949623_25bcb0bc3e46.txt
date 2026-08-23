@@ -1,0 +1,1133 @@
+     1→/**
+     2→ * SECURITI Platform - Audit Log Service
+     3→ * 
+     4→ * Specialized logger for security-relevant events and compliance tracking.
+     5→ * All audit events are written to both console (JSON) and dedicated audit log file.
+     6→ * 
+     7→ * Events captured:
+     8→ * - AUTH_LOGIN / AUTH_LOGOUT (success/failure)
+     9→ * - TOOL_EXECUTE (which tool, target, result)
+    10→ * - SCAN_START / SCAN_COMPLETE
+    11→ * - VULNERABILITY_FOUND
+    12→ * - DATA_EXPORT
+    13→ * - CONFIG_CHANGE
+    14→ * - PERMISSION_DENIED
+    15→ * - RATE_LIMIT_EXCEEDED
+    16→ * 
+    17→ * Storage format: JSON Lines (.jsonl) for easy parsing and analysis.
+    18→ * Compatible with SIEM systems like Splunk, ELK Stack, etc.
+    19→ * 
+    20→ * @module audit-log
+    21→ * @task P3-1
+    22→ */
+    23→
+    24→// ============================================================================
+    25→// IMPORTS
+    26→// ============================================================================
+    27→
+    28→import { createLogger, type Logger, type AuditDetails } from './logger';
+    29→import { getRequestId, getUserId, getClientIP, getContext } from './request-context';
+    30→
+    31→// ============================================================================
+    32→// TYPES & INTERFACES
+    33→// ============================================================================
+    34→
+    35→/** All supported audit event types */
+    36→export type AuditEventType = 
+    37→  | 'AUTH_LOGIN'
+    38→  | 'AUTH_LOGOUT'
+    39→  | 'AUTH_LOGIN_FAILED'
+    40→  | 'AUTH_SESSION_EXPIRED'
+    41→  | 'AUTH_PASSWORD_CHANGE'
+    42→  | 'AUTH_MFA_ENABLED'
+    43→  | 'AUTH_MFA_DISABLED'
+    44→  | 'TOOL_EXECUTE'
+    45→  | 'TOOL_EXECUTE_FAILED'
+    46→  | 'SCAN_START'
+    47→  | 'SCAN_COMPLETE'
+    48→  | 'SCAN_CANCELLED'
+    49→  | 'VULNERABILITY_FOUND'
+    50→  | 'VULNERABILITY_CONFIRMED'
+    51→  | 'VULNERABILITY_FALSE_POSITIVE'
+    52→  | 'DATA_EXPORT'
+    53→  | 'DATA_IMPORT'
+    54→  | 'DATA_DELETE'
+    55→  | 'CONFIG_CHANGE'
+    56→  | 'CONFIG_RESTORE'
+    57→  | 'PERMISSION_GRANTED'
+    58→  | 'PERMISSION_REVOKED'
+    59→  | 'PERMISSION_DENIED'
+    60→  | 'ROLE_CREATED'
+    61→  | 'ROLE_DELETED'
+    62→  | 'ROLE_MODIFIED'
+    63→  | 'USER_CREATED'
+    64→  | 'USER_DELETED'
+    65→  | 'USER_MODIFIED'
+    66→  | 'USER_LOCKED'
+    67→  | 'USER_UNLOCKED'
+    68→  | 'API_KEY_CREATED'
+    69→  | 'API_KEY_REVOKED'
+    70→  | 'RATE_LIMIT_EXCEEDED'
+    71→  | 'INTEGRATION_CONNECTED'
+    72→  | 'INTEGRATION_DISCONNECTED'
+    73→  | 'WEBHOOK_TRIGGERED'
+    74→  | 'ALERT_TRIGGERED'
+    75→  | 'REPORT_GENERATED'
+    76→  | 'SYSTEM_BACKUP'
+    77→  | 'SYSTEM_RESTORE'
+    78→  | 'SECURITY_INCIDENT'
+    79→  | 'ANOMALY_DETECTED';
+    80→
+    81→/** Severity levels for audit events */
+    82→export type AuditSeverity = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+    83→
+    84→/** Base audit event structure */
+    85→export interface AuditEvent {
+    86→  /** ISO timestamp of event */
+    87→  timestamp: string;
+    88→  /** Unique event ID */
+    89→  eventId: string;
+    90→  /** Type of audit event */
+    91→  eventType: AuditEventType;
+    92→  /** Severity classification */
+    93→  severity: AuditSeverity;
+    94→  /** Action description */
+    95→  action: string;
+    96→  /** Resource type affected */
+    97→  resource: string;
+    98→  /** Specific resource identifier */
+    99→  resourceId?: string;
+   100→  /** User who performed action */
+   101→  userId?: string;
+   102→  /** Client IP address */
+   103→  ipAddress?: string;
+   104→  /** User agent string */
+   105→  userAgent?: string;
+   106→  /** Request ID for correlation */
+   107→  requestId?: string;
+   108→  /** Correlation ID for distributed tracing */
+   109→  correlationId?: string;
+   110→  /** Whether operation succeeded */
+   111→  success: boolean;
+   112→  /** Additional event details */
+   113→  details?: Record<string, unknown>;
+   114→  /** Outcome message */
+   115→  outcome?: string;
+   116→}
+   117→
+   118→/** Audit log configuration options */
+   119→export interface AuditLogConfig {
+   120→  /** Path to audit log file (JSONL format) */
+   121→  filePath?: string;
+   122→  /** Include additional debug info in events */
+   123→  verbose: boolean;
+   124→  /** Minimum severity to log */
+   125→  minSeverity: AuditSeverity;
+   126→  /** Enable console output alongside file */
+   127→  consoleOutput: boolean;
+   128→}
+   129→
+   130→// ============================================================================
+   131→// CONSTANTS & DEFAULTS
+   132→// ============================================================================
+   133→
+   134→/** Default severity mapping for event types */
+   135→const EVENT_SEVERITY: Record<AuditEventType, AuditSeverity> = {
+   136→  // Auth events
+   137→  AUTH_LOGIN: 'LOW',
+   138→  AUTH_LOGOUT: 'LOW',
+   139→  AUTH_LOGIN_FAILED: 'MEDIUM',
+   140→  AUTH_SESSION_EXPIRED: 'LOW',
+   141→  AUTH_PASSWORD_CHANGE: 'MEDIUM',
+   142→  AUTH_MFA_ENABLED: 'LOW',
+   143→  AUTH_MFA_DISABLED: 'MEDIUM',
+   144→  
+   145→  // Tool execution
+   146→  TOOL_EXECUTE: 'MEDIUM',
+   147→  TOOL_EXECUTE_FAILED: 'HIGH',
+   148→  
+   149→  // Scan events
+   150→  SCAN_START: 'LOW',
+   151→  SCAN_COMPLETE: 'LOW',
+   152→  SCAN_CANCELLED: 'LOW',
+   153→  
+   154→  // Vulnerability events
+   155→  VULNERABILITY_FOUND: 'HIGH',
+   156→  VULNERABILITY_CONFIRMED: 'HIGH',
+   157→  VULNERABILITY_FALSE_POSITIVE: 'LOW',
+   158→  
+   159→  // Data operations
+   160→  DATA_EXPORT: 'MEDIUM',
+   161→  DATA_IMPORT: 'HIGH',
+   162→  DATA_DELETE: 'HIGH',
+   163→  
+   164→  // Configuration
+   165→  CONFIG_CHANGE: 'MEDIUM',
+   166→  CONFIG_RESTORE: 'HIGH',
+   167→  
+   168→  // Permission/Role events
+   169→  PERMISSION_GRANTED: 'MEDIUM',
+   170→  PERMISSION_REVOKED: 'MEDIUM',
+   171→  PERMISSION_DENIED: 'MEDIUM',
+   172→  ROLE_CREATED: 'MEDIUM',
+   173→  ROLE_DELETED: 'HIGH',
+   174→  ROLE_MODIFIED: 'MEDIUM',
+   175→  
+   176→  // User management
+   177→  USER_CREATED: 'MEDIUM',
+   178→  USER_DELETED: 'HIGH',
+   179→  USER_MODIFIED: 'LOW',
+   180→  USER_LOCKED: 'MEDIUM',
+   181→  USER_UNLOCKED: 'LOW',
+   182→  
+   183→  // API Keys
+   184→  API_KEY_CREATED: 'MEDIUM',
+   185→  API_KEY_REVOKED: 'HIGH',
+   186→  
+   187→  // Security events
+   188→  RATE_LIMIT_EXCEEDED: 'MEDIUM',
+   189→  INTEGRATION_CONNECTED: 'LOW',
+   190→  INTEGRATION_DISCONNECTED: 'MEDIUM',
+   191→  WEBHOOK_TRIGGERED: 'LOW',
+   192→  ALERT_TRIGGERED: 'HIGH',
+   193→  REPORT_GENERATED: 'LOW',
+   194→  SYSTEM_BACKUP: 'LOW',
+   195→  SYSTEM_RESTORE: 'CRITICAL',
+   196→  SECURITY_INCIDENT: 'CRITICAL',
+   197→  ANOMALY_DETECTED: 'HIGH',
+   198→};
+   199→
+   200→/** Severity ordering for filtering */
+   201→const SEVERITY_ORDER: Record<AuditSeverity, number> = {
+   202→  LOW: 1,
+   203→  MEDIUM: 2,
+   204→  HIGH: 3,
+   205→  CRITICAL: 4,
+   206→};
+   207→
+   208→/** Default configuration */
+   209→const DEFAULT_CONFIG: AuditLogConfig = {
+   210→  filePath: process.env.AUDIT_LOG_FILE || 'logs/audit.jsonl',
+   211→  verbose: process.env.AUDIT_VERBOSE === 'true',
+   212→  minSeverity: (process.env.AUDIT_MIN_SEVERITY as AuditSeverity) || 'LOW',
+   213→  consoleOutput: process.env.AUDIT_CONSOLE !== 'false',
+   214→};
+   215→
+   216→// ============================================================================
+   217→// HELPER FUNCTIONS
+   218→// ============================================================================
+   219→
+   220→/**
+   221→ * Generate unique audit event ID
+   222→ */
+   223→function generateEventId(): string {
+   224→  const timestamp = Date.now().toString(36);
+   225→  const random = Math.random().toString(36).substring(2, 10);
+   226→  return `aud_${timestamp}${random}`;
+   227→}
+   228→
+   229→/**
+   230→ * Get current timestamp in ISO format
+   231→ */
+   232→function getTimestamp(): string {
+   233→  return new Date().toISOString();
+   234→}
+   235→
+   236→/**
+   237→ * Check if event meets minimum severity threshold
+   238→ */
+   239→function shouldLogEvent(eventType: AuditEventType, minSeverity: AuditSeverity): boolean {
+   240→  const eventSeverity = EVENT_SEVERITY[eventType];
+   241→  return SEVERITY_ORDER[eventSeverity] >= SEVERITY_ORDER[minSeverity];
+   242→}
+   243→
+   244→// ============================================================================
+   245→// AUDIT LOG SERVICE CLASS
+   246→// ============================================================================
+   247→
+   248→/**
+   249→ * Audit Log Service - Specialized logger for security events
+   250→ * 
+   251→ * @example
+   252→ * ```typescript
+   253→ * import auditLog from './lib/audit-log';
+   254→ * 
+   255→ * // Log authentication attempt
+   256→ * auditLog.auth.login({
+   257→ *   userId: 'user_123',
+   258→ *   success: true,
+   259→ *   ip: '192.168.1.1',
+   260→ * });
+   261→ * 
+   262→ * // Log vulnerability found
+   263→ * auditLog.vulnerability.found({
+   264→ *   scanId: 'scan_456',
+   265→ *   vulnerabilityType: 'XSS',
+   266→ *   severity: 'HIGH',
+   267→ *   target: 'http://example.com/page',
+   268→ * });
+   269→ * ```
+   270→ */
+   271→class AuditLogService {
+   272→  private config: AuditLogConfig;
+   273→  private logger: Logger;
+   274→  private buffer: AuditEvent[] = [];
+   275→  private flushTimer: ReturnType<typeof setInterval> | null = null;
+   276→
+   277→  constructor(config: Partial<AuditLogConfig> = {}) {
+   278→    this.config = { ...DEFAULT_CONFIG, ...config };
+   279→    
+   280→    // Create dedicated audit logger
+   281→    this.logger = createLogger({
+   282→      service: 'audit-log',
+   283→      level: 'info', // Always capture audit logs
+   284→      format: 'json',
+   285→      filePath: this.config.filePath,
+   286→      filterSensitive: true,
+   287→    });
+   288→    
+   289→    // Start periodic flush if file output enabled
+   290→    if (this.config.filePath) {
+   291→      this.flushTimer = setInterval(() => this.flush(), 10000);
+   292→      if (this.flushTimer.unref) {
+   293→        this.flushTimer.unref();
+   294→      }
+   295→    }
+   296→    
+   297→    // Register shutdown handler
+   298→    this.registerShutdownHandler();
+   299→  }
+   300→
+   301→  // =========================================================================
+   302→  // CORE LOGGING METHOD
+   303→  // =========================================================================
+   304→
+   305→  /**
+   306→   * Log an audit event
+   307→   */
+   308→  private async logEvent(
+   309→    eventType: AuditEventType,
+   310→    params: {
+   311→      action: string;
+   312→      resource: string;
+   313→      resourceId?: string;
+   314→      success: boolean;
+   315→      details?: Record<string, unknown>;
+   316→      outcome?: string;
+   317→      overrideSeverity?: AuditSeverity;
+   318→    }
+   319→  ): Promise<void> {
+   320→    // Check severity threshold
+   321→    if (!shouldLogEvent(eventType, this.config.minSeverity)) {
+   322→      return;
+   323→    }
+   324→
+   325→    // Get context from request context store
+   326→    const ctx = getContext();
+   327→
+   328→    // Build audit event
+   329→    const event: AuditEvent = {
+   330→      timestamp: getTimestamp(),
+   331→      eventId: generateEventId(),
+   332→      eventType,
+   333→      severity: params.overrideSeverity || EVENT_SEVERITY[eventType],
+   334→      action: params.action,
+   335→      resource: params.resource,
+   336→      resourceId: params.resourceId,
+   337→      userId: params.details?.userId as string || ctx?.userId || getUserId(),
+   338→      ipAddress: params.details?.ip as string || ctx?.ipAddress || getClientIP(),
+   339→      userAgent: ctx?.userAgent,
+   340→      requestId: ctx?.requestId || getRequestId(),
+   341→      correlationId: ctx?.correlationId,
+   342→      success: params.success,
+   343→      details: params.details,
+   344→      outcome: params.outcome,
+   345→    };
+   346→
+   347→    // Write to dedicated audit logger
+   348→    this.logger.audit(`${eventType}: ${params.action}`, {
+   349→      action: params.action,
+   350→      resource: params.resource,
+   351→      resourceId: params.resourceId,
+   352→      success: params.success,
+   353→      ip: event.ipAddress,
+   354→      userAgent: event.userAgent,
+   355→      ...params.details,
+   356→    });
+   357→
+   358→    // Buffer for batch processing
+   359→    this.buffer.push(event);
+   360→    
+   361→    // Auto-flush on critical events
+   362→    if (event.severity === 'CRITICAL') {
+   363→      await this.flush();
+   364→    }
+   365→  }
+   366→
+   367→  /**
+   368→   * Flush buffered events to persistent storage
+   369→   */
+   370→  async flush(): Promise<void> {
+   371→    if (this.buffer.length === 0) return;
+   372→    
+   373→    const events = [...this.buffer];
+   374→    this.buffer = [];
+   375→
+   376→    try {
+   377→      if (this.config.filePath) {
+   378→        const lines = events.map(e => JSON.stringify(e)).join('\n') + '\n';
+   379→        
+   380→        if (typeof Bun !== 'undefined' && Bun.write) {
+   381→          await Bun.write(this.config.filePath, lines, { create: true, append: true });
+   382→        } else {
+   383→          try {
+   384→            const fs = await import('fs/promises');
+   385→            await fs.appendFile(this.config.filePath, lines, 'utf-8');
+   386→          } catch {
+   387→            // File system not available
+   388→          }
+   389→        }
+   390→      }
+   391→    } catch (error) {
+   392→      console.error('[AuditLog] Flush failed:', error);
+   393→      // Put events back
+   394→      this.buffer.unshift(...events);
+   395→    }
+   396→  }
+   397→
+   398→  // =========================================================================
+   399→  // AUTHENTICATION EVENTS
+   400→  // =========================================================================
+   401→
+   402→  /** Authentication event helpers */
+   403→  readonly auth = {
+   404→    /**
+   405→     * Log successful user login
+   406→     */
+   407→    login: async (params: {
+   408→      userId: string;
+   409→      ip?: string;
+   410→      method?: 'password' | 'oauth' | 'sso' | 'mfa' | 'api_key';
+   411→      sessionId?: string;
+   412→    }) => {
+   413→      await this.logEvent('AUTH_LOGIN', {
+   414→        action: 'User login successful',
+   415→        resource: 'session',
+   416→        success: true,
+   417→        details: { ...params },
+   418→        outcome: `User ${params.userId} logged in via ${params.method || 'password'}`,
+   419→      });
+   420→    },
+   421→
+   422→    /**
+   423→     * Log failed login attempt
+   424→     */
+   425→    loginFailed: async (params: {
+   426→      username?: string;
+   427→      userId?: string;
+   428→      ip?: string;
+   429→      reason?: 'invalid_credentials' | 'account_locked' | 'mfa_required' | 'expired';
+   430→    }) => {
+   431→      await this.logEvent('AUTH_LOGIN_FAILED', {
+   432→        action: 'Login attempt failed',
+   433→        resource: 'session',
+   434→        success: false,
+   435→        details: { ...params },
+   436→        outcome: `Failed login attempt${params.username ? ` for ${params.username}` : ''}: ${params.reason || 'invalid_credentials'}`,
+   437→      });
+   438→    },
+   439→
+   440→    /**
+   441→     * Log user logout
+   442→     */
+   443→    logout: async (params: {
+   444→      userId: string;
+   445→      sessionId?: string;
+   446→    }) => {
+   447→      await this.logEvent('AUTH_LOGOUT', {
+   448→        action: 'User logged out',
+   449→        resource: 'session',
+   450→        success: true,
+   451→        details: { ...params },
+   452→        outcome: `User ${params.userId} logged out`,
+   453→      });
+   454→    },
+   455→
+   456→    /**
+   457→     * Log password change
+   458→     */
+   459→    passwordChange: async (params: {
+   460→      userId: string;
+   461→      forced?: boolean; // Admin-forced password reset
+   462→    }) => {
+   463→      await this.logEvent('AUTH_PASSWORD_CHANGE', {
+   464→        action: 'Password changed',
+   465→        resource: 'user_credential',
+   466→        resourceId: params.userId,
+   467→        success: true,
+   468→        details: { forced: params.forced || false },
+   469→        outcome: `Password changed for user ${params.userId}`,
+   470→      });
+   471→    },
+   472→
+   473→    /**
+   474→     * Log MFA status change
+   475→     */
+   476→    mfaChanged: async (params: {
+   477→      userId: string;
+   478→      enabled: boolean;
+   479→    }) => {
+   480→      await this.logEvent(params.enabled ? 'AUTH_MFA_ENABLED' : 'AUTH_MFA_DISABLED', {
+   481→        action: `MFA ${enabled ? 'enabled' : 'disabled'}`,
+   482→        resource: 'user_mfa',
+   483→        resourceId: params.userId,
+   484→        success: true,
+   485→        details: { enabled: params.enabled },
+   486→        outcome: `MFA ${params.enabled ? 'enabled' : 'disabled'} for user ${params.userId}`,
+   487→      });
+   488→    },
+   489→  };
+   490→
+   491→  // =========================================================================
+   492→  // TOOL EXECUTION EVENTS
+   493→  // =========================================================================
+   494→
+   495→  /** Tool execution event helpers */
+   496→  readonly tool = {
+   497→    /**
+   498→     * Log tool execution
+   499→     */
+   500→    execute: async (params: {
+   501→      toolName: string;
+   502→      target?: string;
+   503→      userId?: string;
+   504→      parameters?: Record<string, unknown>;
+   505→      result?: object;
+   506→    }) => {
+   507→      await this.logEvent('TOOL_EXECUTE', {
+   508→        action: `Tool executed: ${params.toolName}`,
+   509→        resource: 'tool',
+   510→        resourceId: params.toolName,
+   511→        success: true,
+   512→        details: { 
+   513→          toolName: params.toolName,
+   514→          target: params.target,
+   515→          parameters: params.parameters,
+   516→          result: params.result ? 'success' : undefined,
+   517→        },
+   518→        outcome: `Tool ${params.toolName} executed${params.target ? ` on ${params.target}` : ''}`,
+   519→      });
+   520→    },
+   521→
+   522→    /**
+   523→     * Log failed tool execution
+   524→     */
+   525→    executeFailed: async (params: {
+   526→      toolName: string;
+   527→      target?: string;
+   528→      reason: string;
+   529→      error?: string;
+   530→    }) => {
+   531→      await this.logEvent('TOOL_EXECUTE_FAILED', {
+   532→        action: `Tool execution failed: ${params.toolName}`,
+   533→        resource: 'tool',
+   534→        resourceId: params.toolName,
+   535→        success: false,
+   536→        details: { 
+   537→          toolName: params.toolName,
+   538→          target: params.target,
+   539→          reason: params.reason,
+   540→          error: params.error,
+   541→        },
+   542→        outcome: `Tool ${params.toolName} failed: ${params.reason}`,
+   543→      });
+   544→    },
+   545→  };
+   546→
+   547→  // =========================================================================
+   548→  // SCAN EVENTS
+   549→  // =========================================================================
+   550→
+   551→  /** Scan event helpers */
+   552→  readonly scan = {
+   553→    /**
+   554→     * Log scan start
+   555→     */
+   556→    start: async (params: {
+   557→      scanId: string;
+   558→      scanType: string;
+   559→      target: string;
+   560→      userId?: string;
+   561→      config?: object;
+   562→    }) => {
+   563→      await this.logEvent('SCAN_START', {
+   564→        action: `Scan started: ${params.scanType}`,
+   565→        resource: 'scan',
+   566→        resourceId: params.scanId,
+   567→        success: true,
+   568→        details: {
+   569→          scanId: params.scanId,
+   570→          scanType: params.scanType,
+   571→          target: params.target,
+   572→          config: params.config,
+   573→        },
+   574→        outcome: `${params.scanType} scan started on ${params.target}`,
+   575→      });
+   576→    },
+   577→
+   578→    /**
+   579→     * Log scan completion
+   580→     */
+   581→    complete: async (params: {
+   582→      scanId: string;
+   583→      scanType: string;
+   584→      target: string;
+   585→      duration: number;
+   586→      findingsCount: number;
+   587→      vulnerabilitiesFound: number;
+   588→    }) => {
+   589→      await this.logEvent('SCAN_COMPLETE', {
+   590→        action: `Scan completed: ${params.scanType}`,
+   591→        resource: 'scan',
+   592→        resourceId: params.scanId,
+   593→        success: true,
+   594→        details: {
+   595→          scanId: params.scanId,
+   596→          scanType: params.scanType,
+   597→          target: params.target,
+   598→          duration: params.duration,
+   599→          findingsCount: params.findingsCount,
+   600→          vulnerabilitiesFound: params.vulnerabilitiesFound,
+   601→        },
+   602→        outcome: `${params.scanType} completed: ${params.vulnerabilitiesFound} vulnerabilities found in ${params.duration}ms`,
+   603→      });
+   604→    },
+   605→
+   606→    /**
+   607→     * Log scan cancellation
+   608→     */
+   609→    cancel: async (params: {
+   610→      scanId: string;
+   611→      reason?: string;
+   612→    }) => {
+   613→      await this.logEvent('SCAN_CANCELLED', {
+   614→        action: 'Scan cancelled',
+   615→        resource: 'scan',
+   616→        resourceId: params.scanId,
+   617→        success: false,
+   618→        details: { scanId: params.scanId, reason: params.reason },
+   619→        outcome: `Scan ${params.scanId} cancelled${params.reason ? `: ${params.reason}` : ''}`,
+   620→      });
+   621→    },
+   622→  };
+   623→
+   624→  // =========================================================================
+   625→  // VULNERABILITY EVENTS
+   626→  // =========================================================================
+   627→
+   628→  /** Vulnerability event helpers */
+   629→  readonly vulnerability = {
+   630→    /**
+   631→     * Log vulnerability discovery
+   632→     */
+   633→    found: async (params: {
+   634→      scanId: string;
+   635→      vulnerabilityId: string;
+   636→      vulnerabilityType: string;
+   637→      severity: string;
+   638→      target: string;
+   639→      location?: string;
+   640→      description?: string;
+   641→    }) => {
+   642→      await this.logEvent('VULNERABILITY_FOUND', {
+   643→        action: `Vulnerability found: ${params.vulnerabilityType}`,
+   644→        resource: 'vulnerability',
+   645→        resourceId: params.vulnerabilityId,
+   646→        success: true,
+   647→        details: {
+   648→          scanId: params.scanId,
+   649→          vulnerabilityId: params.vulnerabilityId,
+   650→          vulnerabilityType: params.vulnerabilityType,
+   651→          severity: params.severity,
+   652→          target: params.target,
+   653→          location: params.location,
+   654→          description: params.description,
+   655→        },
+   656→        outcome: `${params.severity} severity ${params.vulnerabilityType} found at ${params.target}`,
+   657→      });
+   658→    },
+   659→
+   660→    /**
+   661→     * Log vulnerability confirmation
+   662→     */
+   663→    confirmed: async (params: {
+   664→      vulnerabilityId: string;
+   665→      confirmedBy: string;
+   666→    }) => {
+   667→      await this.logEvent('VULNERABILITY_CONFIRMED', {
+   668→        action: 'Vulnerability confirmed',
+   669→        resource: 'vulnerability',
+   670→        resourceId: params.vulnerabilityId,
+   671→        success: true,
+   672→        details: { confirmedBy: params.confirmedBy },
+   673→        outcome: `Vulnerability ${params.vulnerabilityId} confirmed by ${params.confirmedBy}`,
+   674→      });
+   675→    },
+   676→
+   677→    /**
+   678→     * Log false positive marking
+   679→     */
+   680→    falsePositive: async (params: {
+   681→      vulnerabilityId: string;
+   682→      markedBy: string;
+   683→      reason: string;
+   684→    }) => {
+   685→      await this.logEvent('VULNERABILITY_FALSE_POSITIVE', {
+   686→        action: 'Vulnerability marked as false positive',
+   687→        resource: 'vulnerability',
+   688→        resourceId: params.vulnerabilityId,
+   689→        success: true,
+   690→        details: { markedBy: params.markedBy, reason: params.reason },
+   691→        outcome: `Vulnerability ${params.vulnerabilityId} marked as false positive`,
+   692→      });
+   693→    },
+   694→  };
+   695→
+   696→  // =========================================================================
+   697→  // DATA EVENTS
+   698→  // =========================================================================
+   699→
+   700→  /** Data operation event helpers */
+   701→  readonly data = {
+   702→    /**
+   703→     * Log data export
+   704→     */
+   705→    export: async (params: {
+   706→      exportId: string;
+   707→      dataType: string;
+   708→      format: string;
+   709→      recordCount: number;
+   710→      requestedBy: string;
+   711→      filters?: object;
+   712→    }) => {
+   713→      await this.logEvent('DATA_EXPORT', {
+   714→        action: `Data exported: ${params.dataType}`,
+   715→        resource: 'data_export',
+   716→        resourceId: params.exportId,
+   717→        success: true,
+   718→        details: {
+   719→          exportId: params.exportId,
+   720→          dataType: params.dataType,
+   721→          format: params.format,
+   722→          recordCount: params.recordCount,
+   723→          filters: params.filters,
+   724→        },
+   725→        outcome: `${params.recordCount} ${params.dataType} records exported as ${params.format}`,
+   726→      });
+   727→    },
+   728→
+   729→    /**
+   730→     * Log data import
+   731→     */
+   732→    import: async (params: {
+   733→      importId: string;
+   734→      dataType: string;
+   735→      recordCount: number;
+   736→      importedBy: string;
+   737→    }) => {
+   738→      await this.logEvent('DATA_IMPORT', {
+   739→        action: `Data imported: ${params.dataType}`,
+   740→        resource: 'data_import',
+   741→        resourceId: params.importId,
+   742→        success: true,
+   743→        details: {
+   744→          importId: params.importId,
+   745→          dataType: params.dataType,
+   746→          recordCount: params.recordCount,
+   747→        },
+   748→        outcome: `${params.recordCount} ${params.dataType} records imported`,
+   749→      });
+   750→    },
+   751→
+   752→    /**
+   753→     * Log data deletion
+   754→     */
+   755→    delete: async (params: {
+   756→      dataType: string;
+   757→      recordIds: string[];
+   758→      deletedBy: string;
+   759→      reason?: string;
+   760→    }) => {
+   761→      await this.logEvent('DATA_DELETE', {
+   762→        action: `Data deleted: ${params.dataType}`,
+   763→        resource: 'data_deletion',
+   764→        success: true,
+   765→        details: {
+   766→          dataType: params.dataType,
+   767→          recordCount: params.recordIds.length,
+   768→          deletedBy: params.deletedBy,
+   769→          reason: params.reason,
+   770→        },
+   771→        outcome: `${params.recordIds.length} ${params.dataType} records deleted by ${params.deletedBy}`,
+   772→      });
+   773→    },
+   774→  };
+   775→
+   776→  // =========================================================================
+   777→  // CONFIGURATION EVENTS
+   778→  // =========================================================================
+   779→
+   780→  /** Configuration event helpers */
+   781→  readonly config = {
+   782→    /**
+   783→     * Log configuration change
+   784→     */
+   785→    change: async (params: {
+   786→      configKey: string;
+   787→      oldValue?: unknown;
+   788→      newValue: unknown;
+   789→      changedBy: string;
+   790→      category?: string;
+   791→    }) => {
+   792→      await this.logEvent('CONFIG_CHANGE', {
+   793→        action: `Configuration changed: ${params.configKey}`,
+   794→        resource: 'configuration',
+   795→        resourceId: params.configKey,
+   796→        success: true,
+   797→        details: {
+   798→          configKey: params.configKey,
+   799→          oldValue: params.oldValue,
+   800→          newValue: params.newValue,
+   801→          changedBy: params.changedBy,
+   802→          category: params.category,
+   803→        },
+   804→        outcome: `Configuration ${params.configKey} changed by ${params.changedBy}`,
+   805→      });
+   806→    },
+   807→
+   808→    /**
+   809→     * Log configuration restore
+   810→     */
+   811→    restore: async (params: {
+   812→      backupId: string;
+   813→      restoredBy: string;
+   814→    }) => {
+   815→      await this.logEvent('CONFIG_RESTORE', {
+   816→        action: 'Configuration restored from backup',
+   817→        resource: 'configuration_backup',
+   818→        resourceId: params.backupId,
+   819→        success: true,
+   820→        details: { backupId: params.backupId, restoredBy: params.restoredBy },
+   821→        outcome: `Configuration restored from backup ${params.backupId}`,
+   822→      });
+   823→    },
+   824→  };
+   825→
+   826→  // =========================================================================
+   827→  // PERMISSION & ACCESS EVENTS
+   828→  // =========================================================================
+   829→
+   830→  /** Permission event helpers */
+   831→  readonly permission = {
+   832→    /**
+   833→     * Log permission granted
+   834→     */
+   835→    granted: async (params: {
+   836→      userId: string;
+   837→      permission: string;
+   838→      resource: string;
+   839→      grantedBy: string;
+   840→    }) => {
+   841→      await this.logEvent('PERMISSION_GRANTED', {
+   842→        action: `Permission granted: ${params.permission}`,
+   843→        resource: 'permission',
+   844→        success: true,
+   845→        details: {
+   846→          userId: params.userId,
+   847→          permission: params.permission,
+   848→          resource: params.resource,
+   849→          grantedBy: params.grantedBy,
+   850→        },
+   851→        outcome: `${params.permission} granted to user ${params.userId}`,
+   852→      });
+   853→    },
+   854→
+   855→    /**
+   856→     * Log permission revoked
+   857→     */
+   858→    revoked: async (params: {
+   859→      userId: string;
+   860→      permission: string;
+   861→      revokedBy: string;
+   862→    }) => {
+   863→      await this.logEvent('PERMISSION_REVOKED', {
+   864→        action: `Permission revoked: ${params.permission}`,
+   865→        resource: 'permission',
+   866→        success: true,
+   867→        details: {
+   868→          userId: params.userId,
+   869→          permission: params.permission,
+   870→          revokedBy: params.revokedBy,
+   871→        },
+   872→        outcome: `${params.permission} revoked from user ${params.userId}`,
+   873→      });
+   874→    },
+   875→
+   876→    /**
+   877→     * Log access denied
+   878→     */
+   879→    denied: async (params: {
+   880→      userId?: string;
+   881→      resource: string;
+   882→      action: string;
+   883→      reason?: string;
+   884→    }) => {
+   885→      await this.logEvent('PERMISSION_DENIED', {
+   886→        action: `Access denied: ${params.action} on ${params.resource}`,
+   887→        resource: params.resource,
+   888→        success: false,
+   889→        details: {
+   890→          userId: params.userId,
+   891→          action: params.action,
+   892→          reason: params.reason || 'Insufficient permissions',
+   893→        },
+   894→        outcome: `Access denied to ${params.resource} for ${params.userId || 'anonymous user'}`,
+   895→      });
+   896→    },
+   897→  };
+   898→
+   899→  // =========================================================================
+   900→  // SECURITY EVENTS
+   901→  // =========================================================================
+   902→
+   903→  /** Security event helpers */
+   904→  readonly security = {
+   905→    /**
+   906→     * Log rate limit exceeded
+   907→     */
+   908→    rateLimitExceeded: async (params: {
+   909→      clientId?: string;
+   910→      ip: string;
+   911→      endpoint: string;
+   912→      limit: number;
+   913→      window: string;
+   914→    }) => {
+   915→      await this.logEvent('RATE_LIMIT_EXCEEDED', {
+   916→        action: `Rate limit exceeded: ${params.endpoint}`,
+   917→        resource: 'rate_limit',
+   918→        success: false,
+   919→        details: {
+   920→          ip: params.ip,
+   921→          endpoint: params.endpoint,
+   922→          limit: params.limit,
+   923→          window: params.window,
+   924→        },
+   925→        outcome: `Rate limit (${params.limit}/${params.window}) exceeded for ${params.ip}`,
+   926→      });
+   927→    },
+   928→
+   929→    /**
+   930→     * Log security incident
+   931→     */
+   932→    incident: async (params: {
+   933→      incidentType: string;
+   934→      severity: AuditSeverity;
+   935→      description: string;
+   936→      details?: Record<string, unknown>;
+   937→    }) => {
+   938→      await this.logEvent('SECURITY_INCIDENT', {
+   939→        action: `Security incident: ${params.incidentType}`,
+   940→        resource: 'security_incident',
+   941→        success: false,
+   942→        details: {
+   943→          incidentType: params.incidentType,
+   944→          ...params.details,
+   945→        },
+   946→        outcome: params.description,
+   947→        overrideSeverity: params.severity,
+   948→      });
+   949→    },
+   950→
+   951→    /**
+   952→     * Log anomaly detection
+   953→     */
+   954→    anomalyDetected: async (params: {
+   955→      anomalyType: string;
+   956→      severity: AuditSeverity;
+   957→      description: string;
+   958→      source?: string;
+   959→      details?: Record<string, unknown>;
+   960→    }) => {
+   961→      await this.logEvent('ANOMALY_DETECTED', {
+   962→        action: `Anomaly detected: ${params.anomalyType}`,
+   963→        resource: 'anomaly',
+   964→        success: false,
+   965→        details: {
+   966→          anomalyType: params.anomalyType,
+   967→          source: params.source,
+   968→          ...params.details,
+   969→        },
+   970→        outcome: params.description,
+   971→        overrideSeverity: params.severity,
+   972→      });
+   973→    },
+   974→  };
+   975→
+   976→  // =========================================================================
+   977→  // USER MANAGEMENT EVENTS
+   978→  // =========================================================================
+   979→
+   980→  /** User management event helpers */
+   981→  readonly user = {
+   982→    created: async (params: {
+   983→      userId: string;
+   984→      email: string;
+   985→      createdBy: string;
+   986→      role?: string;
+   987→    }) => {
+   988→      await this.logEvent('USER_CREATED', {
+   989→        action: 'User account created',
+   990→        resource: 'user',
+   991→        resourceId: params.userId,
+   992→        success: true,
+   993→        details: { email: params.email, role: params.role, createdBy: params.createdBy },
+   994→        outcome: `User account created for ${params.email}`,
+   995→      });
+   996→    },
+   997→
+   998→    deleted: async (params: {
+   999→      userId: string;
+  1000→      deletedBy: string;
+  1001→    }) => {
+  1002→      await this.logEvent('USER_DELETED', {
+  1003→        action: 'User account deleted',
+  1004→        resource: 'user',
+  1005→        resourceId: params.userId,
+  1006→        success: true,
+  1007→        details: { deletedBy: params.deletedBy },
+  1008→        outcome: `User account ${params.userId} deleted`,
+  1009→      });
+  1010→    },
+  1011→
+  1012→    locked: async (params: {
+  1013→      userId: string;
+  1014→      reason: string;
+  1015→      lockedBy?: string;
+  1016→    }) => {
+  1017→      await this.logEvent('USER_LOCKED', {
+  1018→        action: 'User account locked',
+  1019→        resource: 'user',
+  1020→        resourceId: params.userId,
+  1021→        success: true,
+  1022→        details: { reason: params.reason, lockedBy: params.lockedBy },
+  1023→        outcome: `User ${params.userId} locked: ${params.reason}`,
+  1024→      });
+  1025→    },
+  1026→  };
+  1027→
+  1028→  // =========================================================================
+  1029→  // UTILITY METHODS
+  1030→  // =========================================================================
+  1031→
+  1032→  /**
+  1033→   * Log a custom audit event
+  1034→   */
+  1035→  custom = async (
+  1036→    eventType: AuditEventType,
+  1037→    params: {
+  1038→      action: string;
+  1039→      resource: string;
+  1040→      resourceId?: string;
+  1041→      success: boolean;
+  1042→      details?: Record<string, unknown>;
+  1043→      outcome?: string;
+  1044→      severity?: AuditSeverity;
+  1045→    }
+  1046→  ) => {
+  1047→    await this.logEvent(eventType, {
+  1048→      ...params,
+  1049→      overrideSeverity: params.severity,
+  1050→    });
+  1051→  };
+  1052→
+  1053→  /**
+  1054→   * Query recent audit events (from buffer only)
+  1055→   */
+  1056→  getRecentEvents(count: number = 50): AuditEvent[] {
+  1057→    return this.buffer.slice(-count);
+  1058→  }
+  1059→
+  1060→  /**
+  1061→   * Cleanup and close service
+  1062→   */
+  1063→  async close(): Promise<void> {
+  1064→    if (this.flushTimer) {
+  1065→      clearInterval(this.flushTimer);
+  1066→    }
+  1067→    await this.flush();
+  1068→    await this.logger.flush();
+  1069→  }
+  1070→
+  1071→  /**
+  1072→   * Register graceful shutdown handlers
+  1073→   */
+  1074→  private registerShutdownHandler(): void {
+  1075→    const cleanup = async () => {
+  1076→      await this.close();
+  1077→    };
+  1078→
+  1079→    process.on('beforeExit', cleanup);
+  1080→    process.on('SIGINT', cleanup);
+  1081→    process.on('SIGTERM', cleanup);
+  1082→  }
+  1083→}
+  1084→
+  1085→// ============================================================================
+  1086→// SINGLETON EXPORT
+  1087→// ============================================================================
+  1088→
+  1089→/** Global audit log instance */
+  1090→let auditLogInstance: AuditLogService | null = null;
+  1091→
+  1092→/**
+  1093→ * Get or create the global audit log instance
+  1094→ */
+  1095→function getAuditLog(): AuditLogService {
+  1096→  if (!auditLogInstance) {
+  1097→    auditLogInstance = new AuditLogService();
+  1098→  }
+  1099→  return auditLogInstance;
+  1100→}
+  1101→
+  1102→/**
+  1103→ * Reset audit log instance (for testing)
+  1104→ */
+  1105→export function resetAuditLog(): void {
+  1106→  if (auditLogInstance) {
+  1107→    auditLogInstance.close().catch(() => {});
+  1108→    auditLogInstance = null;
+  1109→  }
+  1110→}
+  1111→
+  1112→// ============================================================================
+  1113→// MODULE EXPORTS
+  1114→// ============================================================================
+  1115→
+  1116→/**
+  1117→ * Default export: Audit Log Service singleton
+  1118→ * 
+  1119→ * @example
+  1120→ * ```typescript
+  1121→ * import auditLog from './lib/audit-log';
+  1122→ * 
+  1123→ * // Use category-based logging
+  1124→ * await auditLog.auth.login({ userId: '123', ip: '192.168.1.1' });
+  1125→ * await auditLog.scan.start({ scanId: 'abc', scanType: 'XSS', target: 'http://example.com' });
+  1126→ * await auditLog.security.rateLimitExceeded({ ip: '10.0.0.1', endpoint: '/api/login', limit: 100, window: '1h' });
+  1127→ * ```
+  1128→ */
+  1129→export default getAuditLog();
+  1130→
+  1131→// Re-export types
+  1132→export type { AuditEvent, AuditLogConfig };
+  1133→

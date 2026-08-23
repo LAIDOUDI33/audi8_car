@@ -1,0 +1,2002 @@
+     1→/**
+     2→ * OpenAPI 3.0 Specification Generator
+     3→ * SECURITI Enterprise Security Audit Platform
+     4→ * 
+     5→ * Generates comprehensive API documentation for all REST endpoints.
+     6→ * Supports JSON and YAML output formats.
+     7→ */
+     8→
+     9→// ============================================================================
+    10→// TYPES
+    11→// ============================================================================
+    12→
+    13→export interface OpenAPIParameter {
+    14→  name: string;
+    15→  in: 'path' | 'query' | 'header' | 'cookie';
+    16→  required?: boolean;
+    17→  description?: string;
+    18→  schema: Record<string, any>;
+    19→}
+    20→
+    21→export interface OpenAPIRequestBody {
+    22→  description?: string;
+    23→  required?: boolean;
+    24→  content: {
+    25→    [contentType: string]: {
+    26→      schema: Record<string, any>;
+    27→      example?: any;
+    28→    };
+    29→  };
+    30→}
+    31→
+    32→export interface OpenAPIResponse {
+    33→  description: string;
+    34→  content?: {
+    35→    [contentType: string]: {
+    36→      schema: Record<string, any>;
+    37→      example?: any;
+    38→    };
+    39→  };
+    40→}
+    41→
+    42→export interface OpenAPIOperation {
+    43→  summary: string;
+    44→  description?: string;
+    45→  tags?: string[];
+    46→  parameters?: OpenAPIParameter[];
+    47→  requestBody?: OpenAPIRequestBody;
+    48→  responses: Record<string, OpenAPIResponse>;
+    49→  security?: Array<Record<string, string[]>>;
+    50→}
+    51→
+    52→export interface OpenAPIPathItem {
+    53→  get?: OpenAPIOperation;
+    54→  post?: OpenAPIOperation;
+    55→  put?: OpenAPIOperation;
+    56→  patch?: OpenAPIOperation;
+    57→  delete?: OpenAPIOperation;
+    58→}
+    59→
+    60→export interface OpenAPITag {
+    61→  name: string;
+    62→  description: string;
+    63→}
+    64→
+    65→export interface OpenAPISpec {
+    66→  openapi: string;
+    67→  info: {
+    68→    title: string;
+    69→    description: string;
+    70→    version: string;
+    71→    contact?: {
+    72→      name: string;
+    73→      email: string;
+    74→      url?: string;
+    75→    };
+    76→    license?: {
+    77→      name: string;
+    78→      url: string;
+    79→    };
+    80→  };
+    81→  servers: Array<{
+    82→    url: string;
+    83→    description: string;
+    84→  }>;
+    85→  tags: OpenAPITag[];
+    86→  paths: Record<string, OpenAPIPathItem>;
+    87→  components: {
+    88→    securitySchemes: Record<string, any>;
+    89→    schemas: Record<string, any>;
+    90→    responses: Record<string, any>;
+    91→  };
+    92→}
+    93→
+    94→// ============================================================================
+    95→// SCHEMA DEFINITIONS
+    96→// ============================================================================
+    97→
+    98→const commonSchemas = {
+    99→  // Success response wrapper
+   100→  SuccessResponse: {
+   101→    type: 'object',
+   102→    properties: {
+   103→      success: { type: 'boolean', example: true },
+   104→      data: { type: 'object' },
+   105→      message: { type: 'string' },
+   106→    },
+   107→  },
+   108→
+   109→  // Error response
+   110→  ErrorResponse: {
+   111→    type: 'object',
+   112→    properties: {
+   113→      success: { type: 'boolean', example: false },
+   114→      error: { type: 'string', example: 'Error message' },
+   115→    },
+   116→  },
+   117→
+   118→  // Pagination
+   119→  Pagination: {
+   120→    type: 'object',
+   121→    properties: {
+   122→      total: { type: 'integer', example: 100 },
+   123→      limit: { type: 'integer', example: 20 },
+   124→      offset: { type: 'integer', example: 0 },
+   125→      hasMore: { type: 'boolean', example: true },
+   126→    },
+   127→  },
+   128→
+   129→  // Scan object
+   130→  Scan: {
+   131→    type: 'object',
+   132→    properties: {
+   133→      id: { type: 'string', format: 'uuid' },
+   134→      name: { type: 'string', example: 'Weekly Network Scan' },
+   135→      scanType: { 
+   136→        type: 'string', 
+   137→        enum: ['COMPREHENSIVE', 'QUICK', 'VULNERABILITY', 'NETWORK', 'WEB'],
+   138→        example: 'COMPREHENSIVE'
+   139→      },
+   140→      status: { 
+   141→        type: 'string', 
+   142→        enum: ['QUEUED', 'RUNNING', 'PAUSED', 'COMPLETED', 'FAILED', 'CANCELLED'],
+   143→        example: 'COMPLETED'
+   144→      },
+   145→      progress: { type: 'number', minimum: 0, maximum: 100, example: 100 },
+   146→      totalVulns: { type: 'integer', example: 15 },
+   147→      config: { type: 'object' },
+   148→      startedAt: { type: 'string', format: 'date-time' },
+   149→      completedAt: { type: 'string', format: 'date-time' },
+   150→      createdAt: { type: 'string', format: 'date-time' },
+   151→      updatedAt: { type: 'string', format: 'date-time' },
+   152→      targets: {
+   153→        type: 'array',
+   154→        items: { $ref: '#/components/schemas/ScanTarget' }
+   155→      },
+   156→    },
+   157→  },
+   158→
+   159→  ScanTarget: {
+   160→    type: 'object',
+   161→    properties: {
+   162→      id: { type: 'string' },
+   163→      targetValue: { type: 'string', example: '192.168.1.0/24' },
+   164→      targetType: { 
+   165→        type: 'string', 
+   166→        enum: ['IP', 'HOSTNAME', 'URL', 'CIDR_RANGE'],
+   167→        example: 'CIDR_RANGE'
+   168→      },
+   169→      status: { type: 'string', example: 'COMPLETED' },
+   170→    },
+   171→  },
+   172→
+   173→  // Vulnerability object
+   174→  Vulnerability: {
+   175→    type: 'object',
+   176→    properties: {
+   177→      id: { type: 'string', format: 'uuid' },
+   178→      title: { type: 'string', example: 'SQL Injection in Login Form' },
+   179→      description: { type: 'string' },
+   180→      category: { 
+   181→        type: 'string', 
+   182→        enum: ['SQL_INJECTION', 'XSS', 'SSRF', 'CSRF', 'PATH_TRAVERSAL', 'CMD_INJECTION', 
+   183→                'XXE', 'OPEN_PORT', 'SERVICE_VULNERABILITY', 'DEFAULT_CREDENTIALS_SERVICE',
+   184→                'MISSING_SECURITY_HEADER', 'INFORMATION_DISCLOSURE', 'AUTH_BYPASS'],
+   185→        example: 'SQL_INJECTION'
+   186→      },
+   187→      severity: { 
+   188→        type: 'string', 
+   189→        enum: ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'],
+   190→        example: 'HIGH'
+   191→      },
+   192→      cvssScore: { type: 'number', minimum: 0, maximum: 10, example: 8.5 },
+   193→      cvssVector: { type: 'string', example: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N' },
+   194→      cveId: { type: 'string', example: 'CVE-2024-12345' },
+   195→      cweId: { type: 'string', example: 'CWE-89' },
+   196→      owaspCategory: { type: 'string', example: 'A03:2021-Injection' },
+   197→      location: { type: 'string', example: '/api/login?username=admin' },
+   198→      payloadUsed: { type: 'string', example: "' OR 1=1--" },
+   199→      verificationStatus: { 
+   200→        type: 'string', 
+   201→        enum: ['UNVERIFIED', 'VERIFIED_TRUE_POSITIVE', 'VERIFIED_FALSE_POSITIVE', 'CONFIRMED'],
+   202→        example: 'VERIFIED_TRUE_POSITIVE'
+   203→      },
+   204→      confidence: { type: 'number', minimum: 0, maximum: 1, example: 0.95 },
+   205→      remediation: { type: 'string' },
+   206→      assetId: { type: 'string' },
+   207→      discoveredAt: { type: 'string', format: 'date-time' },
+   208→    },
+   209→  },
+   210→
+   211→  // Asset object
+   212→  Asset: {
+   213→    type: 'object',
+   214→    properties: {
+   215→      id: { type: 'string', format: 'uuid' },
+   216→      ipAddress: { type: 'string', format: 'ipv4', example: '192.168.1.100' },
+   217→      hostname: { type: 'string', example: 'web-server-01' },
+   218→      macAddress: { type: 'string', example: '00:1A:2B:3C:4D:5E' },
+   219→      assetType: { 
+   220→        type: 'string', 
+   221→        enum: ['HOST', 'SERVER', 'WORKSTATION', 'ROUTER', 'FIREWALL', 'DEVICE', 'CONTAINER', 'CLOUD'],
+   222→        example: 'SERVER'
+   223→      },
+   224→      osGuess: { type: 'string', example: 'Ubuntu 22.04 LTS' },
+   225→      status: { 
+   226→        type: 'string', 
+   227→        enum: ['PENDING', 'SCANNING', 'SCANNED', 'ERROR', 'OFFLINE'],
+   228→        example: 'SCANNED'
+   229→      },
+   230→      lastScanned: { type: 'string', format: 'date-time' },
+   231→      createdAt: { type: 'string', format: 'date-time' },
+   232→      services: {
+   233→        type: 'array',
+   234→        items: { $ref: '#/components/schemas/Service' }
+   235→      },
+   236→    },
+   237→  },
+   238→
+   239→  // Service object
+   240→  Service: {
+   241→    type: 'object',
+   242→    properties: {
+   243→      id: { type: 'string' },
+   244→      port: { type: 'integer', example: 443 },
+   245→      protocol: { type: 'string', enum: ['TCP', 'UDP'], example: 'TCP' },
+   246→      service: { type: 'string', example: 'https' },
+   247→      product: { type: 'string', example: 'nginx' },
+   248→      version: { type: 'string', example: '1.18.0' },
+   249→      state: { type: 'string', enum: ['OPEN', 'CLOSED', 'FILTERED'], example: 'OPEN' },
+   250→    },
+   251→  },
+   252→
+   253→  // Tool object
+   254→  SecurityTool: {
+   255→    type: 'object',
+   256→    properties: {
+   257→      name: { type: 'string', example: 'sqli-scanner' },
+   258→      port: { type: 'integer', example: 3011 },
+   259→      category: { 
+   260→        type: 'string', 
+   261→        enum: ['reconnaissance', 'web', 'database', 'auth', 'attack', 'network', 'container', 'cloud', 'compliance'],
+   262→        example: 'web'
+   263→      },
+   264→      description: { type: 'string', example: 'SQL Injection Scanner' },
+   265→      status: { type: 'string', enum: ['online', 'offline', 'error'], example: 'online' },
+   266→      endpoints: {
+   267→        type: 'array',
+   268→        items: { type: 'string' }
+   269→      },
+   270→    },
+   271→  },
+   272→
+   273→  // Report object
+   274→  Report: {
+   275→    type: 'object',
+   276→    properties: {
+   277→      id: { type: 'string', format: 'uuid' },
+   278→      scanId: { type: 'string' },
+   279→      title: { type: 'string', example: 'Security Audit Report - Weekly Network Scan' },
+   280→      format: { 
+   281→        type: 'string', 
+   282→        enum: ['MARKDOWN', 'PDF', 'HTML', 'JSON', 'CSV'],
+   283→        example: 'MARKDOWN'
+   284→      },
+   285→      executiveSummary: { type: 'string' },
+   286→      riskScore: { type: 'number', minimum: 0, maximum: 100, example: 72 },
+   287→      generatedAt: { type: 'string', format: 'date-time' },
+   288→      scan: { $ref: '#/components/schemas/Scan' },
+   289→    },
+   290→  },
+   291→
+   292→  // Schedule object
+   293→  Schedule: {
+   294→    type: 'object',
+   295→    properties: {
+   296→      id: { type: 'string', format: 'uuid' },
+   297→      name: { type: 'string', example: 'Daily Vulnerability Scan' },
+   298→      description: { type: 'string' },
+   299→      target: { type: 'string', example: '192.168.1.0/24' },
+   300→      toolId: { type: 'string', example: 'vulnerability-scanner' },
+   301→      cronExpression: { type: 'string', example: '0 2 * * *' },
+   302→      scheduleType: { 
+   303→        type: 'string', 
+   304→        enum: ['DAILY', 'WEEKLY', 'MONTHLY', 'CUSTOM'],
+   305→        example: 'DAILY'
+   306→      },
+   307→      enabled: { type: 'boolean', example: true },
+   308→      lastRunAt: { type: 'string', format: 'date-time' },
+   309→      nextRunAt: { type: 'string', format: 'date-time' },
+   310→      config: { type: 'object' },
+   311→    },
+   312→  },
+   313→
+   314→  // Tag object
+   315→  Tag: {
+   316→    type: 'object',
+   317→    properties: {
+   318→      id: { type: 'string', format: 'uuid' },
+   319→      name: { type: 'string', example: 'Production' },
+   320→      color: { type: 'string', example: '#EF4444' },
+   321→      description: { type: 'string', example: 'Production environment assets' },
+   322→      category: { type: 'string', example: 'Environment' },
+   323→      assetCount: { type: 'integer', example: 15 },
+   324→    },
+   325→  },
+   326→
+   327→  // Health check response
+   328→  HealthCheck: {
+   329→    type: 'object',
+   330→    properties: {
+   331→      status: { type: 'string', enum: ['healthy', 'unhealthy'], example: 'healthy' },
+   332→      timestamp: { type: 'string', format: 'date-time' },
+   333→      version: { type: 'string', example: '1.0.0' },
+   334→      platform: { type: 'string', example: 'SECURITI Enterprise Security Audit Platform' },
+   335→      responseTime: { type: 'string', example: '45ms' },
+   336→      database: {
+   337→        type: 'object',
+   338→        properties: {
+   339→          status: { type: 'string', example: 'connected' },
+   340→          recordCount: { type: 'integer', example: 1500 },
+   341→        },
+   342→      },
+   343→      services: {
+   344→        type: 'object',
+   345→        properties: {
+   346→          checked: { type: 'integer' },
+   347→          online: { type: 'integer' },
+   348→          total: { type: 'integer' },
+   349→        },
+   350→      },
+   351→      system: {
+   352→        type: 'object',
+   353→        properties: {
+   354→          uptime: { type: 'string' },
+   355→          memory: { type: 'object' },
+   356→          nodeVersion: { type: 'string' },
+   357→        },
+   358→      },
+   359→    },
+   360→  },
+   361→
+   362→  // Dashboard data
+   363→  DashboardData: {
+   364→    type: 'object',
+   365→    properties: {
+   366→      totalAssets: { type: 'integer' },
+   367→      totalVulnerabilities: { type: 'integer' },
+   368→      criticalCount: { type: 'integer' },
+   369→      highCount: { type: 'integer' },
+   370→      mediumCount: { type: 'integer' },
+   371→      lowCount: { type: 'integer' },
+   372→      totalScans: { type: 'integer' },
+   373→      activeScans: { type: 'integer' },
+   374→      completedScans: { type: 'integer' },
+   375→      riskScore: { type: 'number' },
+   376→      totalServices: { type: 'integer' },
+   377→      toolStatus: { type: 'object' },
+   378→      recentActivity: {
+   379→        type: 'array',
+   380→        items: { type: 'object' }
+   381→      },
+   382→      topAssets: {
+   383→        type: 'array',
+   384→        items: { type: 'object' }
+   385→      },
+   386→      complianceSummary: {
+   387→        type: 'object',
+   388→        properties: {
+   389→          owaspScore: { type: 'number' },
+   390→          pciDssScore: { type: 'number' },
+   391→          nistScore: { type: 'number' },
+   392→          overallScore: { type: 'number' },
+   393→        },
+   394→      },
+   395→    },
+   396→  },
+   397→
+   398→  // Discovery result
+   399→  DiscoveryResult: {
+   400→    type: 'object',
+   401→    properties: {
+   402→      scanId: { type: 'string' },
+   403→      startTime: { type: 'string', format: 'date-time' },
+   404→      endTime: { type: 'string', format: 'date-time' },
+   405→      status: { type: 'string', enum: ['running', 'completed', 'error'] },
+   406→      targetNetwork: { type: 'string' },
+   407→      totalDevices: { type: 'integer' },
+   408→      onlineDevices: { type: 'integer' },
+   409→      devices: {
+   410→        type: 'array',
+   411→        items: {
+   412→          type: 'object',
+   413→          properties: {
+   414→            ip: { type: 'string' },
+   415→            hostname: { type: 'string' },
+   416→            macAddress: { type: 'string' },
+   417→            status: { type: 'string' },
+   418→            latency: { type: 'number' },
+   419→            ports: {
+   420→              type: 'array',
+   421→              items: { type: 'object' }
+   422→            },
+   423→            osGuess: { type: 'string' },
+   424→            services: { type: 'array', items: { type: 'string' } },
+   425→            type: { type: 'string' },
+   426→          },
+   427→        },
+   428→      },
+   429→      summary: {
+   430→        type: 'object',
+   431→        properties: {
+   432→          servers: { type: 'integer' },
+   433→          workstations: { type: 'integer' },
+   434→          routers: { type: 'integer' },
+   435→          mobileDevices: { type: 'integer' },
+   436→          iotDevices: { type: 'integer' },
+   437→          openPorts: { type: 'integer' },
+   438→          services: { type: 'object' },
+   439→        },
+   440→      },
+   441→    },
+   442→  },
+   443→};
+   444→
+   445→// ============================================================================
+   446→// PATH DEFINITIONS
+   447→// ============================================================================
+   448→
+   449→const apiPaths: Record<string, OpenAPIPathItem> = {
+   450→  // ==========================================================================
+   451→  // HEALTH CHECK ENDPOINT
+   452→  // ==========================================================================
+   453→  '/api/health': {
+   454→    get: {
+   455→      summary: 'Health Check',
+   456→      description: 'Returns the current health status of the platform including database connectivity, service status, and system metrics.',
+   457→      tags: ['System'],
+   458→      responses: {
+   459→        '200': {
+   460→          description: 'Platform is healthy',
+   461→          content: {
+   462→            'application/json': {
+   463→              schema: { $ref: '#/components/schemas/HealthCheck' },
+   464→              example: {
+   465→                status: 'healthy',
+   466→                timestamp: '2024-01-15T10:30:00Z',
+   467→                version: '1.0.0',
+   468→                platform: 'SECURITI Enterprise Security Audit Platform',
+   469→                responseTime: '45ms',
+   470→                database: { status: 'connected', recordCount: 1500 },
+   471→                services: { checked: 33, online: 30, total: 33 },
+   472→              },
+   473→            },
+   474→          },
+   475→        },
+   476→        '503': {
+   477→          description: 'Service unavailable or unhealthy',
+   478→          content: {
+   479→            'application/json': {
+   480→              schema: { $ref: '#/components/schemas/ErrorResponse' },
+   481→              example: { success: false, error: 'Database connection failed' },
+   482→            },
+   483→          },
+   484→        },
+   485→      },
+   486→    },
+   487→  },
+   488→
+   489→  // ==========================================================================
+   490→  // DASHBOARD ENDPOINTS
+   491→  // ==========================================================================
+   492→  '/api/dashboard': {
+   493→    get: {
+   494→      summary: 'Get Dashboard Statistics',
+   495→      description: 'Returns aggregated dashboard data including vulnerability counts, scan statistics, risk scores, recent activity, and compliance metrics.',
+   496→      tags: ['Dashboard'],
+   497→      responses: {
+   498→        '200': {
+   499→          description: 'Dashboard data retrieved successfully',
+   500→          content: {
+   501→            'application/json': {
+   502→              schema: { $ref: '#/components/schemas/DashboardData' },
+   503→              example: {
+   504→                success: true,
+   505→                data: {
+   506→                  totalAssets: 45,
+   507→                  totalVulnerabilities: 128,
+   508→                  criticalCount: 5,
+   509→                  highCount: 23,
+   510→                  mediumCount: 67,
+   511→                  lowCount: 33,
+   512→                  totalScans: 150,
+   513→                  activeScans: 2,
+   514→                  completedScans: 145,
+   515→                  riskScore: 68,
+   516→                  totalServices: 234,
+   517→                },
+   518→              },
+   519→            },
+   520→          },
+   521→        },
+   522→        '500': {
+   523→          description: 'Internal server error',
+   524→          content: {
+   525→            'application/json': {
+   526→              schema: { $ref: '#/components/schemas/ErrorResponse' },
+   527→            },
+   528→          },
+   529→        },
+   530→      },
+   531→    },
+   532→  },
+   533→
+   534→  // ==========================================================================
+   535→  // SCAN ENDPOINTS
+   536→  // ==========================================================================
+   537→  '/api/scans': {
+   538→    get: {
+   539→      summary: 'List All Scans',
+   540→      description: 'Retrieves a paginated list of security scans with optional filtering by status.',
+   541→      tags: ['Scans'],
+   542→      parameters: [
+   543→        {
+   544→          name: 'status',
+   545→          in: 'query',
+   546→          description: 'Filter scans by status',
+   547→          schema: {
+   548→            type: 'string',
+   549→            enum: ['QUEUED', 'RUNNING', 'PAUSED', 'COMPLETED', 'FAILED', 'CANCELLED'],
+   550→          },
+   551→        },
+   552→        {
+   553→          name: 'limit',
+   554→          in: 'query',
+   555→          description: 'Maximum number of results to return (default: 20)',
+   556→          schema: { type: 'integer', default: 20, maximum: 100 },
+   557→        },
+   558→        {
+   559→          name: 'offset',
+   560→          in: 'query',
+   561→          description: 'Number of results to skip (default: 0)',
+   562→          schema: { type: 'integer', default: 0 },
+   563→        },
+   564→      ],
+   565→      responses: {
+   566→        '200': {
+   567→          description: 'List of scans retrieved successfully',
+   568→          content: {
+   569→            'application/json': {
+   570→              schema: {
+   571→                type: 'object',
+   572→                properties: {
+   573→                  success: { type: 'boolean' },
+   574→                  data: {
+   575→                    type: 'array',
+   576→                    items: { $ref: '#/components/schemas/Scan' },
+   577→                  },
+   578→                  pagination: { $ref: '#/components/schemas/Pagination' },
+   579→                },
+   580→              },
+   581→            },
+   582→          },
+   583→        },
+   584→        '500': {
+   585→          description: 'Internal server error',
+   586→          content: {
+   587→            'application/json': {
+   588→              schema: { $ref: '#/components/schemas/ErrorResponse' },
+   589→            },
+   590→          },
+   591→        },
+   592→      },
+   593→    },
+   594→    post: {
+   595→      summary: 'Create New Scan',
+   596→      description: 'Creates a new security scan with specified targets and configuration.',
+   597→      tags: ['Scans'],
+   598→      requestBody: {
+   599→        description: 'Scan configuration',
+   600→        required: true,
+   601→        content: {
+   602→          'application/json': {
+   603→            schema: {
+   604→              type: 'object',
+   605→              required: ['name', 'targets'],
+   606→              properties: {
+   607→                name: { 
+   608→                  type: 'string', 
+   609→                  description: 'Display name for the scan',
+   610→                  example: 'Production Server Audit',
+   611→                },
+   612→                scanType: { 
+   613→                  type: 'string',
+   614→                  enum: ['COMPREHENSIVE', 'QUICK', 'VULNERABILITY', 'NETWORK', 'WEB'],
+   615→                  default: 'COMPREHENSIVE',
+   616→                },
+   617→                targets: {
+   618→                  type: 'array',
+   619→                  description: 'Array of target IPs, hostnames, URLs, or CIDR ranges',
+   620→                  items: { type: 'string' },
+   621→                  example: ['192.168.1.0/24', '10.0.0.1'],
+   622→                },
+   623→                config: {
+   624→                  type: 'object',
+   625→                  description: 'Additional scan configuration options',
+   626→                  example: { portRange: '1-1024', aggressive: false },
+   627→                },
+   628→              },
+   629→            },
+   630→            example: {
+   631→              name: 'Weekly Network Scan',
+   632→              scanType: 'COMPREHENSIVE',
+   633→              targets: ['192.168.1.0/24', 'web.example.com'],
+   634→              config: { timeout: 3600 },
+   635→            },
+   636→          },
+   637→        },
+   638→      },
+   639→      responses: {
+   640→        '201': {
+   641→          description: 'Scan created successfully',
+   642→          content: {
+   643→            'application/json': {
+   644→              schema: {
+   645→                type: 'object',
+   646→                properties: {
+   647→                  success: { type: 'boolean' },
+   648→                  data: { $ref: '#/components/schemas/Scan' },
+   649→                  message: { type: 'string' },
+   650→                },
+   651→              },
+   652→            },
+   653→          },
+   654→        },
+   655→        '400': {
+   656→          description: 'Invalid request - missing required fields',
+   657→          content: {
+   658→            'application/json': {
+   659→              schema: { $ref: '#/components/schemas/ErrorResponse' },
+   660→              example: { success: false, error: 'Name and targets array are required' },
+   661→            },
+   662→          },
+   663→        },
+   664→        '500': {
+   665→          description: 'Internal server error',
+   666→          content: {
+   667→            'application/json': {
+   668→              schema: { $ref: '#/components/schemas/ErrorResponse' },
+   669→            },
+   670→          },
+   671→        },
+   672→      },
+   673→    },
+   674→  },
+   675→
+   676→  '/api/scans/{id}': {
+   677→    get: {
+   678→      summary: 'Get Scan by ID',
+   679→      description: 'Retrieves detailed information about a specific scan including its targets and findings.',
+   680→      tags: ['Scans'],
+   681→      parameters: [
+   682→        {
+   683→          name: 'id',
+   684→          in: 'path',
+   685→          required: true,
+   686→          description: 'Unique identifier of the scan',
+   687→          schema: { type: 'string', format: 'uuid' },
+   688→        },
+   689→      ],
+   690→      responses: {
+   691→        '200': {
+   692→          description: 'Scan details retrieved successfully',
+   693→          content: {
+   694→            'application/json': {
+   695→              schema: {
+   696→                type: 'object',
+   697→                properties: {
+   698→                  success: { type: 'boolean' },
+   699→                  data: { $ref: '#/components/schemas/Scan' },
+   700→                },
+   701→              },
+   702→            },
+   703→          },
+   704→        },
+   705→        '404': {
+   706→          description: 'Scan not found',
+   707→          content: {
+   708→            'application/json': {
+   709→              schema: { $ref: '#/components/schemas/ErrorResponse' },
+   710→            },
+   711→          },
+   712→        },
+   713→      },
+   714→    },
+   715→    put: {
+   716→      summary: 'Update Scan',
+   717→      description: 'Updates an existing scan\'s configuration or status.',
+   718→      tags: ['Scans'],
+   719→      parameters: [
+   720→        {
+   721→          name: 'id',
+   722→          in: 'path',
+   723→          required: true,
+   724→          description: 'Unique identifier of the scan',
+   725→          schema: { type: 'string', format: 'uuid' },
+   726→        },
+   727→      ],
+   728→      requestBody: {
+   729→        description: 'Updated scan data',
+   730→        content: {
+   731→          'application/json': {
+   732→            schema: {
+   733→              type: 'object',
+   734→              properties: {
+   735→                name: { type: 'string' },
+   736→                status: { type: 'string', enum: ['PAUSED', 'CANCELLED'] },
+   737→                config: { type: 'object' },
+   738→              },
+   739→            },
+   740→          },
+   741→        },
+   742→      },
+   743→      responses: {
+   744→        '200': {
+   745→          description: 'Scan updated successfully',
+   746→          content: {
+   747→            'application/json': {
+   748→              schema: {
+   749→                type: 'object',
+   750→                properties: {
+   751→                  success: { type: 'boolean' },
+   752→                  data: { $ref: '#/components/schemas/Scan' },
+   753→                },
+   754→              },
+   755→            },
+   756→          },
+   757→        },
+   758→        '404': {
+   759→          description: 'Scan not found',
+   760→        },
+   761→      },
+   762→    },
+   763→    delete: {
+   764→      summary: 'Delete Scan',
+   765→      description: 'Deletes a scan and its associated data.',
+   766→      tags: ['Scans'],
+   767→      parameters: [
+   768→        {
+   769→          name: 'id',
+   770→          in: 'path',
+   771→          required: true,
+   772→          description: 'Unique identifier of the scan',
+   773→          schema: { type: 'string', format: 'uuid' },
+   774→        },
+   775→      ],
+   776→      responses: {
+   777→        '200': {
+   778→          description: 'Scan deleted successfully',
+   779→          content: {
+   780→            'application/json': {
+   781→              schema: { type: 'object' },
+   782→              example: { success: true, message: 'Scan deleted' },
+   783→            },
+   784→          },
+   785→        },
+   786→        '404': {
+   787→          description: 'Scan not found',
+   788→        },
+   789→      },
+   790→    },
+   791→  },
+   792→
+   793→  // ==========================================================================
+   794→  // VULNERABILITY ENDPOINTS
+   795→  // ==========================================================================
+   796→  '/api/vulnerabilities': {
+   797→    get: {
+   798→      summary: 'List All Vulnerabilities',
+   799→      description: 'Retrieves vulnerabilities with filtering, sorting, and pagination support.',
+   800→      tags: ['Vulnerabilities'],
+   801→      parameters: [
+   802→        {
+   803→          name: 'severity',
+   804→          in: 'query',
+   805→          description: 'Filter by severity level',
+   806→          schema: {
+   807→            type: 'string',
+   808→            enum: ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'],
+   809→          },
+   810→        },
+   811→        {
+   812→          name: 'category',
+   813→          in: 'query',
+   814→          description: 'Filter by vulnerability category',
+   815→          schema: {
+   816→            type: 'string',
+   817→            enum: ['SQL_INJECTION', 'XSS', 'SSRF', 'CSRF', 'PATH_TRAVERSAL', 'CMD_INJECTION'],
+   818→          },
+   819→        },
+   820→        {
+   821→          name: 'verified',
+   822→          in: 'query',
+   823→          description: 'Filter by verification status (true/false)',
+   824→          schema: { type: 'boolean' },
+   825→        },
+   826→        {
+   827→          name: 'assetId',
+   828→          in: 'query',
+   829→          description: 'Filter by associated asset ID',
+   830→          schema: { type: 'string' },
+   831→        },
+   832→        {
+   833→          name: 'limit',
+   834→          in: 'query',
+   835→          schema: { type: 'integer', default: 20, maximum: 100 },
+   836→        },
+   837→        {
+   838→          name: 'offset',
+   839→          in: 'query',
+   840→          schema: { type: 'integer', default: 0 },
+   841→        },
+   842→      ],
+   843→      responses: {
+   844→        '200': {
+   845→          description: 'Vulnerabilities retrieved with summary statistics',
+   846→          content: {
+   847→            'application/json': {
+   848→              schema: {
+   849→                type: 'object',
+   850→                properties: {
+   851→                  success: { type: 'boolean' },
+   852→                  data: {
+   853→                    type: 'array',
+   854→                    items: { $ref: '#/components/schemas/Vulnerability' },
+   855→                  },
+   856→                  summary: {
+   857→                    type: 'object',
+   858→                    properties: {
+   859→                      total: { type: 'integer' },
+   860→                      bySeverity: { type: 'object' },
+   861→                      byCategory: { type: 'object' },
+   862→                      byVerification: { type: 'object' },
+   863→                    },
+   864→                  },
+   865→                },
+   866→              },
+   867→            },
+   868→          },
+   869→        },
+   870→        '500': {
+   871→          description: 'Internal server error',
+   872→        },
+   873→      },
+   874→    },
+   875→    post: {
+   876→      summary: 'Create Vulnerability Record',
+   877→      description: 'Manually creates a new vulnerability record (typically used for manual findings).',
+   878→      tags: ['Vulnerabilities'],
+   879→      requestBody: {
+   880→        required: true,
+   881→        content: {
+   882→          'application/json': {
+   883→            schema: {
+   884→              type: 'object',
+   885→              required: ['title', 'category', 'assetId'],
+   886→              properties: {
+   887→                title: { type: 'string', example: 'Missing Authentication on Admin Panel' },
+   888→                description: { type: 'string' },
+   889→                category: { type: 'string', enum: ['SQL_INJECTION', 'XSS', 'SSRF', 'CSRF'] },
+   890→                severity: { type: 'string', default: 'MEDIUM', enum: ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'] },
+   891→                cvssScore: { type: 'number', minimum: 0, maximum: 10 },
+   892→                cvssVector: { type: 'string' },
+   893→                cveId: { type: 'string' },
+   894→                cweId: { type: 'string' },
+   895→                owaspCategory: { type: 'string' },
+   896→                location: { type: 'string' },
+   897→                payloadUsed: { type: 'string' },
+   898→                rawResponse: { type: 'string' },
+   899→                verificationStatus: { type: 'string', default: 'UNVERIFIED' },
+   900→                confidence: { type: 'number', default: 0.5 },
+   901→                falsePositive: { type: 'boolean', default: false },
+   902→                remediation: { type: 'string' },
+   903→                references: { type: 'array', items: { type: 'string' } },
+   904→                assetId: { type: 'string' },
+   905→                serviceId: { type: 'string' },
+   906→                discoveredBy: { type: 'string', default: 'manual' },
+   907→              },
+   908→            },
+   909→            example: {
+   910→              title: 'SQL Injection in Search Feature',
+   911→              category: 'SQL_INJECTION',
+   912→              severity: 'HIGH',
+   913→              cvssScore: 8.6,
+   914→              location: '/api/search?q=',
+   915→              assetId: 'asset-123',
+   916→            },
+   917→          },
+   918→        },
+   919→      },
+   920→      responses: {
+   921→        '201': {
+   922→          description: 'Vulnerability created successfully',
+   923→        },
+   924→        '400': {
+   925→          description: 'Missing required fields',
+   926→          content: {
+   927→            'application/json': {
+   928→              schema: { type: 'object' },
+   929→              example: { success: false, error: 'Missing required field: title' },
+   930→            },
+   931→          },
+   932→        },
+   933→        '500': {
+   934→          description: 'Internal server error',
+   935→        },
+   936→      },
+   937→    },
+   938→  },
+   939→
+   940→  '/api/vulnerabilities/{id}': {
+   941→    get: {
+   942→      summary: 'Get Vulnerability by ID',
+   943→      description: 'Retrieves detailed information about a specific vulnerability.',
+   944→      tags: ['Vulnerabilities'],
+   945→      parameters: [
+   946→        {
+   947→          name: 'id',
+   948→          in: 'path',
+   949→          required: true,
+   950→          schema: { type: 'string', format: 'uuid' },
+   951→        },
+   952→      ],
+   953→      responses: {
+   954→        '200': {
+   955→          description: 'Vulnerability details',
+   956→          content: {
+   957→            'application/json': {
+   958→              schema: {
+   959→                type: 'object',
+   960→                properties: {
+   961→                  success: { type: 'boolean' },
+   962→                  data: { $ref: '#/components/schemas/Vulnerability' },
+   963→                },
+   964→              },
+   965→            },
+   966→          },
+   967→        },
+   968→        '404': {
+   969→          description: 'Vulnerability not found',
+   970→        },
+   971→      },
+   972→    },
+   973→    put: {
+   974→      summary: 'Update Vulnerability',
+   975→      description: 'Updates vulnerability details such as status, notes, or remediation steps.',
+   976→      tags: ['Vulnerabilities'],
+   977→      parameters: [
+   978→        { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+   979→      ],
+   980→      requestBody: {
+   981→        content: {
+   982→          'application/json': {
+   983→            schema: {
+   984→              type: 'object',
+   985→              properties: {
+   986→                verificationStatus: { type: 'string' },
+   987→                falsePositive: { type: 'boolean' },
+   988→                remediation: { type: 'string' },
+   989→                notes: { type: 'string' },
+   990→              },
+   991→            },
+   992→          },
+   993→        },
+   994→      },
+   995→      responses: {
+   996→        '200': { description: 'Vulnerability updated' },
+   997→        '404': { description: 'Not found' },
+   998→      },
+   999→    },
+  1000→    delete: {
+  1001→      summary: 'Delete Vulnerability',
+  1002→      description: 'Removes a vulnerability record from the database.',
+  1003→      tags: ['Vulnerabilities'],
+  1004→      parameters: [
+  1005→        { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+  1006→      ],
+  1007→      responses: {
+  1008→        '200': { description: 'Deleted successfully' },
+  1009→        '404': { description: 'Not found' },
+  1010→      },
+  1011→    },
+  1012→  },
+  1013→
+  1014→  // ==========================================================================
+  1015→  // ASSET ENDPOINTS
+  1016→  // ==========================================================================
+  1017→  '/api/assets': {
+  1018→    get: {
+  1019→      summary: 'List All Assets',
+  1020→      description: 'Retrieves discovered assets with filtering and pagination.',
+  1021→      tags: ['Assets'],
+  1022→      parameters: [
+  1023→        {
+  1024→          name: 'type',
+  1025→          in: 'query',
+  1026→          description: 'Filter by asset type',
+  1027→          schema: {
+  1028→            type: 'string',
+  1029→            enum: ['HOST', 'SERVER', 'WORKSTATION', 'ROUTER', 'FIREWALL', 'DEVICE', 'CONTAINER', 'CLOUD'],
+  1030→          },
+  1031→        },
+  1032→        {
+  1033→          name: 'status',
+  1034→          in: 'query',
+  1035→          schema: { type: 'string', enum: ['PENDING', 'SCANNING', 'SCANNED', 'ERROR', 'OFFLINE'] },
+  1036→        },
+  1037→        {
+  1038→          name: 'hasVulns',
+  1039→          in: 'query',
+  1040→          description: 'Only return assets with vulnerabilities',
+  1041→          schema: { type: 'boolean' },
+  1042→        },
+  1043→        {
+  1044→          name: 'limit',
+  1045→          in: 'query',
+  1046→          schema: { type: 'integer', default: 20 },
+  1047→        },
+  1048→        {
+  1049→          name: 'offset',
+  1050→          in: 'query',
+  1051→          schema: { type: 'integer', default: 0 },
+  1052→        },
+  1053→      ],
+  1054→      responses: {
+  1055→        '200': {
+  1056→          description: 'Assets list with summary',
+  1057→          content: {
+  1058→            'application/json': {
+  1059→              schema: {
+  1060→                type: 'object',
+  1061→                properties: {
+  1062→                  success: { type: 'boolean' },
+  1063→                  data: {
+  1064→                    type: 'array',
+  1065→                    items: { $ref: '#/components/schemas/Asset' },
+  1066→                  },
+  1067→                  summary: {
+  1068→                    type: 'object',
+  1069→                    properties: {
+  1070→                      totalAssets: { type: 'integer' },
+  1071→                      byStatus: { type: 'object' },
+  1072→                      byType: { type: 'object' },
+  1073→                      totalServices: { type: 'integer' },
+  1074→                      totalVulnerabilities: { type: 'integer' },
+  1075→                    },
+  1076→                  },
+  1077→                },
+  1078→              },
+  1079→            },
+  1080→          },
+  1081→        },
+  1082→        '500': { description: 'Server error' },
+  1083→      },
+  1084→    },
+  1085→    post: {
+  1086→      summary: 'Create Asset Record',
+  1087→      description: 'Manually adds a new asset to track.',
+  1088→      tags: ['Assets'],
+  1089→      requestBody: {
+  1090→        required: true,
+  1091→        content: {
+  1092→          'application/json': {
+  1093→            schema: {
+  1094→              type: 'object',
+  1095→              properties: {
+  1096→                ipAddress: { type: 'string', format: 'ipv4' },
+  1097→                hostname: { type: 'string' },
+  1098→                macAddress: { type: 'string' },
+  1099→                assetType: { type: 'string', default: 'HOST' },
+  1100→                osGuess: { type: 'string' },
+  1101→                status: { type: 'string', default: 'PENDING' },
+  1102→                tags: { type: 'array', items: { type: 'string' } },
+  1103→              },
+  1104→            },
+  1105→            example: {
+  1106→              ipAddress: '192.168.1.100',
+  1107→              hostname: 'prod-web-01',
+  1108→              assetType: 'SERVER',
+  1109→              osGuess: 'Ubuntu 22.04 LTS',
+  1110→            },
+  1111→          },
+  1112→        },
+  1113→      },
+  1114→      responses: {
+  1115→        '201': { description: 'Asset created' },
+  1116→        '400': { description: 'IP or hostname required' },
+  1117→        '409': { description: 'Asset already exists' },
+  1118→        '500': { description: 'Server error' },
+  1119→      },
+  1120→    },
+  1121→  },
+  1122→
+  1123→  '/api/assets/{id}': {
+  1124→    get: {
+  1125→      summary: 'Get Asset Details',
+  1126→      description: 'Get comprehensive asset information including services and vulnerabilities.',
+  1127→      tags: ['Assets'],
+  1128→      parameters: [
+  1129→        { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+  1130→      ],
+  1131→      responses: {
+  1132→        '200': { description: 'Asset details' },
+  1133→        '404': { description: 'Asset not found' },
+  1134→      },
+  1135→    },
+  1136→    put: {
+  1137→      summary: 'Update Asset',
+  1138→      description: 'Update asset properties.',
+  1139→      tags: ['Assets'],
+  1140→      parameters: [
+  1141→        { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+  1142→      ],
+  1143→      requestBody: {
+  1144→        content: {
+  1145→          'application/json': {
+  1146→            schema: {
+  1147→              type: 'object',
+  1148→              properties: {
+  1149→                hostname: { type: 'string' },
+  1150→                osGuess: { type: 'string' },
+  1151→                status: { type: 'string' },
+  1152→                tags: { type: 'array', items: { type: 'string' } },
+  1153→              },
+  1154→            },
+  1155→          },
+  1156→        },
+  1157→      },
+  1158→      responses: {
+  1159→        '200': { description: 'Asset updated' },
+  1160→        '404': { description: 'Not found' },
+  1161→      },
+  1162→    },
+  1163→    delete: {
+  1164→      summary: 'Delete Asset',
+  1165→      description: 'Remove an asset and its associated data.',
+  1166→      tags: ['Assets'],
+  1167→      parameters: [
+  1168→        { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+  1169→      ],
+  1170→      responses: {
+  1171→        '200': { description: 'Asset deleted' },
+  1172→        '404': { description: 'Not found' },
+  1173→      },
+  1174→    },
+  1175→  },
+  1176→
+  1177→  // ==========================================================================
+  1178→  // TOOLS ENDPOINTS
+  1179→  // ==========================================================================
+  1180→  '/api/tools': {
+  1181→    get: {
+  1182→      summary: 'List Security Tools',
+  1183→      description: 'Returns all available security scanning tools with their current status and categories.',
+  1184→      tags: ['Tools'],
+  1185→      responses: {
+  1186→        '200': {
+  1187→          description: 'Tools list with status',
+  1188→          content: {
+  1189→            'application/json': {
+  1190→              schema: {
+  1191→                type: 'object',
+  1192→                properties: {
+  1193→                  success: { type: 'boolean' },
+  1194→                  data: {
+  1195→                    type: 'object',
+  1196→                    properties: {
+  1197→                      tools: {
+  1198→                        type: 'array',
+  1199→                        items: { $ref: '#/components/schemas/SecurityTool' },
+  1200→                      },
+  1201→                      toolsByCategory: { type: 'object' },
+  1202→                      summary: {
+  1203→                        type: 'object',
+  1204→                        properties: {
+  1205→                          totalTools: { type: 'integer' },
+  1206→                          onlineTools: { type: 'integer' },
+  1207→                          offlineTools: { type: 'integer' },
+  1208→                          categories: { type: 'integer' },
+  1209→                        },
+  1210→                      },
+  1211→                    },
+  1212→                  },
+  1213→                },
+  1214→              },
+  1215→              example: {
+  1216→                success: true,
+  1217→                data: {
+  1218→                  tools: [
+  1219→                    { name: 'sqli-scanner', port: 3011, category: 'web', status: 'online' },
+  1220→                    { name: 'xss-scanner', port: 3010, category: 'web', status: 'online' },
+  1221→                  ],
+  1222→                  summary: { totalTools: 33, onlineTools: 30, offlineTools: 3, categories: 12 },
+  1223→                },
+  1224→              },
+  1225→            },
+  1226→          },
+  1227→        },
+  1228→        '500': { description: 'Server error' },
+  1229→      },
+  1230→    },
+  1231→  },
+  1232→
+  1233→  '/api/tools/{toolName}/execute': {
+  1234→    post: {
+  1235→      summary: 'Execute Security Tool',
+  1236→      description: 'Runs a specific security scanning tool against provided targets.',
+  1237→      tags: ['Tools'],
+  1238→      parameters: [
+  1239→        {
+  1240→          name: 'toolName',
+  1241→          in: 'path',
+  1242→          required: true,
+  1243→          description: 'Name of the tool to execute (e.g., sqli-scanner, xss-scanner)',
+  1244→          schema: { type: 'string' },
+  1245→        },
+  1246→      ],
+  1247→      requestBody: {
+  1248→        required: true,
+  1249→        content: {
+  1250→          'application/json': {
+  1251→            schema: {
+  1252→              type: 'object',
+  1253→              required: ['target'],
+  1254→              properties: {
+  1255→                target: { 
+  1256→                  type: 'string', 
+  1257→                  description: 'Target URL, IP, or hostname to scan',
+  1258→                  example: 'http://example.com/login',
+  1259→                },
+  1260→                config: {
+  1261→                  type: 'object',
+  1262→                  description: 'Tool-specific configuration',
+  1263→                  example: { method: 'GET', param: 'search' },
+  1264→                },
+  1265→                timeout: {
+  1266→                  type: 'integer',
+  1267→                  description: 'Timeout in seconds',
+  1268→                  default: 300,
+  1269→                },
+  1270→              },
+  1271→            },
+  1272→            example: {
+  1273→              target: 'http://example.com/search?q=test',
+  1274→              config: { parameter: 'q', method: 'GET' },
+  1275→              timeout: 120,
+  1276→            },
+  1277→          },
+  1278→        },
+  1279→      },
+  1280→      responses: {
+  1281→        '202': {
+  1282→          description: 'Tool execution started',
+  1283→          content: {
+  1284→            'application/json': {
+  1285→              schema: { type: 'object' },
+  1286→              example: {
+  1287→                success: true,
+  1288→                jobId: 'job-abc123',
+  1289→                message: 'Tool execution started',
+  1290→                estimatedTime: '2-5 minutes',
+  1291→              },
+  1292→            },
+  1293→          },
+  1294→        },
+  1295→        '400': {
+  1296→          description: 'Invalid request or missing target',
+  1297→        },
+  1298→        '404': {
+  1299→          description: 'Tool not found',
+  1300→        },
+  1301→        '503': {
+  1302→          description: 'Tool service is offline',
+  1303→        },
+  1304→      },
+  1305→    },
+  1306→  },
+  1307→
+  1308→  // ==========================================================================
+  1309→  // REPORTS ENDPOINTS
+  1310→  // ==========================================================================
+  1311→  '/api/reports': {
+  1312→    get: {
+  1313→      summary: 'List Reports',
+  1314→      description: 'Retrieves generated audit reports with pagination.',
+  1315→      tags: ['Reports'],
+  1316→      parameters: [
+  1317→        { name: 'limit', in: 'query', schema: { type: 'integer', default: 20 } },
+  1318→        { name: 'offset', in: 'query', schema: { type: 'integer', default: 0 } },
+  1319→      ],
+  1320→      responses: {
+  1321→        '200': {
+  1322→          description: 'Reports list',
+  1323→          content: {
+  1324→            'application/json': {
+  1325→              schema: {
+  1326→                type: 'object',
+  1327→                properties: {
+  1328→                  success: { type: 'boolean' },
+  1329→                  data: {
+  1330→                    type: 'array',
+  1331→                    items: { $ref: '#/components/schemas/Report' },
+  1332→                  },
+  1333→                  pagination: { $ref: '#/components/schemas/Pagination' },
+  1334→                },
+  1335→              },
+  1336→            },
+  1337→          },
+  1338→        },
+  1339→        '500': { description: 'Server error' },
+  1340→      },
+  1341→    },
+  1342→    post: {
+  1343→      summary: 'Generate Report',
+  1344→      description: 'Generates a new security audit report for a completed scan.',
+  1345→      tags: ['Reports'],
+  1346→      requestBody: {
+  1347→        required: true,
+  1348→        content: {
+  1349→          'application/json': {
+  1350→            schema: {
+  1351→              type: 'object',
+  1352→              required: ['scanId'],
+  1353→              properties: {
+  1354→                scanId: { 
+  1355→                  type: 'string', 
+  1356→                  description: 'ID of the completed scan to generate report for',
+  1357→                },
+  1358→                format: {
+  1359→                  type: 'string',
+  1360→                  enum: ['MARKDOWN', 'PDF', 'HTML', 'JSON'],
+  1361→                  default: 'MARKDOWN',
+  1362→                },
+  1363→              },
+  1364→            },
+  1365→            example: {
+  1366→              scanId: 'scan-abc123',
+  1367→              format: 'MARKDOWN',
+  1368→            },
+  1369→          },
+  1370→        },
+  1371→      },
+  1372→      responses: {
+  1373→        '201': {
+  1374→          description: 'Report generated successfully',
+  1375→          content: {
+  1376→            'application/json': {
+  1377→              schema: {
+  1378→                type: 'object',
+  1379→                properties: {
+  1380→                  success: { type: 'boolean' },
+  1381→                  data: { $ref: '#/components/schemas/Report' },
+  1382→                  message: { type: 'string' },
+  1383→                },
+  1384→              },
+  1385→            },
+  1386→          },
+  1387→        },
+  1388→        '400': { description: 'scanId required' },
+  1389→        '404': { description: 'Scan not found' },
+  1390→        '500': { description: 'Generation failed' },
+  1391→      },
+  1392→    },
+  1393→  },
+  1394→
+  1395→  '/api/reports/{id}': {
+  1396→    get: {
+  1397→      summary: 'Get Report',
+  1398→      description: 'Retrieves a specific report by ID.',
+  1399→      tags: ['Reports'],
+  1400→      parameters: [
+  1401→        { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+  1402→      ],
+  1403→      responses: {
+  1404→        '200': { description: 'Report details' },
+  1405→        '404': { description: 'Report not found' },
+  1406→      },
+  1407→    },
+  1408→    delete: {
+  1409→      summary: 'Delete Report',
+  1410→      description: 'Removes a report.',
+  1411→      tags: ['Reports'],
+  1412→      parameters: [
+  1413→        { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+  1414→      ],
+  1415→      responses: {
+  1416→        '200': { description: 'Deleted' },
+  1417→        '404': { description: 'Not found' },
+  1418→      },
+  1419→    },
+  1420→  },
+  1421→
+  1422→  '/api/reports/export': {
+  1423→    get: {
+  1424→      summary: 'Export Reports',
+  1425→      description: 'Exports reports in various formats (CSV, JSON, PDF).',
+  1426→      tags: ['Reports'],
+  1427→      parameters: [
+  1428→        {
+  1429→          name: 'format',
+  1430→          in: 'query',
+  1431→          required: true,
+  1432→          schema: { type: 'string', enum: ['csv', 'json', 'pdf', 'xlsx'] },
+  1433→        },
+  1434→        {
+  1435→          name: 'scanId',
+  1436→          in: 'query',
+  1437→          description: 'Optional filter by scan ID',
+  1438→          schema: { type: 'string' },
+  1439→        },
+  1440→        {
+  1441→          name: 'dateFrom',
+  1442→          in: 'query',
+  1443→          schema: { type: 'string', format: 'date' },
+  1444→        },
+  1445→        {
+  1446→          name: 'dateTo',
+  1447→          in: 'query',
+  1448→          schema: { type: 'string', format: 'date' },
+  1449→        },
+  1450→      ],
+  1451→      responses: {
+  1452→        '200': {
+  1453→          description: 'Exported file',
+  1454→          content: {
+  1455→            'application/octet-stream': {
+  1456→              schema: { type: 'string', format: 'binary' },
+  1457→            },
+  1458→            'application/json': {
+  1459→              schema: { type: 'object' },
+  1460→            },
+  1461→            'text/csv': {
+  1462→              schema: { type: 'string' },
+  1463→            },
+  1464→          },
+  1465→        },
+  1466→        '400': { description: 'Invalid format' },
+  1467→        '500': { description: 'Export failed' },
+  1468→      },
+  1469→    },
+  1470→  },
+  1471→
+  1472→  '/api/reports/generate-pdf': {
+  1473→    post: {
+  1474→      summary: 'Generate PDF Report',
+  1475→      description: 'Generates a professionally formatted PDF report for a scan.',
+  1476→      tags: ['Reports'],
+  1477→      requestBody: {
+  1478→        content: {
+  1479→          'application/json': {
+  1480→            schema: {
+  1481→              type: 'object',
+  1482→              required: ['scanId'],
+  1483→              properties: {
+  1484→                scanId: { type: 'string' },
+  1485→                includeExecutiveSummary: { type: 'boolean', default: true },
+  1486→                includeFindings: { type: 'boolean', default: true },
+  1487→                includeRemediation: { type: 'boolean', default: true },
+  1488→                branding: {
+  1489→                  type: 'object',
+  1490→                  properties: {
+  1491→                    companyName: { type: 'string' },
+  1492→                    logoUrl: { type: 'string' },
+  1493→                    primaryColor: { type: 'string' },
+  1494→                  },
+  1495→                },
+  1496→              },
+  1497→            },
+  1498→          },
+  1499→        },
+  1500→      },
+  1501→      responses: {
+  1502→        '200': {
+  1503→          description: 'PDF generated',
+  1504→          content: {
+  1505→            'application/pdf': {
+  1506→              schema: { type: 'string', format: 'binary' },
+  1507→            },
+  1508→          },
+  1509→        },
+  1510→        '400': { description: 'Invalid request' },
+  1511→        '404': { description: 'Scan not found' },
+  1512→        '500': { description: 'PDF generation failed' },
+  1513→      },
+  1514→    },
+  1515→  },
+  1516→
+  1517→  // ==========================================================================
+  1518→  // SCHEDULES ENDPOINTS
+  1519→  // ==========================================================================
+  1520→  '/api/schedules': {
+  1521→    get: {
+  1522→      summary: 'List Schedules',
+  1523→      description: 'Retrieves all configured scan schedules.',
+  1524→      tags: ['Schedules'],
+  1525→      parameters: [
+  1526→        {
+  1527→          name: 'enabled',
+  1528→          in: 'query',
+  1529→          description: 'Filter by enabled status',
+  1530→          schema: { type: 'boolean' },
+  1531→        },
+  1532→      ],
+  1533→      responses: {
+  1534→        '200': {
+  1535→          description: 'Schedules list',
+  1536→          content: {
+  1537→            'application/json': {
+  1538→              schema: {
+  1539→                type: 'object',
+  1540→                properties: {
+  1541→                  success: { type: 'boolean' },
+  1542→                  schedules: {
+  1543→                    type: 'array',
+  1544→                    items: { $ref: '#/components/schemas/Schedule' },
+  1545→                  },
+  1546→                  count: { type: 'integer' },
+  1547→                },
+  1548→              },
+  1549→            },
+  1550→          },
+  1551→        },
+  1552→        '500': { description: 'Server error' },
+  1553→      },
+  1554→    },
+  1555→    post: {
+  1556→      summary: 'Create Schedule',
+  1557→      description: 'Creates a new recurring scan schedule using cron expression.',
+  1558→      tags: ['Schedules'],
+  1559→      requestBody: {
+  1560→        required: true,
+  1561→        content: {
+  1562→          'application/json': {
+  1563→            schema: {
+  1564→              type: 'object',
+  1565→              required: ['name', 'target', 'toolId', 'cronExpression', 'scheduleType'],
+  1566→              properties: {
+  1567→                name: { type: 'string', example: 'Daily Production Scan' },
+  1568→                description: { type: 'string' },
+  1569→                target: { type: 'string', example: '192.168.1.0/24' },
+  1570→                toolId: { type: 'string', example: 'vulnerability-scanner' },
+  1571→                cronExpression: { type: 'string', example: '0 2 * * *' },
+  1572→                scheduleType: { 
+  1573→                  type: 'string', 
+  1574→                  enum: ['DAILY', 'WEEKLY', 'MONTHLY', 'CUSTOM'],
+  1575→                },
+  1576→                enabled: { type: 'boolean', default: true },
+  1577→                config: { type: 'object' },
+  1578→              },
+  1579→            },
+  1580→            example: {
+  1581→              name: 'Daily Full Scan',
+  1582→              target: 'production-network',
+  1583→              toolId: 'comprehensive-scanner',
+  1584→              cronExpression: '0 3 * * *',
+  1585→              scheduleType: 'DAILY',
+  1586→              enabled: true,
+  1587→            },
+  1588→          },
+  1589→        },
+  1590→      },
+  1591→      responses: {
+  1592→        '201': { description: 'Schedule created' },
+  1593→        '400': { description: 'Invalid input or cron expression' },
+  1594→        '409': { description: 'Duplicate schedule' },
+  1595→        '500': { description: 'Server error' },
+  1596→      },
+  1597→    },
+  1598→  },
+  1599→
+  1600→  '/api/schedules/{id}': {
+  1601→    get: {
+  1602→      summary: 'Get Schedule',
+  1603→      tags: ['Schedules'],
+  1604→      parameters: [
+  1605→        { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+  1606→      ],
+  1607→      responses: {
+  1608→        '200': { description: 'Schedule details' },
+  1609→        '404': { description: 'Not found' },
+  1610→      },
+  1611→    },
+  1612→    put: {
+  1613→      summary: 'Update Schedule',
+  1614→      tags: ['Schedules'],
+  1615→      parameters: [
+  1616→        { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+  1617→      ],
+  1618→      requestBody: {
+  1619→        content: {
+  1620→          'application/json': {
+  1621→            schema: {
+  1622→              type: 'object',
+  1623→              properties: {
+  1624→                name: { type: 'string' },
+  1625→                enabled: { type: 'boolean' },
+  1626→                cronExpression: { type: 'string' },
+  1627→                config: { type: 'object' },
+  1628→              },
+  1629→            },
+  1630→          },
+  1631→        },
+  1632→      },
+  1633→      responses: {
+  1634→        '200': { description: 'Updated' },
+  1635→        '404': { description: 'Not found' },
+  1636→      },
+  1637→    },
+  1638→    delete: {
+  1639→      summary: 'Delete Schedule',
+  1640→      tags: ['Schedules'],
+  1641→      parameters: [
+  1642→        { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+  1643→      ],
+  1644→      responses: {
+  1645→        '200': { description: 'Deleted' },
+  1646→        '404': { description: 'Not found' },
+  1647→      },
+  1648→    },
+  1649→  },
+  1650→
+  1651→  // ==========================================================================
+  1652→  // TAGS ENDPOINTS
+  1653→  // ==========================================================================
+  1654→  '/api/tags': {
+  1655→    get: {
+  1656→      summary: 'List Tags',
+  1657→      description: 'Retrieves all available asset tags with usage counts.',
+  1658→      tags: ['Tags'],
+  1659→      responses: {
+  1660→        '200': {
+  1661→          description: 'Tags list',
+  1662→          content: {
+  1663→            'application/json': {
+  1664→              schema: {
+  1665→                type: 'object',
+  1666→                properties: {
+  1667→                  success: { type: 'boolean' },
+  1668→                  tags: {
+  1669→                    type: 'array',
+  1670→                    items: { $ref: '#/components/schemas/Tag' },
+  1671→                  },
+  1672→                  count: { type: 'integer' },
+  1673→                },
+  1674→              },
+  1675→              example: {
+  1676→                success: true,
+  1677→                tags: [
+  1678→                  { id: '1', name: 'Production', color: '#EF4444', assetCount: 25 },
+  1679→                  { id: '2', name: 'Critical', color: '#DC2626', assetCount: 10 },
+  1680→                ],
+  1681→                count: 15,
+  1682→              },
+  1683→            },
+  1684→          },
+  1685→        },
+  1686→        '500': { description: 'Server error' },
+  1687→      },
+  1688→    },
+  1689→    post: {
+  1690→      summary: 'Create Tag',
+  1691→      description: 'Creates a new tag for organizing assets.',
+  1692→      tags: ['Tags'],
+  1693→      requestBody: {
+  1694→        required: true,
+  1695→        content: {
+  1696→          'application/json': {
+  1697→            schema: {
+  1698→              type: 'object',
+  1699→              required: ['name'],
+  1700→              properties: {
+  1701→                name: { type: 'string', example: 'PCI-Scope' },
+  1702→                color: { type: 'string', default: '#3B82F6', example: '#10B981' },
+  1703→                description: { type: 'string', example: 'Assets in PCI scope' },
+  1704→                category: { type: 'string', example: 'Compliance' },
+  1705→              },
+  1706→            },
+  1707→          },
+  1708→        },
+  1709→      },
+  1710→      responses: {
+  1711→        '201': { description: 'Tag created' },
+  1712→        '400': { description: 'Name required' },
+  1713→        '409': { description: 'Tag already exists' },
+  1714→        '500': { description: 'Server error' },
+  1715→      },
+  1716→    },
+  1717→  },
+  1718→
+  1719→  '/api/tags/{id}': {
+  1720→    get: {
+  1721→      summary: 'Get Tag',
+  1722→      tags: ['Tags'],
+  1723→      parameters: [
+  1724→        { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+  1725→      ],
+  1726→      responses: { '200': { description: 'Tag details' }, '404': { description: 'Not found' } },
+  1727→    },
+  1728→    put: {
+  1729→      summary: 'Update Tag',
+  1730→      tags: ['Tags'],
+  1731→      parameters: [
+  1732→        { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+  1733→      ],
+  1734→      requestBody: {
+  1735→        content: {
+  1736→          'application/json': {
+  1737→            schema: {
+  1738→              type: 'object',
+  1739→              properties: {
+  1740→                name: { type: 'string' },
+  1741→                color: { type: 'string' },
+  1742→                description: { type: 'string' },
+  1743→              },
+  1744→            },
+  1745→          },
+  1746→        },
+  1747→      },
+  1748→      responses: { '200': { description: 'Updated' }, '404': { description: 'Not found' } },
+  1749→    },
+  1750→    delete: {
+  1751→      summary: 'Delete Tag',
+  1752→      tags: ['Tags'],
+  1753→      parameters: [
+  1754→        { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+  1755→      ],
+  1756→      responses: { '200': { description: 'Deleted' }, '404': { description: 'Not found' } },
+  1757→    },
+  1758→  },
+  1759→
+  1760→  // ==========================================================================
+  1761→  // EXPORT ENDPOINTS
+  1762→  // ==========================================================================
+  1763→  '/api/export/vulnerabilities': {
+  1764→    get: {
+  1765→      summary: 'Export Vulnerabilities',
+  1766→      description: 'Exports vulnerability data in CSV or JSON format.',
+  1767→      tags: ['Export'],
+  1768→      parameters: [
+  1769→        {
+  1770→          name: 'format',
+  1771→          in: 'query',
+  1772→          required: true,
+  1773→          schema: { type: 'string', enum: ['csv', 'json'] },
+  1774→        },
+  1775→        {
+  1776→          name: 'severity',
+  1777→          in: 'query',
+  1778→          schema: { type: 'string' },
+  1779→        },
+  1780→        {
+  1781→          name: 'verified',
+  1782→          in: 'query',
+  1783→          schema: { type: 'boolean' },
+  1784→        },
+  1785→      ],
+  1786→      responses: {
+  1787→        '200': {
+  1788→          description: 'Exported data',
+  1789→          content: {
+  1790→            'text/csv': { schema: { type: 'string' } },
+  1791→            'application/json': { schema: { type: 'object' } },
+  1792→          },
+  1793→        },
+  1794→        '400': { description: 'Invalid format' },
+  1795→      },
+  1796→    },
+  1797→  },
+  1798→
+  1799→  '/api/export/assets': {
+  1800→    get: {
+  1801→      summary: 'Export Assets',
+  1802→      description: 'Exports asset inventory data.',
+  1803→      tags: ['Export'],
+  1804→      parameters: [
+  1805→        {
+  1806→          name: 'format',
+  1807→          in: 'query',
+  1808→          required: true,
+  1809→          schema: { type: 'string', enum: ['csv', 'json'] },
+  1810→        },
+  1811→        {
+  1812→          name: 'type',
+  1813→          in: 'query',
+  1814→          schema: { type: 'string' },
+  1815→        },
+  1816→      ],
+  1817→      responses: {
+  1818→        '200': {
+  1819→          description: 'Exported data',
+  1820→          content: {
+  1821→            'text/csv': { schema: { type: 'string' } },
+  1822→            'application/json': { schema: { type: 'object' } },
+  1823→          },
+  1824→        },
+  1825→      },
+  1826→    },
+  1827→  },
+  1828→
+  1829→  '/api/export/scans': {
+  1830→    get: {
+  1831→      summary: 'Export Scans',
+  1832→      description: 'Exports scan history data.',
+  1833→      tags: ['Export'],
+  1834→      parameters: [
+  1835→        {
+  1836→          name: 'format',
+  1837→          in: 'query',
+  1838→          required: true,
+  1839→          schema: { type: 'string', enum: ['csv', 'json'] },
+  1840→        },
+  1841→        {
+  1842→          name: 'status',
+  1843→          in: 'query',
+  1844→          schema: { type: 'string' },
+  1845→        },
+  1846→      ],
+  1847→      responses: {
+  1848→        '200': {
+  1849→          description: 'Exported data',
+  1850→          content: {
+  1851→            'text/csv': { schema: { type: 'string' } },
+  1852→            'application/json': { schema: { type: 'object' } },
+  1853→          },
+  1854→        },
+  1855→      },
+  1856→    },
+  1857→  },
+  1858→
+  1859→  '/api/export/full': {
+  1860→    get: {
+  1861→      summary: 'Full Data Export',
+  1862→      description: 'Exports complete platform data including all entities and relationships.',
+  1863→      tags: ['Export'],
+  1864→      parameters: [
+  1865→        {
+  1866→          name: 'format',
+  1867→          in: 'query',
+  1868→          required: true,
+  1869→          schema: { type: 'string', enum: ['json'] },
+  1870→        },
+  1871→      ],
+  1872→      responses: {
+  1873→        '200': {
+  1874→          description: 'Complete export package',
+  1875→          content: {
+  1876→            'application/json': {
+  1877→              schema: {
+  1878→                type: 'object',
+  1879→                properties: {
+  1880→                  exportDate: { type: 'string', format: 'date-time' },
+  1881→                  version: { type: 'string' },
+  1882→                  assets: { type: 'array' },
+  1883→                  vulnerabilities: { type: 'array' },
+  1884→                  scans: { type: 'array' },
+  1885→                  reports: { type: 'array' },
+  1886→                },
+  1887→              },
+  1888→            },
+  1889→          },
+  1890→        },
+  1891→        '500': { description: 'Export failed' },
+  1892→      },
+  1893→    },
+  1894→  },
+  1895→
+  1896→  // ==========================================================================
+  1897→  // SERVICES ENDPOINTS
+  1898→  // ==========================================================================
+  1899→  '/api/services': {
+  1900→    get: {
+  1901→      summary: 'List Services Status',
+  1902→      description: 'Returns status of all mini-security-scanner services with ability to start/stop them.',
+  1903→      tags: ['Services'],
+  1904→      parameters: [
+  1905→        {
+  1906→          name: 'name',
+  1907→          in: 'query',
+  1908→          description: 'Filter by specific service name',
+  1909→          schema: { type: 'string' },
+  1910→        },
+  1911→        {
+  1912→          name: 'category',
+  1913→          in: 'query',
+  1914→          description: 'Filter by service category',
+  1915→          schema: {
+  1916→            type: 'string',
+  1917→            enum: ['reconnaissance', 'web', 'database', 'auth', 'attack', 'network', 'container', 'cloud', 'compliance'],
+  1918→          },
+  1919→        },
+  1920→      ],
+  1921→      responses: {
+  1922→        '200': {
+  1923→          description: 'Services status list',
+  1924→          content: {
+  1925→            'application/json': {
+  1926→              schema: {
+  1927→                type: 'object',
+  1928→                properties: {
+  1929→                  services: {
+  1930→                    type: 'array',
+  1931→                    items: {
+  1932→                      type: 'object',
+  1933→                      properties: {
+  1934→                        name: { type: 'string' },
+  1935→                        port: { type: 'integer' },
+  1936→                        category: { type: 'string' },
+  1937→                        description: { type: 'string' },
+  1938→                        status: { type: 'string', enum: ['running', 'stopped', 'error'] },
+  1939→                        pid: { type: 'integer' },
+  1940→                        startedAt: { type: 'string', format: 'date-time' },
+  1941→                      },
+  1942→                    },
+  1943→                  },
+  1944→                  summary: {
+  1945→                    type: 'object',
+  1946→                    properties: {
+  1947→                      total: { type: 'integer' },
+  1948→                      running: { type: 'integer' },
+  1949→                      stopped: { type: 'integer' },
+  1950→                      categories: { type: 'array', items: { type: 'string' } },
+  1951→                    },
+  1952→                  },
+  1953→                },
+  1954→              },
+  1955→              example: {
+  1956→                services: [
+  1957→                  { name: 'port-scanner', port: 3008, category: 'reconnaissance', status: 'running' },
+  1958→                  { name: 'sqli-scanner', port: 3011, category: 'web', status: 'stopped' },
+  1959→                ],
+  1960→                summary: { total: 33, running: 28, stopped: 5, categories: ['reconnaissance', 'web', 'database'] },
+  1961→              },
+  1962→            },
+  1963→          },
+  1964→        },
+  1965→        '404': { description: 'Service not found (when filtered by name)' },
+  1966→        '500': { description: 'Server error' },
+  1967→      },
+  1968→    },
+  1969→    post: {
+  1970→      summary: 'Manage Services',
+  1971→      description: 'Start, stop, or restart security scanner services.',
+  1972→      tags: ['Services'],
+  1973→      requestBody: {
+  1974→        required: true,
+  1975→        content: {
+  1976→          'application/json': {
+  1977→            schema: {
+  1978→              type: 'object',
+  1979→              required: ['action'],
+  1980→              properties: {
+  1981→                action: {
+  1982→                  type: 'string',
+  1983→                  enum: ['start', 'stop', 'restart'],
+  1984→                  description: 'Action to perform',
+  1985→                },
+  1986→                service: {
+  1987→                  type: 'string',
+  1988→                  description: 'Specific service name or "all" for bulk operation',
+  1989→                  example: 'sqli-scanner',
+  1990→                },
+  1991→              },
+  1992→            },
+  1993→            example: { action: 'start', service: 'all' },
+  1994→          },
+  1995→        },
+  1996→      },
+  1997→      responses: {
+  1998→        '200': {
+  1999→          description: 'Action completed',
+  2000→          content: {
+
+[showing lines 1-2000 of 2446; use offset=2001 with limit to continue reading]

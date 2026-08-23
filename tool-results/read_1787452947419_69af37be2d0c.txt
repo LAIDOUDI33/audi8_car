@@ -1,0 +1,1372 @@
+     1→/**
+     2→ * Compliance Scanner Service
+     3→ * Multi-framework compliance auditing tool for GDPR, HIPAA, PCI-DSS, SOC2, ISO 27001, NIST CSF
+     4→ * Port: 3186
+     5→ */
+     6→
+     7→import { serve } from "bun";
+     8→
+     9→const PORT = 3186;
+    10→
+    11→// ============== TYPES ==============
+    12→interface ComplianceFramework {
+    13→  id: string;
+    14→  name: string;
+    15→  version: string;
+    16→  description: string;
+    17→  category: string;
+    18→  controlCount: number;
+    19→  lastUpdated: string;
+    20→}
+    21→
+    22→interface Control {
+    23→  id: string;
+    24→  frameworkId: string;
+    25→  code: string;
+    26→  title: string;
+    27→  description: string;
+    28→  category: string;
+    29→  severity: 'critical' | 'high' | 'medium' | 'low';
+    30→  status: 'compliant' | 'partial' | 'non-compliant' | 'not-assessed' | 'not-applicable';
+    31→  evidenceRequired: string[];
+    32→  evidenceUploaded: EvidenceItem[];
+    33→  riskLevel: number;
+    34→  remediation?: string;
+    35→  mappings: string[];
+    36→}
+    37→
+    38→interface EvidenceItem {
+    39→  id: string;
+    40→  fileName: string;
+    41→  type: string;
+    42→  uploadedAt: string;
+    43→  uploadedBy: string;
+    44→  status: 'approved' | 'pending' | 'rejected';
+    45→  size: number;
+    46→}
+    47→
+    48→interface Scan {
+    49→  id: string;
+    50→  name: string;
+    51→  frameworks: string[];
+    52→  status: 'running' | 'completed' | 'failed' | 'scheduled';
+    53→  progress: number;
+    54→  startedAt: string;
+    55→  completedAt?: string;
+    56→  results: ScanResult[];
+    57→  overallScore: number;
+    58→  totalControls: number;
+    59→  compliantControls: number;
+    60→  partialControls: number;
+    61→  nonCompliantControls: number;
+    62→}
+    63→
+    64→interface ScanResult {
+    65→  frameworkId: string;
+    66→  score: number;
+    67→  compliant: number;
+    68→  partial: number;
+    69→  nonCompliant: number;
+    70→  notAssessed: number;
+    71→  controls: ControlSummary[];
+    72→}
+    73→
+    74→interface ControlSummary {
+    75→  controlId: string;
+    76→  code: string;
+    77→  status: string;
+    78→  severity: string;
+    79→}
+    80→
+    81→interface GapAnalysis {
+    82→  frameworkId: string;
+    83→  totalGaps: number;
+    84→  criticalGaps: number;
+    85→  highGaps: number;
+    86→  mediumGaps: number;
+    87→  lowGaps: number;
+    88→  gaps: GapItem[];
+    89→}
+    90→
+    91→interface GapItem {
+    92→  controlId: string;
+    93→  code: string;
+    94→  title: string;
+    95→  currentStatus: string;
+    96→  targetStatus: string;
+    97→  gapDescription: string;
+    98→  effort: 'low' | 'medium' | 'high';
+    99→  priority: number;
+   100→}
+   101→
+   102→interface RiskAssessment {
+   103→  id: string;
+   104→  frameworkId: string;
+   105→  controlCount: number;
+   106→  highRiskCount: number;
+   107→  mediumRiskCount: number;
+   108→  lowRiskCount: number;
+   109→  risks: RiskItem[];
+   110→}
+   111→
+   112→interface RiskItem {
+   113→  controlId: string;
+   114→  code: string;
+   115→  title: string;
+   116→  likelihood: number;
+   117→  impact: number;
+   118→  riskScore: number;
+   119→  category: string;
+   120→  mitigation: string;
+   121→}
+   122→
+   123→interface RemediationTask {
+   124→  id: string;
+   125→  controlId: string;
+   126→  controlCode: string;
+   127→  title: string;
+   128→  description: string;
+   129→  priority: 'critical' | 'high' | 'medium' | 'low';
+   130→  status: 'open' | 'in-progress' | 'testing' | 'completed' | 'deferred';
+   131→  assignedTo: string;
+   132→  dueDate: string;
+   133→  estimatedHours: number;
+   134→  actualHours?: number;
+   135→  progress: number;
+   136→  createdAt: string;
+   137→  updatedAt: string;
+   138→}
+   139→
+   140→interface PolicyDocument {
+   141→  id: string;
+   142→  title: string;
+   143→  version: string;
+   144→  category: string;
+   145→  frameworks: string[];
+   146→  status: 'draft' | 'review' | 'approved' | 'archived';
+   147→  owner: string;
+   148→  lastReviewed: string;
+   149→  nextReview: string;
+   150→  description: string;
+   151→}
+   152→
+   153→interface AuditTrailEntry {
+   154→  id: string;
+   155→  timestamp: string;
+   156→  userId: string;
+   157→  action: string;
+   158→  resourceType: string;
+   159→  resourceId: string;
+   160→  details: string;
+   161→  ipAddress: string;
+   162→}
+   163→
+   164→interface DashboardMetrics {
+   165→  totalScans: number;
+   166→  activeScans: number;
+   167→  averageScore: number;
+   168→  criticalIssues: number;
+   169→  openRemediations: number;
+   170→  policiesDueForReview: number;
+   171→  lastScanDate: string;
+   172→  trendData: TrendPoint[];
+   173→  frameworkScores: FrameworkScore[];
+   174→}
+   175→
+   176→interface TrendPoint {
+   177→  date: string;
+   178→  score: number;
+   179→}
+   180→
+   181→interface FrameworkScore {
+   182→  frameworkId: string;
+   183→  frameworkName: string;
+   184→  score: number;
+   185→  change: number;
+   186→}
+   187→
+   188→// ============== MOCK DATA ==============
+   189→
+   190→const FRAMEWORKS: ComplianceFramework[] = [
+   191→  {
+   192→    id: 'gdpr',
+   193→    name: 'GDPR',
+   194→    version: '2018',
+   195→    description: 'General Data Protection Regulation - EU data protection law with 99 articles covering data subject rights, controller/processor obligations, and cross-border transfers.',
+   196→    category: 'Privacy',
+   197→    controlCount: 99,
+   198→    lastUpdated: '2024-01-15'
+   199→  },
+   200→  {
+   201→    id: 'hipaa',
+   202→    name: 'HIPAA',
+   203→    version: '2013',
+   204→    description: 'Health Insurance Portability and Accountability Act - Security Rule, Privacy Rule, and Breach Notification Rule for protected health information.',
+   205→    category: 'Healthcare',
+   206→    controlCount: 78,
+   207→    lastUpdated: '2024-02-20'
+   208→  },
+   209→  {
+   210→    id: 'pci-dss',
+   211→    name: 'PCI-DSS',
+   212→    version: '4.0',
+   213→    description: 'Payment Card Industry Data Security Standard - 12 requirements for organizations handling payment card data.',
+   214→    category: 'Payment',
+   215→    controlCount: 64,
+   216→    lastUpdated: '2024-03-10'
+   217→  },
+   218→  {
+   219→    id: 'soc2',
+   220→    name: 'SOC 2',
+   221→    version: 'Type II',
+   222→    description: 'Service Organization Control 2 - Trust Service Criteria for security, availability, processing integrity, confidentiality, and privacy.',
+   223→    category: 'Security',
+   224→    controlCount: 93,
+   225→    lastUpdated: '2024-01-30'
+   226→  },
+   227→  {
+   228→    id: 'iso27001',
+   229→    name: 'ISO 27001',
+   230→    version: '2022',
+   231→    description: 'Information Security Management System - Annex A controls (A.5-A.18) covering organizational, people, physical, and technical security.',
+   232→    category: 'Information Security',
+   233→    controlCount: 114,
+   234→    lastUpdated: '2024-04-01'
+   235→  },
+   236→  {
+   237→    id: 'nist-csf',
+   238→    name: 'NIST CSF',
+   239→    version: '2.0',
+   240→    description: 'National Institute of Standards and Technology Cybersecurity Framework - Identify, Protect, Detect, Respond, Recover functions.',
+   241→    category: 'Cybersecurity',
+   242→    controlCount: 108,
+   243→    lastUpdated: '2024-03-25'
+   244→  }
+   245→];
+   246→
+   247→// GDPR Controls (subset of 99 articles)
+   248→const GDPR_CONTROLS: Omit<Control, 'evidenceUploaded'>[] = [
+   249→  { id: 'gdpr-1', frameworkId: 'gdpr', code: 'Art. 5', title: 'Principles relating to processing of personal data', description: 'Personal data shall be processed lawfully, fairly, transparently, for specified purposes, adequate, relevant, limited, accurate, and retained no longer than necessary.', category: 'Data Principles', severity: 'critical', status: 'partial', evidenceRequired: ['Data inventory', 'Processing register', 'Retention policy'], riskLevel: 85, remediation: 'Complete data mapping exercise and update retention schedules', mappings: ['iso27001-A.8', 'soc2-CC6.1'] },
+   250→  { id: 'gdpr-2', frameworkId: 'gdpr', code: 'Art. 6', title: 'Lawfulness of processing', description: 'Processing shall be lawful only if at least one legal basis applies: consent, contract, legal obligation, vital interests, public interest, or legitimate interests.', category: 'Legal Basis', severity: 'critical', status: 'compliant', evidenceRequired: ['Legal basis documentation', 'Consent records', 'Legitimate interest assessment'], riskLevel: 15, mappings: ['hipaa-164.512'] },
+   251→  { id: 'gdpr-3', frameworkId: 'gdpr', code: 'Art. 7', title: 'Conditions for consent', description: 'Consent must be freely given, specific, informed, unambiguous, and demonstrated by a clear affirmative action. It can be withdrawn at any time.', category: 'Consent', severity: 'high', status: 'compliant', evidenceRequired: ['Consent forms', 'Withdrawal mechanism', 'Consent logs'], riskLevel: 10, mappings: ['pci-dss-7.2'] },
+   252→  { id: 'gdpr-4', frameworkId: 'gdpr', code: 'Art. 12', title: 'Transparent information', description: 'Controller shall take appropriate measures to provide information to data subjects regarding processing activities in a concise, transparent, intelligible, and easily accessible form.', category: 'Transparency', severity: 'high', status: 'partial', evidenceRequired: ['Privacy notice', 'Communication channels', 'Accessibility review'], riskLevel: 55, remediation: 'Update privacy notices to be more accessible and add layered approach', mappings: ['soc2-CC7.4'] },
+   253→  { id: 'gdpr-5', frameworkId: 'gdpr', code: 'Art. 13', title: 'Information to be provided when data collected from subject', description: 'When personal data is obtained from the data subject, the controller shall provide identity, purposes, legal basis, recipients, retention period, and rights information.', category: 'Transparency', severity: 'high', status: 'compliant', evidenceRequired: ['Collection notices', 'Purpose documentation'], riskLevel: 20, mappings: ['iso27001-A.5.34'] },
+   254→  { id: 'gdpr-6', frameworkId: 'gdpr', code: 'Art. 14', title: 'Information when data not obtained from subject', description: 'When data is not obtained from the data subject, provide categories of data, source, categories of recipients, and applicable safeguards.', category: 'Transparency', severity: 'medium', status: 'not-assessed', evidenceRequired: ['Third-party data agreements', 'Source documentation'], riskLevel: 40, mappings: [] },
+   255→  { id: 'gdpr-7', frameworkId: 'gdpr', code: 'Art. 15', title: 'Right of access by data subject', description: 'Data subjects have the right to obtain confirmation of processing, access to their personal data, and supplementary information about the processing.', category: 'Data Subject Rights', severity: 'high', status: 'compliant', evidenceRequired: ['Access request procedure', 'Response templates', 'Identity verification process'], riskLevel: 15, mappings: ['hipaa-164.524'] },
+   256→  { id: 'gdpr-8', frameworkId: 'gdpr', code: 'Art. 16', title: 'Right to rectification', description: 'Data subjects have the right to obtain inaccurate personal data rectified without undue delay and incomplete data completed.', category: 'Data Subject Rights', severity: 'high', status: 'compliant', evidenceRequired: ['Rectification procedure', 'Data quality controls'], riskLevel: 10, mappings: ['iso27001-A.8.9'] },
+   257→  { id: 'gdpr-9', frameworkId: 'gdpr', code: 'Art. 17', title: 'Right to erasure (right to be forgotten)', description: 'Data subjects have the right to obtain erasure of personal data without undue delay when grounds apply including consent withdrawal or unlawful processing.', category: 'Data Subject Rights', severity: 'critical', status: 'partial', evidenceRequired: ['Erasure procedure', 'Third-party notification process', 'Backup deletion policy'], riskLevel: 65, remediation: 'Implement automated erasure workflow across all systems', mappings: ['pci-dss-3.1'] },
+   258→  { id: 'gdpr-10', frameworkId: 'gdpr', code: 'Art. 18', title: 'Right to restriction of processing', description: 'Data subjects have the right to restrict processing where accuracy is contested, processing is unlawful, or controller no longer needs data but subject requires for claims.', category: 'Data Subject Rights', severity: 'medium', status: 'non-compliant', evidenceRequired: ['Restriction marking system', 'Restricted data handling procedures'], riskLevel: 75, remediation: 'Implement restriction flags in database schema', mappings: [] },
+   259→  { id: 'gdpr-11', frameworkId: 'gdpr', code: 'Art. 19', title: 'Notification obligation regarding rectification/erasure', description: 'Controller shall communicate rectification, erasure, or restriction to each recipient to whom personal data has been disclosed.', category: 'Data Subject Rights', severity: 'medium', status: 'partial', evidenceRequired: ['Disclosure log', 'Notification automation'], riskLevel: 50, mappings: [] },
+   260→  { id: 'gdpr-12', frameworkId: 'gdpr', code: 'Art. 20', title: 'Right to data portability', description: 'Data subjects have the right to receive their personal data in a structured, commonly used, machine-readable format and transmit it to another controller.', category: 'Data Subject Rights', severity: 'high', status: 'compliant', evidenceRequired: ['Export functionality', 'Standard format support (JSON/XML/CSV)'], riskLevel: 20, mappings: ['iso27001-A.5.35'] },
+   261→  { id: 'gdpr-13', frameworkId: 'gdpr', code: 'Art. 21', title: 'Right to object', description: 'Data subjects have the right to object to processing based on legitimate interests or direct marketing at any time.', category: 'Data Subject Rights', severity: 'high', status: 'compliant', evidenceRequired: ['Objection handling procedure', 'Marketing opt-out mechanism'], riskLevel: 15, mappings: ['pci-dss-7.2'] },
+   262→  { id: 'gdpr-14', frameworkId: 'gdpr', code: 'Art. 22', title: 'Automated individual decision-making', description: 'Data subject has the right not to be subject to solely automated decision-making that produces legal or similarly significant effects.', category: 'Automated Processing', severity: 'critical', status: 'not-assessed', evidenceRequired: ['Algorithm audit', 'Human review process', 'Impact assessment'], riskLevel: 60, mappings: ['nist-csf-ID.RA-1'] },
+   263→  { id: 'gdpr-15', frameworkId: 'gdpr', code: 'Art. 24', title: 'Responsibility of the controller', description: 'Controller shall implement appropriate technical and organizational measures to ensure and demonstrate compliance with GDPR principles.', category: 'Accountability', severity: 'critical', status: 'partial', evidenceRequired: ['Compliance program documentation', 'Governance structure', 'Training records'], riskLevel: 55, mappings: ['soc2-CC1.1', 'iso27001-A.5.1'] },
+   264→  { id: 'gdpr-16', frameworkId: 'gdpr', code: 'Art. 25', title: 'Data protection by design and by default', description: 'Controller shall implement appropriate measures both at the time of determination of means of processing and at the time of processing itself.', category: 'Privacy Engineering', severity: 'critical', status: 'partial', evidenceRequired: ['Privacy impact assessments', 'Design guidelines', 'Default settings review'], riskLevel: 70, remediation: 'Integrate privacy reviews into SDLC', mappings: ['nist-csf-ID.AM-4', 'iso27001-A.14'] },
+   265→  { id: 'gdpr-17', frameworkId: 'gdpr', code: 'Art. 28', title: 'Processor', description: 'Processor shall only act on documented instructions, ensure confidentiality, engage sub-processors with authorization, and assist controller with subject rights.', category: 'Third Party', severity: 'critical', status: 'partial', evidenceRequired: ['DPA templates', 'Processor inventory', 'Audit rights clauses'], riskLevel: 60, mappings: ['pci-dss-12.8', 'soc2-CC9.2'] },
+   266→  { id: 'gdpr-18', frameworkId: 'gdpr', code: 'Art. 32', title: 'Security of processing', description: 'Controller and processor shall implement appropriate technical and organizational measures to ensure security appropriate to risk including pseudonymization and encryption.', category: 'Security', severity: 'critical', status: 'compliant', evidenceRequired: ['Security policies', 'Encryption standards', 'Access controls', 'Incident response plan'], riskLevel: 25, mappings: ['iso27001-A.10', 'hipaa-164.306', 'pci-dss-3.4'] },
+   267→  { id: 'gdpr-19', frameworkId: 'gdpr', code: 'Art. 33', title: 'Notification of personal data breach to supervisory authority', description: 'Controller shall notify supervisory authority of breach within 72 hours unless unlikely to result in risk to rights and freedoms.', category: 'Breach Management', severity: 'critical', status: 'compliant', evidenceRequired: ['Breach detection capability', 'Notification procedure', '72-hour timeline test'], riskLevel: 20, mappings: ['hipaa-164.308', 'nist-csf-DE.AE-3'] },
+   268→  { id: 'gdpr-20', frameworkId: 'gdpr', code: 'Art. 34', title: 'Communication of personal data breach to data subject', description: 'When breach is likely to result in high risk to rights and freedoms, communicate to data subject without undue delay describing nature and consequences.', category: 'Breach Management', severity: 'high', status: 'compliant', evidenceRequired: ['Subject notification template', 'Risk assessment criteria'], riskLevel: 18, mappings: ['hipaa-164.404'] },
+   269→  { id: 'gdpr-21', frameworkId: 'gdpr', code: 'Art. 35', title: 'Data protection impact assessment', description: 'DPIA required where processing is likely to result in high risk to rights and freedoms, especially using new technologies, systematic evaluation, large scale, etc.', category: 'Risk Assessment', severity: 'high', status: 'partial', evidenceRequired: ['DPIA methodology', 'DPIA registry', 'DPO consultation records'], riskLevel: 58, mappings: ['nist-csf-ID.RA-1', 'iso27001-A.14'] },
+   270→  { id: 'gdpr-22', frameworkId: 'gdpr', code: 'Art. 37', title: 'Designation of DPO', description: 'Controller and processor shall designate a DPO where processing is carried out by public authority, core activities require regular monitoring, or special categories at large scale.', category: 'Governance', severity: 'high', status: 'compliant', evidenceRequired: ['DPO appointment letter', 'DPO contact details published', 'DPO independence documentation'], riskLevel: 12, mappings: ['iso27001-A.6.1'] },
+   271→  { id: 'gdpr-23', frameworkId: 'gdpr', code: 'Art. 44', title: 'General principle for transfers', description: 'Transfer of personal data to third country or international organization may take place only if conditions of this chapter are complied with by controller and processor.', category: 'International Transfers', severity: 'critical', status: 'non-compliant', evidenceRequired: ['Transfer mechanisms', 'Adequacy decisions', 'SCCs executed'], riskLevel: 80, remediation: 'Execute standard contractual clauses with all international vendors', mappings: ['iso27001-A.13', 'soc2-CC6.7'] },
+   272→  { id: 'gdpr-24', frameworkId: 'gdpr', code: 'Art. 45', title: 'Transfers based on adequacy decision', description: 'Transfer may take place where Commission has decided third country ensures adequate level of protection.', category: 'International Transfers', severity: 'high', status: 'compliant', evidenceRequired: ['Adequacy decision register', 'Country-specific assessments'], riskLevel: 15, mappings: [] }
+   273→];
+   274→
+   275→// HIPAA Controls
+   276→const HIPAA_CONTROLS: Omit<Control, 'evidenceUploaded'>[] = [
+   277→  { id: 'hipaa-1', frameworkId: 'hipaa', code: '164.302(a)', title: 'Administrative Safeguards - General Requirements', description: 'Covered entities must implement administrative safeguards to protect ePHI.', category: 'Administrative Safeguards', severity: 'critical', status: 'compliant', evidenceRequired: ['Security management process', 'Policies and procedures'], riskLevel: 10, mappings: ['iso27001-A.5', 'soc2-CC1'] },
+   278→  { id: 'hipaa-2', frameworkId: 'hipaa', code: '164.302(b)', title: 'Physical Safeguards - General Requirements', description: 'Covered entities must implement physical safeguards to protect ePHI.', category: 'Physical Safeguards', severity: 'critical', status: 'compliant', evidenceRequired: ['Facility access controls', 'Workstation security'], riskLevel: 15, mappings: ['iso27001-A.11', 'pci-dss-9.1'] },
+   279→  { id: 'hipaa-3', frameworkId: 'hipaa', code: '164.302(c)', title: 'Technical Safeguards - General Requirements', description: 'Covered entities must implement technical safeguards to protect ePHI.', category: 'Technical Safeguards', severity: 'critical', status: 'compliant', evidenceRequired: ['Access control', 'Audit controls', 'Integrity controls'], riskLevel: 12, mappings: ['iso27001-A.9', 'nist-csf-PR.AC'] },
+   280→  { id: 'hipaa-4', frameworkId: 'hipaa', code: '164.304', title: 'Definition - Electronic Protected Health Information', description: 'Establishes definition of ePHI as individually identifiable health information created, received, maintained, or transmitted electronically.', category: 'Definitions', severity: 'medium', status: 'compliant', evidenceRequired: ['ePHI classification guide', 'Data flow diagrams'], riskLevel: 5, mappings: ['gdpr-art.4'] },
+   281→  { id: 'hipaa-5', frameworkId: 'hipaa', code: '164.306(a)', title: 'Security Management Process', description: 'Implement policies and procedures to prevent, detect, contain, and correct security violations.', category: 'Administrative Safeguards', severity: 'critical', status: 'partial', evidenceRequired: ['Risk analysis', 'Risk management strategy', 'Sanction policy'], riskLevel: 45, mappings: ['iso27001-A.5', 'nist-csf-ID.RA'] },
+   282→  { id: 'hipaa-6', frameworkId: 'hipaa', code: '164.306(a)(1)', title: 'Risk Analysis', description: 'Conduct accurate and thorough assessment of potential risks and vulnerabilities to confidentiality, integrity, and availability of ePHI.', category: 'Risk Assessment', severity: 'critical', status: 'partial', evidenceRequired: ['Risk assessment report', 'Threat identification', 'Vulnerability scan results'], riskLevel: 50, mappings: ['iso27001-A.5.7', 'nist-csf-ID.RA-1'] },
+   283→  { id: 'hipaa-7', frameworkId: 'hipaa', code: '164.306(a)(2)', title: 'Risk Management', description: 'Implement security measures sufficient to reduce risks and vulnerabilities to reasonable and appropriate level.', category: 'Risk Management', severity: 'critical', status: 'partial', evidenceRequired: ['Risk treatment plan', 'Control implementation evidence', 'Residual risk acceptance'], riskLevel: 48, mappings: ['iso27001-A.5.8', 'nist-csf-ID.RA-2'] },
+   284→  { id: 'hipaa-8', frameworkId: 'hipaa', code: '164.306(a)(3)(ii)', title: 'Sanction Policy', description: 'Apply appropriate sanctions against workforce members who fail to comply with security policies.', category: 'Workforce Security', severity: 'high', status: 'compliant', evidenceRequired: ['Sanction policy document', 'Enforcement records'], riskLevel: 18, mappings: ['iso27001-A.7.2'] },
+   285→  { id: 'hipaa-9', frameworkId: 'hipaa', code: '164.306(a)(4)', title: 'Information System Activity Review', description: 'Implement procedures to regularly review records of information system activity.', category: 'Audit Controls', severity: 'high', status: 'compliant', evidenceRequired: ['Log review schedule', 'Review findings', 'Anomaly reports'], riskLevel: 22, mappings: ['iso27001-A.12.4', 'pci-dss-10.2'] },
+   286→  { id: 'hipaa-10', frameworkId: 'hipaa', code: '164.308(a)(1)', title: 'Workforce Security - Authorization/Supervision', description: 'Implement procedures to verify work force member has appropriate access to ePHI.', category: 'Workforce Security', severity: 'high', status: 'compliant', evidenceRequired: ['Authorization matrix', 'Supervision procedures'], riskLevel: 15, mappings: ['iso27001-A.7.1', 'nist-csf-PR.AC-1'] },
+   287→  { id: 'hipaa-11', frameworkId: 'hipaa', code: '164.308(a)(2)', title: 'Workforce Clearance Procedure', description: 'Implement procedures for granting access based on need and role.', category: 'Workforce Security', severity: 'high', status: 'compliant', evidenceRequired: ['Clearance levels', 'Background check policy', 'Access request forms'], riskLevel: 12, mappings: ['iso27001-A.7.1.1', 'soc2-CC6.1'] },
+   288→  { id: 'hipaa-12', frameworkId: 'hipaa', code: '164.308(a)(3)', title: 'Termination Procedures', description: 'Implement procedures for terminating access to ePHI when employment ends or role changes.', category: 'Workforce Security', severity: 'high', status: 'compliant', evidenceRequired: ['Termination checklist', 'Access revocation log', 'Offboarding procedure'], riskLevel: 10, mappings: ['iso27001-A.8.3', 'pci-dss-8.3'] },
+   289→  { id: 'hipaa-13', frameworkId: 'hipaa', code: '164.308(a)(4)', title: 'Information Access Management - Isolate Healthcare Operations', description: 'Implement procedures for isolating healthcare clearinghouse functions if part of larger organization.', category: 'Access Management', severity: 'medium', status: 'not-applicable', evidenceRequired: ['Network segmentation diagram', 'Isolation evidence'], riskLevel: 0, mappings: [] },
+   290→  { id: 'hipaa-14', frameworkId: 'hipaa', code: '164.308(a)(5)', title: 'Access Establishment and Modification', description: 'Implement policies for establishing and modifying access to ePHI systems.', category: 'Access Management', severity: 'high', status: 'compliant', evidenceRequired: ['Access provisioning procedure', 'Change management process'], riskLevel: 18, mappings: ['iso27001-A.9.2', 'nist-csf-PR.AC-4'] },
+   291→  { id: 'hipaa-15', frameworkId: 'hipaa', code: '164.310(a)(1)', title: 'Contingency Plan - Data Backup Plan', description: 'Implement procedures to create and maintain retrievable exact copies of ePHI.', category: 'Contingency Planning', severity: 'critical', status: 'compliant', evidenceRequired: ['Backup schedule', 'Recovery test results', 'Backup storage location'], riskLevel: 15, mappings: ['iso27001-A.12.3', 'pci-dSS-9.5'] },
+   292→  { id: 'hipaa-16', frameworkId: 'hipaa', code: '164.310(a)(2)', title: 'Disaster Recovery Plan', description: 'Implement procedures to restore any loss of data due to disaster.', category: 'Contingency Planning', severity: 'critical', status: 'partial', evidenceRequired: ['DR plan document', 'RTO/RPO definitions', 'DR test results'], riskLevel: 38, mappings: ['iso27001-A.17', 'soc2-CC7.4'] },
+   293→  { id: 'hipaa-17', frameworkId: 'hipaa', code: '164.310(a)(3)', title: 'Emergency Mode Operation Plan', description: 'Procedures enabling continuation of critical business functions during emergency operations.', category: 'Contingency Planning', severity: 'high', status: 'compliant', evidenceRequired: ['Emergency procedures', 'Critical function list', 'Contact lists'], riskLevel: 20, mappings: ['iso27001-A.17.1.3', 'nist-csf-PR.IP-9'] },
+   294→  { id: 'hipaa-18', frameworkId: 'hipaa', code: '164.312(a)(1)', title: 'Technical Safeguards - Unique User Identification', description: 'Assign unique name/number for tracking and identifying user identity.', category: 'Access Control', severity: 'critical', status: 'compliant', evidenceRequired: ['User account list', 'Unique ID policy'], riskLevel: 8, mappings: ['iso27001-A.9.4.2', 'pci-dss-8.2.1'] },
+   295→  { id: 'hipaa-19', frameworkId: 'hipaa', code: '164.312(a)(2)(i)', title: 'Emergency Access Procedure', description: 'Establish procedures for obtaining necessary ePHI during emergency.', category: 'Access Control', severity: 'high', status: 'compliant', evidenceRequired: ['Emergency access procedure', 'Break-glass accounts'], riskLevel: 15, mappings: ['iso27001-A.9.4.3'] },
+   296→  { id: 'hipaa-20', frameworkId: 'hipaa', code: '164.312(c)', title: 'Integrity Controls', description: 'Implement policies to protect ePHIA from improper alteration or destruction.', category: 'Integrity', severity: 'high', status: 'compliant', evidenceRequired: ['Integrity controls', 'Change detection mechanisms'], riskLevel: 12, mappings: ['iso27001-A.12.2', 'nist-csf-PR.DS-6'] },
+   297→  { id: 'hipaa-21', frameworkId: 'hipaa', code: '164.312(e)', title: 'Transmission Security', description: 'Implement technical security measures to guard against unauthorized access during transmission.', category: 'Transmission Security', severity: 'critical', status: 'compliant', evidenceRequired: ['Encryption configuration', 'TLS certificates', 'VPN documentation'], riskLevel: 10, mappings: ['iso27001-A.14.1.3', 'pci-dss-4.1'] },
+   298→  { id: 'hipaa-22', frameworkId: 'hipaa', code: '164.500', title: 'Privacy Rule - General Requirement', description: 'Establish national standards for protection of individually identifiable health information.', category: 'Privacy Rule', severity: 'critical', status: 'compliant', evidenceRequired: ['Notice of Privacy Practices', 'Patient rights procedures'], riskLevel: 15, mappings: ['gdpr-art.5', 'soc2-CC7'] },
+   299→  { id: 'hipaa-23', frameworkId: 'hipaa', code: '164.502(a)', title: 'Minimum Necessary Standard', description: 'Use/disclose only minimum necessary PHI to accomplish intended purpose.', category: 'Privacy Rule', severity: 'high', status: 'partial', evidenceRequired: ['Minimum necessary policies', 'Role-based access limits'], riskLevel: 42, mappings: ['gdpr-art.5(1)(c)', 'iso27001-A.9.4.1'] },
+   300→  { id: 'hipaa-24', frameworkId: 'hipaa', code: '164.530(c)', title: 'Safeguards - Administrative', description: 'Implement administrative procedures to safeguard PHI.', category: 'Safeguards', severity: 'high', status: 'compliant', evidenceRequired: ['Administrative safeguards documentation', 'Training materials'], riskLevel: 18, mappings: ['iso27001-A.7'] }
+   301→];
+   302→
+   303→// PCI-DSS Controls
+   304→const PCI_DSS_CONTROLS: Omit<Control, 'evidenceUploaded'>[] = [
+   305→  { id: 'pci-1', frameworkId: 'pci-dss', code: 'Req. 1', title: 'Install and maintain network security controls', description: 'Process and requirement for installing and maintaining network security controls to protect cardholder data environment.', category: 'Network Security', severity: 'critical', status: 'compliant', evidenceRequired: ['Network diagram', 'Firewall ruleset review', 'Change control records'], riskLevel: 12, mappings: ['iso27001-A.13.1', 'nist-csf-PR.AC-5'] },
+   306→  { id: 'pci-2', frameworkId: 'pci-dss', code: 'Req. 2', title: 'Apply secure configurations to all system components', description: 'Ensure systems are configured securely with standard security configurations applied.', category: 'Configuration', severity: 'critical', status: 'partial', evidenceRequired: ['Configuration standards', 'Hardening guides', 'Baseline configurations'], riskLevel: 45, mappings: ['iso27001-A.14.2', 'nist-csf-PR.IP-1'] },
+   307→  { id: 'pci-3', frameworkId: 'pci-dss', code: 'Req. 3', title: 'Protect stored account data', description: 'Protect stored cardholder data through encryption, masking, hashing, or truncation.', category: 'Data Protection', severity: 'critical', status: 'compliant', evidenceRequired: ['Dataflow diagram', 'Encryption inventory', 'Key management procedures'], riskLevel: 15, mappings: ['gdpr-art.32', 'hipaa-164.312', 'iso27001-A.10.1'] },
+   308→  { id: 'pci-4', frameworkId: 'pci-dss', code: 'Req. 4', title: 'Protect cardholder data in transit', description: 'Encrypt cardholder data transmission over open, public networks using strong cryptography.', category: 'Data Protection', severity: 'critical', status: 'compliant', evidenceRequired: ['TLS configuration', 'Certificate inventory', 'Wireless encryption'], riskLevel: 10, mappings: ['hipaa-164.312(e)', 'iso27001-A.14.1.3'] },
+   309→  { id: 'pci-5', frameworkId: 'pci-dss', code: 'Req. 5', title: 'Protect all systems and networks from malicious software', description: 'Protect against malware through anti-malware solutions and periodic updates.', category: 'Malware Protection', severity: 'critical', status: 'compliant', evidenceRequired: ['Anti-malware solution', 'Update frequency', 'Scan reports'], riskLevel: 8, mappings: ['iso27001-A.12.2', 'nist-csf-DE.CM-4'] },
+   310→  { id: 'pci-6', frameworkId: 'pci-dss', code: 'Req. 6', title: 'Develop and maintain secure systems and software', description: 'Develop secure applications through secure development lifecycle practices.', category: 'Secure Development', severity: 'critical', status: 'partial', evidenceRequired: ['SDLC documentation', 'Secure coding standards', 'Code review process'], riskLevel: 52, mappings: ['iso27001-A.14.2', 'nist-csf-PR.IP-12'] },
+   311→  { id: 'pci-7', frameworkId: 'pci-dss', code: 'Req. 7', title: 'Restrict access to system components by business need-to-know', description: 'Limit access to cardholder data to those with legitimate business need.', category: 'Access Control', severity: 'critical', status: 'compliant', evidenceRequired: ['Access control policy', 'Role definitions', 'Need-to-know justification'], riskLevel: 12, mappings: ['hipaa-164.312(a)(4)', 'iso27001-A.9.4.1', 'gdpr-art.25'] },
+   312→  { id: 'pci-8', frameworkId: 'pci-dss', code: 'Req. 8', title: 'Identify users and authenticate access to system components', description: 'Implement strong authentication methods for accessing CDE components.', category: 'Authentication', severity: 'critical', status: 'compliant', evidenceRequired: ['Authentication policy', 'Password complexity rules', 'MFA configuration'], riskLevel: 10, mappings: ['iso27001-A.9.4.2', 'nist-csf-PR.AC-1'] },
+   313→  { id: 'pci-9', frameworkId: 'pci-dss', code: 'Req. 9', title: 'Restrict physical access to cardholder data', description: 'Restrict physical access to cardholder data to authorized personnel only.', category: 'Physical Security', severity: 'high', status: 'compliant', evidenceRequired: ['Physical access logs', 'Visitor management', 'Media disposal procedures'], riskLevel: 15, mappings: ['iso27001-A.11', 'hipaa-164.310(b)'] },
+   314→  { id: 'pci-10', frameworkId: 'pci-dss', code: 'Req. 10', title: 'Log and monitor all access to system components and cardholder data', description: 'Implement logging and monitoring to track, alert, and analyze activity.', category: 'Monitoring', severity: 'critical', status: 'partial', evidenceRequired: ['Logging policy', 'SIEM configuration', 'Alert thresholds'], riskLevel: 48, mappings: ['iso27001-A.12.4', 'nist-csf-DE.AE'] },
+   315→  { id: 'pci-11', frameworkId: 'pci-dss', code: 'Req. 11', title: 'Regularly test security systems and processes', description: 'Test security systems and processes regularly including vulnerability scans and penetration testing.', category: 'Testing', severity: 'critical', status: 'partial', evidenceRequired: ['Vulnerability scan reports', 'Penetration test report', 'Internal scan results'], riskLevel: 42, mappings: ['iso27001-A.14.2', 'nist-csf-DE.CM-8'] },
+   316→  { id: 'pci-12', frameworkId: 'pci-dss', code: 'Req. 12', title: 'Support information security with organizational policies and programs', description: 'Maintain policy addressing information security for employees and contractors.', category: 'Policy & Governance', severity: 'critical', status: 'compliant', evidenceRequired: ['Security policy', 'Risk assessment', 'Annual awareness training'], riskLevel: 18, mappings: ['iso27001-A.5', 'soc2-CC1', 'hipaa-164.308'] },
+   317→  { id: 'pci-13', frameworkId: 'pci-dss', code: 'Req. 1.1', title: 'Business Justification and Documentation', description: 'Document and justify all services, protocols, and ports allowed.', category: 'Network Security', severity: 'high', status: 'compliant', evidenceRequired: ['Port/service inventory', 'Business justification documents'], riskLevel: 10, mappings: [] },
+   318→  { id: 'pci-14', frameworkId: 'pci-dss', code: 'Req. 1.3', title: 'Secure Network Architecture', description: 'Deploy network segmentation between CDE and other networks.', category: 'Network Security', severity: 'critical', status: 'compliant', evidenceRequired: ['Segmentation diagram', 'ACL configurations', 'DMZ architecture'], riskLevel: 12, mappings: ['iso27001-A.13.1.3'] },
+   319→  { id: 'pci-15', frameworkId: 'pci-dss', code: 'Req. 3.x', title: 'Sensitive Authentication Data Storage Prohibition', description: 'Prohibit storage of sensitive authentication data after authorization.', category: 'Data Protection', severity: 'critical', status: 'compliant', evidenceRequired: ['Storage prohibition evidence', 'Data discovery scan'], riskLevel: 5, mappings: [] },
+   320→  { id: 'pci-16', frameworkId: 'pci-dss', code: 'Req. 6.4', title: 'Change Control Processes', description: 'Address common software vulnerabilities via change control processes.', category: 'Secure Development', severity: 'high', status: 'partial', evidenceRequired: ['Change control procedure', 'Vulnerability patching SLA'], riskLevel: 38, mappings: ['iso27001-A.12.1.2'] },
+   321→  { id: 'pci-17', frameworkId: 'pci-dss', code: 'Req. 8.3.1', title: 'Multi-Factor Authentication', description: 'Implement MFA for all access into CDE.', category: 'Authentication', severity: 'critical', status: 'compliant', evidenceRequired: ['MFA solution documentation', 'MFA coverage evidence'], riskLevel: 8, mappings: ['nist-csf-PR.AC-2'] },
+   322→  { id: 'pci-18', frameworkId: 'pci-dss', code: 'Req. 11.3.1', title: 'Penetration Testing', description: 'Perform penetration testing at least annually and after significant changes.', category: 'Testing', severity: 'critical', status: 'partial', evidenceRequired: ['Penetration test report', 'Methodology documentation', 'Remediation evidence'], riskLevel: 45, mappings: ['iso27001-A.14.2.7'] }
+   323→];
+   324→
+   325→// SOC 2 Controls
+   326→const SOC2_CONTROLS: Omit<Control, 'evidenceUploaded'>[] = [
+   327→  { id: 'soc2-1', frameworkId: 'soc2', code: 'CC1.1', title: 'Commitment to Integrity and Ethical Values', description: 'Management demonstrates commitment to integrity and ethical values.', category: 'Control Environment', severity: 'critical', status: 'compliant', evidenceRequired: ['Code of conduct', 'Ethics policy', 'Tone at top communications'], riskLevel: 10, mappings: ['iso27001-A.5.1', 'pci-dss-12.3'] },
+   328→  { id: 'soc2-2', frameworkId: 'soc2', code: 'CC1.2', title: 'Board Independence and Oversight', description: 'Board of directors demonstrates independence from management and exercises oversight.', category: 'Control Environment', severity: 'high', status: 'compliant', evidenceRequired: ['Board charter', 'Meeting minutes', 'Independence declarations'], riskLevel: 12, mappings: [] },
+   329→  { id: 'soc2-3', frameworkId: 'soc2', code: 'CC1.3', title: 'Organizational Structure', description: 'Management establishes structures, reporting lines, and authorities.', category: 'Control Environment', severity: 'high', status: 'compliant', evidenceRequired: ['Org chart', 'Job descriptions', 'Authority matrices'], riskLevel: 8, mappings: ['iso27001-A.6.1'] },
+   330→  { id: 'soc2-4', frameworkId: 'soc2', code: 'CC2.1', title: 'Risk Assessment Process', description: 'Entity specifies objectives with enough clarity to identify risks.', category: 'Risk Assessment', severity: 'critical', status: 'partial', evidenceRequired: ['Risk appetite statement', 'Objective documentation', 'Risk criteria'], riskLevel: 42, mappings: ['iso27001-A.5.6', 'nist-csf-ID.RA'] },
+   331→  { id: 'soc2-5', frameworkId: 'soc2', code: 'CC2.2', title: 'Fraud Risk Identification', description: 'Entity identifies and analyzes fraud risks related to objectives.', category: 'Risk Assessment', severity: 'high', status: 'compliant', evidenceRequired: ['Fraud risk assessment', 'Fraud scenarios', 'Anti-fraud program'], riskLevel: 18, mappings: [] },
+   332→  { id: 'soc2-6', frameworkId: 'soc2', code: 'CC3.1', title: 'Selection and Development of Controls', description: 'Entity selects and develops general controls over technology.', category: 'Control Activities', severity: 'critical', status: 'compliant', evidenceRequired: ['IT control framework', 'Control design documentation'], riskLevel: 15, mappings: ['iso27001-A.6', 'pci-dss-12.6'] },
+   333→  { id: 'soc2-7', frameworkId: 'soc2', code: 'CC3.2', title: 'Technology Change Management', description: 'Entity manages changes to technology to maintain continued operation.', category: 'Control Activities', severity: 'high', status: 'partial', evidenceRequired: ['Change management procedure', 'CAB meeting records', 'Emergency change process'], riskLevel: 38, mappings: ['iso27001-A.12.1.2', 'nist-csf-IP.DS-5'] },
+   334→  { id: 'soc2-8', frameworkId: 'soc2', code: 'CC4.1', title: 'Information Communication', description: 'Entity obtains or generates quality information for internal use.', category: 'Information & Communication', severity: 'high', status: 'compliant', evidenceRequired: ['Data quality standards', 'Reporting procedures'], riskLevel: 12, mappings: ['iso27001-A.4.1'] },
+   335→  { id: 'soc2-9', frameworkId: 'soc2', code: 'CC5.1', title: 'Ongoing and Separate Evaluations', description: 'Entity conducts ongoing and separate evaluations to determine if controls are operating effectively.', category: 'Monitoring Activities', severity: 'high', status: 'compliant', evidenceRequired: ['Internal audit plan', 'Control testing results', 'Deficiency tracking'], riskLevel: 18, mappings: ['iso27001-A.9.3', 'pci-dss-11.3'] },
+   336→  { id: 'soc2-10', frameworkId: 'soc2', code: 'CC6.1', title: 'Logical and Physical Access Controls', description: 'Entity restricts logical and physical access to assets to authorized users.', category: 'Common Criteria', severity: 'critical', status: 'compliant', evidenceRequired: ['Access control policy', 'Physical security procedures', 'Access reviews'], riskLevel: 12, mappings: ['iso27001-A.9', 'hipaa-164.312(a)', 'pci-dss-7'] },
+   337→  { id: 'soc2-11', frameworkId: 'soc2', code: 'CC6.2', title: 'System Account Management', description: 'Entity uses procedures to manage system accounts throughout lifecycle.', category: 'Common Criteria', severity: 'high', status: 'compliant', evidenceRequired: ['Account provisioning/deprovisioning', 'Privileged access management'], riskLevel: 15, mappings: ['iso27001-A.9.2', 'pci-dss-8.2'] },
+   338→  { id: 'soc2-12', frameworkId: 'soc2', code: 'CC6.3', title: 'Boundary Protection', description: 'Entity monitors and controls communications at external boundaries.', category: 'Common Criteria', severity: 'critical', status: 'compliant', evidenceRequired: ['Firewall rules', 'IDS/IPS configuration', 'DMZ architecture'], riskLevel: 10, mappings: ['iso27001-A.13.1', 'pci-dss-1.1'] },
+   339→  { id: 'soc2-13', frameworkId: 'soc2', code: 'CC6.6', title: 'Threat Management', description: 'Entity detects, protects against, and mitigates malware.', category: 'Common Criteria', severity: 'critical', status: 'compliant', evidenceRequired: ['Anti-malware solution', 'Threat intelligence feed', 'Incident response'], riskLevel: 12, mappings: ['iso27001-A.12.2', 'pci-dss-5'] },
+   340→  { id: 'soc2-14', frameworkId: 'soc2', code: 'CC6.7', title: 'Data Backup and Recovery', description: 'Entity backs up data and tests restoration capabilities.', category: 'Common Criteria', severity: 'critical', status: 'compliant', evidenceRequired: ['Backup policy', 'Restoration test results', 'RTO/RPO documentation'], riskLevel: 15, mappings: ['iso27001-A.12.3', 'hipaa-164.308(a)(7)'] },
+   341→  { id: 'soc2-15', frameworkId: 'soc2', code: 'CC6.8', title: 'Transaction Integrity', description: 'Entity implements input controls to ensure data completeness and validity.', category: 'Common Criteria', severity: 'high', status: 'compliant', evidenceRequired: ['Input validation rules', 'Error handling procedures'], riskLevel: 10, mappings: ['iso27001-A.14.1.1', 'pci-dss-6.5'] },
+   342→  { id: 'soc2-16', frameworkId: 'soc2', code: 'CC7.1', title: 'Detection of System Anomalies', description: 'Entity detects anomalies indicating potential security incidents.', category: 'Common Criteria', severity: 'high', status: 'partial', evidenceRequired: ['SIEM configuration', 'Alerting rules', 'Correlation rules'], riskLevel: 42, mappings: ['iso27001-A.16.1', 'nist-csf-DE.AE'] },
+   343→  { id: 'soc2-17', frameworkId: 'soc2', code: 'CC7.2', title: 'Incident Response', description: 'Entity responds to identified security incidents.', category: 'Common Criteria', severity: 'critical', status: 'compliant', evidenceRequired: ['IR plan', 'Playbooks', 'Incident log'], riskLevel: 15, mappings: ['iso27001-A.16', 'nist-csf-RS.RP'] },
+   344→  { id: 'soc2-18', frameworkId: 'soc2', code: 'CC7.3', title: 'Security Incident Tracking', description: 'Entity tracks and communicates security incident information.', category: 'Common Criteria', severity: 'high', status: 'compliant', evidenceRequired: ['Incident tracking system', 'Escalation procedures', 'Communication templates'], riskLevel: 12, mappings: ['iso27001-A.16.1.2'] },
+   345→  { id: 'soc2-19', frameworkId: 'soc2', code: 'CC7.4', title: 'Security Incident Resolution', description: 'Entity resolves security incidents and documents resolution activities.', category: 'Common Criteria', severity: 'high', status: 'compliant', evidenceRequired: ['Resolution procedures', 'Post-incident review', 'Lessons learned'], riskLevel: 14, mappings: ['iso27001-A.16.1.5'] },
+   346→  { id: 'soc2-20', frameworkId: 'soc2', code: 'CC8.1', title: 'Availability Monitoring', description: 'Entity monitors system components for availability.', category: 'Availability', severity: 'high', status: 'compliant', evidenceRequired: ['Monitoring tools', 'Uptime metrics', 'SLA documentation'], riskLevel: 10, mappings: ['iso27001-A.17.2.1'] }
+   347→];
+   348→
+   349→// ISO 27001 Controls
+   350→const ISO27001_CONTROLS: Omit<Control, 'evidenceUploaded'>[] = [
+   351→  { id: 'iso-1', frameworkId: 'iso27001', code: 'A.5.1', title: 'Policies for information security', description: 'Set of information security policies defined, approved, and communicated.', category: 'Organizational', severity: 'critical', status: 'compliant', evidenceRequired: ['ISMS policy', 'Policy approval records', 'Communication evidence'], riskLevel: 10, mappings: ['soc2-CC1', 'pci-dss-12.1', 'nist-csf-ID.GV-1'] },
+   352→  { id: 'iso-2', frameworkId: 'iso27001', code: 'A.5.4', title: 'Management responsibilities', description: 'Management direction and support for information security.', category: 'Organizational', severity: 'critical', status: 'compliant', evidenceRequired: ['Leadership commitment', 'Resource allocation', 'ISMS scope definition'], riskLevel: 12, mappings: ['soc2-CC1.1'] },
+   353→  { id: 'iso-3', frameworkId: 'iso27001', code: 'A.5.7', title: 'Threat intelligence', description: 'Information about threats collected and analyzed to produce threat intelligence.', category: 'Organizational', severity: 'high', status: 'partial', evidenceRequired: ['Threat intel feeds', 'Analysis reports', 'Integration with operations'], riskLevel: 45, mappings: ['nist-csf-DE.CM-4', 'soc2-CC6.6'] },
+   354→  { id: 'iso-4', frameworkId: 'iso27001', code: 'A.5.8', title: 'Information security in project management', description: 'Information security integrated into project management.', category: 'Organizational', severity: 'high', status: 'compliant', evidenceRequired: ['Project security requirements', 'Security gates', 'Project templates'], riskLevel: 18, mappings: ['pci-dss-6.4', 'nist-csf-PR.IP-12'] },
+   355→  { id: 'iso-5', frameworkId: 'iso27001', code: 'A.5.9', title: 'Inventory of information and assets', description: 'Inventory of information and associated assets maintained.', category: 'Organizational', severity: 'critical', status: 'compliant', evidenceRequired: ['Asset inventory', 'Classification scheme', 'Ownership assignment'], riskLevel: 12, mappings: ['pci-dss-1.1.2', 'gdpr-art.30'] },
+   356→  { id: 'iso-6', frameworkId: 'iso27001', code: 'A.5.12', title: 'Classification of information', description: 'Information classified according to information security needs.', category: 'Organizational', severity: 'high', status: 'compliant', evidenceRequired: ['Classification policy', 'Labels', 'Handling procedures'], riskLevel: 15, mappings: ['nist-csf-ID.AM-5', 'hipaa-164.530(c)'] },
+   357→  { id: 'iso-7', frameworkId: 'iso27001', code: 'A.5.14', title: 'Information transfer', description: 'Rules for information transfer established and enforced.', category: 'Organizational', severity: 'high', status: 'compliant', evidenceRequired: ['Transfer policy', 'Encryption standards', 'Secure channels'], riskLevel: 14, mappings: ['pci-dss-4.1', 'hipaa-164.312(e)'] },
+   358→  { id: 'iso-8', frameworkId: 'iso27001', code: 'A.5.15', title: 'Access control', description: 'Rules to control physical and logical access to information established.', category: 'Organizational', severity: 'critical', status: 'compliant', evidenceRequired: ['Access control policy', 'Role definitions', 'Privileged access procedures'], riskLevel: 12, mappings: ['pci-dss-7', 'soc2-CC6.1', 'hipaa-164.312(a)'] },
+   359→  { id: 'iso-9', frameworkId: 'iso27001', code: 'A.5.16', title: 'Identity management', description: 'Full life cycle of identities managed.', category: 'Organizational', severity: 'high', status: 'compliant', evidenceRequired: ['IAM policy', 'Provisioning/deprovisioning', 'Identity governance'], riskLevel: 15, mappings: ['pci-dss-8.2', 'soc2-CC6.2'] },
+   360→  { id: 'iso-10', frameworkId: 'iso27001', code: 'A.5.17', title: 'Authentication information', description: 'Authentication information protected and managed.', category: 'Organizational', severity: 'critical', status: 'compliant', evidenceRequired: ['Password policy', 'Credential storage', 'MFA implementation'], riskLevel: 10, mappings: ['pci-dss-8.2.4', 'nist-csf-PR.AC-1'] },
+   361→  { id: 'iso-11', frameworkId: 'iso27001', code: 'A.5.18', title: 'Access rights', description: 'Access rights established, documented, and reviewed.', category: 'Organizational', severity: 'high', status: 'partial', evidenceRequired: ['Access rights matrix', 'Review schedule', 'Segregation of duties'], riskLevel: 32, mappings: ['pci-dss-7.1', 'soc2-CC6.1'] },
+   362→  { id: 'iso-12', frameworkId: 'iso27001', code: 'A.5.19', title: 'Information security in supplier relationships', description: 'Supplier information security addressed in agreements.', category: 'Organizational', severity: 'high', status: 'partial', evidenceRequired: ['Vendor risk assessment', 'Contractual requirements', 'Audit rights'], riskLevel: 48, mappings: ['pci-dss-12.8', 'gdpr-art.28', 'soc2-CC9.2'] },
+   363→  { id: 'iso-13', frameworkId: 'iso27001', code: 'A.5.20', title: 'Addressing information security in supplier agreements', description: 'Information security requirements established in agreements.', category: 'Organizational', severity: 'high', status: 'partial', evidenceRequired: ['Security clauses', 'SLAs', 'Breach notification terms'], riskLevel: 44, mappings: ['gdpr-art.28'] },
+   364→  { id: 'iso-14', frameworkId: 'iso27001', code: 'A.5.21', title: 'Managing information security in ICT supply chain', description: 'ICT supply chain security managed.', category: 'Organizational', severity: 'high', status: 'not-assessed', evidenceRequired: ['Supply chain map', 'Vendor tiers', 'Continuity plans'], riskLevel: 52, mappings: ['nist-csf-SC.SC-1'] },
+   365→  { id: 'iso-15', frameworkId: 'iso27001', code: 'A.5.22', title: 'Managing information security in ICT service delivery', description: 'ICT service delivery monitored, reviewed, and managed.', category: 'Organizational', severity: 'medium', status: 'compliant', evidenceRequired: ['Service contracts', 'Performance metrics', 'SLA monitoring'], riskLevel: 18, mappings: ['soc2-CC7.1'] },
+   366→  { id: 'iso-16', frameworkId: 'iso27001', code: 'A.5.23', title: 'ICT readiness for business continuity', description: 'ICT readiness ensured for business continuity.', category: 'Organizational', severity: 'high', status: 'compliant', evidenceRequired: ['BCP documentation', 'DR tests', 'RTO/RPO targets'], riskLevel: 15, mappings: ['hipaa-164.308(a)(7)', 'pci-dss-9.5'] },
+   367→  { id: 'iso-17', frameworkId: 'iso27001', code: 'A.5.24', title: 'Information security event reporting', description: 'Events affecting information security reported promptly.', category: 'Organizational', severity: 'high', status: 'compliant', evidenceRequired: ['Event reporting procedure', 'Help desk integration', 'Escalation paths'], riskLevel: 12, mappings: ['iso27001-A.16', 'nist-csf-DE.AE-1'] },
+   368→  { id: 'iso-18', frameworkId: 'iso27001', code: 'A.5.25', title: 'Information security vulnerabilities reported', description: 'Vulnerabilities reported and acted upon.', category: 'Organizational', severity: 'high', status: 'compliant', evidenceRequired: ['Vulnerability management process', 'Patch management', 'CVE tracking'], riskLevel: 14, mappings: ['pci-dss-6.2', 'nist-csf-DE.CM-8'] },
+   369→  { id: 'iso-19', frameworkId: 'iso27001', code: 'A.5.26', title: 'Information security incident management', description: 'Incidents managed consistently using consistent processes.', category: 'Organizational', severity: 'critical', status: 'compliant', evidenceRequired: ['IR plan', 'Incident categories', 'Response team'], riskLevel: 12, mappings: ['soc2-CC7.2', 'nist-csf-RS.RP'] },
+   370→  { id: 'iso-20', frameworkId: 'iso27001', code: 'A.5.27', title: 'Assessment of information security', description: 'Effectiveness of ISMS evaluated regularly.', category: 'Organizational', severity: 'high', status: 'compliant', evidenceRequired: ['Internal audits', 'Management review', 'KPIs'], riskLevel: 16, mappings: ['soc2-CC5.1', 'pci-dss-11.3'] },
+   371→  { id: 'iso-21', frameworkId: 'iso27001', code: 'A.5.28', title: 'Compliance with policies and standards', description: 'Compliance with policies, standards, and requirements evaluated.', category: 'Organizational', severity: 'high', status: 'compliant', evidenceRequired: ['Compliance checks', 'Exception process', 'Evidence collection'], riskLevel: 14, mappings: [] },
+   372→  { id: 'iso-22', frameworkId: 'iso27001', code: 'A.5.29', title: 'Documentation of records', description: 'Records produced, controlled, and protected.', category: 'Organizational', severity: 'medium', status: 'compliant', evidenceRequired: ['Records management policy', 'Retention schedule', 'Archive procedures'], riskLevel: 10, mappings: ['gdpr-art.5(1)(e)'] },
+   373→  { id: 'iso-23', frameworkId: 'iso27001', code: 'A.5.30', title: 'Operational procedures', description: 'Operational procedures documented and available.', category: 'Organizational', severity: 'medium', status: 'compliant', evidenceRequired: ['Runbooks', 'SOPs', 'Knowledge base'], riskLevel: 8, mappings: [] },
+   374→  { id: 'iso-24', frameworkId: 'iso27001', code: 'A.5.33', title: 'Protection of records', description: 'Records protected from loss, destruction, falsification, unauthorized access.', category: 'Organizational', severity: 'medium', status: 'compliant', evidenceRequired: ['Record protection measures', 'Backup verification'], riskLevel: 10, mappings: ['hipaa-164.530(j)'] },
+   375→  { id: 'iso-25', frameworkId: 'iso27001', code: 'A.5.34', title: 'Privacy and protection of PII', description: 'Privacy and protection of PII ensured according to regulations.', category: 'Organizational', severity: 'critical', status: 'partial', evidenceRequired: ['Privacy policy', 'PII inventory', 'Consent mechanisms'], riskLevel: 42, mappings: ['gdpr-all', 'hipaa-privacy'] },
+   376→  { id: 'iso-26', frameworkId: 'iso27001', code: 'A.5.35', title: 'Independent review of information security', description: 'ISMS reviewed independently at planned intervals.', category: 'Organizational', severity: 'high', status: 'compliant', evidenceRequired: ['External audit reports', 'Certification status', 'Improvement actions'], riskLevel: 12, mappings: ['soc2-Type-II', 'pci-dss-QSA'] },
+   377→  { id: 'iso-27', frameworkId: 'iso27001', code: 'A.5.36', title: 'Compliance with cryptographic requirements', description: 'Cryptographic controls used in accordance with laws and regulations.', category: 'Organizational', severity: 'high', status: 'compliant', evidenceRequired: ['Crypto policy', 'Approved algorithms', 'Key lengths'], riskLevel: 10, mappings: ['pci-dss-3.5', 'nist-csf-PR.DS-1'] },
+   378→  { id: 'iso-28', frameworkId: 'iso27001', code: 'A.6.1', title: 'Screening', description: 'Background verification checks performed on candidates.', category: 'Human Resource', severity: 'high', status: 'compliant', evidenceRequired: ['Screening policy', 'Background check vendor', 'Check levels by role'], riskLevel: 12, mappings: ['soc2-CC1.4', 'pci-dss-8.4'] },
+   379→  { id: 'iso-29', frameworkId: 'iso27001', code: 'A.6.3', title: 'Terms and conditions of employment', description: 'Employment terms state responsibilities for information security.', category: 'Human Resource', severity: 'medium', status: 'compliant', evidenceRequired: ['Employment contracts', 'NDAs', 'Acceptable use policy'], riskLevel: 8, mappings: [] },
+   380→  { id: 'iso-30', frameworkId: 'iso27001', code: 'A.6.5', title: 'Responsibilities after termination', description: 'Information security responsibilities continue after termination.', category: 'Human Resource', severity: 'high', status: 'compliant', evidenceRequired: ['Termination checklist', 'Return of assets', 'Ongoing obligations'], riskLevel: 10, mappings: ['hipaa-164.308(a)(3)(iii)', 'pci-dss-8.3'] },
+   381→  { id: 'iso-31', frameworkId: 'iso27001', code: 'A.6.6', title: 'Confidentiality or non-disclosure agreements', description: 'NDAs reflecting organization\'s needs signed.', category: 'Human Resource', severity: 'medium', status: 'compliant', evidenceRequired: ['NDA template', 'Signed NDAs', 'NDA tracking'], riskLevel: 8, mappings: [] },
+   382→  { id: 'iso-32', frameworkId: 'iso27001', code: 'A.6.7', title: 'Remote working', description: 'Security measures implemented for remote working.', category: 'Human Resource', severity: 'high', status: 'partial', evidenceRequired: ['Remote work policy', 'Device requirements', 'Secure connectivity'], riskLevel: 38, mappings: ['nist-csf-PR.AC-3', 'pci-dss-1.1'] },
+   383→  { id: 'iso-33', frameworkId: 'iso27001', code: 'A.6.8', title: 'Information security awareness, education and training', description: 'Personnel receive awareness and training.', category: 'Human Resource', severity: 'high', status: 'compliant', evidenceRequired: ['Training program', 'Completion records', 'Phishing simulations'], riskLevel: 15, mappings: ['pci-dss-12.6', 'soc2-CC1.4'] },
+   384→  { id: 'iso-34', frameworkId: 'iso27001', code: 'A.7.1', title: 'Physical security perimeters', description: 'Perimeters secured against unauthorized access.', category: 'Physical Security', severity: 'high', status: 'compliant', evidenceRequired: ['Building security', 'Access badges', 'Visitor logs'], riskLevel: 12, mappings: ['pci-dss-9.1', 'hipaa-164.310(b)'] },
+   385→  { id: 'iso-35', frameworkId: 'iso27001', code: 'A.7.3', title: 'Securing offices, rooms and facilities', description: 'Offices, rooms, facilities secured and protected.', category: 'Physical Security', severity: 'high', status: 'compliant', evidenceRequired: ['Office security', 'Clean desk policy', 'Locking procedures'], riskLevel: 10, mappings: ['pci-dss-9.9'] },
+   386→  { id: 'iso-36', frameworkId: 'iso27001', code: 'A.7.6', title: 'Working in secure areas', description: 'Additional controls for secure areas.', category: 'Physical Security', severity: 'medium', status: 'compliant', evidenceRequired: ['Secure area procedures', 'Escort requirements'], riskLevel: 8, mappings: [] },
+   387→  { id: 'iso-37', frameworkId: 'iso27001', code: 'A.7.9', title: 'Security of assets off-premises', description: 'Assets off-premises protected appropriately.', category: 'Physical Security', severity: 'high', status: 'partial', evidenceRequired: ['Remote asset policy', 'Device encryption', 'Tracking mechanisms'], riskLevel: 35, mappings: ['nist-csf-PR.DS-2', 'pci-dss-9.3'] },
+   388→  { id: 'iso-38', frameworkId: 'iso27001', code: 'A.7.11', title: 'Supporting utilities', description: 'Utilities protected from failures and disruptions.', category: 'Physical Security', severity: 'high', status: 'compliant', evidenceRequired: ['UPS systems', 'Generator', 'Utility maintenance'], riskLevel: 12, mappings: ['hipaa-164.308(a)(7)(ii)(C)'] },
+   389→  { id: 'iso-39', frameworkId: 'iso27001', code: 'A.7.13', title: 'Cabling security', description: 'Power and data cabling protected from interception/damage.', category: 'Physical Security', severity: 'medium', status: 'compliant', evidenceRequired: ['Cable management', 'Fiber vs copper', 'Conduit usage'], riskLevel: 10, mappings: [] },
+   390→  { id: 'iso-40', frameworkId: 'iso27001', code: 'A.8.1', title: 'User endpoint devices', description: 'Information on user endpoints protected.', category: 'Technological', severity: 'high', status: 'compliant', evidenceRequired: ['Endpoint protection', 'MDM solution', 'Device encryption'], riskLevel: 14, mappings: ['pci-dss-1.4', 'nist-csf-PR.DS-2'] },
+   391→  { id: 'iso-41', frameworkId: 'iso27001', code: 'A.8.3', title: 'Termination and deactivation of assets', description: 'Assets reused, decommissioned, or disposed of properly.', category: 'Technological', severity: 'high', status: 'compliant', evidenceRequired: ['Disposal procedure', 'Wiping tools', 'Certificates of destruction'], riskLevel: 10, mappings: ['pci-dss-3.2', 'hipaa-164.310(d)(2)(i)'] },
+   392→  { id: 'iso-42', frameworkId: 'iso27001', code: 'A.8.7', title: 'Protection against malware', description: 'Malware protection implemented and maintained.', category: 'Technological', severity: 'critical', status: 'compliant', evidenceRequired: ['AV/EDR solution', 'Update frequency', 'Quarantine procedures'], riskLevel: 8, mappings: ['pci-dss-5.1', 'soc2-CC6.6'] },
+   393→  { id: 'iso-43', frameworkId: 'iso27001', code: 'A.8.8', title: 'Management of technical vulnerabilities', description: 'Timely information about vulnerabilities obtained and exposure evaluated.', category: 'Technological', severity: 'critical', status: 'partial', evidenceRequired: ['Vulnerability scanner', 'Patch management', 'Risk acceptance process'], riskLevel: 42, mappings: ['pci-dss-6.2', 'nist-csf-DE.CM-8'] },
+   394→  { id: 'iso-44', frameworkId: 'iso27001', code: 'A.8.9', title: 'Configuration management', description: 'Configurations set, documented, monitored, and reviewed.', category: 'Technological', severity: 'high', status: 'partial', evidenceRequired: ['CMDB', 'Baseline configs', 'Drift detection'], riskLevel: 38, mappings: ['pci-dss-2.2', 'nist-csf-PR.IP-1'] },
+   395→  { id: 'iso-45', frameworkId: 'iso27001', code: 'A.8.11', title: 'Data leakage prevention', description: 'Measures against data leakage implemented.', category: 'Technological', severity: 'high', status: 'partial', evidenceRequired: ['DLP solution', 'Data classification integration', 'Incident workflows'], riskLevel: 48, mappings: ['gdpr-art.32', 'hipaa-164.310(d)(1)'] },
+   396→  { id: 'iso-46', frameworkId: 'iso27001', code: 'A.8.12', title: 'Information backup', description: 'Appropriate backup copies made and tested.', category: 'Technological', severity: 'critical', status: 'compliant', evidenceRequired: ['Backup schedule', 'Restore tests', 'Offsite copies'], riskLevel: 12, mappings: ['hipaa-164.308(a)(7)(i)', 'pci-dss-9.5'] },
+   397→  { id: 'iso-47', frameworkId: 'iso27001', code: 'A.8.15', title: 'Logging', description: 'Logs produced, stored, protected, and analyzed.', category: 'Technological', severity: 'high', status: 'compliant', evidenceRequired: ['Logging policy', 'Log retention', 'Centralized logging'], riskLevel: 14, mappings: ['pci-dss-10.1', 'soc2-CC7.1'] },
+   398→  { id: 'iso-48', frameworkId: 'iso27001', code: 'A.8.19', title: 'Installation of software on operational systems', description: 'Software installation controlled.', category: 'Technological', severity: 'high', status: 'compliant', evidenceRequired: ['Software approval process', 'Whitelisting', 'Change management'], riskLevel: 12, mappings: ['pci-dss-6.4', 'nist-csf-PR.IP-12'] },
+   399→  { id: 'iso-49', frameworkId: 'iso27001', code: 'A.8.20', title: 'Security of networks', description: 'Networks secured and protected.', category: 'Technological', severity: 'critical', status: 'compliant', evidenceRequired: ['Network architecture', 'Segmentation', 'IDS/IPS'], riskLevel: 10, mappings: ['pci-dss-1.1', 'soc2-CC6.3'] },
+   400→  { id: 'iso-50', frameworkId: 'iso27001', code: 'A.8.21', title: 'Security of network services', description: 'Security mechanisms and service levels agreed and implemented.', category: 'Technological', severity: 'high', status: 'compliant', evidenceRequired: ['Network service agreements', 'SLAs', 'Security requirements'], riskLevel: 14, mappings: ['soc2-CC6.3'] },
+   401→  { id: 'iso-51', frameworkId: 'iso27001', code: 'A.8.22', title: 'Segregation of networks', description: 'Groups segregated, separated, and isolated.', category: 'Technological', severity: 'high', status: 'compliant', evidenceRequired: ['Network zones', 'VLANs', 'Firewall rules'], riskLevel: 12, mappings: ['pci-dss-1.3', 'hipaa-164.312(e)(1)'] },
+   402→  { id: 'iso-52', frameworkId: 'iso27001', code: 'A.8.23', title: 'Web filtering', description: 'Web access filtered to reduce exposure to attacks.', category: 'Technological', severity: 'medium', status: 'compliant', evidenceRequired: ['Web filter', 'Category blocking', 'Allow/block lists'], riskLevel: 10, mappings: [] },
+   403→  { id: 'iso-53', frameworkId: 'iso27001', code: 'A.8.24', title: 'Use of cryptography', description: 'Cryptography used to protect confidentiality/authenticity/integrity.', category: 'Technological', severity: 'critical', status: 'compliant', evidenceRequired: ['Encryption standards', 'Key management', 'TLS configuration'], riskLevel: 10, mappings: ['pci-dss-3.4', 'gdpr-art.32'] },
+   404→  { id: 'iso-54', frameworkId: 'iso27001', code: 'A.8.27', title: 'Exchange of information', description: 'Rules, procedures, and agreements for exchange of info.', category: 'Technological', severity: 'high', status: 'compliant', evidenceRequired: ['Secure transfer protocols', 'File sharing policy', 'Email security'], riskLevel: 12, mappings: ['pci-dss-4.1', 'hipaa-164.312(e)'] },
+   405→  { id: 'iso-55', frameworkId: 'iso27001', code: 'A.8.31', title: 'Separation of development, test and production environments', description: 'Development/test/production environments separated.', category: 'Technological', severity: 'high', status: 'compliant', evidenceRequired: ['Environment separation', 'Promotion process', 'Data masking'], riskLevel: 10, mappings: ['pci-dss-6.4.3', 'soc2-CC6.7'] }
+   406→];
+   407→
+   408→// NIST CSF Controls
+   409→const NIST_CSF_CONTROLS: Omit<Control, 'evidenceUploaded'>[] = [
+   410→  { id: 'nist-1', frameworkId: 'nist-csf', code: 'ID.AM-1', title: 'Asset Inventory', description: 'Maintain an inventory of physical and software assets.', category: 'Identify', severity: 'critical', status: 'compliant', evidenceRequired: ['Asset inventory', 'Discovery tools', 'Ownership assignment'], riskLevel: 10, mappings: ['iso27001-A.5.9', 'pci-dss-1.1.2'] },
+   411→  { id: 'nist-2', frameworkId: 'nist-csf', code: 'ID.AM-2', title: 'Software Platform Inventory', description: 'Maintain an inventory of software platforms and applications.', category: 'Identify', severity: 'high', status: 'compliant', evidenceRequired: ['Application portfolio', 'License management', 'Version tracking'], riskLevel: 12, mappings: ['iso27001-A.8.9'] },
+   412→  { id: 'nist-3', frameworkId: 'nist-csf', code: 'ID.AM-3', title: 'Organizational Communication and Data Flow', description: 'Document data flows between systems and organizations.', category: 'Identify', severity: 'high', status: 'partial', evidenceRequired: ['Data flow diagrams', 'System interfaces', 'Data classification'], riskLevel: 35, mappings: ['gdpr-art.30', 'iso27001-A.5.12'] },
+   413→  { id: 'nist-4', frameworkId: 'nist-csf', code: 'ID.AM-4', title: 'External Information System Catalog', description: 'Maintain catalog of external information systems.', category: 'Identify', severity: 'medium', status: 'compliant', evidenceRequired: ['External system inventory', 'Vendor list', 'Integration points'], riskLevel: 15, mappings: ['iso27001-A.5.19'] },
+   414→  { id: 'nist-5', frameworkId: 'nist-csf', code: 'ID.AM-5', title: 'Resources Prioritized Based on Risk Classification', description: 'Prioritize resources based on risk classification.', category: 'Identify', severity: 'high', status: 'compliant', evidenceRequired: ['Risk-based prioritization', 'Criticality ratings'], riskLevel: 14, mappings: ['iso27001-A.5.12'] },
+   415→  { id: 'nist-6', frameworkId: 'nist-csf', code: 'ID.AM-6', title: 'Cybersecurity Roles and Responsibilities', description: 'Define cybersecurity roles and responsibilities.', category: 'Identify', severity: 'high', status: 'compliant', evidenceRequired: ['RACI matrix', 'Job descriptions', 'Org chart'], riskLevel: 10, mappings: ['iso27001-A.5.4', 'soc2-CC1.3'] },
+   416→  { id: 'nist-7', frameworkId: 'nist-csf', code: 'ID.GV-1', title: 'Organizational Cybersecurity Policy', description: 'Establish cybersecurity policy.', category: 'Identify', severity: 'critical', status: 'compliant', evidenceRequired: ['Cybersecurity policy', 'Policy approval', 'Distribution evidence'], riskLevel: 8, mappings: ['iso27001-A.5.1', 'pci-dss-12.1'] },
+   417→  { id: 'nist-8', frameworkId: 'nist-csf', code: 'ID.GV-2', title: 'Prioritization of Cybersecurity Objectives', description: 'Prioritize cybersecurity objectives.', category: 'Identify', severity: 'high', status: 'compliant', evidenceRequired: ['Strategic alignment', 'Objectives hierarchy', 'KPIs'], riskLevel: 12, mappings: ['iso27001-A.5.4'] },
+   418→  { id: 'nist-9', frameworkId: 'nist-csf', code: 'ID.GV-3', title: 'Legal and Regulatory Requirements', description: 'Understand legal and regulatory requirements.', category: 'Identify', severity: 'high', status: 'compliant', evidenceRequired: ['Compliance register', 'Regulatory mapping', 'Legal counsel input'], riskLevel: 15, mappings: ['gdpr-all', 'hipaa-all', 'pci-dss-all'] },
+   419→  { id: 'nist-10', frameworkId: 'nist-csf', code: 'ID.RA-1', title: 'Asset Vulnerability Identification', description: 'Identify and document asset vulnerabilities.', category: 'Identify', severity: 'critical', status: 'partial', evidenceRequired: ['Vulnerability scans', 'Penetration tests', 'Risk assessments'], riskLevel: 42, mappings: ['iso27001-A.5.7', 'pci-dss-6.2', '11.3'] },
+   420→  { id: 'nist-11', frameworkId: 'nist-csf', code: 'ID.RA-2', title: 'Threat Identification', description: 'Identify and document threat actors and vectors.', category: 'Identify', severity: 'critical', status: 'partial', evidenceRequired: ['Threat modeling', 'Threat intel feeds', 'Attack surface analysis'], riskLevel: 48, mappings: ['iso27001-A.5.7', 'soc2-CC2.2'] },
+   421→  { id: 'nist-12', frameworkId: 'nist-csf', code: 'ID.RA-3', title: 'Vulnerability Discovery and Analysis', description: 'Discover and analyze vulnerabilities.', category: 'Identify', severity: 'high', status: 'compliant', evidenceRequired: ['Vuln scanning tools', 'CVSS scoring', 'Remediation tracking'], riskLevel: 18, mappings: ['iso27001-A.8.8'] },
+   422→  { id: 'nist-13', frameworkId: 'nist-csf', code: 'ID.RA-5', title: 'Understanding Threats and Vulnerabilities', description: 'Understand threats and vulnerabilities to internal/external systems.', category: 'Identify', severity: 'high', status: 'compliant', evidenceRequired: ['Risk register', 'Threat landscape reports'], riskLevel: 16, mappings: ['iso27001-A.5.7'] },
+   423→  { id: 'nist-14', frameworkId: 'nist-csf', code: 'ID.RA-6', title: 'Risk Response Strategy', description: 'Develop risk response strategies.', category: 'Identify', severity: 'high', status: 'compliant', evidenceRequired: ['Risk treatment options', 'Acceptance criteria', 'Mitigation plans'], riskLevel: 14, mappings: ['iso27001-A.5.8'] },
+   424→  { id: 'nist-15', frameworkId: 'nist-csf', code: 'ID.RM-1', title: 'Risk Management Processes', description: 'Establish risk management processes.', category: 'Identify', severity: 'critical', status: 'compliant', evidenceRequired: ['RMF implementation', 'Risk tolerance', 'Governance structure'], riskLevel: 10, mappings: ['iso27001-A.5.7', 'soc2-CC2.1'] },
+   425→  { id: 'nist-16', frameworkId: 'nist-csf', code: 'PR.AC-1', title: 'Identities and Credentials Managed', description: 'Manage identities and credentials.', category: 'Protect', severity: 'critical', status: 'compliant', evidenceRequired: ['IAM system', 'Provisioning workflow', 'Credential policy'], riskLevel: 8, mappings: ['iso27001-A.5.9', 'pci-dss-8.2'] },
+   426→  { id: 'nist-17', frameworkId: 'nist-csf', code: 'PR.AC-3', title: 'Remote Access Securely Managed', description: 'Manage remote access securely.', category: 'Protect', severity: 'high', status: 'partial', evidenceRequired: ['VPN/ZTNA', 'MFA for remote', 'Session controls'], riskLevel: 38, mappings: ['iso27001-A.6.7', 'pci-dss-1.1'] },
+   427→  { id: 'nist-18', frameworkId: 'nist-csf', code: 'PR.AC-4', title: 'Access Permissions', description: 'Access permissions are managed.', category: 'Protect', severity: 'high', status: 'compliant', evidenceRequired: ['RBAC model', 'Access reviews', 'SoD enforcement'], riskLevel: 12, mappings: ['iso27001-A.5.18', 'soc2-CC6.1'] },
+   428→  { id: 'nist-19', frameworkId: 'nist-csf', code: 'PR.DS-1', title: 'Data-at-Protection', description: 'Protect data at rest.', category: 'Protect', severity: 'critical', status: 'compliant', evidenceRequired: ['Encryption at rest', 'Key management', 'Database encryption'], riskLevel: 10, mappings: ['iso27001-A.8.24', 'pci-dss-3.4'] },
+   429→  { id: 'nist-20', frameworkId: 'nist-csf', code: 'PR.DS-2', title: 'Data-in-Transit Protection', description: 'Protect data in transit.', category: 'Protect', severity: 'critical', status: 'compliant', evidenceRequired: ['TLS configuration', 'Certificate management', 'Protocol standards'], riskLevel: 8, mappings: ['iso27001-A.8.24', 'pci-dss-4.1'] },
+   430→  { id: 'nist-21', frameworkId: 'nist-csf', code: 'PR.DS-5', title: 'Protections Against Data Leaks', description: 'Implement protections against data leaks.', category: 'Protect', severity: 'high', status: 'partial', evidenceRequired: ['DLP solution', 'Data classification', 'Exit point controls'], riskLevel: 45, mappings: ['iso27001-A.8.11', 'gdpr-art.32'] },
+   431→  { id: 'nist-22', frameworkId: 'nist-csf', code: 'PR.DS-6', title: 'Data Integrity Verification', description: 'Verify integrity of data.', category: 'Protect', severity: 'high', status: 'compliant', evidenceRequired: ['Checksums', 'Hashing', 'Tamper detection'], riskLevel: 12, mappings: ['iso27001-A.12.2', 'hipaa-164.312(c)'] },
+   432→  { id: 'nist-23', frameworkId: 'nist-csf', code: 'PR.PT-1', title: 'Audit Log Management', description: 'Manage audit/log records.', category: 'Protect', severity: 'high', status: 'compliant', evidenceRequired: ['Centralized logging', 'Log retention', 'Log protection'], riskLevel: 14, mappings: ['iso27001-A.8.15', 'pci-dss-10.1'] },
+   433→  { id: 'nist-24', frameworkId: 'nist-csf', code: 'DE.AE-1', title: 'Network Protective Measures', description: 'Deploy protective measures for network.', category: 'Detect', severity: 'high', status: 'compliant', evidenceRequired: ['Firewall rules', 'IDS/IPS', 'Network monitoring'], riskLevel: 10, mappings: ['iso27001-A.8.20', 'pci-dss-1.1'] },
+   434→  { id: 'nist-25', frameworkId: 'nist-csf', code: 'DE.AE-3', title: 'Event Detection', description: 'Detect events.', category: 'Detect', severity: 'high', status: 'partial', evidenceRequired: ['SIEM deployment', 'Detection rules', 'Alert tuning'], riskLevel: 42, mappings: ['iso27001-A.8.15', 'soc2-CC7.1'] },
+   435→  { id: 'nist-26', frameworkId: 'nist-csf', code: 'DE.CM-1', title: 'Network Monitoring', description: 'Monitor networks for potential cyber events.', category: 'Detect', severity: 'high', status: 'compliant', evidenceRequired: ['Network monitoring tools', 'Traffic analysis', 'Anomaly detection'], riskLevel: 12, mappings: ['iso27001-A.8.20'] },
+   436→  { id: 'nist-27', frameworkId: 'nist-csf', code: 'DE.CM-4', title: 'Malicious Code Detection', description: 'Detect malicious code.', category: 'Detect', severity: 'critical', status: 'compliant', evidenceRequired: ['AV/EDR', 'Behavioral analysis', 'Sandboxing'], riskLevel: 8, mappings: ['iso27001-A.8.7', 'pci-dss-5.1'] },
+   437→  { id: 'nist-28', frameworkId: 'nist-csf', code: 'DE.CM-8', title: 'Vulnerability Scans', description: 'Perform vulnerability scans.', category: 'Detect', severity: 'high', status: 'compliant', evidenceRequired: ['Scanner configuration', 'Schedule', 'Report distribution'], riskLevel: 15, mappings: ['iso27001-A.8.8', 'pci-dss-11.2'] },
+   438→  { id: 'nist-29', frameworkId: 'nist-csf', code: 'RS.RP-1', title: 'Incident Response Plan', description: 'Execute incident response plan.', category: 'Respond', severity: 'critical', status: 'compliant', evidenceRequired: ['IR plan', 'Playbooks', 'Team roster'], riskLevel: 10, mappings: ['iso27001-A.5.26', 'soc2-CC7.2'] },
+   439→  { id: 'nist-30', frameworkId: 'nist-csf', code: 'RS.CO-3', title: 'Incident Coordination', description: 'Coordinate incident handling.', category: 'Respond', severity: 'high', status: 'compliant', evidenceRequired: ['Coordination procedures', 'Escalation matrix', 'Comms plan'], riskLevel: 12, mappings: ['iso27001-A.5.24'] },
+   440→  { id: 'nist-31', frameworkId: 'nist-csf', code: 'RC.RP-1', title: 'Recovery Plan Execution', description: 'Execute recovery plan.', category: 'Recover', severity: 'critical', status: 'compliant', evidenceRequired: ['DR plan', 'Recovery procedures', 'RTO/RPO targets'], riskLevel: 12, mappings: ['iso27001-A.5.23', 'hipaa-164.308(a)(7)'] },
+   441→  { id: 'nist-32', frameworkId: 'nist-csf', code: 'RC.RP-2', title: 'Recovery Plan Improvement', description: 'Improve recovery planning.', category: 'Recover', severity: 'high', status: 'compliant', evidenceRequired: ['Lessons learned', 'Plan updates', 'Testing feedback'], riskLevel: 14, mappings: ['iso27001-A.17'] }
+   442→];
+   443→
+   444→// Combine all controls
+   445→const ALL_CONTROLS: Omit<Control, 'evidenceUploaded'>[] = [
+   446→  ...GDPR_CONTROLS,
+   447→  ...HIPAA_CONTROLS,
+   448→  ...PCI_DSS_CONTROLS,
+   449→  ...SOC2_CONTROLS,
+   450→  ...ISO27001_CONTROLS,
+   451→  ...NIST_CSF_CONTROLS
+   452→];
+   453→
+   454→// Add evidence to controls
+   455→function getControls(): Control[] {
+   456→  return ALL_CONTROLS.map(control => ({
+   457→    ...control,
+   458→    evidenceUploaded: generateEvidence(control.id)
+   459→  }));
+   460→}
+   461→
+   462→function generateEvidence(controlId: string): EvidenceItem[] {
+   463→  const statuses: ('approved' | 'pending' | 'rejected')[] = ['approved', 'pending'];
+   464→  const count = Math.floor(Math.random() * 3);
+   465→  
+   466→  const evidenceTypes = [
+   467→    { type: 'document/pdf', names: ['Policy Document.pdf', 'Procedure Manual.pdf', 'Evidence Report.pdf'] },
+   468→    { type: 'document/xlsx', names: ['Inventory Spreadsheet.xlsx', 'Risk Assessment.xlsx', 'Control Matrix.xlsx'] },
+   469→    { type: 'image/png', names: ['Screenshot.png', 'Configuration Proof.png', 'Dashboard Export.png'] },
+   470→    { type: 'text/plain', names: ['Configuration File.txt', 'Log Extract.txt', 'Script Output.txt'] }
+   471→  ];
+   472→  
+   473→  return Array.from({ length: count }, (_, i) => ({
+   474→    id: `ev-${controlId}-${i + 1}`,
+   475→    fileName: evidenceTypes[i % evidenceTypes.length].names[i % 3],
+   476→    type: evidenceTypes[i % evidenceTypes.length].type,
+   477→    uploadedAt: new Date(Date.now() - Math.random() * 90 * 24 * 60 * 60 * 1000).toISOString(),
+   478→    uploadedBy: ['admin@company.com', 'security@company.com', 'compliance@company.com'][i % 3],
+   479→    status: statuses[Math.floor(Math.random() * statuses.length)],
+   480→    size: Math.floor(Math.random() * 2000000) + 100000
+   481→  }));
+   482→}
+   483→
+   484→// Mock scans
+   485→const SCANS: Scan[] = [
+   486→  {
+   487→    id: 'scan-001',
+   488→    name: 'Q1 2024 Compliance Assessment',
+   489→    frameworks: ['gdpr', 'hipaa', 'pci-dss'],
+   490→    status: 'completed',
+   491→    progress: 100,
+   492→    startedAt: '2024-01-15T08:00:00Z',
+   493→    completedAt: '2024-01-15T09:30:00Z',
+   494→    results: [
+   495→      { frameworkId: 'gdpr', score: 78, compliant: 156, partial: 34, nonCompliant: 12, notAssessed: 8, controls: [] },
+   496→      { frameworkId: 'hipaa', score: 85, compliant: 62, partial: 12, nonCompliant: 4, notAssessed: 0, controls: [] },
+   497→      { frameworkId: 'pci-dss', score: 92, compliant: 58, partial: 5, nonCompliant: 1, notAssessed: 0, controls: [] }
+   498→    ],
+   499→    overallScore: 85,
+   500→    totalControls: 241,
+   501→    compliantControls: 276,
+   502→    partialControls: 51,
+   503→    nonCompliantControls: 17
+   504→  },
+   505→  {
+   506→    id: 'scan-002',
+   507→    name: 'ISO 27001 Certification Prep',
+   508→    frameworks: ['iso27001'],
+   509→    status: 'completed',
+   510→    progress: 100,
+   511→    startedAt: '2024-02-20T10:00:00Z',
+   512→    completedAt: '2024-02-20T12:00:00Z',
+   513→    results: [
+   514→      { frameworkId: 'iso27001', score: 81, compliant: 88, partial: 18, nonCompliant: 8, notAssessed: 0, controls: [] }
+   515→    ],
+   516→    overallScore: 81,
+   517→    totalControls: 114,
+   518→    compliantControls: 88,
+   519→    partialControls: 18,
+   520→    nonCompliantControls: 8
+   521→  },
+   522→  {
+   523→    id: 'scan-003',
+   524→    name: 'SOC 2 Type II Readiness',
+   525→    frameworks: ['soc2'],
+   526→    status: 'running',
+   527→    progress: 67,
+   528→    startedAt: '2024-03-10T14:00:00Z',
+   529→    results: [],
+   530→    overallScore: 74,
+   531→    totalControls: 93,
+   532→    compliantControls: 65,
+   533→    partialControls: 18,
+   534→    nonCompliantControls: 10
+   535→  },
+   536→  {
+   537→    id: 'scan-004',
+   538→    name: 'Full Compliance Audit - All Frameworks',
+   539→    frameworks: ['gdpr', 'hipaa', 'pci-dss', 'soc2', 'iso27001', 'nist-csf'],
+   540→    status: 'scheduled',
+   541→    progress: 0,
+   542→    startedAt: '2024-04-01T09:00:00Z',
+   543→    results: [],
+   544→    overallScore: 0,
+   545→    totalControls: 556,
+   546→    compliantControls: 0,
+   547→    partialControls: 0,
+   548→    nonCompliantControls: 0
+   549→  }
+   550→];
+   551→
+   552→// Mock remediation tasks
+   553→const REMEDIATION_TASKS: RemediationTask[] = [
+   554→  { id: 'task-001', controlId: 'gdpr-23', controlCode: 'Art. 44', title: 'Implement SCCs for International Transfers', description: 'Execute standard contractual clauses with all international vendors processing EU personal data', priority: 'critical', status: 'in-progress', assignedTo: 'legal@company.com', dueDate: '2024-05-15', estimatedHours: 40, actualHours: 25, progress: 62, createdAt: '2024-03-01T10:00:00Z', updatedAt: '2024-03-20T14:00:00Z' },
+   555→  { id: 'task-002', controlId: 'gdpr-10', controlCode: 'Art. 18', title: 'Implement Restriction Flags in Database', description: 'Add restriction flagging capability to customer database schema', priority: 'high', status: 'open', assignedTo: 'engineering@company.com', dueDate: '2024-06-01', estimatedHours: 80, progress: 0, createdAt: '2024-03-05T09:00:00Z', updatedAt: '2024-03-05T09:00:00Z' },
+   556→  { id: 'task-003', controlId: 'pci-2', controlCode: 'Req. 2', title: 'Complete Server Hardening Initiative', description: 'Apply CIS benchmarks to all production servers', priority: 'critical', status: 'in-progress', assignedTo: 'ops@company.com', dueDate: '2024-04-30', estimatedHours: 120, actualHours: 75, progress: 63, createdAt: '2024-02-15T08:00:00Z', updatedAt: '2024-03-22T16:00:00Z' },
+   557→  { id: 'task-004', controlId: 'iso-43', controlCode: 'A.8.8', title: 'Automate Vulnerability Patching', description: 'Implement automated patch management for critical vulnerabilities', priority: 'high', status: 'testing', assignedTo: 'security@company.com', dueDate: '2024-04-15', estimatedHours: 60, actualHours: 48, progress: 80, createdAt: '2024-02-20T11:00:00Z', updatedAt: '2024-03-25T10:00:00Z' },
+   558→  { id: 'task-005', controlId: 'hipaa-16', controlCode: '164.310(a)(2)', title: 'Update Disaster Recovery Plan', description: 'Revise DR plan to include RTO/RPO targets and test results', priority: 'high', status: 'open', assignedTo: 'it@company.com', dueDate: '2024-05-30', estimatedHours: 40, progress: 0, createdAt: '2024-03-10T14:00:00Z', updatedAt: '2024-03-10T14:00:00Z' },
+   559→  { id: 'task-006', controlId: 'soc2-7', controlCode: 'CC3.2', title: 'Enhance Change Management Process', description: 'Implement formal CAB process with emergency change procedures', priority: 'medium', status: 'open', assignedTo: 'pmo@company.com', dueDate: '2024-07-01', estimatedHours: 60, progress: 0, createdAt: '2024-03-12T09:00:00Z', updatedAt: '2024-03-12T09:00:00Z' },
+   560→  { id: 'task-007', controlId: 'pci-10', controlCode: 'Req. 10', title: 'Enhance SIEM Correlation Rules', description: 'Add additional correlation rules for PCI-specific threat patterns', priority: 'high', status: 'in-progress', assignedTo: 'soc@company.com', dueDate: '2024-04-20', estimatedHours: 35, actualHours: 18, progress: 51, createdAt: '2024-03-08T10:00:00Z', updatedAt: '2024-03-24T11:00:00Z' },
+   561→  { id: 'task-008', controlId: 'iso-37', controlCode: 'A.7.9', title: 'Implement Device Encryption Policy', description: 'Ensure all laptops and mobile devices have full disk encryption enabled', priority: 'medium', status: 'completed', assignedTo: 'helpdesk@company.com', dueDate: '2024-03-15', estimatedHours: 20, actualHours: 22, progress: 100, createdAt: '2024-02-01T08:00:00Z', updatedAt: '2024-03-14T16:00:00Z' }
+   562→];
+   563→
+   564→// Mock policies
+   565→const POLICIES: PolicyDocument[] = [
+   566→  { id: 'pol-001', title: 'Information Security Policy', version: '3.2', category: 'Governance', frameworks: ['iso27001', 'soc2', 'nist-csf'], status: 'approved', owner: 'CISO', lastReviewed: '2024-01-15', nextReview: '2025-01-15', description: 'Overarching policy governing information security across the organization.' },
+   567→  { id: 'pol-002', title: 'Data Protection Policy (GDPR)', version: '2.1', category: 'Privacy', frameworks: ['gdpr', 'iso27001'], status: 'approved', owner: 'DPO', lastReviewed: '2024-02-01', nextReview: '2025-02-01', description: 'Policy governing processing of personal data in accordance with GDPR.' },
+   568→  { id: 'pol-003', title: 'HIPAA Privacy and Security Policies', version: '4.0', category: 'Healthcare', frameworks: ['hipaa'], status: 'approved', owner: 'Privacy Officer', lastReviewed: '2024-02-20', nextReview: '2025-02-20', description: 'Comprehensive HIPAA Privacy and Security Rule policies.' },
+   569→  { id: 'pol-004', title: 'PCI-DSS Payment Card Handling Policy', version: '2.5', category: 'Payment', frameworks: ['pci-dss'], status: 'review', owner: 'CFO', lastReviewed: '2024-03-01', nextReview: '2024-09-01', description: 'Policy for handling, storing, and transmitting payment card data.' },
+   570→  { id: 'pol-005', title: 'Acceptable Use Policy', version: '2.0', category: 'General', frameworks: ['iso27001', 'soc2', 'nist-csf'], status: 'approved', owner: 'HR Director', lastReviewed: '2024-01-10', nextReview: '2025-01-10', description: 'Defines acceptable use of company IT resources.' },
+   571→  { id: 'pol-006', title: 'Incident Response Plan', version: '3.1', category: 'Operations', frameworks: ['iso27001', 'soc2', 'nist-csf', 'pci-dss'], status: 'approved', owner: 'CSIRT Lead', lastReviewed: '2024-03-01', nextReview: '2024-09-01', description: 'Procedures for detecting, responding to, and recovering from security incidents.' },
+   572→  { id: 'pol-007', title: 'Vendor Risk Management Policy', version: '1.5', category: 'Third Party', frameworks: ['iso27001', 'soc2', 'pci-dss'], status: 'draft', owner: 'Procurement', lastReviewed: '2024-02-15', nextReview: '2024-08-15', description: 'Policy for assessing and managing third-party vendor security risks.' },
+   573→  { id: 'pol-008', title: 'Business Continuity Plan', version: '2.3', category: 'Operations', frameworks: ['iso27001', 'hipaa', 'soc2'], status: 'approved', owner: 'COO', lastReviewed: '2024-02-28', nextReview: '2024-08-28', description: 'Plan for maintaining business operations during disruptions.' },
+   574→  { id: 'pol-009', title: 'Data Retention and Disposal Policy', version: '1.8', category: 'Data Governance', frameworks: ['gdpr', 'hipaa', 'iso27001'], status: 'approved', owner: 'Records Manager', lastReviewed: '2024-01-20', nextReview: '2025-01-20', description: 'Guidelines for retaining and disposing of data in compliance with regulations.' },
+   575→  { id: 'pol-010', title: 'Access Control Policy', version: '2.2', category: 'Security', frameworks: ['iso27001', 'soc2', 'pci-dss', 'nist-csf', 'hipaa'], status: 'approved', owner: 'IAM Team Lead', lastReviewed: '2024-03-05', nextReview: '2024-09-05', description: 'Policy governing user access to systems and data.' }
+   576→];
+   577→
+   578→// Mock audit trail
+   579→const AUDIT_TRAIL: AuditTrailEntry[] = [
+   580→  { id: 'audit-001', timestamp: '2024-03-25T14:32:00Z', userId: 'admin@company.com', action: 'SCAN_STARTED', resourceType: 'scan', resourceId: 'scan-003', details: 'Started SOC 2 Type II Readiness scan', ipAddress: '192.168.1.100' },
+   581→  { id: 'audit-002', timestamp: '2024-03-25T14:15:00Z', userId: 'security@company.com', action: 'CONTROL_STATUS_UPDATED', resourceType: 'control', resourceId: 'iso-43', details: 'Changed A.8.8 status from non-compliant to partial', ipAddress: '192.168.1.105' },
+   582→  { id: 'audit-003', timestamp: '2024-03-25T13:45:00Z', userId: 'compliance@company.com', action: 'EVIDENCE_UPLOADED', resourceType: 'evidence', resourceId: 'ev-pci-10-1', details: 'Uploaded vulnerability scan report for Req. 10', ipAddress: '192.168.1.110' },
+   583→  { id: 'audit-004', timestamp: '2024-03-25T12:20:00Z', userId: 'legal@company.com', action: 'REMEDIATION_TASK_UPDATED', resourceType: 'task', resourceId: 'task-001', details: 'Updated task progress to 62%', ipAddress: '192.168.1.115' },
+   584→  { id: 'audit-005', timestamp: '2024-03-25T11:00:00Z', userId: 'dpo@company.com', action: 'POLICY_REVIEWED', resourceType: 'policy', resourceId: 'pol-002', details: 'Completed annual review of Data Protection Policy', ipAddress: '192.168.1.120' },
+   585→  { id: 'audit-006', timestamp: '2024-03-24T16:45:00Z', userId: 'admin@company.com', action: 'SCAN_COMPLETED', resourceType: 'scan', resourceId: 'scan-002', details: 'ISO 27001 Certification Prep scan completed with score 81%', ipAddress: '192.168.1.100' },
+   586→  { id: 'audit-007', timestamp: '2024-03-24T15:30:00Z', userId: 'security@company.com', action: 'CONTROL_STATUS_UPDATED', resourceType: 'control', resourceId: 'pci-6', details: 'Changed Req. 6 status from non-compliant to partial', ipAddress: '192.168.1.105' },
+   587→  { id: 'audit-008', timestamp: '2024-03-24T14:10:00Z', userId: 'ops@company.com', action: 'REMEDIATION_TASK_COMPLETED', resourceType: 'task', resourceId: 'task-008', details: 'Completed device encryption policy implementation', ipAddress: '192.168.1.125' },
+   588→  { id: 'audit-009', timestamp: '2024-03-23T10:00:00Z', userId: 'ciso@company.com', action: 'REPORT_GENERATED', resourceType: 'report', resourceId: 'rpt-q1-2024', details: 'Generated Q1 2024 Executive Summary Report', ipAddress: '192.168.1.130' },
+   589→  { id: 'audit-010', timestamp: '2024-03-22T09:30:00Z', userId: 'admin@company.com', action: 'USER_LOGIN', resourceType: 'user', resourceId: 'admin', details: 'Successful login from corporate network', ipAddress: '192.168.1.100' }
+   590→];
+   591→
+   592→// Generate gap analysis
+   593→function generateGapAnalysis(frameworkId?: string): GapAnalysis[] {
+   594→  const frameworks = frameworkId ? [frameworkId] : FRAMEWORKS.map(f => f.id);
+   595→  
+   596→  return frameworks.map(fid => {
+   597→    const controls = ALL_CONTROLS.filter(c => c.frameworkId === fid);
+   598→    const gaps = controls.filter(c => c.status !== 'compliant').map(c => ({
+   599→      controlId: c.id,
+   600→      code: c.code,
+   601→      title: c.title,
+   602→      currentStatus: c.status,
+   603→      targetStatus: 'compliant',
+   604→      gapDescription: c.remediation || `Implementation needed for ${c.code}: ${c.title}`,
+   605→      effort: c.severity === 'critical' ? 'high' : c.severity === 'high' ? 'medium' : 'low' as 'low' | 'medium' | 'high',
+   606→      priority: c.riskLevel
+   607→    }));
+   608→    
+   609→    return {
+   610→      frameworkId: fid,
+   611→      totalGaps: gaps.length,
+   612→      criticalGaps: gaps.filter(g => g.priority >= 70).length,
+   613→      highGaps: gaps.filter(g => g.priority >= 50 && g.priority < 70).length,
+   614→      mediumGaps: gaps.filter(g => g.priority >= 30 && g.priority < 50).length,
+   615→      lowGaps: gaps.filter(g => g.priority < 30).length,
+   616→      gaps: gaps.slice(0, 20)
+   617→    };
+   618→  });
+   619→}
+   620→
+   621→// Generate risk assessment
+   622→function generateRiskAssessment(frameworkId?: string): RiskAssessment[] {
+   623→  const frameworks = frameworkId ? [frameworkId] : FRAMEWORKS.map(f => f.id);
+   624→  
+   625→  return frameworks.map(fid => {
+   626→    const controls = ALL_CONTROLS.filter(c => c.frameworkId === fid && c.status !== 'compliant');
+   627→    
+   628→    const risks: RiskItem[] = controls.map(c => ({
+   629→      controlId: c.id,
+   630→      code: c.code,
+   631→      title: c.title,
+   632→      likelihood: Math.min(10, Math.ceil(c.riskLevel / 10)),
+   633→      impact: c.severity === 'critical' ? 10 : c.severity === 'high' ? 8 : c.severity === 'medium' ? 5 : 3,
+   634→      riskScore: c.riskLevel,
+   635→      category: c.category,
+   636→      mitigation: c.remediation || `Implement controls for ${c.code}`
+   637→    }));
+   638→    
+   639→    return {
+   640→      id: `ra-${fid}`,
+   641→      frameworkId: fid,
+   642→      controlCount: controls.length,
+   643→      highRiskCount: risks.filter(r => r.riskScore >= 70).length,
+   644→      mediumRiskCount: risks.filter(r => r.riskScore >= 40 && r.riskScore < 70).length,
+   645→      lowRiskCount: risks.filter(r => r.riskScore < 40).length,
+   646→      risks: risks.sort((a, b) => b.riskScore - a.riskScore).slice(0, 25)
+   647→    };
+   648→  });
+   649→}
+   650→
+   651→// Generate dashboard metrics
+   652→function getDashboardMetrics(): DashboardMetrics {
+   653→  const now = new Date();
+   654→  const trendData: TrendPoint[] = [];
+   655→  
+   656→  for (let i = 11; i >= 0; i--) {
+   657→    const date = new Date(now.getFullYear(), now.getMonth() - i, 1);
+   658→    trendData.push({
+   659→      date: date.toISOString().split('T')[0],
+   660→      score: 70 + Math.floor(Math.random() * 20) + (12 - i) * 0.5
+   661→    });
+   662→  }
+   663→  
+   664→  const frameworkScores: FrameworkScore[] = FRAMEWORKS.map((f, idx) => {
+   665→    const baseScore = [78, 85, 92, 74, 81, 79][idx];
+   666→    return {
+   667→      frameworkId: f.id,
+   668→      frameworkName: f.name,
+   669→      score: baseScore + Math.floor(Math.random() * 5),
+   670→      change: Math.floor(Math.random() * 6) - 2
+   671→    };
+   672→  });
+   673→  
+   674→  return {
+   675→    totalScans: SCANS.length,
+   676→    activeScans: SCANS.filter(s => s.status === 'running').length,
+   677→    averageScore: Math.round(frameworkScores.reduce((a, b) => a + b.score, 0) / frameworkScores.length),
+   678→    criticalIssues: ALL_CONTROLS.filter(c => c.severity === 'critical' && c.status !== 'compliant').length,
+   679→    openRemediations: REMEDIATION_TASKS.filter(t => t.status !== 'completed').length,
+   680→    policiesDueForReview: POLICIES.filter(p => new Date(p.nextReview) <= new Date(now.getTime() + 90 * 24 * 60 * 60 * 1000)).length,
+   681→    lastScanDate: SCANS.find(s => s.status === 'completed')?.startedAt || now.toISOString(),
+   682→    trendData,
+   683→    frameworkScores
+   684→  };
+   685→}
+   686→
+   687→// ============== ROUTES ==============
+   688→
+   689→const server = serve({
+   690→  port: PORT,
+   691→  async fetch(req) {
+   692→    const url = new URL(req.url);
+   693→    const path = url.pathname;
+   694→    const method = req.method;
+   695→
+   696→    // CORS headers
+   697→    const corsHeaders = {
+   698→      'Access-Control-Allow-Origin': '*',
+   699→      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+   700→      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+   701→      'Content-Type': 'application/json'
+   702→    };
+   703→
+   704→    // Handle preflight
+   705→    if (method === 'OPTIONS') {
+   706→      return new Response(null, { headers: corsHeaders });
+   707→    }
+   708→
+   709→    try {
+   710→      // GET / - Service Info
+   711→      if (path === '/' && method === 'GET') {
+   712→        return Response.json({
+   713→          service: 'Compliance Scanner',
+   714→          version: '1.0.0',
+   715→          description: 'Multi-framework compliance auditing tool supporting GDPR, HIPAA, PCI-DSS, SOC2, ISO 27001, NIST CSF',
+   716→          port: PORT,
+   717→          endpoints: [
+   718→            '/api/health',
+   719→            '/api/frameworks',
+   720→            '/api/scan/start',
+   721→            '/api/scans',
+   722→            '/api/scans/:id',
+   723→            '/api/controls',
+   724→            '/api/controls/:framework',
+   725→            '/api/controls/:id',
+   726→            '/api/gap-analysis',
+   727→            '/api/risk-assessment',
+   728→            '/api/report/compliance',
+   729→            '/api/report/executive',
+   730→            '/api/remediation',
+   731→            '/api/policies',
+   732→            '/api/audit-trail',
+   733→            '/api/dashboard/metrics'
+   734→          ],
+   735→          supportedFrameworks: FRAMEWORKS.map(f => f.id),
+   736→          timestamp: new Date().toISOString()
+   737→        }, { headers: corsHeaders });
+   738→      }
+   739→
+   740→      // GET /api/health - Health Check
+   741→      if (path === '/api/health' && method === 'GET') {
+   742→        return Response.json({
+   743→          status: 'healthy',
+   744→          uptime: process.uptime(),
+   745→          memory: {
+   746→            used: Math.round(process.memoryUsage().heapUsed / 1024 / 1024),
+   747→            total: Math.round(process.memoryUsage().heapTotal / 1024 / 1024)
+   748→          },
+   749→          timestamp: new Date().toISOString()
+   750→        }, { headers: corsHeaders });
+   751→      }
+   752→
+   753→      // GET /api/frameworks - Available Frameworks
+   754→      if (path === '/api/frameworks' && method === 'GET') {
+   755→        return Response.json({
+   756→          frameworks: FRAMEWORKS,
+   757→          total: FRAMEWORKS.length
+   758→        }, { headers: corsHeaders });
+   759→      }
+   760→
+   761→      // POST /api/scan/start - Start New Scan
+   762→      if (path === '/api/scan/start' && method === 'POST') {
+   763→        const body = await req.json();
+   764→        const newScan: Scan = {
+   765→          id: `scan-${String(SCANS.length + 1).padStart(3, '0')}`,
+   766→          name: body.name || `Scan ${new Date().toLocaleDateString()}`,
+   767→          frameworks: body.frameworks || ['gdpr'],
+   768→          status: 'running',
+   769→          progress: 0,
+   770→          startedAt: new Date().toISOString(),
+   771→          results: [],
+   772→          overallScore: 0,
+   773→          totalControls: body.frameworks?.reduce((acc: number, fid: string) => 
+   774→            acc + ALL_CONTROLS.filter(c => c.frameworkId === fid).length, 0) || 0,
+   775→          compliantControls: 0,
+   776→          partialControls: 0,
+   777→          nonCompliantControls: 0
+   778→        };
+   779→        
+   780→        SCANS.unshift(newScan);
+   781→        
+   782→        // Simulate scan completion after delay
+   783→        setTimeout(() => {
+   784→          const scanIdx = SCANS.findIndex(s => s.id === newScan.id);
+   785→          if (scanIdx !== -1) {
+   786→            SCANS[scanIdx].status = 'completed';
+   787→            SCANS[scanIdx].progress = 100;
+   788→            SCANS[scanIdx].completedAt = new Date().toISOString();
+   789→            
+   790→            // Generate mock results
+   791→            SCANS[scanIdx].results = newScan.frameworks.map(fid => {
+   792→              const controls = ALL_CONTROLS.filter(c => c.frameworkId === fid);
+   793→              const compliant = controls.filter(c => c.status === 'compliant').length;
+   794→              const partial = controls.filter(c => c.status === 'partial').length;
+   795→              const nonCompliant = controls.filter(c => c.status === 'non-compliant').length;
+   796→              
+   797→              return {
+   798→                frameworkId: fid,
+   799→                score: Math.round(((compliant * 100) + (partial * 50)) / controls.length),
+   800→                compliant,
+   801→                partial,
+   802→                nonCompliant,
+   803→                notAssessed: controls.filter(c => c.status === 'not-assessed').length,
+   804→                controls: []
+   805→              };
+   806→            });
+   807→            
+   808→            SCANS[scanIdx].overallScore = Math.round(
+   809→              SCANS[scanIdx].results.reduce((a, r) => a + r.score, 0) / SCANS[scanIdx].results.length
+   810→            );
+   811→          }
+   812→        }, 30000); // 30 seconds simulation
+   813→        
+   814→        return Response.json({
+   815→          success: true,
+   816→          scan: newScan,
+   817→          message: 'Scan initiated successfully'
+   818→        }, { status: 201, headers: corsHeaders });
+   819→      }
+   820→
+   821→      // GET /api/scans - List Scans
+   822→      if (path === '/api/scans' && method === 'GET') {
+   823→        const limit = parseInt(url.searchParams.get('limit') || '20');
+   824→        const offset = parseInt(url.searchParams.get('offset') || '0');
+   825→        const status = url.searchParams.get('status');
+   826→        
+   827→        let filteredScans = [...SCANS];
+   828→        if (status) {
+   829→          filteredScans = filteredScans.filter(s => s.status === status);
+   830→        }
+   831→        
+   832→        return Response.json({
+   833→          scans: filteredScans.slice(offset, offset + limit),
+   834→          total: filteredScans.length,
+   835→          pagination: { limit, offset, hasMore: offset + limit < filteredScans.length }
+   836→        }, { headers: corsHeaders });
+   837→      }
+   838→
+   839→      // GET /api/scans/:id - Scan Detail
+   840→      if (path.match(/^\/api\/scans\//) && method === 'GET') {
+   841→        const scanId = path.split('/')[3];
+   842→        const scan = SCANS.find(s => s.id === scanId);
+   843→        
+   844→        if (!scan) {
+   845→          return Response.json({ error: 'Scan not found' }, { status: 404, headers: corsHeaders });
+   846→        }
+   847→        
+   848→        return Response.json({ scan }, { headers: corsHeaders });
+   849→      }
+   850→
+   851→      // DELETE /api/scans/:id - Delete Scan
+   852→      if (path.match(/^\/api\/scans\//) && method === 'DELETE') {
+   853→        const scanId = path.split('/')[3];
+   854→        const scanIdx = SCANS.findIndex(s => s.id === scanId);
+   855→        
+   856→        if (scanIdx === -1) {
+   857→          return Response.json({ error: 'Scan not found' }, { status: 404, headers: corsHeaders });
+   858→        }
+   859→        
+   860→        SCANS.splice(scanIdx, 1);
+   861→        return Response.json({ success: true, message: 'Scan deleted' }, { headers: corsHeaders });
+   862→      }
+   863→
+   864→      // GET /api/controls - All Controls
+   865→      if (path === '/api/controls' && method === 'GET') {
+   866→        const framework = url.searchParams.get('framework');
+   867→        const status = url.searchParams.get('status');
+   868→        const severity = url.searchParams.get('severity');
+   869→        const search = url.searchParams.get('search');
+   870→        const page = parseInt(url.searchParams.get('page') || '1');
+   871→        const pageSize = parseInt(url.searchParams.get('pageSize') || '50');
+   872→        
+   873→        let controls = getControls();
+   874→        
+   875→        if (framework) {
+   876→          controls = controls.filter(c => c.frameworkId === framework);
+   877→        }
+   878→        if (status) {
+   879→          controls = controls.filter(c => c.status === status);
+   880→        }
+   881→        if (severity) {
+   882→          controls = controls.filter(c => c.severity === severity);
+   883→        }
+   884→        if (search) {
+   885→          const searchLower = search.toLowerCase();
+   886→          controls = controls.filter(c => 
+   887→            c.code.toLowerCase().includes(searchLower) ||
+   888→            c.title.toLowerCase().includes(searchLower) ||
+   889→            c.description.toLowerCase().includes(searchLower)
+   890→          );
+   891→        }
+   892→        
+   893→        const total = controls.length;
+   894→        const start = (page - 1) * pageSize;
+   895→        const paginatedControls = controls.slice(start, start + pageSize);
+   896→        
+   897→        return Response.json({
+   898→          controls: paginatedControls,
+   899→          total,
+   900→          pagination: { page, pageSize, totalPages: Math.ceil(total / pageSize), hasMore: start + pageSize < total }
+   901→        }, { headers: corsHeaders });
+   902→      }
+   903→
+   904→      // GET /api/controls/:framework - Controls by Framework
+   905→      if (path.match(/^\/api\/controls\/(gdpr|hipaa|pci-dss|soc2|iso27001|nist-csf)$/) && method === 'GET') {
+   906→        const frameworkId = path.split('/')[3];
+   907→        const controls = getControls().filter(c => c.frameworkId === frameworkId);
+   908→        
+   909→        const summary = {
+   910→          framework: FRAMEWORKS.find(f => f.id === frameworkId),
+   911→          total: controls.length,
+   912→          byStatus: {
+   913→            compliant: controls.filter(c => c.status === 'compliant').length,
+   914→            partial: controls.filter(c => c.status === 'partial').length,
+   915→            'non-compliant': controls.filter(c => c.status === 'non-compliant').length,
+   916→            'not-assessed': controls.filter(c => c.status === 'not-assessed').length,
+   917→            'not-applicable': controls.filter(c => c.status === 'not-applicable').length
+   918→          },
+   919→          bySeverity: {
+   920→            critical: controls.filter(c => c.severity === 'critical').length,
+   921→            high: controls.filter(c => c.severity === 'high').length,
+   922→            medium: controls.filter(c => c.severity === 'medium').length,
+   923→            low: controls.filter(c => c.severity === 'low').length
+   924→          },
+   925→          controls
+   926→        };
+   927→        
+   928→        return Response.json(summary, { headers: corsHeaders });
+   929→      }
+   930→
+   931→      // GET /api/controls/:id - Control Detail
+   932→      if (path.match(/^\/api\/controls\/[^/]+$/) && !path.match(/\/(gdpr|hipaa|pci-dss|soc2|iso27001|nist-csf)/) && method === 'GET') {
+   933→        const controlId = path.split('/')[3];
+   934→        const control = getControls().find(c => c.id === controlId);
+   935→        
+   936→        if (!control) {
+   937→          return Response.json({ error: 'Control not found' }, { status: 404, headers: corsHeaders });
+   938→        }
+   939→        
+   940→        const framework = FRAMEWORKS.find(f => f.id === control.frameworkId);
+   941→        const relatedControls = getControls()
+   942→          .filter(c => c.mappings.includes(control.code) || control.mappings.includes(c.code))
+   943→          .slice(0, 10);
+   944→        
+   945→        return Response.json({
+   946→          control,
+   947→          framework,
+   948→          relatedControls,
+   949→          evidenceStats: {
+   950→            total: control.evidenceUploaded.length,
+   951→            approved: control.evidenceUploaded.filter(e => e.status === 'approved').length,
+   952→            pending: control.evidenceUploaded.filter(e => e.status === 'pending').length,
+   953→            rejected: control.evidenceUploaded.filter(e => e.status === 'rejected').length
+   954→          }
+   955→        }, { headers: corsHeaders });
+   956→      }
+   957→
+   958→      // PUT /api/controls/:id/status - Update Control Status
+   959→      if (path.match(/^\/api\/controls\/[^/]+\/status/) && method === 'PUT') {
+   960→        const controlId = path.split('/')[3];
+   961→        const body = await req.json();
+   962→        const controls = getControls();
+   963→        const controlIdx = controls.findIndex(c => c.id === controlId);
+   964→        
+   965→        if (controlIdx === -1) {
+   966→          return Response.json({ error: 'Control not found' }, { status: 404, headers: corsHeaders });
+   967→        }
+   968→        
+   969→        const validStatuses = ['compliant', 'partial', 'non-compliant', 'not-assessed', 'not-applicable'];
+   970→        if (!validStatuses.includes(body.status)) {
+   971→          return Response.json({ error: 'Invalid status value' }, { status: 400, headers: corsHeaders });
+   972→        }
+   973→        
+   974→        // Update would happen here in real implementation
+   975→        
+   976→        return Response.json({
+   977→          success: true,
+   978→          controlId,
+   979→          previousStatus: controls[controlIdx].status,
+   980→          newStatus: body.status,
+   981→          updatedBy: body.updatedBy || 'system',
+   982→          timestamp: new Date().toISOString()
+   983→        }, { headers: corsHeaders });
+   984→      }
+   985→
+   986→      // POST /api/controls/:id/evidence - Upload Evidence
+   987→      if (path.match(/^\/api\/controls\/[^/]+\/evidence/) && method === 'POST') {
+   988→        const controlId = path.split('/')[3];
+   989→        const body = await req.json();
+   990→        const control = getControls().find(c => c.id === controlId);
+   991→        
+   992→        if (!control) {
+   993→          return Response.json({ error: 'Control not found' }, { status: 404, headers: corsHeaders });
+   994→        }
+   995→        
+   996→        const newEvidence: EvidenceItem = {
+   997→          id: `ev-${controlId}-${Date.now()}`,
+   998→          fileName: body.fileName || 'uploaded_file.pdf',
+   999→          type: body.type || 'application/pdf',
+  1000→          uploadedAt: new Date().toISOString(),
+  1001→          uploadedBy: body.uploadedBy || 'user@company.com',
+  1002→          status: 'pending',
+  1003→          size: body.size || 0
+  1004→        };
+  1005→        
+  1006→        return Response.json({
+  1007→          success: true,
+  1008→          evidence: newEvidence,
+  1009→          message: 'Evidence uploaded successfully, pending review'
+  1010→        }, { status: 201, headers: corsHeaders });
+  1011→      }
+  1012→
+  1013→      // GET /api/gap-analysis - Gap Analysis
+  1014→      if (path === '/api/gap-analysis' && method === 'GET') {
+  1015→        const framework = url.searchParams.get('framework');
+  1016→        const analyses = generateGapAnalysis(framework || undefined);
+  1017→        
+  1018→        return Response.json({
+  1019→          analyses,
+  1020→          summary: {
+  1021→            totalGaps: analyses.reduce((a, ana) => a + ana.totalGaps, 0),
+  1022→            criticalGaps: analyses.reduce((a, ana) => a + ana.criticalGaps, 0),
+  1023→            highGaps: analyses.reduce((a, ana) => a + ana.highGaps, 0),
+  1024→            mediumGaps: analyses.reduce((a, ana) => a + ana.mediumGaps, 0),
+  1025→            lowGaps: analyses.reduce((a, ana) => a + ana.lowGaps, 0)
+  1026→          }
+  1027→        }, { headers: corsHeaders });
+  1028→      }
+  1029→
+  1030→      // GET /api/risk-assessment - Risk Assessment
+  1031→      if (path === '/api/risk-assessment' && method === 'GET') {
+  1032→        const framework = url.searchParams.get('framework');
+  1033→        const assessments = generateRiskAssessment(framework || undefined);
+  1034→        
+  1035→        return Response.json({
+  1036→          assessments,
+  1037→          summary: {
+  1038→            totalRisks: assessments.reduce((a, ra) => a + ra.controlCount, 0),
+  1039→            highRiskTotal: assessments.reduce((a, ra) => a + ra.highRiskCount, 0),
+  1040→            mediumRiskTotal: assessments.reduce((a, ra) => a + ra.mediumRiskCount, 0),
+  1041→            lowRiskTotal: assessments.reduce((a, ra) => a + ra.lowRiskCount, 0),
+  1042→            avgRiskScore: Math.round(
+  1043→              assessments.flatMap(ra => ra.risks).reduce((a, r) => a + r.riskScore, 0) / 
+  1044→              assessments.flatMap(ra => ra.risks).length
+  1045→            )
+  1046→          }
+  1047→        }, { headers: corsHeaders });
+  1048→      }
+  1049→
+  1050→      // GET /api/report/compliance - Compliance Report
+  1051→      if (path === '/api/report/compliance' && method === 'GET') {
+  1052→        const format = url.searchParams.get('format') || 'json';
+  1053→        const framework = url.searchParams.get('framework');
+  1054→        
+  1055→        const report = {
+  1056→          generatedAt: new Date().toISOString(),
+  1057→          reportPeriod: {
+  1058→            from: new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString(),
+  1059→            to: new Date().toISOString()
+  1060→          },
+  1061→          executiveSummary: {
+  1062→            overallComplianceScore: 82,
+  1063→            frameworksAssessed: framework ? [framework] : FRAMEWORKS.map(f => f.id),
+  1064→            totalControls: framework ? ALL_CONTROLS.filter(c => c.frameworkId === framework).length : ALL_CONTROLS.length,
+  1065→            compliantPercentage: 68,
+  1066→            issuesRequiringAttention: 47,
+  1067→            criticalFindings: 8
+  1068→          },
+  1069→          frameworkDetails: (framework ? [framework] : FRAMEWORKS.map(f => f.id)).map(fid => {
+  1070→            const controls = ALL_CONTROLS.filter(c => c.frameworkId === fid);
+  1071→            const fw = FRAMEWORKS.find(f => f.id === fid)!;
+  1072→            return {
+  1073→              framework: fw.name,
+  1074→              version: fw.version,
+  1075→              totalControls: controls.length,
+  1076→              scores: {
+  1077→                overall: Math.round((controls.filter(c => c.status === 'compliant').length * 100 + 
+  1078→                  controls.filter(c => c.status === 'partial').length * 50) / controls.length),
+  1079→                compliant: controls.filter(c => c.status === 'compliant').length,
+  1080→                partial: controls.filter(c => c.status === 'partial').length,
+  1081→                nonCompliant: controls.filter(c => c.status === 'non-compliant').length,
+  1082→                notAssessed: controls.filter(c => c.status === 'not-assessed').length
+  1083→              },
+  1084→              criticalIssues: controls.filter(c => c.severity === 'critical' && c.status !== 'compliant')
+  1085→            };
+  1086→          }),
+  1087→          recommendations: [
+  1088→            { priority: 'critical', item: 'Implement standard contractual clauses for international data transfers (GDPR Art. 44)' },
+  1089→            { priority: 'high', item: 'Complete server hardening initiative with CIS benchmarks (PCI-DSS Req. 2)' },
+  1090→            { priority: 'high', item: 'Automate vulnerability patching workflow (ISO 27001 A.8.8)' },
+  1091→            { priority: 'medium', item: 'Enhance SIEM correlation rules for PCI patterns (PCI-DSS Req. 10)' },
+  1092→            { priority: 'medium', item: 'Update disaster recovery plan with latest RTO/RPO targets (HIPAA 164.310)' }
+  1093→          ]
+  1094→        };
+  1095→        
+  1096→        if (format === 'json') {
+  1097→          return Response.json(report, { headers: corsHeaders });
+  1098→        } else {
+  1099→          return Response.json({ 
+  1100→            message: 'Export format requested', 
+  1101→            format,
+  1102→            downloadUrl: `/api/download/report-${Date.now()}.${format}` 
+  1103→          }, { headers: corsHeaders });
+  1104→        }
+  1105→      }
+  1106→
+  1107→      // GET /api/report/executive - Executive Summary
+  1108→      if (path === '/api/report/executive' && method === 'GET') {
+  1109→        const executiveSummary = {
+  1110→          generatedAt: new Date().toISOString(),
+  1111→          preparedFor: 'Executive Leadership Team',
+  1112→          keyMetrics: {
+  1113→            overallComplianceHealth: 'Good',
+  1114→            complianceScore: 82,
+  1115→            scoreTrend: '+5%',
+  1116→            frameworksInScope: 6,
+  1117→            totalControlsMonitored: 556,
+  1118→            controlsCompliant: 380,
+  1119→            controlsWithIssues: 176,
+  1120→            criticalActionsRequired: 8,
+  1121→            daysUntilNextAudit: 127
+  1122→          },
+  1123→          frameworkStatus: FRAMEWORKS.map((f, idx) => {
+  1124→            const scores = [78, 85, 92, 74, 81, 79];
+  1125→            return {
+  1126→              framework: f.name,
+  1127→              score: scores[idx],
+  1128→              status: scores[idx] >= 90 ? 'Excellent' : scores[idx] >= 80 ? 'Good' : scores[idx] >= 70 ? 'Fair' : 'Needs Attention',
+  1129→              change: '+2%',
+  1130→              lastAssessed: f.lastUpdated
+  1131→            };
+  1132→          }),
+  1133→          topRisks: [
+  1134→            { rank: 1, title: 'International Data Transfer Non-Compliance', framework: 'GDPR', potentialFine: '€20M or 4% revenue', status: 'In Progress' },
+  1135→            { rank: 2, title: 'Server Configuration Weaknesses', framework: 'PCI-DSS', potentialFine: '$100K-$500K', status: 'In Progress' },
+  1136→            { rank: 3, title: 'Vulnerability Management Gaps', framework: 'ISO 27001', potentialFine: 'Certification Risk', status: 'In Progress' },
+  1137→            { rank: 4, title: 'DR Plan Outdated', framework: 'HIPAA', potentialFine: '$50K-$250K', status: 'Open' },
+  1138→            { rank: 5, title: 'Change Control Improvements Needed', framework: 'SOC 2', potentialFine: 'Audit Finding', status: 'Open' }
+  1139→          ],
+  1140→          remediationProgress: {
+  1141→            totalTasks: REMEDIATION_TASKS.length,
+  1142→            completed: REMEDIATION_TASKS.filter(t => t.status === 'completed').length,
+  1143→            inProgress: REMEDIATION_TASKS.filter(t => t.status === 'in-progress').length,
+  1144→            open: REMEDIATION_TASKS.filter(t => t.status === 'open').length,
+  1145→            completionRate: Math.round(REMEDIATION_TASKS.filter(t => t.status === 'completed').length / REMEDIATION_TASKS.length * 100)
+  1146→          },
+  1147→          budgetConsiderations: {
+  1148→            estimatedRemediationCost: '$450,000',
+  1149→            projectedAuditCost: '$150,000',
+  1150→            toolInvestmentNeeded: '$75,000',
+  1151→            recommendedBudgetIncrease: '12%'
+  1152→          },
+  1153→          boardRecommendations: [
+  1154→            'Approve budget allocation for GDPR international transfer compliance project',
+  1155→            'Prioritize PCI-DSS server hardening before QSA assessment',
+  1156→            'Authorize additional headcount for compliance team (2 FTE)',
+  1157→            'Schedule quarterly compliance update briefings for board'
+  1158→          ]
+  1159→        };
+  1160→        
+  1161→        return Response.json(executiveSummary, { headers: corsHeaders });
+  1162→      }
+  1163→
+  1164→      // GET /api/remediation - Remediation Recommendations
+  1165→      if (path === '/api/remediation' && method === 'GET') {
+  1166→        const status = url.searchParams.get('status');
+  1167→        const priority = url.searchParams.get('priority');
+  1168→        
+  1169→        let tasks = [...REMEDIATION_TASKS];
+  1170→        
+  1171→        if (status) {
+  1172→          tasks = tasks.filter(t => t.status === status);
+  1173→        }
+  1174→        if (priority) {
+  1175→          tasks = tasks.filter(t => t.priority === priority);
+  1176→        }
+  1177→        
+  1178→        return Response.json({
+  1179→          tasks,
+  1180→          summary: {
+  1181→            total: tasks.length,
+  1182→            byStatus: {
+  1183→              open: tasks.filter(t => t.status === 'open').length,
+  1184→              'in-progress': tasks.filter(t => t.status === 'in-progress').length,
+  1185→              testing: tasks.filter(t => t.status === 'testing').length,
+  1186→              completed: tasks.filter(t => t.status === 'completed').length,
+  1187→              deferred: tasks.filter(t => t.status === 'deferred').length
+  1188→            },
+  1189→            byPriority: {
+  1190→              critical: tasks.filter(t => t.priority === 'critical').length,
+  1191→              high: tasks.filter(t => t.priority === 'high').length,
+  1192→              medium: tasks.filter(t => t.priority === 'medium').length,
+  1193→              low: tasks.filter(t => t.priority === 'low').length
+  1194→            },
+  1195→            totalEstimatedHours: tasks.reduce((a, t) => a + t.estimatedHours, 0),
+  1196→            totalActualHours: tasks.reduce((a, t) => a + (t.actualHours || 0), 0),
+  1197→            overdueTasks: tasks.filter(t => new Date(t.dueDate) < new Date() && t.status !== 'completed').length
+  1198→          }
+  1199→        }, { headers: corsHeaders });
+  1200→      }
+  1201→
+  1202→      // POST /api/remediation/task - Create Remediation Task
+  1203→      if (path === '/api/remediation/task' && method === 'POST') {
+  1204→        const body = await req.json();
+  1205→        
+  1206→        const newTask: RemediationTask = {
+  1207→          id: `task-${String(REMEDIATION_TASKS.length + 1).padStart(3, '0')}`,
+  1208→          controlId: body.controlId || '',
+  1209→          controlCode: body.controlCode || '',
+  1210→          title: body.title || 'New Remediation Task',
+  1211→          description: body.description || '',
+  1212→          priority: body.priority || 'medium',
+  1213→          status: 'open',
+  1214→          assignedTo: body.assignedTo || '',
+  1215→          dueDate: body.dueDate || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
+  1216→          estimatedHours: body.estimatedHours || 8,
+  1217→          progress: 0,
+  1218→          createdAt: new Date().toISOString(),
+  1219→          updatedAt: new Date().toISOString()
+  1220→        };
+  1221→        
+  1222→        REMEDIATION_TASKS.push(newTask);
+  1223→        
+  1224→        return Response.json({
+  1225→          success: true,
+  1226→          task: newTask,
+  1227→          message: 'Remediation task created successfully'
+  1228→        }, { status: 201, headers: corsHeaders });
+  1229→      }
+  1230→
+  1231→      // GET /api/policies - Policy Library
+  1232→      if (path === '/api/policies' && method === 'GET') {
+  1233→        const category = url.searchParams.get('category');
+  1234→        const status = url.searchParams.get('status');
+  1235→        const framework = url.searchParams.get('framework');
+  1236→        
+  1237→        let policies = [...POLICIES];
+  1238→        
+  1239→        if (category) {
+  1240→          policies = policies.filter(p => p.category === category);
+  1241→        }
+  1242→        if (status) {
+  1243→          policies = policies.filter(p => p.status === status);
+  1244→        }
+  1245→        if (framework) {
+  1246→          policies = policies.filter(p => p.frameworks.includes(framework));
+  1247→        }
+  1248→        
+  1249→        return Response.json({
+  1250→          policies,
+  1251→          categories: [...new Set(POLICIES.map(p => p.category))],
+  1252→          summary: {
+  1253→            total: policies.length,
+  1254→            approved: policies.filter(p => p.status === 'approved').length,
+  1255→            draft: policies.filter(p => p.status === 'draft').length,
+  1256→            review: policies.filter(p => p.status === 'review').length,
+  1257→            archived: policies.filter(p => p.status === 'archived').length,
+  1258→            dueForReview: policies.filter(p => new Date(p.nextReview) <= new Date(Date.now() + 90 * 24 * 60 * 60 * 1000)).length
+  1259→          }
+  1260→        }, { headers: corsHeaders });
+  1261→      }
+  1262→
+  1263→      // POST /api/policies/create - Create Policy
+  1264→      if (path === '/api/policies/create' && method === 'POST') {
+  1265→        const body = await req.json();
+  1266→        
+  1267→        const newPolicy: PolicyDocument = {
+  1268→          id: `pol-${String(POLICIES.length + 1).padStart(3, '0')}`,
+  1269→          title: body.title || 'New Policy',
+  1270→          version: '1.0',
+  1271→          category: body.category || 'General',
+  1272→          frameworks: body.frameworks || [],
+  1273→          status: 'draft',
+  1274→          owner: body.owner || '',
+  1275→          lastReviewed: new Date().toISOString().split('T')[0],
+  1276→          nextReview: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
+  1277→          description: body.description || ''
+  1278→        };
+  1279→        
+  1280→        POLICIES.push(newPolicy);
+  1281→        
+  1282→        return Response.json({
+  1283→          success: true,
+  1284→          policy: newPolicy,
+  1285→          message: 'Policy created successfully'
+  1286→        }, { status: 201, headers: corsHeaders });
+  1287→      }
+  1288→
+  1289→      // GET /api/audit-trail - Audit Trail
+  1290→      if (path === '/api/audit-trail' && method === 'GET') {
+  1291→        const limit = parseInt(url.searchParams.get('limit') || '50');
+  1292→        const offset = parseInt(url.searchParams.get('offset') || '0');
+  1293→        const action = url.searchParams.get('action');
+  1294→        const resourceType = url.searchParams.get('resourceType');
+  1295→        const fromDate = url.searchParams.get('fromDate');
+  1296→        const toDate = url.searchParams.get('toDate');
+  1297→        
+  1298→        let trail = [...AUDIT_TRAIL];
+  1299→        
+  1300→        if (action) {
+  1301→          trail = trail.filter(e => e.action === action);
+  1302→        }
+  1303→        if (resourceType) {
+  1304→          trail = trail.filter(e => e.resourceType === resourceType);
+  1305→        }
+  1306→        if (fromDate) {
+  1307→          trail = trail.filter(e => e.timestamp >= fromDate);
+  1308→        }
+  1309→        if (toDate) {
+  1310→          trail = trail.filter(e => e.timestamp <= toDate);
+  1311→        }
+  1312→        
+  1313→        return Response.json({
+  1314→          entries: trail.slice(offset, offset + limit),
+  1315→          total: trail.length,
+  1316→          pagination: { limit, offset, hasMore: offset + limit < trail.length },
+  1317→          actionTypes: [...new Set(AUDIT_TRAIL.map(e => e.action))],
+  1318→          resourceTypes: [...new Set(AUDIT_TRAIL.map(e => e.resourceType))]
+  1319→        }, { headers: corsHeaders });
+  1320→      }
+  1321→
+  1322→      // GET /api/dashboard/metrics - Dashboard Statistics
+  1323→      if (path === '/api/dashboard/metrics' && method === 'GET') {
+  1324→        const metrics = getDashboardMetrics();
+  1325→        
+  1326→        return Response.json(metrics, { headers: corsHeaders });
+  1327→      }
+  1328→
+  1329→      // 404 Not Found
+  1330→      return Response.json({ 
+  1331→        error: 'Not Found', 
+  1332→        path,
+  1333→        availableEndpoints: [
+  1334→          'GET /',
+  1335→          'GET /api/health',
+  1336→          'GET /api/frameworks',
+  1337→          'POST /api/scan/start',
+  1338→          'GET /api/scans',
+  1339→          'GET /api/scans/:id',
+  1340→          'DELETE /api/scans/:id',
+  1341→          'GET /api/controls',
+  1342→          'GET /api/controls/:framework',
+  1343→          'GET /api/controls/:id',
+  1344→          'PUT /api/controls/:id/status',
+  1345→          'POST /api/controls/:id/evidence',
+  1346→          'GET /api/gap-analysis',
+  1347→          'GET /api/risk-assessment',
+  1348→          'GET /api/report/compliance',
+  1349→          'GET /api/report/executive',
+  1350→          'GET /api/remediation',
+  1351→          'POST /api/remediation/task',
+  1352→          'GET /api/policies',
+  1353→          'POST /api/policies/create',
+  1354→          'GET /api/audit-trail',
+  1355→          'GET /api/dashboard/metrics'
+  1356→        ]
+  1357→      }, { status: 404, headers: corsHeaders });
+  1358→
+  1359→    } catch (error) {
+  1360→      console.error('Server error:', error);
+  1361→      return Response.json({ 
+  1362→        error: 'Internal Server Error',
+  1363→        message: error instanceof Error ? error.message : 'Unknown error'
+  1364→      }, { status: 500, headers: corsHeaders });
+  1365→    }
+  1366→  }
+  1367→});
+  1368→
+  1369→console.log(`🔒 Compliance Scanner Service running on http://localhost:${PORT}`);
+  1370→console.log(`   API Health: http://localhost:${PORT}/api/health`);
+  1371→console.log(`   Frameworks: ${FRAMEWORKS.map(f => f.name).join(', ')}`);
+  1372→

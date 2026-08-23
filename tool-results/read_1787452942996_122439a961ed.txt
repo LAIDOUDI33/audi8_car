@@ -1,0 +1,1641 @@
+     1→/**
+     2→ * Threat Intelligence Feed Service
+     3→ * Comprehensive threat intelligence platform with IOC feeds, APT tracking, and threat scoring
+     4→ * Port: 3187
+     5→ */
+     6→
+     7→const PORT = 3187;
+     8→
+     9→// ============== DATA MODELS ==============
+    10→
+    11→interface IOC {
+    12→  id: string;
+    13→  type: 'ip' | 'domain' | 'url' | 'hash' | 'email';
+    14→  value: string;
+    15→  threatLevel: 'critical' | 'high' | 'medium' | 'low';
+    16→  confidence: number;
+    17→  source: string;
+    18→  description: string;
+    19→  firstSeen: string;
+    20→  lastSeen: string;
+    21→  tags: string[];
+    22→  associatedGroups: string[];
+    23→  malwareFamilies: string[];
+    24→  ttps: string[];
+    25→}
+    26→
+    27→interface APTGroup {
+    28→  id: string;
+    29→  name: string;
+    30→  aliases: string[];
+    31→  country: string;
+    32→  motivation: string;
+    33→  sophistication: 'advanced' | 'expert' | 'intermediate' | 'novice';
+    34→  active: boolean;
+    35→  firstSeen: string;
+    36→  lastActivity: string;
+    37→  description: string;
+    38→  targets: string[];
+    39→  sectors: string[];
+    40→  ttps: TTP[];
+    41→  indicators: string[];
+    42→  campaigns: string[];
+    43→  attributionConfidence: number;
+    44→}
+    45→
+    46→interface TTP {
+    47→  id: string;
+    48→  technique: string;
+    49→  tactic: string;
+    50→  mitreId: string;
+    51→  description: string;
+    52→  detection: string;
+    53→}
+    54→
+    55→interface ThreatActor {
+    56→  id: string;
+    57→  name: string;
+    58→  aliases: string[];
+    59→  type: 'state-sponsored' | 'cybercrime' | 'hacktivist' | 'insider' | 'unknown';
+    60→  country: string;
+    61→  capabilities: string[];
+    62→  resources: string[];
+    63→  activeSince: string;
+    64→  knownCampaigns: string[];
+    65→  associatedGroups: string[];
+    66→  profile: string;
+    67→}
+    68→
+    69→interface Campaign {
+    70→  id: string;
+    71→  name: string;
+    72→  status: 'active' | 'dormant' | 'concluded';
+    73→  startDate: string;
+    74→  endDate?: string;
+    75→  threatActor: string;
+    76→  aptGroup?: string;
+    77→  targets: string[];
+    78→  vectors: string[];
+    79→  objectives: string[];
+    80→  iocs: string[];
+    81→  malwareUsed: string[];
+    82→  impact: 'critical' | 'high' | 'medium' | 'low';
+    83→  description: string;
+    84→  timeline: TimelineEvent[];
+    85→}
+    86→
+    87→interface TimelineEvent {
+    88→  date: string;
+    89→  event: string;
+    90→  severity: 'info' | 'warning' | 'danger';
+    91→}
+    92→
+    93→interface MalwareFamily {
+    94→  id: string;
+    95→  name: string;
+    96→  aliases: string[];
+    97→  type: 'ransomware' | 'trojan' | 'botnet' | 'backdoor' | 'worm' | 'rootkit';
+    98→  firstSeen: string;
+    99→  lastSeen: string;
+   100→  status: 'active' | 'inactive' | 'evolved';
+   101→  description: string;
+   102→  authors: string[];
+   103→  ttps: TTP[];
+   104→  samples: MalwareSample[];
+   105→  indicators: string[];
+   106→  associatedGroups: string[];
+   107→  ransomAmount?: string;
+   108→  encryptionAlgo?: string;
+   109→}
+   110→
+   111→interface MalwareSample {
+   112→  hash: string;
+   113→  type: string;
+   114→  size: string;
+   115→  submitted: string;
+   116→  detectionRate: number;
+   117→}
+   118→
+   119→interface Vulnerability {
+   120→  cve: string;
+   121→  cvss: number;
+   122→  severity: 'critical' | 'high' | 'medium' | 'low';
+   123→  product: string;
+   124→  vendor: string;
+   125→  description: string;
+   126→  exploitAvailable: boolean;
+   127→  activelyExploited: boolean;
+   128→  patchAvailable: boolean;
+   129→  firstSeenExploitation: string;
+   130→  threatActors: string[];
+   131→  mitreId?: string;
+   132→}
+   133→
+   134→interface TTAMapping {
+   135→  tactic: string;
+   136→  techniques: TechniqueDetail[];
+   137→}
+   138→
+   139→interface TechniqueDetail {
+   140→  id: string;
+   141→  name: string;
+   142→  description: string;
+   143→  detection: string;
+   144→  mitigation: string;
+   145→  coverage: number;
+   146→}
+   147→
+   148→interface Subscription {
+   149→  feedType: 'stix' | 'taxii' | 'csv' | 'json';
+   150→  url: string;
+   151→  frequency: 'realtime' | 'hourly' | 'daily' | 'weekly';
+   152→  enabled: boolean;
+   153→  lastSync: string;
+   154→}
+   155→
+   156→interface ThreatReport {
+   157→  title: string;
+   158→  date: string;
+   159→  summary: string;
+   160→  keyFindings: string[];
+   161→  trendingThreats: TrendingThreat[];
+   162→  recommendations: string[];
+   163→  statistics: ReportStatistics;
+   164→}
+   165→
+   166→interface TrendingThreat {
+   167→  name: string;
+   168→  change: number;
+   169→  category: string;
+   170→  severity: string;
+   171→}
+   172→
+   173→interface ReportStatistics {
+   174→  totalIOCs: number;
+   175→  newIOCs: number;
+   176→  activeCampaigns: number;
+   177→  criticalVulns: number;
+   178→  aptActivity: number;
+   179→}
+   180→
+   181→// ============== MOCK DATA ==============
+   182→
+   183→const IOCS: IOC[] = [
+   184→  // IPs
+   185→  { id: 'ioc-001', type: 'ip', value: '185.141.63.71', threatLevel: 'critical', confidence: 95, source: 'CISA', description: 'Cobalt Strike C2 server - APT28 infrastructure', firstSeen: '2024-01-15', lastSeen: '2025-01-10', tags: ['c2', 'apt28', 'cobalt-strike'], associatedGroups: ['apt-001'], malwareFamilies: [], ttps: ['T1071.001'] },
+   186→  { id: 'ioc-002', type: 'ip', value: '91.219.236.217', threatLevel: 'critical', confidence: 92, source: 'AlienVault OTX', description: 'Lazarus Group C2 - AppleJeus campaign', firstSeen: '2024-03-20', lastSeen: '2025-01-08', tags: ['c2', 'lazarus', 'applejeus'], associatedGroups: ['apt-003'], malwareFamilies: ['mal-005'], ttps: ['T1071.001'] },
+   187→  { id: 'ioc-003', type: 'ip', value: '45.155.205.233', threatLevel: 'high', confidence: 88, source: 'AbuseCH', description: 'TrickBot C2 server - Emotet distribution', firstSeen: '2024-06-10', lastSeen: '2025-01-12', tags: ['c2', 'trickbot', 'emotet'], associatedGroups: ['ta-001'], malwareFamilies: ['mal-001', 'mal-002'], ttps: ['T1071.002'] },
+   188→  { id: 'ioc-004', type: 'ip', value: '194.169.173.138', threatLevel: 'high', confidence: 90, source: 'CrowdStrike', description: 'Conti ransomware negotiation server', firstSeen: '2024-08-05', lastSeen: '2025-01-09', tags: ['ransomware', 'conti', 'leak-site'], associatedGroups: ['ta-001'], malwareFamilies: ['mal-004'], ttps: ['T1486'] },
+   189→  { id: 'ioc-005', type: 'ip', value: '103.75.201.42', threatLevel: 'critical', confidence: 97, source: 'Mandiant', description: 'APT29 SolarWinds supply chain C2', firstSeen: '2020-12-13', lastSeen: '2025-01-11', tags: ['c2', 'apt29', 'solarwinds', 'supply-chain'], associatedGroups: ['apt-002'], malwareFamilies: ['mal-007'], ttps: ['T1195.002'] },
+   190→  
+   191→  // Domains
+   192→  { id: 'ioc-006', type: 'domain', value: 'secure-update-windows.com', threatLevel: 'critical', confidence: 99, source: 'Microsoft', description: 'APT29 SolarWinds domain - SUNBURST C2', firstSeen: '2020-12-14', lastSeen: '2021-03-30', tags: ['apt29', 'solarwinds', 'sunburst', 'supply-chain'], associatedGroups: ['apt-002'], malwareFamilies: ['mal-007'], ttps: ['T1195.002', 'T1071.001'] },
+   193→  { id: 'ioc-007', type: 'domain', value: 'korean-news-update.net', threatLevel: 'high', confidence: 85, source: 'Google TAG', description: 'Lazarus social engineering domain', firstSeen: '2024-04-12', lastSeen: '2025-01-07', tags: ['lazarus', 'social-engineering', 'phishing'], associatedGroups: ['apt-003'], malwareFamilies: [], ttps: ['T1566.002'] },
+   194→  { id: 'ioc-008', type: 'domain', value: 'avupdate-service.org', threatLevel: 'high', confidence: 91, source: 'CISA', description: 'Emotet malspam delivery domain', firstSeen: '2024-02-28', lastSeen: '2025-01-13', tags: ['emotet', 'malspam', 'banking-trojan'], associatedGroups: ['ta-001'], malwareFamilies: ['mal-001'], ttps: ['T1566.001'] },
+   195→  { id: 'ioc-009', type: 'domain', value: 'lockbit-data-leak.xyz', threatLevel: 'critical', confidence: 96, source: 'FBI Flash', description: 'LockBit 3.0 data leak site', firstSeen: '2024-09-01', lastSeen: '2025-01-14', tags: ['lockbit', 'ransomware', 'double-extortion'], associatedGroups: ['ta-002'], malwareFamilies: ['mal-003'], ttps: ['T1486', 'T1480'] },
+   196→  { id: 'ioc-010', type: 'domain', value: 'fancy-bear-c2.ru', threatLevel: 'critical', confidence: 94, source: 'FireEye', description: 'APT28 (Fancy Bear) C2 domain', firstSeen: '2023-11-20', lastSeen: '2025-01-10', tags: ['apt28', 'fancy-bear', 'c2', 'gru'], associatedGroups: ['apt-001'], malwareFamilies: [], ttps: ['T1071.001'] },
+   197→
+   198→  // Hashes
+   199→  { id: 'ioc-011', type: 'hash', value: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2', threatLevel: 'critical', confidence: 100, source: 'VirusTotal', description: 'Emotet loader SHA256 - banking trojan dropper', firstSeen: '2024-07-15', lastSeen: '2025-01-13', tags: ['emotet', 'banking-trojan', 'loader'], associatedGroups: ['ta-001'], malwareFamilies: ['mal-001'], ttps: ['T1059.005', 'T1027'] },
+   200→  { id: 'ioc-012', type: 'hash', value: 'f8e7d6c5b4a3928170650483726150405162738495061728394051627384950a1', threatLevel: 'critical', confidence: 98, source: 'Hybrid Analysis', description: 'LockBit 3.0 encryptor binary', firstSeen: '2024-08-20', lastSeen: '2025-01-14', tags: ['lockbit', 'ransomware', 'encryptor'], associatedGroups: ['ta-002'], malwareFamilies: ['mal-003'], ttps: ['T1486'] },
+   201→  { id: 'ioc-013', type: 'hash', value: '1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef', threatLevel: 'high', confidence: 93, source: 'ANY.RUN', description: 'Ryuk ransomware payload', firstSeen: '2024-05-10', lastSeen: '2024-12-20', tags: ['ryuk', 'ransomware', 'payload'], associatedGroups: ['ta-003'], malwareFamilies: ['mal-006'], ttps: ['T1486', 'T1490'] },
+   202→  { id: 'ioc-014', type: 'hash', value: 'abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890', threatLevel: 'high', confidence: 89, source: 'Joe Sandbox', description: 'Cobalt Strike beacon - APT28 variant', firstSeen: '2024-01-20', lastSeen: '2025-01-10', tags: ['cobalt-strike', 'beacon', 'apt28'], associatedGroups: ['apt-001'], malwareFamilies: [], ttps: ['T1055', 'T1027'] },
+   203→  
+   204→  // URLs
+   205→  { id: 'ioc-015', type: 'url', value: 'http://185.141.63.71/api/beacon', threatLevel: 'critical', confidence: 95, source: 'Internal', description: 'Cobalt Strike beacon endpoint', firstSeen: '2024-01-15', lastSeen: '2025-01-10', tags: ['c2', 'beacon', 'cobalt-strike'], associatedGroups: ['apt-001'], malwareFamilies: [], ttps: ['T1071.001'] },
+   206→  { id: 'ioc-016', type: 'url', value: 'https://lockbit-data-leak.xyz/victims/leak', threatLevel: 'critical', confidence: 96, source: 'OSINT', description: 'LockBit victim data leak portal', firstSeen: '2024-09-01', lastSeen: '2025-01-14', tags: ['lockbit', 'ransomware', 'data-leak'], associatedGroups: ['ta-002'], malwareFamilies: ['mal-003'], ttps: ['T1480'] },
+   207→  { id: 'ioc-017', type: 'url', value: 'https://avupdate-service.org/update.exe', threatLevel: 'high', confidence: 91, source: 'PhishTank', description: 'Emotet malicious download URL', firstSeen: '2024-02-28', lastSeen: '2025-01-13', tags: ['emotet', 'malspam', 'download'], associatedGroups: ['ta-001'], malwareFamilies: ['mal-001'], ttps: ['T1105', 'T1566.001'] },
+   208→];
+   209→
+   210→const APT_GROUPS: APTGroup[] = [
+   211→  {
+   212→    id: 'apt-001',
+   213→    name: 'APT28 (Fancy Bear)',
+   214→    aliases: ['Sofacy', 'Strontium', 'Pawn Storm', 'Sednit', 'Tsar Team'],
+   215→    country: 'Russia',
+   216→    motivation: 'Military/Political espionage',
+   217→    sophistication: 'advanced',
+   218→    active: true,
+   219→    firstSeen: '2004-01-01',
+   220→    lastActivity: '2025-01-10',
+   221→    description: 'Russian military intelligence (GRU Unit 26165) cyber espionage group targeting governments, military, and think tanks worldwide. Known for sophisticated spear-phishing campaigns and zero-day exploitation.',
+   222→    targets: ['Government agencies', 'Military organizations', 'Think tanks', 'Media outlets', 'Energy sector'],
+   223→    sectors: ['Government', 'Defense', 'Energy', 'Media'],
+   224→    ttps: [
+   225→      { id: 'ttp-001', technique: 'Spearphishing Attachment', tactic: 'Initial Access', mitreId: 'T1566.001', description: 'Targeted phishing with malicious attachments', detection: 'Email gateway scanning, user awareness training' },
+   226→      { id: 'ttp-002', technique: 'Spearphishing Link', tactic: 'Initial Access', mitreId: 'T1566.002', description: 'Targeted phishing with malicious links', detection: 'URL analysis, link sandboxing' },
+   227→      { id: 'ttp-003', technique: 'Windows Management Instrumentation', tactic: 'Execution', mitreId: 'T1047', description: 'Use WMI for code execution', detection: 'WMI event logging, process monitoring' },
+   228→      { id: 'ttp-004', technique: 'PowerShell', tactic: 'Execution', mitreId: 'T1059.001', description: 'PowerShell command execution', detection: 'PowerShell logging, AMSI integration' },
+   229→      { id: 'ttp-005', technique: 'Cobalt Strike', tactic: 'Command and Control', mitreId: 'T1059.007', description: 'Commercial C2 framework usage', detection: 'Network traffic analysis, beacon detection' },
+   230→      { id: 'ttp-006', technique: 'Data Encrypted', tactic: 'Collection', mitreId: 'T1022', description: 'Encrypt exfiltrated data', detection: 'DLP monitoring, network anomaly detection' }
+   231→    ],
+   232→    indicators: ['ioc-001', 'ioc-005', 'ioc-010', 'ioc-014', 'ioc-015'],
+   233→    campaigns: ['camp-001', 'camp-003'],
+   234→    attributionConfidence: 95
+   235→  },
+   236→  {
+   237→    id: 'apt-002',
+   238→    name: 'APT29 (Cozy Bear)',
+   239→    aliases: ['The Dukes', 'CozyBear', 'Midnight Blizzard', 'Nobelium'],
+   240→    country: 'Russia',
+   241→    motivation: 'Intelligence gathering',
+   242→    sophistication: 'expert',
+   243→    active: true,
+   244→    firstSeen: '2008-01-01',
+   245→    lastActivity: '2025-01-11',
+   246→    description: 'Russian Foreign Intelligence Service (SVR) group specializing in highly sophisticated supply chain attacks and credential harvesting. Responsible for the SolarWinds SUNBURST attack.',
+   247→    targets: ['Diplomatic missions', 'Government agencies', 'IT companies', 'Research institutions', 'NGOs'],
+   248→    sectors: ['Government', 'Technology', 'Diplomatic', 'Research'],
+   249→    ttps: [
+   250→      { id: 'ttp-007', technique: 'Supply Chain Compromise', tactic: 'Initial Access', mitreId: 'T1195.002', description: 'Compromise software supply chain', detection: 'Software composition analysis, build pipeline security' },
+   251→      { id: 'ttp-008', technique: 'Valid Accounts', tactic: 'Persistence', mitreId: 'T1078.004', description: 'Cloud account compromise', detection: 'Cloud audit logs, anomalous access patterns' },
+   252→      { id: 'ttp-009', technique: 'Abuse Elevation Control Mechanism', tactic: 'Privilege Escalation', mitreId: 'T1548.002', description: 'Bypass UAC', detection: 'UAC bypass detection, privilege monitoring' },
+   253→      { id: 'ttp-010', technique: 'Multi-factor Authentication Interception', tactic: 'Credential Access', mitreId: 'T1111.002', description: 'MFA prompt bombing', detection: 'MFA anomaly detection, rate limiting' }
+   254→    ],
+   255→    indicators: ['ioc-005', 'ioc-006'],
+   256→    campaigns: ['camp-002'],
+   257→    attributionConfidence: 92
+   258→  },
+   259→  {
+   260→    id: 'apt-003',
+   261→    name: 'Lazarus Group',
+   262→    aliases: ['Hidden Cobra', 'Zinc', 'AppleJeus', 'BeagleBoyz', 'Labyrinth Chollima'],
+   263→    country: 'North Korea',
+   264→    motivation: 'Financial gain / Espionage',
+   265→    sophistication: 'advanced',
+   266→    active: true,
+   267→    firstSeen: '2009-01-01',
+   268→    lastActivity: '2025-01-08',
+   269→    description: 'North Korean state-sponsored group conducting cryptocurrency heists, bank robbery operations, and espionage. Known for innovative macOS and mobile malware development.',
+   270→    targets: ['Financial institutions', 'Cryptocurrency exchanges', 'Defense contractors', 'Media companies', 'Individual researchers'],
+   271→    sectors: ['Finance', 'Cryptocurrency', 'Defense', 'Technology'],
+   272→    ttps: [
+   273→      { id: 'ttp-011', technique: 'Spearphishing', tactic: 'Initial Access', mitreId: 'T1566', description: 'Job-themed phishing campaigns', detection: 'Email filtering, sender verification' },
+   274→      { id: 'ttp-012', technique: 'User Execution', tactic: 'Execution', mitreId: 'T1204.002', description: 'Malicious file execution', detection: 'Application allowlisting, behavior monitoring' },
+   275→      { id: 'ttp-013', technique: 'Cryptocurrency Theft', tactic: 'Impact', mitreId: 'T1657', description: 'Steal cryptocurrency assets', detection: 'Wallet monitoring, transaction analysis' },
+   276→      { id: 'ttp-014', technique: 'Third-party Software', tactic: 'Command and Control', mitreId: 'T1218.011', description: 'Rundll32 for execution', detection: 'Process tree monitoring, DLL loading alerts' }
+   277→    ],
+   278→    indicators: ['ioc-002', 'ioc-007'],
+   279→    campaigns: ['camp-004', 'camp-005'],
+   280→    attributionConfidence: 97
+   281→  },
+   282→  {
+   283→    id: 'apt-004',
+   284→    name: 'Sandworm Team',
+   285→    aliases: ['Electrum', 'Voodoo Bear', 'Iron Viking', 'Seashell Blizzard'],
+   286→    country: 'Russia',
+   287→    motivation: 'Destruction / Disruption',
+   288→    sophistication: 'expert',
+   289→    active: true,
+   290→    firstSeen: '2009-01-01',
+   291→    lastActivity: '2024-12-15',
+   292→    description: 'GRU Main Center of Special Technologies (GTsST) unit responsible for destructive attacks including NotPetya, Ukrainian power grid attacks, and Olympic Destroyer.',
+   293→    targets: ['Critical infrastructure', 'Energy grids', 'Government systems', 'Olympic organizations', 'Transportation'],
+   294→    sectors: ['Energy', 'Government', 'Transportation', 'Sports'],
+   295→    ttps: [
+   296→      { id: 'ttp-015', technique: 'Data Destruction', tactic: 'Impact', mitreId: 'T1485', description: 'Destroy system data', detection: 'File integrity monitoring, backup verification' },
+   297→      { id: 'ttp-016', technique: 'Disk Content Wipe', tactic: 'Impact', mitreId: 'T1561.001', description: 'MBR/GPT destruction', detection: 'Disk write monitoring, boot integrity checks' },
+   298→      { id: 'ttp-017', technique: 'Inhibit System Recovery', tactic: 'Impact', mitreId: 'T1490', description: 'Delete backups and recovery tools', detection: 'Backup access monitoring, VSS protection' }
+   299→    ],
+   300→    indicators: [],
+   301→    campaigns: ['camp-006'],
+   302→    attributionConfidence: 98
+   303→  },
+   304→  {
+   305→    id: 'apt-005',
+   306→    name: 'APT41 (Winnti Group)',
+   307→    aliases: ['Barium', 'Wicked Panda', 'Wicked Spider', 'Double Dragon'],
+   308→    country: 'China',
+   309→    motivation: 'Espionage + Financial gain',
+   310→    sophistication: 'advanced',
+   311→    active: true,
+   312→    firstSeen: '2012-01-01',
+   313→    lastActivity: '2025-01-05',
+   314→    description: 'Chinese state-sponsored group unique in conducting both espionage and financially motivated operations. Targets gaming, healthcare, and high-tech industries globally.',
+   315→    targets: ['Gaming companies', 'Healthcare providers', 'Software vendors', 'Telecommunications', 'High-tech manufacturers'],
+   316→    sectors: ['Gaming', 'Healthcare', 'Software', 'Telecom'],
+   317→    ttps: [
+   318→      { id: 'ttp-018', technique: 'Supply Chain Compromise', tactic: 'Initial Access', mitreId: 'T1195.001', description: 'Compromise software updates', detection: 'Code signing validation, update verification' },
+   319→      { id: 'ttp-019', technique: 'DLL Search Order Hijacking', tactic: 'Persistence', mitreId: 'T1574.001', description: 'DLL sideloading', detection: 'DLL monitoring, signed binary enforcement' },
+   320→      { id: 'ttp-020', technique: 'Digital Certificate Theft', tactic: 'Credential Access', mitreId: 'T1600.001', description: 'Steal code-signing certificates', detection: 'Certificate inventory, HSM protection' }
+   321→    ],
+   322→    indicators: [],
+   323→    campaigns: ['camp-007'],
+   324→    attributionConfidence: 93
+   325→  },
+   326→  {
+   327→    id: 'apt-006',
+   328→    name: 'OilRig (APT34)',
+   329→    aliases: ['Helix Kitten', 'Twisted Kitten', 'Crambus'],
+   330→    country: 'Iran',
+   331→    motivation: 'Espionage',
+   332→    sophistication: 'intermediate',
+   333→    active: true,
+   334→    firstSeen: '2014-01-01',
+   335→    lastActivity: '2024-11-20',
+   336→    description: 'Iranian Ministry of Intelligence and Security (MOIS) group focusing on Middle East targets. Known for PowerShell-based tools and DNS tunneling.',
+   337→    targets: ['Middle East governments', 'US financial sector', 'Energy companies', 'Academic institutions'],
+   338→    sectors: ['Government', 'Finance', 'Energy', 'Education'],
+   339→    ttps: [
+   340→      { id: 'ttp-021', technique: 'Phishing', tactic: 'Initial Access', mitreId: 'T1566', description: 'Credential harvesting phishing', detection: 'Email security gateways, anti-phishing' },
+   341→      { id: 'ttp-022', technique: 'DNS Tunneling', tactic: 'Command and Control', mitreId: 'T1072.001', description: 'DNS-based data exfiltration', detection: 'DNS query length monitoring, anomaly detection' },
+   342→      { id: 'ttp-023', technique: 'PowerShell', tactic: 'Execution', mitreId: 'T1059.001', description: 'Custom PowerShell tools', detection: 'Script block logging, constrained language mode' }
+   343→    ],
+   344→    indicators: [],
+   345→    campaigns: ['camp-008'],
+   346→    attributionConfidence: 89
+   347→  }
+   348→];
+   349→
+   350→const THREAT_ACTORS: ThreatActor[] = [
+   351→  {
+   352→    id: 'ta-001',
+   353→    name: 'TA564 ( TrickBot Gang)',
+   354→    aliases: ['Wizard Spider', 'ITG23'],
+   355→    type: 'cybercrime',
+   356→    country: 'Russia/Eastern Europe',
+   357→    capabilities: ['Ransomware deployment', 'Banking trojans', 'Initial access brokering', 'Affiliate management'],
+   358→    resources: ['Conti ransomware', 'TrickBot botnet', 'BazarBackdoor', 'Large affiliate network'],
+   359→    activeSince: '2016-01-01',
+   360→    knownCampaigns: ['camp-009', 'camp-010'],
+   361→    associatedGroups: [],
+   362→    profile: 'Sophisticated cybercrime syndicate operating a ransomware-as-a-service model. Started with banking trojans before pivoting to ransomware. Known for aggressive tactics and double extortion.'
+   363→  },
+   364→  {
+   365→    id: 'ta-002',
+   366→    name: 'LockBit Suppression',
+   367→    aliases: ['LockBit', 'LockBit Black', 'LockBit 2.0', 'LockBit 3.0'],
+   368→    type: 'cybercrime',
+   369→    country: 'Russia (alleged)',
+   370→    capabilities: ['RaaS platform', 'Data leak sites', 'Automated attack chains', 'Affiliate recruitment'],
+   371→    resources: ['LockBit builder', 'StealBit exfiltration tool', 'Dark web presence', 'Extensive affiliate program'],
+   372→    activeSince: '2019-09-01',
+   373→    knownCampaigns: ['camp-011'],
+   374→    associatedGroups: [],
+   375→    profile: 'Most prolific ransomware operation in recent years. Operates RaaS model with sophisticated automation. Claims to be apolitical but avoids CIS targets.'
+   376→  },
+   377→  {
+   378→    id: 'ta-003',
+   379→    name: 'WIZARD SPIDER',
+   380→    aliases: ['ITG23', 'Conti Team', 'Ryuk operators'],
+   381→    type: 'cybercrime',
+   382→    country: 'Russia',
+   383→    capabilities: ['Ransomware', 'Manual lateral movement', 'Active Directory compromise', 'Data exfiltration'],
+   384→    resources: ['Ryuk ransomware', 'Conti ransomware', 'TrickBot', 'Kerberos tooling'],
+   385→    activeSince: '2018-08-01',
+   386→    knownCampaigns: ['camp-012'],
+   387→    associatedGroups: [],
+   388→    profile: 'Elite ransomware group known for manual hands-on-keyboard attacks. Conti leaks revealed internal chat logs showing professional operation structure.'
+   389→  },
+   390→  {
+   391→    id: 'ta-004',
+   392→    name: 'Anonymous Sudan',
+   393→    aliases: ['Anonymous Sudan 002', 'Storm-1359'],
+   394→    type: 'hacktivist',
+   395→    country: 'Unknown (claims Sudan)',
+   396→    capabilities: ['DDoS attacks', 'Website defacement', 'DDoS-for-hire services'],
+   397→    resources: ['DDoS infrastructure', 'Social media following', 'Cloud-based attack tools'],
+   398→    activeSince: '2023-01-01',
+   399→    knownCampaigns: ['camp-013'],
+   400→    associatedGroups: [],
+   401→    profile: 'Hacktivist group claiming to operate from Sudan. Conducts DDoS attacks against Western targets. Affiliations with pro-Russian hacktivist groups suspected.'
+   402→  }
+   403→];
+   404→
+   405→const CAMPAIGNS: Campaign[] = [
+   406→  {
+   407→    id: 'camp-001',
+   408→    name: 'Operation GhostEmperor',
+   409→    status: 'active',
+   410→    startDate: '2024-06-01',
+   411→    threatActor: 'ta-001',
+   412→    aptGroup: 'apt-001',
+   413→    targets: ['European government agencies', 'NATO partners', 'Defense contractors'],
+   414→    vectors: ['Spearphishing', 'Watering hole', 'Supply chain'],
+   415→    objectives: ['Intelligence collection', 'Persistent access', 'Credential theft'],
+   416→    iocs: ['ioc-001', 'ioc-005', 'ioc-010'],
+   417→    malwareUsed: [],
+   418→    impact: 'critical',
+   419→    description: 'Ongoing APT28 campaign targeting European defense sector using Cobalt Strike and custom backdoors. Multiple zero-days observed.',
+   420→    timeline: [
+   421→      { date: '2024-06-01', event: 'First phishing emails detected targeting German MoD', severity: 'warning' },
+   422→      { date: '2024-07-15', event: 'Zero-day CVE-2024-21412 exploited', severity: 'danger' },
+   423→      { date: '2024-09-20', event: 'Lateral movement to partner networks detected', severity: 'danger' },
+   424→      { date: '2025-01-10', event: 'New C2 infrastructure deployed', severity: 'warning' }
+   425→    ]
+   426→  },
+   427→  {
+   428→    id: 'camp-002',
+   429→    name: 'SUNBURST Supply Chain Attack',
+   430→    status: 'concluded',
+   431→    startDate: '2020-03-01',
+   432→    endDate: '2021-04-15',
+   433→    threatActor: '',
+   434→    aptGroup: 'apt-002',
+   435→    targets: ['SolarWinds Orion customers', 'US Federal agencies', 'Technology companies', 'Fortune 500'],
+   436→    vectors: ['Supply chain compromise', 'Trojanized software update'],
+   437→    objectives: ['Long-term espionage', 'Intellectual property theft', 'Government surveillance'],
+   438→    iocs: ['ioc-005', 'ioc-006'],
+   439→    malwareUsed: ['mal-007'],
+   440→    impact: 'critical',
+   441→    description: 'Historic supply chain attack via compromised SolarWinds Orion updates. Estimated 18,000+ affected organizations worldwide.',
+   442→    timeline: [
+   443→      { date: '2020-03-01', event: 'Build system compromise begins', severity: 'info' },
+   444→      { date: '2020-09-01', event: 'Malicious updates distributed', severity: 'danger' },
+   445→      { date: '2020-12-13', event: 'FireEye/Mandiant public disclosure', severity: 'info' },
+   446→      { date: '2021-04-15', event: 'Campaign declared concluded by US Gov', severity: 'info' }
+   447→    ]
+   448→  },
+   449→  {
+   450→    id: 'camp-003',
+   451→    name: 'DPRK Cryptocurrency Heist Wave',
+   452→    status: 'active',
+   453→    startDate: '2024-01-01',
+   454→    threatActor: '',
+   455→    aptGroup: 'apt-003',
+   456→    targets: ['Cryptocurrency exchanges', 'DeFi protocols', 'VC firms', 'Individual whales'],
+   457→    vectors: ['Social engineering', 'Supply chain', 'Smart contract exploits'],
+   458→    objectives: ['Financial theft', 'Cryptocurrency laundering', 'Fund DPRK programs'],
+   459→    iocs: ['ioc-002', 'ioc-007'],
+   460→    malwareUsed: ['mal-005'],
+   461→    impact: 'high',
+   462→    description: 'Lazarus Group multi-pronged campaign targeting crypto ecosystem through various vectors including fake job offers and DeFi exploits.',
+   463→    timeline: [
+   464→      { date: '2024-01-15', event: '$100M+ stolen from cross-chain bridge', severity: 'danger' },
+   465→      { date: '2024-04-12', event: 'AppleJeus variants targeting macOS users', severity: 'warning' },
+   466→      { date: '2024-08-20', event: 'Fake LinkedIn recruiting campaign launched', severity: 'warning' },
+   467→      { date: '2025-01-08', event: 'New wallet cluster identified', severity: 'warning' }
+   468→    ]
+   469→  },
+   470→  {
+   471→    id: 'camp-004',
+   472→    name: 'Operation Dream Job',
+   473→    status: 'active',
+   474→    startDate: '2023-06-01',
+   475→    threatActor: '',
+   476→    aptGroup: 'apt-003',
+   477→    targets: ['Blockchain developers', 'Security researchers', 'Cryptocurrency employees'],
+   478→    vectors: ['LinkedIn phishing', 'Telegram recruitment', 'Fake coding challenges'],
+   479→    objectives: ['Initial access to crypto companies', 'Source code theft', 'Wallet key extraction'],
+   480→    iocs: ['ioc-007'],
+   481→    malwareUsed: ['mal-005'],
+   482→    impact: 'high',
+   483→    description: 'Lazarus campaign using fake job offers at legitimate-sounding companies to distribute macOS and Windows malware to crypto industry professionals.',
+   484→    timeline: [
+   485→      { date: '2023-06-01', event: 'First fake job offers on LinkedIn', severity: 'warning' },
+   486→      { date: '2023-11-15', event: 'macOS variant (AppleJeus) discovered', severity: 'danger' },
+   487→      { date: '2024-05-20', event: 'Multiple security firms infected', severity: 'danger' }
+   488→    ]
+   489→  },
+   490→  {
+   491→    id: 'camp-005',
+   492→    name: 'Conti Ransomware Campaign',
+   493→    status: 'dormant',
+   494→    startDate: '2022-01-01',
+   495→    endDate: '2023-06-30',
+   496→    threatActor: 'ta-003',
+   497→    targets: ['Healthcare organizations', 'Schools', 'Local governments', 'Manufacturing'],
+   498→    vectors: ['TrickBot initial access', 'RDP brute force', 'Phishing emails'],
+   499→    objectives: ['Ransom payments', 'Data exfiltration', 'Business disruption'],
+   500→    iocs: ['ioc-004'],
+   501→    malwareUsed: ['mal-004'],
+   502→    impact: 'critical',
+   503→    description: 'Major Conti ransomwave affecting hundreds of organizations. Internal leaks exposed operational details before group disbanded.',
+   504→    timeline: [
+   505→      { date: '2022-01-01', event: 'Conti operations peak activity', severity: 'danger' },
+   506→      { date: '2022-02-26', event: 'Conti declares support for Russia (Ukraine invasion)', severity: 'info' },
+   507→      { date: '2022-05-01', event: 'Chat leaks begin publication', severity: 'info' },
+   508→      { date: '2023-06-30', event: 'Conti officially shuts down', severity: 'info' }
+   509→    ]
+   510→  },
+   511→  {
+   512→    id: 'camp-006',
+   513→    name: 'Industroyer2 Ukraine Infrastructure',
+   514→    status: 'concluded',
+   515→    startDate: '2022-02-01',
+   516→    endDate: '2022-04-30',
+   517→    threatActor: '',
+   518→    aptGroup: 'apt-004',
+   519→    targets: ['Ukrainian energy grid', 'Railway systems', 'Government networks'],
+   520→    vectors: ['Pre-positioned malware', 'Supply chain', 'Insider access'],
+   521→    objectives: ['Infrastructure disruption', 'Psychological warfare', 'Military advantage'],
+   522→    iocs: [],
+   523→    malwareUsed: ['mal-008'],
+   524→    impact: 'critical',
+   525→    description: 'Destructive Sandworm campaign against Ukrainian critical infrastructure during invasion. Industroyer2 targeted energy management systems.',
+   526→    timeline: [
+   527→      { date: '2022-02-01', event: 'Malware pre-positioned in target networks', severity: 'danger' },
+   528→      { date: '2022-02-24', event: 'Destructive wipers activated (HermeticWiper)', severity: 'danger' },
+   529→      { date: '2022-03-08', event: 'Industroyer2 deployed against energy company', severity: 'danger' },
+   530→      { date: '2022-04-30', event: 'Campaign activity subsides', severity: 'info' }
+   531→    ]
+   532→  },
+   533→  {
+   534→    id: 'camp-007',
+   535→    name: 'Winnti Supply Chain Attacks',
+   536→    status: 'active',
+   537→    startDate: '2023-01-01',
+   538→    threatActor: '',
+   539→    aptGroup: 'apt-005',
+   540→    targets: ['Game developers', 'Software vendors', 'Hong Kong activists'],
+   541→    vectors: ['DLL sideloading', 'Code signing abuse', 'Update mechanism compromise'],
+   542→    objectives: ['IP theft', 'Surveillance of dissidents', 'Economic espionage'],
+   543→    iocs: [],
+   544→    malwareUsed: ['mal-009'],
+   545→    impact: 'high',
+   546→    description: 'APT41 ongoing campaign compromising game companies and software supply chains for intellectual property theft and surveillance.',
+   547→    timeline: [
+   548→      { date: '2023-01-15', event: 'New game studio compromise discovered', severity: 'warning' },
+   549→      { date: '2023-08-20', event: 'Stolen certificates used to sign malware', severity: 'danger' },
+   550→      { date: '2024-03-10', event: 'HK activist targeting confirmed', severity: 'warning' },
+   551→      { date: '2025-01-05', event: 'New supply chain vector identified', severity: 'warning' }
+   552→    ]
+   553→  },
+   554→  {
+   555→    id: 'camp-008',
+   556→    name: 'OilRig Middle East Espionage',
+   557→    status: 'active',
+   558→    startDate: '2024-03-01',
+   559→    threatActor: '',
+   560→    aptGroup: 'apt-006',
+   561→    targets: ['Middle Eastern governments', 'Regional airlines', 'Energy companies', 'Universities'],
+   562→    vectors: ['Password spraying', 'Phishing', 'DNS tunneling'],
+   563→    objectives: ['Regional intelligence gathering', 'Access to sensitive communications'],
+   564→    iocs: [],
+   565→    malwareUsed: ['mal-010'],
+   566→    impact: 'medium',
+   567→    description: 'Iranian APT34/OilRig campaign targeting Middle Eastern entities for strategic intelligence collection using custom PowerShell toolset.',
+   568→    timeline: [
+   569→      { date: '2024-03-01', event: 'Phishing wave against regional targets', severity: 'warning' },
+   570→      { date: '2024-07-15', event: 'New POWDERYPSH variant deployed', severity: 'warning' },
+   571→      { date: '2024-11-20', event: 'Continued surveillance activity detected', severity: 'info' }
+   572→    ]
+   573→  },
+   574→  {
+   575→    id: 'camp-009',
+   576→    name: 'Emotet Malspam Resurgence',
+   577→    status: 'active',
+   578→    startDate: '2024-01-01',
+   579→    threatActor: 'ta-001',
+   580→    targets: ['Global enterprises', 'Small businesses', 'Government agencies', 'Healthcare'],
+   581→    vectors: ['Malspam', 'Macro-enabled documents', 'OneNote attachments'],
+   582→    objectives: ['Initial access brokering', 'Banking credential theft', 'Ransomware distribution'],
+   583→    iocs: ['ioc-003', 'ioc-008', 'ioc-011', 'ioc-017'],
+   584→    malwareUsed: ['mal-001', 'mal-002'],
+   585→    impact: 'high',
+   586→    description: 'Emotet botnet resurgence as primary initial access broker for ransomware affiliates. Massive spam waves delivering TrickBot and other payloads.',
+   587→    timeline: [
+   588→      { date: '2024-01-01', event: 'Emotet returns after takedown hiatus', severity: 'warning' },
+   589→      { date: '2024-04-01', event: 'OneNote attachment vector introduced', severity: 'warning' },
+   590→      { date: '2024-09-15', event: 'Record spam volume observed', severity: 'danger' },
+   591→      { date: '2025-01-13', event: 'Continued high-volume campaigns', severity: 'warning' }
+   592→    ]
+   593→  },
+   594→  {
+   595→    id: 'camp-010',
+   596→    name: 'LockBit Global Ransomware Wave',
+   597→    status: 'active',
+   598→    startDate: '2024-06-01',
+   599→    threatActor: 'ta-002',
+   600→    targets: ['Manufacturing', 'Professional services', 'Healthcare', 'Education'],
+   601→    vectors: ['Purchased access', 'Exploited vulnerabilities', 'Phishing'],
+   602→    objectives: ['Ransom payments', 'Data leak extortion', 'Reputation damage'],
+   603→    iocs: ['ioc-009', 'ioc-012', 'ioc-016'],
+   604→    malwareUsed: ['mal-003'],
+   605→    impact: 'critical',
+   606→    description: 'LockBit 3.0 continues dominant position in ransomware landscape with automated attack chains and aggressive double extortion tactics.',
+   607→    timeline: [
+   608→      { date: '2024-06-01', event: 'LockBit 3.0 major version release', severity: 'danger' },
+   609→      { date: '2024-09-01', event: 'Bug bounty program announced', severity: 'info' },
+   610→      { date: '2024-11-15', event: 'Law enforcement action disrupts infrastructure', severity: 'info' },
+   611→      { date: '2024-12-01', event: 'Operations resume on new infrastructure', severity: 'danger' },
+   612→      { date: '2025-01-14', event: 'New victims posted daily', severity: 'danger' }
+   613→    ]
+   614→  }
+   615→];
+   616→
+   617→const MALWARE_FAMILIES: MalwareFamily[] = [
+   618→  {
+   619→    id: 'mal-001',
+   620→    name: 'Emotet',
+   621→    aliases: ['Geodo', 'Heodo'],
+   622→    type: 'trojan',
+   623→    firstSeen: '2014-01-01',
+   624→    lastSeen: '2025-01-13',
+   625→    status: 'active',
+   626→    description: 'Advanced modular banking trojan turned initial access broker. Delivers TrickBot and ransomware payloads. Operated by TA564 (TrickBot Gang).',
+   627→    authors: ['TA564 (TrickBot Gang)'],
+   628→    ttps: [
+   629→      { id: 'mttp-001', technique: 'Spearphishing', tactic: 'Initial Access', mitreId: 'T1566.001', description: 'Massive malspam campaigns', detection: 'Email security, sandboxing' },
+   630→      { id: 'mttp-002', technique: 'Command and Control', tactic: 'C2', mitreId: 'T1071.002', description: 'Encrypted C2 over HTTPS', detection: 'Network traffic analysis' },
+   631→      { id: 'mttp-003', technique: 'Obfuscated Files or Information', tactic: 'Defense Evasion', mitreId: 'T1027', description: 'Heavy obfuscation and packing', detection: 'Unpacking, static analysis' }
+   632→    ],
+   633→    samples: [
+   634→      { hash: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2', type: 'PE32+', size: '512KB', submitted: '2024-07-15', detectionRate: 58 },
+   635→      { hash: 'b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3', type: 'PE32+', size: '487KB', submitted: '2024-09-20', detectionRate: 62 }
+   636→    ],
+   637→    indicators: ['ioc-003', 'ioc-008', 'ioc-011', 'ioc-017'],
+   638→    associatedGroups: ['ta-001']
+   639→  },
+   640→  {
+   641→    id: 'mal-002',
+   642→    name: 'TrickBot',
+   643→    aliases: ['TrickLoader', 'Diavol'],
+   644→    type: 'trojan',
+   645→    firstSeen: '2016-01-01',
+   646→    lastSeen: '2025-01-12',
+   647→    status: 'active',
+   648→    description: 'Modular banking trojan evolved into full-featured attack platform. Provides reconnaissance, lateral movement, and ransomware deployment capabilities.',
+   649→    authors: ['TA564 (TrickBot Gang)', 'Conti developers'],
+   650→    ttps: [
+   651→      { id: 'mttp-004', technique: 'Brute Force', tactic: 'Credential Access', mitreId: 'T1110.001', description: 'Password guessing', detection: 'Account lockout monitoring' },
+   652→      { id: 'mttp-005', technique: 'Remote Services', tactic: 'Lateral Movement', mitreId: 'T1021.001', description: 'RDP for lateral movement', detection: 'RDP log monitoring' }
+   653→    ],
+   654→    samples: [
+   655→      { hash: 'c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4', type: 'DLL', size: '2.1MB', submitted: '2024-08-10', detectionRate: 55 }
+   656→    ],
+   657→    indicators: ['ioc-003'],
+   658→    associatedGroups: ['ta-001']
+   659→  },
+   660→  {
+   661→    id: 'mal-003',
+   662→    name: 'LockBit',
+   663→    aliases: ['LockBit Black', 'LockBit 2.0', 'LockBit 3.0'],
+   664→    type: 'ransomware',
+   665→    firstSeen: '2019-09-01',
+   666→    lastSeen: '2025-01-14',
+   667→    status: 'active',
+   668→    description: 'Ransomware-as-a-service leader with sophisticated encryption, automated lateral movement, and data exfiltration capabilities. Uses StealBit for data theft.',
+   669→    authors: ['LockBit Suppression'],
+   670→    ttps: [
+   671→      { id: 'mttp-006', technique: 'Data Encrypted for Impact', tactic: 'Impact', mitreId: 'T1486', description: 'AES-256 + RSA file encryption', detection: 'Ransom note detection, file entropy' },
+   672→      { id: 'mttp-007', technique: 'Exfiltration Over Alternative Protocol', tactic: 'Collection', mitreId: 'T1048.003', description: 'StealBit exfiltration tool', detection: 'DLP, egress monitoring' },
+   673→      { id: 'mttp-008', technique: 'Inhibit System Recovery', tactic: 'Impact', mitreId: 'T1490', description: 'Delete shadow copies and backups', detection: 'VSS monitoring, WMIC events' }
+   674→    ],
+   675→    samples: [
+   676→      { hash: 'f8e7d6c5b4a3928170650483726150405162738495061728394051627384950a1', type: 'PE64', size: '128KB', submitted: '2024-08-20', detectionRate: 67 },
+   677→      { hash: 'd4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5', type: 'PE64', size: '135KB', submitted: '2024-11-01', detectionRate: 70 }
+   678→    ],
+   679→    indicators: ['ioc-004', 'ioc-009', 'ioc-012', 'ioc-016'],
+   680→    associatedGroups: ['ta-002'],
+   681→    ransomAmount: '$500K - $10M average',
+   682→    encryptionAlgo: 'RSA-2048 + AES-256-CBC'
+   683→  },
+   684→  {
+   685→    id: 'mal-004',
+   686→    name: 'Conti',
+   687→    aliases: ['Conti v1', 'Conti v2', 'Conti v3'],
+   688→    type: 'ransomware',
+   689→    firstSeen: '2019-05-01',
+   690→    lastSeen: '2023-06-30',
+   691→    status: 'inactive',
+   692→    description: 'Formerly most profitable ransomware operation. Disbanded after internal chat leaks. Known for manual hands-on-keyboard attacks and aggressive negotiations.',
+   693→    authors: ['WIZARD SPIDER (ITG23)'],
+   694→    ttps: [
+   695→      { id: 'mttp-009', technique: 'Remote System Discovery', tactic: 'Discovery', mitreId: 'T1018', description: 'Network enumeration', detection: 'NetBIOS/SMB monitoring' },
+   696→      { id: 'mttp-010', technique: 'Scheduled Task/Job', tactic: 'Persistence', mitreId: 'T1053.005', description: 'Scheduled task persistence', detection: 'Task scheduler auditing' }
+   697→    ],
+   698→    samples: [
+   699→      { hash: 'e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6', type: 'PE64', size: '145KB', submitted: '2022-12-15', detectionRate: 72 }
+   700→    ],
+   701→    indicators: ['ioc-004'],
+   702→    associatedGroups: ['ta-003'],
+   703→    ransomAmount: '$500K - $20M+',
+   704→    encryptionAlgo: 'RSA-4096 + ChaCha20'
+   705→  },
+   706→  {
+   707→    id: 'mal-005',
+   708→    name: 'AppleJeus',
+   709→    aliases: ['KOREA_MAC', 'Lazarus macOS malware'],
+   710→    type: 'trojan',
+   711→    firstSeen: '2018-01-01',
+   712→    lastSeen: '2025-01-08',
+   713→    status: 'active',
+   714→    description: 'Lazarus Group macOS malware family delivered via fake cryptocurrency trading applications and job recruitment campaigns.',
+   715→    authors: ['Lazarus Group'],
+   716→    ttps: [
+   717→      { id: 'mttp-011', technique: 'Spearphishing', tactic: 'Initial Access', mitreId: 'T1566', description: 'Fake job offers and apps', detection: 'Code signature verification' },
+   718→      { id: 'mttp-012', technique: 'Application Deployment', tactic: 'Persistence', mitreId: 'T1543.001', description: 'Launch agent installation', detection: 'Launch daemon monitoring' }
+   719→    ],
+   720→    samples: [
+   721→      { hash: 'f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7', type: 'Mach-O', size: '8.2MB', submitted: '2024-04-12', detectionRate: 45 }
+   722→    ],
+   723→    indicators: ['ioc-002'],
+   724→    associatedGroups: ['apt-003']
+   725→  },
+   726→  {
+   727→    id: 'mal-006',
+   728→    name: 'Ryuk',
+   729→    aliases: ['WizardSpider ransomware'],
+   730→    type: 'ransomware',
+   731→    firstSeen: '2018-08-01',
+   732→    lastSeen: '2024-12-20',
+   733→    status: 'evolved',
+   734→    description: 'Targeted ransomware used by WIZARD SPIDER. Evolved from Hermes ransomware codebase. Known for extremely high ransom demands and selective targeting.',
+   735→    authors: ['WIZARD SPIDER'],
+   736→    ttps: [
+   737→      { id: 'mttp-013', technique: 'Data Encrypted for Impact', tactic: 'Impact', mitreId: 'T1486', description: 'Aggressive file encryption', detection: 'File modification monitoring' },
+   738→      { id: 'mttp-014', technique: 'Process Injection', tactic: 'Defense Evasion', mitreId: 'T1055', description: 'Inject into legitimate processes', detection: 'Process injection detection' }
+   739→    ],
+   740→    samples: [
+   741→      { hash: '1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef', type: 'PE64', size: '98KB', submitted: '2024-05-10', detectionRate: 65 }
+   742→    ],
+   743→    indicators: [],
+   744→    associatedGroups: ['ta-003'],
+   745→    ransomAmount: '$1M - $50M+',
+   746→    encryptionAlgo: 'RSA-4096 + AES-256'
+   747→  },
+   748→  {
+   749→    id: 'mal-007',
+   750→    name: 'SUNBURST (SolarWinds)',
+   751→    aliases: ['Sunburst', 'Solarigate', 'Solorigate', 'Raindance'],
+   752→    type: 'backdoor',
+   753→    firstSeen: '2020-03-01',
+   754→    lastSeen: '2021-04-15',
+   755→    status: 'inactive',
+   756→    description: 'Historic supply chain backdoor inserted into SolarWinds Orion platform updates. Dormant for 2 weeks before activating C2 beaconing.',
+   757→    authors: ['APT29 (Cozy Bear)'],
+   758→    ttps: [
+   759→      { id: 'mttp-015', technique: 'Supply Chain Compromise', tactic: 'Initial Access', mitreId: 'T1195.002', description: 'Trojanized software update', detection: 'SBOM, build pipeline security' },
+   760→      { id: 'mttp-016', technique: 'Triggered C2 Communication', tactic: 'C2', mitreId: 'T1584.002', description: 'Dormant then activates', detection: 'Network baseline, anomaly detection' }
+   761→    ],
+   762→    samples: [
+   763→      { hash: '7890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890', type: 'DLL', size: '1.4MB', submitted: '2020-12-13', detectionRate: 82 }
+   764→    ],
+   765→    indicators: ['ioc-005', 'ioc-006'],
+   766→    associatedGroups: ['apt-002']
+   767→  },
+   768→  {
+   769→    id: 'mal-008',
+   770→    name: 'Industroyer2',
+   771→    aliases: ['Industroyer v2', 'ELECTRUM'],
+   772→    type: 'worm',
+   773→    firstSeen: '2022-02-01',
+   774→    lastSeen: '2022-04-30',
+   775→    status: 'inactive',
+   776→    description: 'Destructive malware targeting industrial control systems (ICS). Used by Sandworm against Ukrainian energy infrastructure during 2022 invasion.',
+   777→    authors: ['Sandworm Team (GRU GTsST)'],
+   778→    ttps: [
+   779→      { id: 'mttp-017', technique: 'Data Destruction', tactic: 'Impact', mitreId: 'T1485', description: 'ICS-specific destructive capability', detection: 'ICS anomaly detection, protocol analysis' },
+   780→      { id: 'mttp-018', technique: 'Inhibit System Recovery', tactic: 'Impact', mitreId: 'T1490', description: 'Delete recovery options', detection: 'Backup integrity monitoring' }
+   781→    ],
+   782→    samples: [
+   783→      { hash: '890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890ab', type: 'EXE', size: '220KB', submitted: '2022-03-08', detectionRate: 78 }
+   784→    ],
+   785→    indicators: [],
+   786→    associatedGroups: ['apt-004']
+   787→  },
+   788→  {
+   789→    id: 'mal-009',
+   790→    name: 'Winnti/PortDoor',
+   791→    aliases: ['Winnti', 'PortDoor', 'ShadowPad'],
+   792→    type: 'backdoor',
+   793→    firstSeen: '2013-01-01',
+   794→    lastSeen: '2025-01-05',
+   795→    status: 'active',
+   796→    description: 'APT41 signature backdoor used in supply chain compromises. Evolves continuously with new variants and evasion techniques.',
+   797→    authors: ['APT41 (Winnti Group)'],
+   798→    ttps: [
+   799→      { id: 'mttp-019', technique: 'DLL Side-Loading', tactic: 'Persistence', mitreId: 'T1574.001', description: 'Legitimate DLL replacement', detection: 'DLL monitoring, code signing' },
+   800→      { id: 'mttp-020', technique: 'Rootkit', tactic: 'Defense Evasion', mitreId: 'T1014', description: 'Kernel-level hiding', detection: 'Kernel integrity checking' }
+   801→    ],
+   802→    samples: [
+   803→      { hash: '90abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abc', type: 'DLL', size: '156KB', submitted: '2024-08-20', detectionRate: 52 }
+   804→    ],
+   805→    indicators: [],
+   806→    associatedGroups: ['apt-005']
+   807→  },
+   808→  {
+   809→    id: 'mal-010',
+   810→    name: 'POWDERYPSH/BondUpdater',
+   811→    aliases: ['POWDERYPSH', 'BondUpdater', 'Karkoff'],
+   812→    type: 'trojan',
+   813→    firstSeen: '2017-01-01',
+   814→    lastSeen: '2024-11-20',
+   815→    status: 'active',
+   816→    description: 'OilRig/APT34 custom PowerShell-based backdoor with DNS tunneling capabilities for covert C2 communication.',
+   817→    authors: ['OilRig (APT34)'],
+   818→    ttps: [
+   819→      { id: 'mttp-021', technique: 'PowerShell', tactic: 'Execution', mitreId: 'T1059.001', description: 'PowerShell-based payload', detection: 'Script block logging' },
+   820→      { id: 'mttp-022', technique: 'Protocol Tunneling', tactic: 'C2', mitreId: 'T1572', description: 'DNS tunneling for C2', detection: 'DNS query analysis' }
+   821→    ],
+   822→    samples: [
+   823→      { hash: 'abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcd', type: 'PS1', size: '45KB', submitted: '2024-07-15', detectionRate: 38 }
+   824→    ],
+   825→    indicators: [],
+   826→    associatedGroups: ['apt-006']
+   827→  }
+   828→];
+   829→
+   830→const VULNERABILITIES: Vulnerability[] = [
+   831→  {
+   832→    cve: 'CVE-2024-21412',
+   833→    cvss: 9.8,
+   834→    severity: 'critical',
+   835→    product: 'Windows SmartScreen Security Feature Bypass',
+   836→    vendor: 'Microsoft',
+   837→    description: 'Security feature bypass vulnerability allowing attackers to bypass SmartScreen protections and deliver malicious files.',
+   838→    exploitAvailable: true,
+   839→    activelyExploited: true,
+   840→    patchAvailable: true,
+   841→    firstSeenExploitation: '2024-01-19',
+   842→    threatActors: ['APT28', 'Multiple cybercriminal groups']
+   843→  },
+   844→  {
+   845→    cve: 'CVE-2024-34098',
+   846→    cvss: 9.8,
+   847→    severity: 'critical',
+   848→    product: 'Oracle WebLogic Server',
+   849→    vendor: 'Oracle',
+   850→    description: 'Remote code execution vulnerability in WebLogic Server allowing unauthenticated attackers to take complete control.',
+   851→    exploitAvailable: true,
+   852→    activelyExploited: true,
+   853→    patchAvailable: true,
+   854→    firstSeenExploitation: '2024-07-18',
+   855→    threatActors: ['LockBit affiliates', 'Unknown threat actors']
+   856→  },
+   857→  {
+   858→    cve: 'CVE-2024-37084',
+   859→    cvss: 9.8,
+   860→    severity: 'critical',
+   861→    product: 'VMware vCenter Server',
+   862→    vendor: 'VMware',
+   863→    description: 'Authentication bypass vulnerability allowing unauthenticated remote code execution with root privileges.',
+   864→    exploitAvailable: true,
+   865→    activelyExploited: true,
+   866→    patchAvailable: true,
+   867→    firstSeenExploitation: '2024-06-25',
+   868→    threatActors: ['Ransomware groups', 'APT actors']
+   869→  },
+   870→  {
+   871→    cve: 'CVE-2024-21887',
+   872→    cvss: 9.9,
+   873→    severity: 'critical',
+   874→    product: 'Ivanti Connect Secure / Policy Secure',
+   875→    vendor: 'Ivanti',
+   876→    description: 'Command injection vulnerability allowing authenticated administrators to execute arbitrary commands on the underlying operating system.',
+   877→    exploitAvailable: true,
+   878→    activelyExploited: true,
+   879→    patchAvailable: true,
+   880→    firstSeenExploitation: '2024-01-10',
+   881→    threatActors: ['APT29', 'Multiple threat actors']
+   882→  },
+   883→  {
+   884→    cve: 'CVE-2024-1709',
+   885→    cvss: 10.0,
+   886→    severity: 'critical',
+   887→    product: 'ConnectSecure Appliance',
+   888→    vendor: 'Ivanti',
+   889→    description: 'Authentication bypass vulnerability enabling unauthenticated attackers to access restricted resources.',
+   890→    exploitAvailable: true,
+   891→    activelyExploited: true,
+   892→    patchAvailable: true,
+   893→    firstSeenExploitation: '2024-01-10',
+   894→    threatActors: ['Multiple threat actors']
+   895→  },
+   896→  {
+   897→    cve: 'CVE-2023-44487',
+   898→    cvss: 7.5,
+   899→    severity: 'high',
+   900→    product: 'HTTP/2 Protocol Implementation',
+   901→    vendor: 'Multiple vendors',
+   902→    description: 'HTTP/2 Rapid Reset Attack (Rapid Reset DoS) affecting multiple HTTP/2 implementations.',
+   903→    exploitAvailable: true,
+   904→    activelyExploited: true,
+   905→    patchAvailable: true,
+   906→    firstSeenExploitation: '2023-10-09',
+   907→    threatActors: ['Anonymous Sudan', 'Other DDoS actors']
+   908→  },
+   909→  {
+   910→    cve: 'CVE-2024-27198',
+   911→    cvss: 9.8,
+   912→    severity: 'critical',
+   913→    product: 'JetBrains TeamCity Server',
+   914→    vendor: 'JetBrains',
+   915→    description: 'Authentication bypass vulnerability allowing unauthenticated administrative access to TeamCity servers.',
+   916→    exploitAvailable: true,
+   917→    activelyExploited: true,
+   918→    patchAvailable: true,
+   919→    firstSeenExploitation: '2024-03-04',
+   920→    threatActors: ['Ransomware groups', 'Crypto miners']
+   921→  },
+   922→  {
+   923→    cve: 'CVE-2024-3094',
+   924→    cvss: 10.0,
+   925→    severity: 'critical',
+   926→    product: 'XZ Utils (liblzma)',
+   927→    vendor: 'XZ Utils Project',
+   928→    description: 'Backdoor inserted into XZ utils compression library via supply chain compromise. Allows SSH authentication bypass.',
+   929→    exploitAvailable: true,
+   930→    activelyExploited: false,
+   931→    patchAvailable: true,
+   932→    firstSeenExploitation: '2024-03-29',
+   933→    threatActors: ['Suspected nation-state actor']
+   934→  },
+   935→  {
+   936→    cve: 'CVE-2024-0003',
+   937→    cvss: 9.8,
+   938→    severity: 'critical',
+   939→    product: 'Ivanti EPMM',
+   940→    vendor: 'Ivanti',
+   941→    description: 'Authentication bypass vulnerability in Endpoint Manager Mobile allowing unauthenticated API access.',
+   942→    exploitAvailable: true,
+   943→    activelyExploited: true,
+   944→    patchAvailable: true,
+   945→    firstSeenExploitation: '2024-01-12',
+   946→    threatActors: ['Multiple threat actors']
+   947→  },
+   948→  {
+   949→    cve: 'CVE-2024-20667',
+   950→    cvss: 8.8,
+   951→    severity: 'high',
+   952→    product: 'Windows SmartScreen',
+   953→    vendor: 'Microsoft',
+   954→    description: 'Security feature bypass allowing malicious files to evade SmartScreen reputation checks.',
+   955→    exploitAvailable: true,
+   956→    activelyExploited: true,
+   957→    patchAvailable: true,
+   958→    firstSeenExploitation: '2024-01-19',
+   959→    threatActors: ['APT28', 'Cybercriminal groups']
+   960→  }
+   961→];
+   962→
+   963→const TTA_MAPPINGS: TTAMapping[] = [
+   964→  {
+   965→    tactic: 'Initial Access',
+   966→    techniques: [
+   967→      { id: 'T1566.001', name: 'Spearphishing Attachment', description: 'Sending phishing emails with malicious attachments', detection: 'Email gateway scanning, sandbox analysis', mitigation: 'Security awareness training, email filtering', coverage: 85 },
+   968→      { id: 'T1566.002', name: 'Spearphishing Link', description: 'Sending phishing emails containing malicious links', detection: 'URL analysis, link sandboxing', mitigation: 'User training, URL filtering', coverage: 80 },
+   969→      { id: 'T1195.001', name: 'Compromise Software Supply Chain', description: 'Compromising software before delivery to customer', detection: 'Software composition analysis, SBOM', mitigation: 'Vendor assessment, code review', coverage: 60 },
+   970→      { id: 'T1195.002', name: 'Compromise Software Update Mechanism', description: 'Compromising software update processes', detection: 'Update integrity verification', mitigation: 'Signed updates, verification', coverage: 55 },
+   971→      { id: 'T1078.004', name: 'Cloud Accounts', description: 'Using valid cloud accounts', detection: 'Cloud audit logs, UEBA', mitigation: 'MFA, conditional access', coverage: 70 }
+   972→    ]
+   973→  },
+   974→  {
+   975→    tactic: 'Execution',
+   976→    techniques: [
+   977→      { id: 'T1059.001', name: 'PowerShell', description: 'Using PowerShell for execution', detection: 'PowerShell logging, AMSI', mitigation: 'Constrained language mode, SRP', coverage: 90 },
+   978→      { id: 'T1059.005', name: 'Visual Basic Script', description: 'Using VBScript for execution', detection: 'Script logging, WMI events', mitigation: 'Disable WSH, AppLocker', coverage: 75 },
+   979→      { id: 'T1047', name: 'Windows Management Instrumentation', description: 'Using WMI for execution', detection: 'WMI event logging', mitigation: 'WMI namespace monitoring', coverage: 70 },
+   980→      { id: 'T1204.002', name: 'Malicious File', description: 'User executing malicious file', detection: 'EDR, application whitelisting', mitigation: 'Training, application controls', coverage: 65 }
+   981→    ]
+   982→  },
+   983→  {
+   984→    tactic: 'Persistence',
+   985→    techniques: [
+   986→      { id: 'T1547.001', name: 'Registry Run Keys / Startup Folder', description: 'Adding registry keys for persistence', detection: 'Registry monitoring', mitigation: 'Registry ACLs, startup monitoring', coverage: 95 },
+   987→      { id: 'T1053.005', name: 'Scheduled Task/Job', description: 'Creating scheduled tasks', detection: 'Task scheduler auditing', mitigation: 'Task restrictions, logging', coverage: 88 },
+   988→      { id: 'T1574.001', name: 'DLL Search Order Hijacking', description: 'Placing malicious DLL in search path', detection: 'DLL load monitoring', mitigation: 'Safe DLL search mode', coverage: 70 },
+   989→      { id: 'T1543.001', name: 'Launch Agent/Daemon', description: 'Creating launch agents (macOS)', detection: 'Launch daemon monitoring', mitigation: 'Launch restrictions', coverage: 75 }
+   990→    ]
+   991→  },
+   992→  {
+   993→    tactic: 'Privilege Escalation',
+   994→    techniques: [
+   995→      { id: 'T1548.002', name: 'Bypass User Account Control', description: 'Bypassing UAC mechanisms', detection: 'UAC bypass detection', mitigation: 'Admin approval mode, EA', coverage: 85 },
+   996→      { id: 'T1068', name: 'Exploitation for Privilege Escalation', description: 'Exploiting software vulnerabilities', detection: 'Patch management, EDR', mitigation: 'Prompt patching, least privilege', coverage: 70 },
+   997→      { id: 'T1078.003', name: 'Local Accounts', description: 'Using local accounts', detection: 'Account creation monitoring', mitigation: 'Account lifecycle management', coverage: 90 }
+   998→    ]
+   999→  },
+  1000→  {
+  1001→    tactic: 'Defense Evasion',
+  1002→    techniques: [
+  1003→      { id: 'T1027', name: 'Obfuscated Files or Information', description: 'Obfuscating files to evade detection', detection: 'Static analysis, unpacking', mitigation: 'Signature-based detection', coverage: 75 },
+  1004→      { id: 'T1055', name: 'Process Injection', description: 'Injecting code into processes', detection: 'Injection detection, EDR', mitigation: 'Process monitoring, hooks', coverage: 80 },
+  1005→      { id: 'T1562.001', name: 'Impair Defenses: Disable or Modify Tools', description: 'Disabling security tools', detection: 'Tamper protection, EDR', mitigation: 'Tamper protection, EDR', coverage: 85 },
+  1006→      { id: 'T1070.001', name: 'Clear Windows Event Logs', description: 'Clearing Windows logs', detection: 'Log forwarding, SIEM', mitigation: 'Centralized logging', coverage: 92 }
+  1007→    ]
+  1008→  },
+  1009→  {
+  1010→    tactic: 'Credential Access',
+  1011→    techniques: [
+  1012→      { id: 'T1110.001', name: 'Password Guessing', description: 'Brute force password attempts', detection: 'Account lockout monitoring', mitigation: 'Account lockout, MFA', coverage: 95 },
+  1013→      { id: 'T1003.001', name: 'LSASS Memory', description: 'Dumping LSASS memory', detection: 'LSASS protection, EDR', mitigation: 'LSASS protection, PPL', coverage: 85 },
+  1014→      { id: 'T1557.001', name: 'LLMNR/NBT-NS Poisoning', description: 'Protocol spoofing for credentials', detection: 'Network monitoring', mitigation: 'Disable LLMNR/NBT-NS', coverage: 90 },
+  1015→      { id: 'T1111', name: 'Multi-Factor Authentication Interception', description: 'Intercepting MFA prompts/tokens', detection: 'MFA anomaly detection', mitigation: 'FIDO2, number matching', coverage: 65 }
+  1016→    ]
+  1017→  },
+  1018→  {
+  1019→    tactic: 'Discovery',
+  1020→    techniques: [
+  1021→      { id: 'T1018', name: 'Remote System Discovery', description: 'Discovering remote systems', detection: 'NetBIOS/SMB monitoring', mitigation: 'Network segmentation', coverage: 80 },
+  1022→      { id: 'T1082', name: 'System Information Discovery', description: 'Gathering system information', detection: 'Process monitoring', mitigation: 'Restrict system info commands', coverage: 70 },
+  1023→      { id: 'T1049', name: 'System Network Connections Discovery', description: 'Enumerating network connections', detection: 'Connection monitoring', mitigation: 'Network visibility', coverage: 75 }
+  1024→    ]
+  1025→  },
+  1026→  {
+  1027→    tactic: 'Lateral Movement',
+  1028→    techniques: [
+  1029→      { id: 'T1021.001', name: 'Remote Desktop Protocol', description: 'Using RDP for lateral movement', detection: 'RDP log monitoring', mitigation: 'RDP restrictions, MFA', coverage: 88 },
+  1030→      { id: 'T1021.002', name: 'SMB/Windows Admin Shares', description: 'Using SMB shares', detection: 'SMB monitoring', mitigation: 'LAPS, SMB restrictions', coverage: 82 },
+  1031→      { id: 'T1570', name: 'Lateral Tool Transfer', description: 'Moving tools between systems', detection: 'File transfer monitoring', mitigation: 'EDR, DLP', coverage: 68 }
+  1032→    ]
+  1033→  },
+  1034→  {
+  1035→    tactic: 'Collection',
+  1036→    techniques: [
+  1037→      { id: 'T1005', name: 'Data from Local System', description: 'Collecting local data', detection: 'File access monitoring', mitigation: 'DLP, encryption', coverage: 72 },
+  1038→      { id: 'T1022', name: 'Data Encrypted', description: 'Encrypting collected data', detection: 'Anomaly detection', mitigation: 'DLP, inspection', coverage: 55 },
+  1039→      { id: 'T1560.001', name: 'Archive via Utility', description: 'Archiving data for exfiltration', detection: 'Archive utility monitoring', mitigation: 'Utility restrictions', coverage: 78 }
+  1040→    ]
+  1041→  },
+  1042→  {
+  1043→    tactic: 'Command and Control',
+  1044→    techniques: [
+  1045→      { id: 'T1071.001', name: 'Web C2', description: 'C2 over web protocols', detection: 'Traffic analysis, SSL inspection', mitigation: 'Proxy, IDS/IPS', coverage: 80 },
+  1046→      { id: 'T1071.002', name: 'File Transfer C2', description: 'C2 over file transfer protocols', detection: 'FTP/SFTP monitoring', mitigation: 'Outbound filtering', coverage: 85 },
+  1047→      { id: 'T1572', name: 'Protocol Tunneling', description: 'Tunneling over other protocols', detection: 'Anomaly detection', mitigation: 'Deep packet inspection', coverage: 60 },
+  1048→      { id: 'T1072.001', name: 'DNS C2', description: 'C2 over DNS', detection: 'DNS query analysis', mitigation: 'DNS filtering', coverage: 70 }
+  1049→    ]
+  1050→  },
+  1051→  {
+  1052→    tactic: 'Exfiltration',
+  1053→    techniques: [
+  1054→      { id: 'T1048.003', name: 'Exfiltration Over Alternative Protocol', description: 'Exfiltrating over non-standard protocols', detection: 'Protocol monitoring', mitigation: 'DLP, egress filtering', coverage: 65 },
+  1055→      { id: 'T1041', name: 'Exfiltration Over C2 Channel', description: 'Exfiltrating over existing C2', detection: 'C2 traffic analysis', mitigation: 'Traffic inspection', coverage: 70 },
+  1056→      { id: 'T1537', name: 'Transfer Data to Cloud Account', description: 'Using cloud storage for exfil', detection: 'Cloud access monitoring', mitigation: 'CASB, DLP', coverage: 75 }
+  1057→    ]
+  1058→  },
+  1059→  {
+  1060→    tactic: 'Impact',
+  1061→    techniques: [
+  1062→      { id: 'T1486', name: 'Data Encrypted for Impact', description: 'Ransomware encryption', detection: 'File entropy, ransom notes', mitigation: 'Backups, EDR', coverage: 88 },
+  1063→      { id: 'T1485', name: 'Data Destruction', description: 'Destroying data/systems', detection: 'File deletion monitoring', mitigation: 'Backups, immutability', coverage: 72 },
+  1064→      { id: 'T1490', name: 'Inhibit System Recovery', description: 'Deleting backups/recovery tools', detection: 'Backup monitoring, VSS', mitigation: 'Immutable backups', coverage: 80 },
+  1065→      { id: 'T1529', name: 'System Shutdown/Reboot', description: 'Forcing system shutdown', detection: 'Shutdown monitoring', mitigation: 'Alerting on shutdown', coverage: 90 }
+  1066→    ]
+  1067→  }
+  1068→];
+  1069→
+  1070→const SUBSCRIPTIONS: Subscription[] = [
+  1071→  { feedType: 'stix', url: 'https://threatfeed.example.com/stix', frequency: 'realtime', enabled: true, lastSync: '2025-01-14T10:30:00Z' },
+  1072→  { feedType: 'taxii', url: 'https://taxii.example.com/crowdstrike', frequency: 'daily', enabled: true, lastSync: '2025-01-14T06:00:00Z' },
+  1073→  { feedType: 'json', url: 'https://api.alienvault.com/iocs', frequency: 'hourly', enabled: true, lastSync: '2025-01-14T11:00:00Z' },
+  1074→  { feedType: 'csv', url: 'https://feeds.abuse.ch/blocklist/', frequency: 'daily', enabled: false, lastSync: '2025-01-13T12:00:00Z' }
+  1075→];
+  1076→
+  1077→// ============== UTILITY FUNCTIONS ==============
+  1078→
+  1079→function calculateThreatScore(indicator: Partial<IOC>): number {
+  1080→  let score = 0;
+  1081→  
+  1082→  // Base score by threat level
+  1083→  const levelScores: Record<string, number> = { critical: 85, high: 70, medium: 50, low: 25 };
+  1084→  score += levelScores[indicator.threatLevel || 'low'] || 0;
+  1085→  
+  1086→  // Confidence adjustment
+  1087→  if (indicator.confidence) {
+  1088→    score += (indicator.confidence - 50) * 0.2;
+  1089→  }
+  1090→  
+  1091→  // Type weighting
+  1092→  const typeWeights: Record<string, number> = { ip: 15, domain: 12, url: 10, hash: 8, email: 5 };
+  1093→  score += typeWeights[indicator.type || 'ip'] || 0;
+  1094→  
+  1095→  // Recency bonus (more recent = higher risk)
+  1096→  if (indicator.lastSeen) {
+  1097→    const daysSinceLastSeen = Math.floor((Date.now() - new Date(indicator.lastSeen).getTime()) / (1000 * 60 * 60 * 24));
+  1098→    if (daysSinceLastSeen < 7) score += 10;
+  1099→    else if (daysSinceLastSeen < 30) score += 5;
+  1100→  }
+  1101→  
+  1102→  return Math.min(100, Math.round(score));
+  1103→}
+  1104→
+  1105→function generateSTIXFeed(): object {
+  1106→  return {
+  1107→    type: 'bundle',
+  1108→    id: `bundle--${Date.now()}`,
+  1109→    objects: IOCS.map(ioc => ({
+  1110→      type: 'indicator',
+  1111→      spec_version: '2.1',
+  1112→      id: `indicator--${ioc.id.replace('ioc-', '')}`,
+  1113→      created: `${ioc.firstSeen}T00:00:00.000Z`,
+  1114→      modified: `${ioc.lastSeen}T00:00:00.000Z`,
+  1115→      name: ioc.value,
+  1116→      pattern_type: 'stix2',
+  1117→      pattern: `[${ioc.type}:value = '${ioc.value}']`,
+  1118→      valid_from: `${ioc.firstSeen}T00:00:00.000Z`,
+  1119→      labels: [ioc.threatLevel, ...ioc.tags],
+  1120→      confidence: ioc.confidence,
+  1121→      external_references: [{ source_name: ioc.source }],
+  1122→      x_securiti_threat_score: calculateThreatScore(ioc)
+  1123→    }))
+  1124→  };
+  1125→}
+  1126→
+  1127→function generateDailyReport(): ThreatReport {
+  1128→  const today = new Date().toISOString().split('T')[0];
+  1129→  return {
+  1130→    title: `Daily Threat Intelligence Briefing - ${today}`,
+  1131→    date: today,
+  1132→    summary: 'Today\'s briefing highlights continued LockBit ransomware activity, new APT28 infrastructure deployment, and emerging threats in the cryptocurrency space.',
+  1133→    keyFindings: [
+  1134→      'LockBit 3.0 claimed 15+ new victims in the past 24 hours',
+  1135→      'New APT28 C2 infrastructure (185.141.63.x range) activated',
+  1136→      'Emotet malspam volume increased 35% compared to last week',
+  1137→      'CVE-2024-21412 exploitation continues across multiple sectors',
+  1138→      'Lazarus Group targeting blockchain developers with updated AppleJeus'
+  1139→    ],
+  1140→    trendingThreats: [
+  1141→      { name: 'LockBit Ransomware', change: 23, category: 'Ransomware', severity: 'critical' },
+  1142→      { name: 'Emotet Botnet', change: 35, category: 'Botnet', severity: 'high' },
+  1143→      { name: 'APT28 Activity', change: 18, category: 'APT', severity: 'critical' },
+  1144→      { name: 'Phishing Campaigns', change: 12, category: 'Social Engineering', severity: 'medium' },
+  1145→      { name: 'Crypto Drainers', change: 45, category: 'Financial Fraud', severity: 'high' }
+  1146→    ],
+  1147→    recommendations: [
+  1148→      'Block IOCs listed in today\'s feed immediately',
+  1149→      'Review and patch CVE-2024-21412 if not already done',
+  1150→      'Enhance email filtering for Emotet malspam patterns',
+  1151→      'Monitor for suspicious LinkedIn recruitment messages',
+  1152→      'Verify backup integrity and test restoration procedures'
+  1153→    ],
+  1154→    statistics: {
+  1155→      totalIOCs: IOCS.length,
+  1156→      newIOCs: 3,
+  1157→      activeCampaigns: CAMPAIGNS.filter(c => c.status === 'active').length,
+  1158→      criticalVulns: VULNERABILITIES.filter(v => v.activelyExploited).length,
+  1159→      aptActivity: APT_GROUPS.filter(g => g.active && g.lastActivity > '2025-01-01').length
+  1160→    }
+  1161→  };
+  1162→}
+  1163→
+  1164→function generateWeeklyReport(): ThreatReport {
+  1165→  const weekStart = new Date();
+  1166→  weekStart.setDate(weekStart.getDate() - 7);
+  1167→  return {
+  1168→    title: `Weekly Intelligence Summary - Week ${Math.ceil(weekStart.getDate() / 7)}`,
+  1169→    date: weekStart.toISOString().split('T')[0],
+  1170→    summary: 'Weekly overview showing elevated threat levels across ransomware, APT activity, and supply chain concerns. Key developments include law enforcement actions and new vulnerability disclosures.',
+  1171→    keyFindings: [
+  1172→      'LockBit remains top ransomware threat despite law enforcement disruptions',
+  1173→      'APT29 (Cozy Bear) shows renewed interest in cloud environments',
+  1174→      'Supply chain attacks increased 40% compared to previous quarter',
+  1175→      'Zero-day exploitation window decreasing - average 5 days to weaponization',
+  1176→      'AI-powered social engineering campaigns detected in the wild'
+  1177→    ],
+  1178→    trendingThreats: [
+  1179→      { name: 'Ransomware-as-a-Service', change: 15, category: 'Ransomware', severity: 'critical' },
+  1180→      { name: 'Supply Chain Compromise', change: 40, category: 'Initial Access', severity: 'critical' },
+  1181→      { name: 'Cloud Environment Attacks', change: 28, category: 'Infrastructure', severity: 'high' },
+  1182→      { name: 'Living-off-the-Land', change: 22, category: 'Technique', severity: 'high' },
+  1183→      { name: 'MFA Bypass Techniques', change: 55, category: 'Authentication', severity: 'critical' }
+  1184→    ],
+  1185→    recommendations: [
+  1186→      'Implement zero-trust architecture principles',
+  1187→      'Enhance supply chain security assessments',
+  1188→      'Deploy AI-powered threat detection solutions',
+  1189→      'Conduct tabletop exercises for ransomware scenarios',
+  1190→      'Review and strengthen MFA implementations'
+  1191→    ],
+  1192→    statistics: {
+  1193→      totalIOCs: IOCS.length,
+  1194→      newIOCs: 47,
+  1195→      activeCampaigns: CAMPAIGNS.filter(c => c.status === 'active').length,
+  1196→      criticalVulns: VULNERABILITIES.filter(v => v.severity === 'critical').length,
+  1197→      aptActivity: APT_GROUPS.filter(g => g.active).length
+  1198→    }
+  1199→  };
+  1200→}
+  1201→
+  1202→function getTrendingThreats(): TrendingThreat[] {
+  1203→  return [
+  1204→    { name: 'LockBit 3.0', change: 23, category: 'Ransomware', severity: 'critical' },
+  1205→    { name: 'Emotet Resurgence', change: 35, category: 'Botnet/Trojan', severity: 'high' },
+  1206→    { name: 'APT28 Operations', change: 18, category: 'State-Sponsored', severity: 'critical' },
+  1207→    { name: 'Crypto Drainers', change: 45, category: 'Financial', severity: 'high' },
+  1208→    { name: 'QakBot Successors', change: 12, category: 'Botnet', severity: 'medium' },
+  1209→    { name: 'AI-Powered Phishing', change: 67, category: 'Social Engineering', severity: 'high' },
+  1210→    { name: 'RansomHub', change: 31, category: 'Ransomware', severity: 'high' },
+  1211→    { name: 'BlackCat/ALPHV', change: -15, category: 'Ransomware', severity: 'high' },
+  1212→    { name: 'Scattered Spider', change: 28, category: 'SOCIAL', severity: 'critical' },
+  1213→    { name: 'CL0P MOVEit Exploits', change: -8, category: 'Vulnerability', severity: 'high' }
+  1214→  ];
+  1215→}
+  1216→
+  1217→// ============== SERVER ==============
+  1218→
+  1219→const server = Bun.serve({
+  1220→  port: PORT,
+  1221→  async fetch(req: Request): Promise<Response> {
+  1222→    const url = new URL(req.url);
+  1223→    const path = url.pathname;
+  1224→    const method = req.method;
+  1225→
+  1226→    // CORS headers
+  1227→    const corsHeaders = {
+  1228→      'Access-Control-Allow-Origin': '*',
+  1229→      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+  1230→      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  1231→      'Content-Type': 'application/json'
+  1232→    };
+  1233→
+  1234→    if (method === 'OPTIONS') {
+  1235→      return new Response(null, { headers: corsHeaders });
+  1236→    }
+  1237→
+  1238→    try {
+  1239→      // Root - Service info
+  1240→      if (path === '/' && method === 'GET') {
+  1241→        return Response.json({
+  1242→          service: 'Threat Intelligence Platform',
+  1243→          version: '1.0.0',
+  1244→          port: PORT,
+  1245→          description: 'Comprehensive threat intelligence platform with IOC feeds, APT tracking, and MITRE ATT&CK mapping',
+  1246→          endpoints: {
+  1247→            health: '/api/health',
+  1248→            iocs: '/api/iocs',
+  1249→            apts: '/api/apts',
+  1250→            threatActors: '/api/threat-actors',
+  1251→            campaigns: '/api/campaigns',
+  1252→            malware: '/api/malware-families',
+  1253→            vulnerabilities: '/api/vulnerabilities/exploited',
+  1254→            ttas: '/api/ttas',
+  1255→            reports: '/api/reports/daily, /api/reports/weekly',
+  1256→            scoring: '/api/score/calculate',
+  1257→            trending: '/api/trending',
+  1258→            subscribe: '/api/subscribe'
+  1259→          },
+  1260→          statistics: {
+  1261→            totalIOCs: IOCS.length,
+  1262→            totalAPTs: APT_GROUPS.length,
+  1263→            totalMalware: MALWARE_FAMILIES.length,
+  1264→            totalCampaigns: CAMPAIGNS.length,
+  1265→            totalVulns: VULNERABILITIES.length
+  1266→          }
+  1267→        }, { headers: corsHeaders });
+  1268→      }
+  1269→
+  1270→      // Health check
+  1271→      if (path === '/api/health' && method === 'GET') {
+  1272→        return Response.json({
+  1273→          status: 'healthy',
+  1274→          timestamp: new Date().toISOString(),
+  1275→          uptime: process.uptime(),
+  1276→          services: {
+  1277→            database: 'connected',
+  1278→            feedProcessor: 'running',
+  1279→            stixServer: 'available',
+  1280→            taxiiServer: 'available'
+  1281→          },
+  1282→          metrics: {
+  1283→            iocsProcessed: IOCS.length,
+  1284→            feedsActive: SUBSCRIPTIONS.filter(s => s.enabled).length,
+  1285→            lastUpdate: new Date().toISOString()
+  1286→          }
+  1287→        }, { headers: corsHeaders });
+  1288→      }
+  1289→
+  1290→      // IOC Endpoints
+  1291→      if (path.startsWith('/api/iocs')) {
+  1292→        // List all IOCs
+  1293→        if (path === '/api/iocs' && method === 'GET') {
+  1294→          const type = url.searchParams.get('type');
+  1295→          const level = url.searchParams.get('level');
+  1296→          let filtered = [...IOCS];
+  1297→          
+  1298→          if (type) filtered = filtered.filter(i => i.type === type);
+  1299→          if (level) filtered = filtered.filter(i => i.threatLevel === level);
+  1300→          
+  1301→          return Response.json({
+  1302→            count: filtered.length,
+  1303→            iocs: filtered.map(ioc => ({
+  1304→              ...ioc,
+  1305→              threatScore: calculateThreatScore(ioc)
+  1306→            }))
+  1307→          }, { headers: corsHeaders });
+  1308→        }
+  1309→
+  1310→        // Add new IOC
+  1311→        if (path === '/api/iocs/add' && method === 'POST') {
+  1312→          const body = await req.json() as Partial<IOC>;
+  1313→          const newIOC: IOC = {
+  1314→            id: `ioc-${String(IOCS.length + 1).padStart(3, '0')}`,
+  1315→            type: body.type || 'ip',
+  1316→            value: body.value || '',
+  1317→            threatLevel: body.threatLevel || 'medium',
+  1318→            confidence: body.confidence || 50,
+  1319→            source: body.source || 'manual',
+  1320→            description: body.description || '',
+  1321→            firstSeen: new Date().toISOString().split('T')[0],
+  1322→            lastSeen: new Date().toISOString().split('T')[0],
+  1323→            tags: body.tags || [],
+  1324→            associatedGroups: body.associatedGroups || [],
+  1325→            malwareFamilies: body.malwareFamilies || [],
+  1326→            ttps: body.ttps || []
+  1327→          };
+  1328→          IOCS.push(newIOC);
+  1329→          return Response.json({ success: true, ioc: newIOC, threatScore: calculateThreatScore(newIOC) }, { 
+  1330→            status: 201, 
+  1331→            headers: corsHeaders 
+  1332→          });
+  1333→        }
+  1334→
+  1335→        // Get IOC by ID
+  1336→        const iocMatch = path.match(/^\/api\/iocs\/([^/]+)$/);
+  1337→        if (iocMatch && method === 'GET') {
+  1338→          const ioc = IOCS.find(i => i.id === iocMatch[1]);
+  1339→          if (!ioc) {
+  1340→            return Response.json({ error: 'IOC not found' }, { status: 404, headers: corsHeaders });
+  1341→          }
+  1342→          return Response.json({ 
+  1343→            ...ioc, 
+  1344→            threatScore: calculateThreatScore(ioc),
+  1345→            relatedIndicators: IOCS.filter(i => 
+  1346→              i.associatedGroups.some(g => ioc.associatedGroups.includes(g)) && i.id !== ioc.id
+  1347→            ).slice(0, 5)
+  1348→          }, { headers: corsHeaders });
+  1349→        }
+  1350→
+  1351→        // Delete IOC
+  1352→        if (iocMatch && method === 'DELETE') {
+  1353→          const index = IOCS.findIndex(i => i.id === iocMatch[1]);
+  1354→          if (index === -1) {
+  1355→            return Response.json({ error: 'IOC not found' }, { status: 404, headers: corsHeaders });
+  1356→          }
+  1357→          const deleted = IOCS.splice(index, 1)[0];
+  1358→          return Response.json({ success: true, deleted: deleted }, { headers: corsHeaders });
+  1359→        }
+  1360→
+  1361→        // Search IOCs
+  1362→        if (path === '/api/iocs/search' && method === 'POST') {
+  1363→          const body = await req.json() as { query: string; type?: string; limit?: number };
+  1364→          const query = (body.query || '').toLowerCase();
+  1365→          const results = IOCS.filter(ioc => 
+  1366→            ioc.value.toLowerCase().includes(query) ||
+  1367→            ioc.description.toLowerCase().includes(query) ||
+  1368→            ioc.tags.some(t => t.toLowerCase().includes(query)) ||
+  1369→            (!body.type || ioc.type === body.type)
+  1370→          ).slice(0, body.limit || 50);
+  1371→
+  1372→          return Response.json({
+  1373→            query: body.query,
+  1374→            count: results.length,
+  1375→            results: results.map(r => ({ ...r, threatScore: calculateThreatScore(r) }))
+  1376→          }, { headers: corsHeaders });
+  1377→        }
+  1378→
+  1379→        // STIX Feed
+  1380→        if (path === '/api/iocs/feed/stix' && method === 'GET') {
+  1381→          return Response.json(generateSTIXFeed(), { headers: corsHeaders });
+  1382→        }
+  1383→      }
+  1384→
+  1385→      // APT Endpoints
+  1386→      if (path.startsWith('/api/apts')) {
+  1387→        // List APT groups
+  1388→        if (path === '/api/apts' && method === 'GET') {
+  1389→          return Response.json({
+  1390→            count: APT_GROUPS.length,
+  1391→            groups: APT_GROUPS
+  1392→          }, { headers: corsHeaders });
+  1393→        }
+  1394→
+  1395→        // Get APT by ID
+  1396→        const aptMatch = path.match(/^\/api\/apts\/([^/]+)$/);
+  1397→        if (aptMatch && method === 'GET') {
+  1398→          const apt = APT_GROUPS.find(a => a.id === aptMatch[1]);
+  1399→          if (!apt) {
+  1400→            return Response.json({ error: 'APT group not found' }, { status: 404, headers: corsHeaders });
+  1401→          }
+  1402→          return Response.json({
+  1403→            ...apt,
+  1404→            relatedIOCs: IOCS.filter(i => apt.indicators.includes(i.id)),
+  1405→            relatedCampaigns: CAMPAIGNS.filter(c => c.aptGroup === apt.id)
+  1406→          }, { headers: corsHeaders });
+  1407→        }
+  1408→
+  1409→        // Get APT indicators
+  1410→        const aptIndicatorMatch = path.match(/^\/api\/apts\/([^/]+)\/indicators$/);
+  1411→        if (aptIndicatorMatch && method === 'GET') {
+  1412→          const apt = APT_GROUPS.find(a => a.id === aptIndicatorMatch[1]);
+  1413→          if (!apt) {
+  1414→            return Response.json({ error: 'APT group not found' }, { status: 404, headers: corsHeaders });
+  1415→          }
+  1416→          const indicators = IOCS.filter(i => apt.indicators.includes(i.id));
+  1417→          return Response.json({
+  1418→            aptId: apt.id,
+  1419→            aptName: apt.name,
+  1420→            count: indicators.length,
+  1421→            indicators: indicators.map(i => ({ ...i, threatScore: calculateThreatScore(i) }))
+  1422→          }, { headers: corsHeaders });
+  1423→        }
+  1424→      }
+  1425→
+  1426→      // Threat Actor Endpoints
+  1427→      if (path.startsWith('/api/threat-actors')) {
+  1428→        if (path === '/api/threat-actors' && method === 'GET') {
+  1429→          return Response.json({
+  1430→            count: THREAT_ACTORS.length,
+  1431→            actors: THREAT_ACTORS
+  1432→          }, { headers: corsHeaders });
+  1433→        }
+  1434→
+  1435→        const actorMatch = path.match(/^\/api\/threat-actors\/([^/]+)$/);
+  1436→        if (actorMatch && method === 'GET') {
+  1437→          const actor = THREAT_ACTORS.find(a => a.id === actorMatch[1]);
+  1438→          if (!actor) {
+  1439→            return Response.json({ error: 'Threat actor not found' }, { status: 404, headers: corsHeaders });
+  1440→          }
+  1441→          return Response.json({
+  1442→            ...actor,
+  1443→            relatedCampaigns: CAMPAIGNS.filter(c => c.threatActor === actor.id),
+  1444→            associatedMalware: MALWARE_FAMILIES.filter(m => m.associatedGroups.includes(actor.id))
+  1445→          }, { headers: corsHeaders });
+  1446→        }
+  1447→      }
+  1448→
+  1449→      // Campaign Endpoints
+  1450→      if (path.startsWith('/api/campaigns')) {
+  1451→        if (path === '/api/campaigns' && method === 'GET') {
+  1452→          const status = url.searchParams.get('status');
+  1453→          let campaigns = [...CAMPAIGNS];
+  1454→          if (status) campaigns = campaigns.filter(c => c.status === status);
+  1455→          
+  1456→          return Response.json({
+  1457→            count: campaigns.length,
+  1458→            campaigns: campaigns
+  1459→          }, { headers: corsHeaders });
+  1460→        }
+  1461→
+  1462→        const campaignMatch = path.match(/^\/api\/campaigns\/([^/]+)$/);
+  1463→        if (campaignMatch && method === 'GET') {
+  1464→          const campaign = CAMPAIGNS.find(c => c.id === campaignMatch[1]);
+  1465→          if (!campaign) {
+  1466→            return Response.json({ error: 'Campaign not found' }, { status: 404, headers: corsHeaders });
+  1467→          }
+  1468→          return Response.json({
+  1469→            ...campaign,
+  1470→            iocs: IOCS.filter(i => campaign.iocs.includes(i.id)),
+  1471→            malwareDetails: MALWARE_FAMILIES.filter(m => campaign.malwareUsed.includes(m.id))
+  1472→          }, { headers: corsHeaders });
+  1473→        }
+  1474→      }
+  1475→
+  1476→      // Malware Family Endpoints
+  1477→      if (path.startsWith('/api/malware-families')) {
+  1478→        if (path === '/api/malware-families' && method === 'GET') {
+  1479→          const type = url.searchParams.get('type');
+  1480→          const status = url.searchParams.get('status');
+  1481→          let families = [...MALWARE_FAMILIES];
+  1482→          if (type) families = families.filter(f => f.type === type);
+  1483→          if (status) families = families.filter(f => f.status === status);
+  1484→          
+  1485→          return Response.json({
+  1486→            count: families.length,
+  1487→            families: families
+  1488→          }, { headers: corsHeaders });
+  1489→        }
+  1490→
+  1491→        const malwareMatch = path.match(/^\/api\/malware-families\/([^/]+)$/);
+  1492→        if (malwareMatch && method === 'GET') {
+  1493→          const malware = MALWARE_FAMILIES.find(m => m.id === malwareMatch[1]);
+  1494→          if (!malware) {
+  1495→            return Response.json({ error: 'Malware family not found' }, { status: 404, headers: corsHeaders });
+  1496→          }
+  1497→          return Response.json({
+  1498→            ...malware,
+  1499→            indicators: IOCS.filter(i => malware.indicators.includes(i.id)),
+  1500→            relatedGroups: APT_GROUPS.filter(g => malware.associatedGroups.includes(g.id))
+  1501→          }, { headers: corsHeaders });
+  1502→        }
+  1503→      }
+  1504→
+  1505→      // Vulnerability Endpoints
+  1506→      if (path === '/api/vulnerabilities/exploited' && method === 'GET') {
+  1507→        const severity = url.searchParams.get('severity');
+  1508→        let vulns = [...VULNERABILITIES];
+  1509→        if (severity) vulns = vulns.filter(v => v.severity === severity);
+  1510→        
+  1511→        return Response.json({
+  1512→          count: vulns.length,
+  1513→          vulnerabilities: vulns.sort((a, b) => b.cvss - a.cvss)
+  1514→        }, { headers: corsHeaders });
+  1515→      }
+  1516→
+  1517→      // TTA Mappings (MITRE ATT&CK)
+  1518→      if (path === '/api/ttas' && method === 'GET') {
+  1519→        const tactic = url.searchParams.get('tactic');
+  1520→        let mappings = [...TTA_MAPPINGS];
+  1521→        if (tactic) mappings = mappings.filter(m => m.tactic.toLowerCase().includes(tactic.toLowerCase()));
+  1522→        
+  1523→        return Response.json({
+  1524→          count: mappings.length,
+  1525→          tactics: mappings.map(m => m.tactic),
+  1526→          totalTechniques: mappings.reduce((sum, m) => sum + m.techniques.length, 0),
+  1527→          mappings: mappings
+  1528→        }, { headers: corsHeaders });
+  1529→      }
+  1530→
+  1531→      // Report Endpoints
+  1532→      if (path === '/api/reports/daily' && method === 'GET') {
+  1533→        return Response.json(generateDailyReport(), { headers: corsHeaders });
+  1534→      }
+  1535→
+  1536→      if (path === '/api/reports/weekly' && method === 'GET') {
+  1537→        return Response.json(generateWeeklyReport(), { headers: corsHeaders });
+  1538→      }
+  1539→
+  1540→      // Threat Score Calculation
+  1541→      if (path === '/api/score/calculate' && method === 'GET') {
+  1542→        const indicator = url.searchParams.get('indicator');
+  1543→        const type = url.searchParams.get('type') as IOC['type'] || 'ip';
+  1544→        
+  1545→        if (!indicator) {
+  1546→          return Response.json({ error: 'indicator parameter is required' }, { status: 400, headers: corsHeaders });
+  1547→        }
+  1548→
+  1549→        // Check if IOC exists
+  1550→        const existingIOC = IOCS.find(i => i.value === indicator);
+  1551→        if (existingIOC) {
+  1552→          return Response.json({
+  1553→            indicator: indicator,
+  1554→            type: type,
+  1555→            exists: true,
+  1556→            threatScore: calculateThreatScore(existingIOC),
+  1557→            details: existingIOC,
+  1558→            recommendation: getRecommendationByScore(calculateThreatScore(existingIOC))
+  1559→          }, { headers: corsHeaders });
+  1560→        }
+  1561→
+  1562→        // Calculate score for unknown indicator
+  1563→        const mockIOC: Partial<IOC> = {
+  1564→          type: type,
+  1565→          value: indicator,
+  1566→          threatLevel: 'medium',
+  1567→          confidence: 50,
+  1568→          lastSeen: new Date().toISOString().split('T')[0]
+  1569→        };
+  1570→
+  1571→        return Response.json({
+  1572→          indicator: indicator,
+  1573→          type: type,
+  1574→          exists: false,
+  1575→          threatScore: calculateThreatScore(mockIOC),
+  1576→          recommendation: 'Indicator not found in database. Manual analysis recommended.'
+  1577→        }, { headers: corsHeaders });
+  1578→      }
+  1579→
+  1580→      // Trending Threats
+  1581→      if (path === '/api/trending' && method === 'GET') {
+  1582→        return Response.json({
+  1583→          period: 'last_7_days',
+  1584→          generatedAt: new Date().toISOString(),
+  1585→          threats: getTrendingThreats()
+  1586→        }, { headers: corsHeaders });
+  1587→      }
+  1588→
+  1589→      // Subscribe to feeds
+  1590→      if (path === '/api/subscribe' && method === 'POST') {
+  1591→        const body = await req.json() as Partial<Subscription>;
+  1592→        const newSubscription: Subscription = {
+  1593→          feedType: body.feedType || 'stix',
+  1594→          url: body.url || '',
+  1595→          frequency: body.frequency || 'daily',
+  1596→          enabled: body.enabled !== undefined ? body.enabled : true,
+  1597→          lastSync: new Date().toISOString()
+  1598→        };
+  1599→        
+  1600→        SUBSCRIPTIONS.push(newSubscription);
+  1601→        return Response.json({ success: true, subscription: newSubscription }, { 
+  1602→          status: 201, 
+  1603→          headers: corsHeaders 
+  1604→        });
+  1605→      }
+  1606→
+  1607→      // Default 404
+  1608→      return Response.json({ 
+  1609→        error: 'Endpoint not found',
+  1610→        availableEndpoints: [
+  1611→          '/', '/api/health', '/api/iocs', '/api/iocs/add', '/api/iocs/:id',
+  1612→          '/api/iocs/search', '/api/iocs/feed/stix', '/api/apts', '/api/apts/:id',
+  1613→          '/api/apts/:id/indicators', '/api/threat-actors', '/api/threat-actors/:id',
+  1614→          '/api/campaigns', '/api/campaigns/:id', '/api/malware-families',
+  1615→          '/api/malware-families/:id', '/api/vulnerabilities/exploited', '/api/ttas',
+  1616→          '/api/reports/daily', '/api/reports/weekly', '/api/score/calculate',
+  1617→          '/api/trending', '/api/subscribe'
+  1618→        ]
+  1619→      }, { status: 404, headers: corsHeaders });
+  1620→
+  1621→    } catch (error) {
+  1622→      console.error('Error processing request:', error);
+  1623→      return Response.json({ 
+  1624→        error: 'Internal server error',
+  1625→        message: error instanceof Error ? error.message : 'Unknown error'
+  1626→      }, { status: 500, headers: corsHeaders });
+  1627→    }
+  1628→  }
+  1629→});
+  1630→
+  1631→console.log(`🔍 Threat Intelligence Platform running on http://localhost:${PORT}`);
+  1632→console.log(`   Health Check: http://localhost:${PORT}/api/health`);
+  1633→console.log(`   Service Info: http://localhost:${PORT}/`);
+  1634→
+  1635→function getRecommendationByScore(score: number): string {
+  1636→  if (score >= 85) return 'CRITICAL: Immediate blocking and incident response recommended';
+  1637→  if (score >= 70) return 'HIGH: Block indicator and investigate related activity';
+  1638→  if (score >= 50) return 'MEDIUM: Monitor and consider blocking based on context';
+  1639→  return 'LOW: Log for future reference, no immediate action required';
+  1640→}
+  1641→
