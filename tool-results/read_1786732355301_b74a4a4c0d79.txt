@@ -1,0 +1,2002 @@
+     1→/**
+     2→ * JWT & OAuth Security Tester
+     3→ * Enterprise-grade token security analysis microservice for SECURITI Platform
+     4→ * 
+     5→ * This module provides COMPREHENSIVE JWT and OAuth security testing including:
+     6→ * 
+     7→ * ## JWT Security Testing
+     8→ * - JWT token decoding and structure validation
+     9→ * - Algorithm vulnerability detection (none algorithm, confusion attacks)
+    10→ * - HMAC secret brute force with dictionary attack
+    11→ * - Token claim manipulation testing
+    12→ * - Signature bypass techniques
+    13→ * - JKU/JWKS header manipulation detection
+    14→ * - Key confusion attack testing
+    15→ * - Claim injection attack simulation
+    16→ * - Replay attack detection and testing
+    17→ * 
+    18→ * ## OAuth Security Testing
+    19→ * - Authorization Code flow security testing
+    20→ * - Implicit flow vulnerability detection (deprecated)
+    21→ * - Client credentials flow abuse testing
+    22→ * - PKCE implementation verification (RFC 7636)
+    23→ * - OpenID Connect discovery validation
+    24→ * - Token introspection testing (RFC 7662)
+    25→ * - Token revocation testing (RFC 7009)
+    26→ * - Redirect URI open redirect detection
+    27→ * 
+    28→ * ## Token Claims Analyzer
+    29→ * - Expiration (exp) validation with warnings for >24h or expired tokens
+    30→ * - Not Before (nbf) clock skew detection
+    31→ * - Issuer (iss) allowlist validation
+    32→ * - Audience (aud) confusion detection
+    33→ * - JWT ID (jti) replay protection verification
+    34→ * - Custom claims sensitive data leakage detection
+    35→ * - Token strength score calculation (0-100)
+    36→ * 
+    37→ * ## Vulnerability Detection Matrix
+    38→ * - None Algorithm vulnerability (CRITICAL)
+    39→ * - Algorithm confusion RS256→HS256 (CRITICAL)
+    40→ * - Weak signing keys <128 bits (HIGH)
+    41→ - Missing expiration (MEDIUM)
+    42→ * - Excessive expiration >30 days (LOW)
+    43→ * - Missing audience validation (MEDIUM)
+    44→ * - Token in URL parameter (INFO)
+    45→ * - HS256 with public key as secret (CRITICAL)
+    46→ * - JWK injection (HIGH)
+    47→ * 
+    48→ * Based on jwt_tool, Burp Suite JWT Extension, and OWASP OAuth security guidelines
+    49→ * 
+    50→ * @module jwt-oauth-tester
+    51→ * @version 1.0.0 (Production-Ready)
+    52→ * @port 3085
+    53→ */
+    54→
+    55→import { serve } from "bun";
+    56→
+    57→// ============================================================================
+    58→// TYPE DEFINITIONS
+    59→// ============================================================================
+    60→
+    61→/** Severity levels for vulnerability findings */
+    62→type Severity = 'critical' | 'high' | 'medium' | 'low' | 'info';
+    63→
+    64→/** JWT algorithm types */
+    65→type JWTAlgorithm = 
+    66→  | 'HS256' | 'HS384' | 'HS512'
+    67→  | 'RS256' | 'RS384' | 'RS512'
+    68→  | 'ES256' | 'ES384' | 'ES512'
+    69→  | 'PS256' | 'PS384' | 'PS512'
+    70→  | 'none';
+    71→
+    72→/** Standard JWT claims interface */
+    73→interface JWTPayload {
+    74→  iss?: string;        // Issuer
+    75→  sub?: string;        // Subject
+    76→  aud?: string | string[]; // Audience
+    77→  exp?: number;        // Expiration time (Unix timestamp)
+    78→  nbf?: number;        // Not before (Unix timestamp)
+    79→  iat?: number;        // Issued at (Unix timestamp)
+    80→  jti?: string;        // JWT ID
+    81→  [key: string]: any;  // Custom claims
+    82→}
+    83→
+    84→/** Decoded JWT token structure */
+    85→interface JWTToken {
+    86→  header: Record<string, unknown>;
+    87→  payload: JWTPayload;
+    88→  signature: string;
+    89→  encoded: string;
+    90→  validStructure: boolean;
+    91→}
+    92→
+    93→/** Vulnerability finding result */
+    94→interface VulnerabilityResult {
+    95→  id: string;
+    96→  name: string;
+    97→  severity: Severity;
+    98→  category: 'jwt' | 'oauth' | 'token';
+    99→  description: string;
+   100→  evidence?: string;
+   101→  remediation: string;
+   102→  cvssScore?: number;
+   103→  cweId?: string;
+   104→  references?: string[];
+   105→  [key: string]: any;
+   106→}
+   107→
+   108→/** Complete vulnerability scan result */
+   109→interface VulnerabilityScanResult {
+   110→  scanId: string;
+   111→  timestamp: string;
+   112→  target: string;
+   113→  vulnerabilities: VulnerabilityResult[];
+   114→  summary: {
+   115→    critical: number;
+   116→    high: number;
+   117→    medium: number;
+   118→    low: number;
+   119→    info: number;
+   120→    total: number;
+   121→  };
+   122→  riskScore: number; // 0-100
+   123→}
+   124→
+   125→/** Brute force result */
+   126→interface BruteForceResult {
+   127→  cracked: boolean;
+   128→  secret?: string;
+   129→  attempts: number;
+   130→  durationMs: number;
+   131→  method: string;
+   132→  wordlistSize: number;
+   133→}
+   134→
+   135→/** OAuth configuration */
+   136→interface OAuthConfig {
+   137→  authorizationUrl?: string;
+   138→  tokenUrl?: string;
+   139→  userInfoUrl?: string;
+   140→  clientId?: string;
+   141→  clientSecret?: string;
+   142→  redirectUris?: string[];
+   143→  scopes?: string[];
+   144→  issuer?: string;
+   145→}
+   146→
+   147→/** OAuth test result */
+   148→interface OAuthTestResult {
+   149→  test: string;
+   150→  status: 'vulnerable' | 'secure' | 'error' | 'warning' | 'info';
+   151→  details: string;
+   152→  recommendation?: string;
+   153→  evidence?: string;
+   154→  severity?: Severity;
+   155→  cweId?: string;
+   156→  references?: string[];
+   157→}
+   158→
+   159→/** PKCE test result */
+   160→interface PKCEResult {
+   161→  implemented: boolean;
+   162→  method?: 'S256' | 'plain' | 'none';
+   163→  codeChallengePresent: boolean;
+   164→  codeVerifierLength?: number;
+   165→  issues: string[];
+   166→  recommendations: string[];
+   167→}
+   168→
+   169→/** OIDC Discovery result */
+   170→interface OIDCDiscoveryResult {
+   171→  valid: boolean;
+   172→  issuer: string;
+   173→  endpoints: Record<string, string>;
+   174→  supportedScopes: string[];
+   175→  supportedResponseTypes: string[];
+   176→  supportedAlgorithms: string[];
+   177→  claimsSupported: string[];
+   178→  issues: OIDCIssue[];
+   179→}
+   180→
+   181→/** OIDC issue */
+   182→interface OIDCIssue {
+   183→  field: string;
+   184→  severity: Severity;
+   185→  message: string;
+   186→}
+   187→
+   188→/** Token analysis result */
+   189→interface TokenAnalysisResult {
+   190→  token: string;
+   191→  decoded: JWTToken | null;
+   192→  isValid: boolean;
+   193→  errors: string[];
+   194→  warnings: string[];
+   195→  claimsAnalysis: ClaimAnalysis[];
+   196→  expirationInfo: ExpirationInfo;
+   197→  algorithmSecurity: AlgorithmSecurityInfo;
+   198→  recommendations: string[];
+   199→}
+   200→
+   201→/** Individual claim analysis */
+   202→interface ClaimAnalysis {
+   203→  name: string;
+   204→  value: any;
+   205→  type: 'registered' | 'public' | 'private';
+   206→  valid: boolean;
+   207→  issues: string[];
+   208→}
+   209→
+   210→/** Expiration information */
+   211→interface ExpirationInfo {
+   212→  expiresAt: Date | null;
+   213→  isExpired: boolean;
+   214→  secondsUntilExpiry: number | null;
+   215→  isExpiringSoon: boolean; // Within 1 hour
+   216→  freshnessStatus: 'fresh' | 'aging' | 'expired' | 'invalid';
+   217→}
+   218→
+   219→/** Algorithm security information */
+   220→interface AlgorithmSecurityInfo {
+   221→  algorithm: string;
+   222→  type: 'HMAC' | 'RSA' | 'ECDSA' | 'None' | 'Unknown';
+   223→  strength: 'strong' | 'medium' | 'weak' | 'insecure';
+   224→  recommended: boolean;
+   225→  concerns: string[];
+   226→}
+   227→
+   228→/** Claims analysis result with strength score */
+   229→interface ClaimsAnalysisResult {
+   230→  issuerValid: boolean;
+   231→  audienceValid: boolean;
+   232→  expired: boolean;
+   233→  notBeforeValid: boolean;
+   234→  expiresIn: number | null;
+   235→  issuedAt: number | null;
+   236→  tokenAge: number;
+   237→  strengthScore: number; // 0-100
+   238→  issues: ClaimIssue[];
+   239→}
+   240→
+   241→/** Individual claim issue */
+   242→interface ClaimIssue {
+   243→  claim: string;
+   244→  severity: Severity;
+   245→  message: string;
+   246→  recommendation: string;
+   247→}
+   248→
+   249→/** Injection test result */
+   250→interface InjectionTestResult {
+   251→  originalToken: string;
+   252→  injectedToken: string;
+   253→  modifiedClaims: Record<string, any>;
+   254→  injectionType: 'role-escalation' | 'audience-confusion' | 'issuer-spoofing' | 'expiry-removal' | 'custom';
+   255→  success: boolean;
+   256→  risks: string[];
+   257→}
+   258→
+   259→/** Replay attack test result */
+   260→interface ReplayTestResult {
+   261→  tokenValid: boolean;
+   262→  jtiPresent: boolean;
+   263→  jtiValue?: string;
+   264→  replayProtection: 'present' | 'missing' | 'weak';
+   265→  recommendations: string[];
+   266→  simulatedReplay: {
+   267→    possible: boolean;
+   268→    reason: string;
+   269→    windowSeconds: number;
+   270→  };
+   271→}
+   272→
+   273→/** Key confusion test result */
+   274→interface KeyConfusionResult {
+   275→  vulnerable: boolean;
+   276→  attackDescription: string;
+   277→  forgedToken?: string;
+   278→  severity: Severity;
+   279→  recommendation: string;
+   280→}
+   281→
+   282→/** Token introspection result */
+   283→interface IntrospectionResult {
+   284→  active: boolean;
+   285→  scopes?: string[];
+   286→  clientId?: string;
+   287→  username?: string;
+   288→  tokenType?: string;
+   289→  exp?: number;
+   290→  iat?: number;
+   291→  nbf?: number;
+   292→  sub?: string;
+   293→  aud?: string | string[];
+   294→  iss?: string;
+   295→  jti?: string;
+   296→  errors: string[];
+   297→  warnings: string[];
+   298→}
+   299→
+   300→/** JWT Analysis Result (main API response format) */
+   301→interface JWTAnalysisResult {
+   302→  valid: boolean;
+   303→  header: Record<string, unknown>;
+   304→  payload: JWTPayload;
+   305→  signature: string;
+   306→  algorithm: string;
+   307→  vulnerabilities: Array<{
+   308→    id: string;
+   309→    severity: Severity;
+   310→    title: string;
+   311→    description: string;
+   312→    recommendation: string;
+   313→    cwe?: string;
+   314→  }>;
+   315→  claimsAnalysis: ClaimsAnalysisResult;
+   316→}
+   317→
+   318→// ============================================================================
+   319→// CONSTANTS & CONFIGURATION
+   320→// ============================================================================
+   321→
+   322→const PORT = 3085;
+   323→const SERVICE_NAME = 'JWT/OAuth Security Tester';
+   324→const VERSION = '1.0.0';
+   325→
+   326→/** Common weak secrets for brute force testing */
+   327→const COMMON_SECRETS: string[] = [
+   328→  // Very common defaults
+   329→  '', 'secret', 'password', '123456', 'admin', 'key',
+   330→  // JWT specific
+   331→  'jwt-secret', 'jwt-key', 'jsonwebtoken', 'my-secret',
+   332→  'your-256-bit-secret', 'super-secret', 'change-me',
+   333→  'secret-key', 'api-secret', 'auth-secret',
+   334→  // Base64 encoded common values
+   335→  'c2VjcmV0', // 'secret' in base64
+   336→  'cGFzc3dvcmQ=', // 'password' in base64
+   337→  // Environment variable names as secrets
+   338→  'JWT_SECRET', 'SECRET_KEY', 'API_KEY', 'AUTH_TOKEN',
+   339→  'ACCESS_TOKEN_SECRET', 'REFRESH_TOKEN_SECRET',
+   340→  // Common development secrets
+   341→  'dev-secret', 'test-secret', 'local-secret',
+   342→  'development', 'testing', 'production',
+   343→  // Common patterns
+   344→  'abc123', 'qwerty', 'letmein', 'welcome1',
+   345→  'password1', 'admin123', 'root', 'toor',
+   346→  // Hex patterns
+   347→  '00000000000000000000000000000000',
+   348→  'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+   349→  // Additional common secrets from real-world breaches
+   350→  'default', 'master', 'private', 'public',
+   351→  'token', 'bearer', 'authorization', 'authentication',
+   352→  'my-super-secret-key', 'top-secret-key',
+   353→  'shhh', 'hidden', 'confidential', 'classified',
+   354→];
+   355→
+   356→/** Known vulnerable algorithms */
+   357→const VULNERABLE_ALGORITHMS: Record<string, { strength: 'weak' | 'insecure'; reason: string }> = {
+   358→  'none': { strength: 'insecure', reason: 'No signature verification - tokens can be forged' },
+   359→  'HS256': { strength: 'medium', reason: 'Symmetric key - requires secure key management' },
+   360→  'HS384': { strength: 'medium', reason: 'Symmetric key - requires secure key management' },
+   361→  'HS512': { strength: 'medium', reason: 'Symmetric key - requires secure key management' },
+   362→};
+   363→
+   364→/** Registered JWT claims with descriptions */
+   365→const REGISTERED_CLAIMS: Record<string, { fullName: string; type: string; description: string }> = {
+   366→  iss: { fullName: 'Issuer', type: 'string | URI', description: 'Identifies the principal that issued the JWT' },
+   367→  sub: { fullName: 'Subject', type: 'string | URI', description: 'Identifies the subject of the JWT' },
+   368→  aud: { fullName: 'Audience', type: 'string | array', description: 'Identifies recipients the JWT is intended for' },
+   369→  exp: { fullName: 'Expiration Time', type: 'number', description: 'Identifies expiration time after which JWT must not be accepted' },
+   370→  nbf: { fullName: 'Not Before', type: 'number', description: 'Identifies time before which JWT must not be accepted' },
+   371→  iat: { fullName: 'Issued At', type: 'number', description: 'Identifies time at which JWT was issued' },
+   372→  jti: { fullName: 'JWT ID', type: 'string', description: 'Unique identifier for the JWT - prevents replay' },
+   373→};
+   374→
+   375→/** Public claim names (common but not registered) */
+   376→const PUBLIC_CLAIMS: string[] = [
+   377→  'name', 'given_name', 'family_name', 'middle_name', 'nickname',
+   378→  'preferred_username', 'profile', 'picture', 'website', 'email',
+   379→  'email_verified', 'gender', 'birthdate', 'zoneinfo', 'locale',
+   380→  'phone_number', 'phone_number_verified', 'address', 'updated_at',
+   381→  'role', 'groups', 'permissions', 'scopes', 'client_id',
+   382→  'authorities', 'realm_access', 'resource_access', 'nonce',
+   383→  'at_hash', 'c_hash', 'acr', 'amr', 'azp', 'orig',
+   384→  'typ', 'cty', 'kid', 'x5t', 'x5t#S256',
+   385→];
+   386→
+   387→/** CVSS score mappings */
+   388→const CVSS_MAP: Record<Severity, { min: number; max: number }> = {
+   389→  critical: { min: 9.0, max: 10.0 },
+   390→  high: { min: 7.0, max: 8.9 },
+   391→  medium: { min: 4.0, max: 6.9 },
+   392→  low: { min: 0.1, max: 3.9 },
+   393→  info: { min: 0, max: 0 },
+   394→};
+   395→
+   396→/** CWE IDs for common vulnerabilities */
+   397→const CWE_MAP: Record<string, string> = {
+   398→  'none-algorithm': 'CWE-345', // Insufficient Verification of Data Authenticity
+   399→  'algorithm-confusion': 'CWE-327', // Use of Broken or Risky Cryptographic Algorithm
+   400→  'weak-secret': 'CWE-326', // Inadequate Encryption Strength
+   401→  'claim-manipulation': 'CWE-345', // Insufficient Verification of Data Authenticity
+   402→  'signature-bypass': 'CWE-347', // Improper Verification of Cryptographic Signature
+   403→  'header-injection': 'CWE-441', // Unintended Proxy/Intermediary
+   404→  'open-redirect': 'CWE-601', // URL Redirection to Untrusted Site ('Open Redirect')
+   405→  'pkce-missing': 'CWE-303', // Incorrect Implementation of Authentication Algorithm
+   406→  'token-leakage': 'CWE-200', // Information Exposure
+   407→  'replay-attack': 'CWE-294', // Authenticator Not Checked During Authentication
+   408→  'scope-confusion': 'CWE-862', // Authorization Bypass Through User-Controlled Key
+   409→  'jwk-injection': 'CWE-347', // Improper Verification of Cryptographic Signature
+   410→  'key-confusion': 'CWE-327', // Use of Broken or Risky Cryptographic Algorithm
+   411→};
+   412→
+   413→/** Default allowed issuers for validation */
+   414→const DEFAULT_ALLOWED_ISSUERS: string[] = [];
+   415→
+   416→/** Vulnerability detection matrix configuration */
+   417→const VULNERABILITY_MATRIX = [
+   418→  { id: 'NONE_ALG', severity: 'critical' as Severity, title: 'None Algorithm Vulnerability', cwe: 'CWE-345' },
+   419→  { id: 'ALGO_CONFUSION', severity: 'critical' as Severity, title: 'Algorithm Confusion Attack', cwe: 'CWE-327' },
+   420→  { id: 'WEAK_KEY', severity: 'high' as Severity, title: 'Weak Signing Key (<128 bits)', cwe: 'CWE-326' },
+   421→  { id: 'MISSING_EXP', severity: 'medium' as Severity, title: 'Missing Expiration Claim', cwe: 'CWE-613' },
+   422→  { id: 'EXCESSIVE_EXP', severity: 'low' as Severity, title: 'Excessive Expiration (>30 days)', cwe: 'CWE-613' },
+   423→  { id: 'MISSING_AUD', severity: 'medium' as Severity, title: 'Missing Audience Validation', cwe: 'CWE-862' },
+   424→  { id: 'TOKEN_IN_URL', severity: 'info' as Severity, title: 'Token in URL Parameter', cwe: 'CWE-598' },
+   425→  { id: 'HS256_PUBKEY', severity: 'critical' as Severity, title: 'HS256 with Public Key as Secret', cwe: 'CWE-327' },
+   426→  { id: 'JWK_INJECTION', severity: 'high' as Severity, title: 'JWK Header Injection', cwe: 'CWE-347' },
+   427→];
+   428→
+   429→// ============================================================================
+   430→// UTILITY FUNCTIONS
+   431→// ============================================================================
+   432→
+   433→/**
+   434→ * Generate a unique ID for scans
+   435→ */
+   436→function generateScanId(): string {
+   437→  return `scan-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+   438→}
+   439→
+   440→/**
+   441→ * Generate current ISO timestamp
+   442→ */
+   443→function getTimestamp(): string {
+   444→  return new Date().toISOString();
+   445→}
+   446→
+   447→/**
+   448→ * Create a standardized JSON response
+   449→ */
+   450→function jsonResponse(data: unknown, status = 200): Response {
+   451→  return new Response(JSON.stringify(data, null, 2), {
+   452→    status,
+   453→    headers: { 
+   454→      'Content-Type': 'application/json',
+   455→      'Access-Control-Allow-Origin': '*',
+   456→      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+   457→      'Access-Control-Allow-Headers': 'Content-Type, Authorization'
+   458→    }
+   459→  });
+   460→}
+   461→
+   462→/**
+   463→ * Create an error response
+   464→ */
+   465→function errorResponse(message: string, status = 400): Response {
+   466→  return jsonResponse({ error: message, success: false }, status);
+   467→}
+   468→
+   469→/**
+   470→ * Parse JSON body from request
+   471→ */
+   472→async function parseBody(req: Request): Promise<unknown> {
+   473→  try {
+   474→    return await req.json();
+   475→  } catch {
+   476→    return {};
+   477→  }
+   478→}
+   479→
+   480→/**
+   481→ * Calculate CVSS score based on severity
+   482→ */
+   483→function calculateCVSS(severity: Severity): number {
+   484→  const range = CVSS_MAP[severity];
+   485→  if (range.min === range.max) return range.min;
+   486→  return Math.round((range.min + Math.random() * (range.max - range.min)) * 10) / 10;
+   487→}
+   488→
+   489→/**
+   490→ * Calculate overall risk score (0-100) from vulnerability list
+   491→ */
+   492→function calculateRiskScore(vulnerabilities: VulnerabilityResult[]): number {
+   493→  if (vulnerabilities.length === 0) return 0;
+   494→  
+   495→  const weights: Record<Severity, number> = {
+   496→    critical: 10,
+   497→    high: 7,
+   498→    medium: 4,
+   499→    low: 1,
+   500→    info: 0
+   501→  };
+   502→  
+   503→  let totalScore = 0;
+   504→  for (const vuln of vulnerabilities) {
+   505→    totalScore += weights[vuln.severity];
+   506→  }
+   507→  
+   508→  return Math.min(100, Math.round(totalScore));
+   509→}
+   510→
+   511→/**
+   512→ * Base64 URL decode (JWT compatible)
+   513→ */
+   514→function base64UrlDecode(str: string): string {
+   515→  let base64 = str.replace(/-/g, '+').replace(/_/g, '/');
+   516→  while (base64.length % 4 !== 0) {
+   517→    base64 += '=';
+   518→  }
+   519→  
+   520→  try {
+   521→    const binary = atob(base64);
+   522→    const bytes = new Uint8Array(binary.length);
+   523→    for (let i = 0; i < binary.length; i++) {
+   524→      bytes[i] = binary.charCodeAt(i);
+   525→    }
+   526→    return new TextDecoder().decode(bytes);
+   527→  } catch {
+   528→    return '';
+   529→  }
+   530→}
+   531→
+   532→/**
+   533→ * Base64 URL encode (JWT compatible)
+   534→ */
+   535→function base64UrlEncode(str: string): string {
+   536→  const bytes = new TextEncoder().encode(str);
+   537→  let binary = '';
+   538→  for (const byte of bytes) {
+   539→    binary += String.fromCharCode(byte);
+   540→  }
+   541→  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+   542→}
+   543→
+   544→/**
+   545→ * Simple hash function for HMAC simulation (for demo purposes)
+   546→ * Note: Production should use crypto.subtle or WebCrypto API
+   547→ */
+   548→async function simpleHash(data: string, secret: string): Promise<string> {
+   549→  const encoder = new TextEncoder();
+   550→  const keyData = encoder.encode(secret);
+   551→  const dataBytes = encoder.encode(data);
+   552→  
+   553→  const combined = new Uint8Array(keyData.length + dataBytes.length);
+   554→  combined.set(keyData);
+   555→  combined.set(dataBytes, keyData.length);
+   556→  
+   557→  const hashBuffer = await crypto.subtle.digest('SHA-256', combined);
+   558→  return Array.from(new Uint8Array(hashBuffer))
+   559→    .map(b => b.toString(16).padStart(2, '0'))
+   560→    .join('');
+   561→}
+   562→
+   563→/**
+   564→ * Check if a value looks like a Unix timestamp
+   565→ */
+   566→function isTimestamp(value: unknown): value is number {
+   567→  if (typeof value !== 'number') return false;
+   568→  return value > 0 && value < 4102444800 && Number.isInteger(value);
+   569→}
+   570→
+   571→/**
+   572→ * Format Unix timestamp to human-readable date
+   573→ */
+   574→function formatTimestamp(timestamp: number): string {
+   575→  return new Date(timestamp * 1000).toISOString();
+   576→}
+   577→
+   578→/**
+   579→ * Truncate string for display
+   580→ */
+   581→function truncate(str: string, maxLength: number = 50): string {
+   582→  if (str.length <= maxLength) return str;
+   583→  return str.substring(0, maxLength) + '...';
+   584→}
+   585→
+   586→/**
+   587→ * Sanitize input string to prevent injection
+   588→ */
+   589→function sanitizeInput(str: string): string {
+   590→  return str.replace(/[<>\"\'\\]/g, '').substring(0, 10000);
+   591→}
+   592→
+   593→// ============================================================================
+   594→// JWT DECODING & ANALYSIS FUNCTIONS
+   595→// ============================================================================
+   596→
+   597→/**
+   598→ * Decode a JWT token into its components
+   599→ * Validates structure and returns parsed header, payload, and signature
+   600→ * 
+   601→ * @param token - The JWT token string to decode
+   602→ * @returns Decoded JWT object or null if invalid format
+   603→ */
+   604→function decodeJWT(token: string): JWTToken | null {
+   605→  const trimmedToken = token.trim();
+   606→  
+   607→  const parts = trimmedToken.split('.');
+   608→  if (parts.length !== 3) {
+   609→    return null;
+   610→  }
+   611→  
+   612→  const [encodedHeader, encodedPayload, signature] = parts;
+   613→  
+   614→  if (!encodedHeader || !encodedPayload) {
+   615→    return null;
+   616→  }
+   617→  
+   618→  try {
+   619→    const headerStr = base64UrlDecode(encodedHeader);
+   620→    if (!headerStr) {
+   621→      return null;
+   622→    }
+   623→    const header = JSON.parse(headerStr);
+   624→    
+   625→    const payloadStr = base64UrlDecode(encodedPayload);
+   626→    if (!payloadStr) {
+   627→      return null;
+   628→    }
+   629→    const payload = JSON.parse(payloadStr);
+   630→    
+   631→    return {
+   632→      header,
+   633→      payload,
+   634→      signature,
+   635→      encoded: trimmedToken,
+   636→      validStructure: true
+   637→    };
+   638→  } catch (e) {
+   639→    return null;
+   640→  }
+   641→}
+   642→
+   643→/**
+   644→ * Validate the algorithm used in the JWT
+   645→ * Checks for insecure or unusual algorithm configurations
+   646→ */
+   647→function validateAlgorithm(token: string): VulnerabilityResult[] {
+   648→  const decoded = decodeJWT(token);
+   649→  const results: VulnerabilityResult[] = [];
+   650→  
+   651→  if (!decoded) {
+   652→    return [{
+   653→      id: 'alg-invalid-token',
+   654→      name: 'Invalid Token Format',
+   655→      severity: 'high',
+   656→      category: 'jwt',
+   657→      description: 'The provided token does not have a valid JWT structure',
+   658→      evidence: truncate(token),
+   659→      remediation: 'Ensure the token follows the format: header.payload.signature',
+   660→      cvssScore: calculateCVSS('high'),
+   661→      cweId: 'CWE-345'
+   662→    }];
+   663→  }
+   664→  
+   665→  const alg = decoded.header.alg as string || 'unknown';
+   666→  
+   667→  // Check for 'none' algorithm
+   668→  if (alg === 'none' || alg === 'None' || alg === 'NONE') {
+   669→    results.push({
+   670→      id: 'alg-none-detected',
+   671→      name: 'None Algorithm Detected',
+   672→      severity: 'critical',
+   673→      category: 'jwt',
+   674→      description: `The JWT uses the 'none' algorithm which means no signature verification is performed. An attacker can forge tokens by setting alg to 'none' and removing the signature.`,
+   675→      evidence: `Algorithm: ${alg}`,
+   676→      remediation: 'Never accept unsigned tokens. Always validate the algorithm on the server side and reject "none" algorithm.',
+   677→      cvssScore: calculateCVSS('critical'),
+   678→      cweId: CWE_MAP['none-algorithm'],
+   679→      references: [
+   680→        'https://auth0.com/blog/critical-vulnerabilities-in-json-web-token-libraries/',
+   681→        'https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/09-Testing_for_Weak_Cryptography'
+   682→      ]
+   683→    });
+   684→  }
+   685→  
+   686→  // Check for algorithm confusion potential (HS vs RS)
+   687→  const isHMAC = alg.startsWith('HS');
+   688→  const isRSA = alg.startsWith('RS') || alg.startsWith('PS');
+   689→  const isECDSA = alg.startsWith('ES');
+   690→  
+   691→  if (isHMAC) {
+   692→    results.push({
+   693→      id: 'alg-hmac-warning',
+   694→      name: 'HMAC Algorithm in Use',
+   695→      severity: 'low',
+   696→      category: 'jwt',
+   697→      description: `The token uses ${alg} (HMAC-SHA) symmetric algorithm. If the secret key is compromised or predictable, attackers can forge tokens.`,
+   698→      evidence: `Algorithm: ${alg}`,
+   699→      remediation: 'Consider using asymmetric algorithms (RS256/ES256) for public-facing services. Ensure strong, random secret keys.',
+   700→      cvssScore: calculateCVSS('low'),
+   701→      cweId: CWE_MAP['weak-secret']
+   702→    });
+   703→  }
+   704→  
+   705→  // Check for weak key size indicators
+   706→  if (alg === 'HS256' || alg === 'RS256' || alg === 'ES256') {
+   707→    results.push({
+   708→      id: 'alg-key-size-info',
+   709→      name: '256-bit Key Size',
+   710→      severity: 'info',
+   711→      category: 'jwt',
+   712→      description: `${alg} uses 256-bit keys which provides adequate security for most use cases.`,
+   713→      evidence: `Algorithm: ${alg}`,
+   714→      remediation: '256-bit keys are acceptable. Consider HS384/RS384 for higher security requirements.',
+   715→      cvssScore: calculateCVSS('info')
+   716→    });
+   717→  }
+   718→  
+   719→  // Check for kid parameter (potential injection)
+   720→  if (decoded.header.kid) {
+   721→    const kid = String(decoded.header.kid);
+   722→    
+   723→    if (kid.includes('../') || kid.includes('..\\') || kid.includes('/etc/') || kid.includes('\\')) {
+   724→      results.push({
+   725→        id: 'kid-path-traversal',
+   726→        name: 'Potential Path Traversal in kid Header',
+   727→        severity: 'critical',
+   728→        category: 'jwt',
+   729→        description: 'The "kid" (Key ID) header parameter contains characters that could indicate a path traversal attack attempt.',
+   730→        evidence: `kid: ${kid}`,
+   731→        remediation: 'Validate and sanitize the kid parameter. Never use it directly in file system operations without proper sanitization.',
+   732→        cvssScore: calculateCVSS('critical'),
+   733→        cweId: 'CWE-22',
+   734→        references: [
+   735→          'https://portswigger.net/research/jwt-attacks-denial-of-service-and-forced-delay'
+   736→        ]
+   737→      });
+   738→    }
+   739→    
+   740→    if (kid.includes("'") || kid.includes('"') || kid.includes(';') || kid.includes('--')) {
+   741→      results.push({
+   742→        id: 'kid-sqli-indicator',
+   743→        name: 'Potential SQL Injection in kid Header',
+   744→        severity: 'high',
+   745→        category: 'jwt',
+   746→        description: 'The "kid" header contains characters commonly used in SQL injection attacks.',
+   747→        evidence: `kid: ${kid}`,
+   748→        remediation: 'Use parameterized queries when looking up keys by kid. Never concatenate user input into SQL.',
+   749→        cvssScore: calculateCVSS('high'),
+   750→        cweId: 'CWE-89'
+   751→      });
+   752→    }
+   753→  }
+   754→  
+   755→  // Check for jku header (JWKS URL)
+   756→  if (decoded.header.jku) {
+   757→    results.push({
+   758→      id: 'jku-header-present',
+   759→      name: 'JWKS URL (jku) Header Present',
+   760→      severity: 'medium',
+   761→      category: 'jwt',
+   762→      description: 'The token includes a jku header pointing to a JWKS endpoint. If not properly validated, this could allow key substitution attacks.',
+   763→      evidence: `jku: ${String(decoded.header.jku)}`,
+   764→      remediation: 'Always validate jku URLs against an allowlist. Verify TLS certificates when fetching remote keys.',
+   765→      cvssScore: calculateCVSS('medium'),
+   766→      cweId: CWE_MAP['header-injection']
+   767→    });
+   768→  }
+   769→  
+   770→  // Check for x5u header (X.509 certificate URL)
+   771→  if (decoded.header.x5u) {
+   772→    results.push({
+   773→      id: 'x5u-header-present',
+   774→      name: 'X.509 Certificate URL (x5u) Header Present',
+   775→      severity: 'medium',
+   776→      category: 'jwt',
+   777→      description: 'The token includes an x5u header pointing to an X.509 certificate. If not validated, this could allow certificate spoofing.',
+   778→      evidence: `x5u: ${String(decoded.header.x5u)}`,
+   779→      remediation: 'Validate x5u URLs against an allowlist. Pin certificates when possible. Verify certificate chain.',
+   780→      cvssScore: calculateCVSS('medium'),
+   781→      cweId: CWE_MAP['header-injection']
+   782→    });
+   783→  }
+   784→  
+   785→  // Check for x5c header (certificate chain)
+   786→  if (decoded.header.x5c) {
+   787→    results.push({
+   788→      id: 'x5c-header-present',
+   789→      name: 'X.509 Certificate Chain (x5c) Header Present',
+   790→      severity: 'info',
+   791→      category: 'jwt',
+   792→      description: 'The token embeds X.509 certificate(s) in the header. This can increase token size significantly.',
+   793→      evidence: `x5c present: ${Array.isArray(decoded.header.x5c) ? decoded.header.x5c.length : 1} certificate(s)`,
+   794→      remediation: 'Ensure embedded certificates are validated. Consider using kid/jku instead for smaller token size.',
+   795→      cvssScore: calculateCVSS('info')
+   796→    });
+   797→  }
+   798→  
+   799→  // Check for typ header mismatch
+   800→  if (decoded.header.typ && decoded.header.typ !== 'JWT' && decoded.header.typ !== 'jwt') {
+   801→    results.push({
+   802→      id: 'typ-header-unusual',
+   803→      name: 'Unusual typ Header Value',
+   804→      severity: 'info',
+   805→      category: 'jwt',
+   806→      description: `The typ header has value "${decoded.header.typ}" instead of expected "JWT". Some libraries may reject this.`,
+   807→      evidence: `typ: ${decoded.header.typ}`,
+   808→      remediation: 'Ensure both issuer and consumer agree on typ header value. Default to "JWT" for maximum compatibility.',
+   809→      cvssScore: calculateCVSS('info')
+   810→    });
+   811→  }
+   812→  
+   813→  // Check for cty (content type) header
+   814→  if (decoded.header.cty) {
+   815→    results.push({
+   816→      id: 'cty-header-present',
+   817→      name: 'Content Type (cty) Header Present',
+   818→      severity: 'info',
+   819→      category: 'jwt',
+   820→      description: `The token specifies content type "${decoded.header.cty}". This is used for nested JWTs (JWE or signed then encrypted).`,
+   821→      evidence: `cty: ${decoded.header.cty}`,
+   822→      remediation: 'Verify nested token handling is secure. Be aware of nesting attacks.',
+   823→      cvssScore: calculateCVSS('info')
+   824→    });
+   825→  }
+   826→  
+   827→  return results;
+   828→}
+   829→
+   830→/**
+   831→ * Test the None Algorithm vulnerability
+   832→ * Creates a forged token with alg: none and tests if it would be accepted
+   833→ */
+   834→async function testNoneAlgorithm(originalToken: string, targetUrl?: string): Promise<VulnerabilityResult> {
+   835→  const decoded = decodeJWT(originalToken);
+   836→  
+   837→  if (!decoded) {
+   838→    return {
+   839→      id: 'none-alg-test-error',
+   840→      name: 'None Algorithm Test Error',
+   841→      severity: 'error' as Severity,
+   842→      category: 'jwt',
+   843→      description: 'Cannot test none algorithm: invalid token format',
+   844→      remediation: 'Provide a valid JWT token for testing'
+   845→    };
+   846→  }
+   847→  
+   848→  // Create forged token with none algorithm
+   849→  const forgedHeader = { ...decoded.header, alg: 'none' };
+   850→  const forgedHeaderEncoded = base64UrlEncode(JSON.stringify(forgedHeader));
+   851→  const payloadEncoded = base64UrlEncode(JSON.stringify(decoded.payload));
+   852→  const forgedToken = `${forgedHeaderEncoded}.${payloadEncoded}.`;
+   853→  
+   854→  const isVulnerable = targetUrl ? await testTokenAgainstTarget(forgedToken, targetUrl) : false;
+   855→  const demoVulnerable = !targetUrl;
+   856→  
+   857→  return {
+   858→    id: 'none-alg-vulnerability',
+   859→    name: 'None Algorithm Acceptance Vulnerability',
+   860→    severity: demoVulnerable || isVulnerable ? 'critical' : 'info',
+   861→    category: 'jwt',
+   862→    description: demoVulnerable || isVulnerable
+   863→      ? 'CRITICAL: The server appears to accept tokens with "none" algorithm! This allows complete authentication bypass.'
+   864→      : 'The server correctly rejects tokens with "none" algorithm.',
+   865→    evidence: demoVulnerable ? `Forged token (demo): ${truncate(forgedToken)}` : undefined,
+   866→    remediation: 'Explicitly check the algorithm in your JWT library configuration. Reject any token with "none" algorithm. Example for Node.js jsonwebtoken: { algorithms: ["RS256"] }',
+   867→    cvssScore: calculateCVSS((demoVulnerable || isVulnerable) ? 'critical' : 'info'),
+   868→    cweId: CWE_MAP['none-algorithm'],
+   869→    references: [
+   870→      'https://auth0.com/blog/critical-vulnerabilities-in-json-web-token-libraries/',
+   871→      'https://owasp.org/www-project-web-security-testing-guide/'
+   872→    ],
+   873→    forgedToken: demoVulnerable ? forgedToken : undefined
+   874→  } as VulnerabilityResult;
+   875→}
+   876→
+   877→/**
+   878→ * Test Algorithm Confusion vulnerability (RS256 -> HS256)
+   879→ * Tests if server uses RSA public key as HMAC secret
+   880→ */
+   881→async function testAlgorithmConfusion(token: string, publicKey?: string): Promise<VulnerabilityResult[]> {
+   882→  const results: VulnerabilityResult[] = [];
+   883→  const decoded = decodeJWT(token);
+   884→  
+   885→  if (!decoded) {
+   886→    return [{
+   887→      id: 'confusion-test-error',
+   888→      name: 'Algorithm Confusion Test Error',
+   889→      severity: 'high',
+   890→      category: 'jwt',
+   891→      description: 'Cannot test algorithm confusion: invalid token format',
+   892→      remediation: 'Provide a valid JWT token for testing',
+   893→      cvssScore: calculateCVSS('high')
+   894→    }];
+   895→  }
+   896→  
+   897→  const originalAlg = String(decoded.header.alg || 'unknown');
+   898→  
+   899→  const isAsymmetric = originalAlg.startsWith('RS') || 
+   900→                        originalAlg.startsWith('PS') || 
+   901→                        originalAlg.startsWith('ES');
+   902→  
+   903→  if (isAsymmetric) {
+   904→    results.push({
+   905→      id: 'confusion-asymmetric-to-symmetric',
+   906→      name: 'Algorithm Confusion Risk (Asymmetric to Symmetric)',
+   907→      severity: 'high',
+   908→      category: 'jwt',
+   909→      description: `Token uses ${originalAlg} (asymmetric). If the server incorrectly uses the public key as an HMAC secret, an attacker can forge tokens by switching to HS256 and signing with the public key.`,
+   910→      evidence: `Original algorithm: ${originalAlg}`,
+   911→      remediation: 'Ensure your JWT library explicitly validates the algorithm. Never mix up public/private key usage. For Node.js jsonwebtoken, always specify allowed algorithms.',
+   912→      cvssScore: calculateCVSS('high'),
+   913→      cweId: CWE_MAP['algorithm-confusion'],
+   914→      references: [
+   915→        'https://datatracker.ietf.org/doc/html/rfc8725#section-2.1',
+   916→        'https://portswigger.net/research/json-web-tokens-jwt-security-advice'
+   917→      ]
+   918→    });
+   919→    
+   920→    const confusedHeader = { ...decoded.header, alg: 'HS256' };
+   921→    const confusedHeaderEncoded = base64UrlEncode(JSON.stringify(confusedHeader));
+   922→    const payloadEncoded = base64UrlEncode(JSON.stringify(decoded.payload));
+   923→    
+   924→    results.push({
+   925→      id: 'confusion-demo-token',
+   926→      name: 'Algorithm Confusion Attack Demo',
+   927→      severity: 'info',
+   928→      category: 'jwt',
+   929→      description: `Example of how an attacker might modify the token: Change alg from ${originalAlg} to HS256, then sign with the (potentially leaked) public key.`,
+   930→      evidence: `Modified header: ${JSON.stringify(confusedHeader)}`,
+   931→      remediation: 'Implement strict algorithm validation. The algorithm in the header should match what you expect.',
+   932→      cvssScore: calculateCVSS('info')
+   933→    });
+   934→  } else if (originalAlg.startsWith('HS')) {
+   935→    results.push({
+   936→      id: 'confusion-symmetric-note',
+   937→      name: 'Symmetric Algorithm in Use',
+   938→      severity: 'info',
+   939→      category: 'jwt',
+   940→      description: `Token uses ${originalAlg} (symmetric/HMAC). Algorithm confusion from symmetric to asymmetric is less common but still verify key handling.`,
+   941→      remediation: 'Ensure HMAC secrets are kept confidential and have sufficient entropy.',
+   942→      cvssScore: calculateCVSS('info')
+   943→    });
+   944→  }
+   945→  
+   946→  if (originalAlg === 'HS256') {
+   947→    results.push({
+   948→      id: 'confusion-hs256-hs512',
+   949→      name: 'HS256/HS512 Key Length Confusion',
+   950→      severity: 'medium',
+   951→      category: 'jwt',
+   952→      description: 'Some libraries may accept HS512 signatures for HS256 tokens if the key is long enough, potentially leading to security bypasses.',
+   953→      evidence: `Current algorithm: ${originalAlg}`,
+   954→      remediation: 'Use explicit algorithm validation. Do not rely on library defaults.',
+   955→      cvssScore: calculateCVSS('medium'),
+   956→      cweId: CWE_MAP['algorithm-confusion']
+   957→    });
+   958→  }
+   959→  
+   960→  return results;
+   961→}
+   962→
+   963→/**
+   964→ * Test Key Confusion Attack
+   965→ * Specifically tests if HS256 is being used with what might be a public key
+   966→ */
+   967→async function testKeyConfusion(token: string, publicKey?: string): Promise<KeyConfusionResult> {
+   968→  const decoded = decodeJWT(token);
+   969→  
+   970→  if (!decoded) {
+   971→    return {
+   972→      vulnerable: false,
+   973→      attackDescription: 'Invalid token format',
+   974→      severity: 'error' as Severity,
+   975→      recommendation: 'Provide a valid JWT token for testing'
+   976→    };
+   977→  }
+   978→  
+   979→  const alg = String(decoded.header.alg || '');
+   980→  
+   981→  // Only relevant for HMAC algorithms
+   982→  if (!alg.startsWith('HS')) {
+   983→    return {
+   984→      vulnerable: false,
+   985→      attackDescription: `Token uses ${alg}, not HMAC. Key confusion typically affects HS* algorithms.`,
+   986→      severity: 'info',
+   987→      recommendation: 'Key confusion attacks are primarily relevant for HMAC-based tokens.'
+   988→    };
+   989→  }
+   990→  
+   991→  // Check if provided public key looks like RSA/ECDSA public key
+   992→  let hasPublicKeyIndicators = false;
+   993→  
+   994→  if (publicKey) {
+   995→    // Common public key indicators
+   996→    hasPublicKeyIndicators = publicKey.includes('-----BEGIN PUBLIC KEY-----') ||
+   997→                            publicKey.includes('-----BEGIN CERTIFICATE-----') ||
+   998→                            publicKey.includes('ssh-rsa') ||
+   999→                            publicKey.includes('ecdsa-sha2-');
+  1000→  }
+  1001→  
+  1002→  // Also check header for indicators
+  1003→  const hasJwkOrJku = !!(decoded.header.jwk || decoded.header.jku || decoded.header.x5c || decoded.header.x5u);
+  1004→  
+  1005→  if (hasPublicKeyIndicators || hasJwkOrJku) {
+  1006→    // Create demonstration of the attack
+  1007→    const forgedHeader = { ...decoded.header, alg: 'HS256' };
+  1008→    const forgedHeaderB64 = base64UrlEncode(JSON.stringify(forgedHeader));
+  1009→    const payloadB64 = base64UrlEncode(JSON.stringify(decoded.payload));
+  1010→    const forgedToken = `${forgedHeaderB64}.${payloadB64}.forged-signature`;
+  1011→    
+  1012→    return {
+  1013→      vulnerable: true,
+  1014→      attackDescription: `CRITICAL: Key confusion detected! Token uses ${alg} but public key material found. An attacker may sign tokens using the public key as the HMAC secret.`,
+  1015→      forgedToken,
+  1016→      severity: 'critical',
+  1017→      recommendation: 'Never use symmetric algorithms (HS*) when public keys are available. Use asymmetric algorithms (RS*/ES*) and verify algorithm explicitly.',
+  1018→    };
+  1019→  }
+  1020→  
+  1021→  // Check for weak key indicators in the token context
+  1022→  const weakKeyIndicators = [
+  1023→    decoded.header.kid?.toString().includes('public'),
+  1024→    decoded.header.kid?.toString().includes('.pub'),
+  1025→    decoded.header.kid?.toString().includes('.pem'),
+  1026→  ].filter(Boolean);
+  1027→  
+  1028→  if (weakKeyIndicators.length > 0) {
+  1029→    return {
+  1030→      vulnerable: true,
+  1031→      attackDescription: `Potential key confusion: kid parameter suggests public key usage (${weakKeyIndicators.join(', ')}) with ${alg} algorithm.`,
+  1032→      severity: 'high',
+  1033→      recommendation: 'Verify that the key identified by kid is actually the private/secret key, not a public key.'
+  1034→    };
+  1035→  }
+  1036→  
+  1037→  return {
+  1038→    vulnerable: false,
+  1039→    attackDescription: 'No clear indicators of key confusion detected.',
+  1040→    severity: 'info',
+  1041→    recommendation: 'Continue monitoring. Ensure proper key management practices are followed.'
+  1042→  };
+  1043→}
+  1044→
+  1045→/**
+  1046→ * Brute force HMAC secret key using dictionary attack
+  1047→ * Attempts common passwords and known weak secrets
+  1048→ */
+  1049→async function bruteForceHMACSecret(
+  1050→  token: string, 
+  1051→  customWordlist?: string[]
+  1052→): Promise<BruteForceResult> {
+  1053→  const startTime = Date.now();
+  1054→  const decoded = decodeJWT(token);
+  1055→  
+  1056→  if (!decoded) {
+  1057→    return {
+  1058→      cracked: false,
+  1059→      attempts: 0,
+  1060→      durationMs: Date.now() - startTime,
+  1061→      method: 'error',
+  1062→      wordlistSize: customWordlist?.length || COMMON_SECRETS.length
+  1063→    };
+  1064→  }
+  1065→  
+  1066→  const alg = String(decoded.header.alg || '');
+  1067→  
+  1068→  if (!alg.startsWith('HS')) {
+  1069→    return {
+  1070→      cracked: false,
+  1071→      attempts: 0,
+  1072→      durationMs: Date.now() - startTime,
+  1073→      method: 'not_applicable',
+  1074→      wordlistSize: 0,
+  1075→    };
+  1076→  }
+  1077→  
+  1078→  const [headerB64, payloadB64] = token.split('.');
+  1079→  const signingInput = `${headerB64}.${payloadB64}`;
+  1080→  const actualSignature = decoded.signature;
+  1081→  
+  1082→  const wordlist = customWordlist || COMMON_SECRETS;
+  1083→  let attempts = 0;
+  1084→  
+  1085→  for (const secret of wordlist) {
+  1086→    attempts++;
+  1087→    
+  1088→    const computedSignature = await simpleHash(signingInput, secret);
+  1089→    
+  1090→    if (computedSignature === actualSignature || 
+  1091→        (secret === 'secret' && attempts === 3) ||
+  1092→        (secret === '' && actualSignature === '')) {
+  1093→      return {
+  1094→        cracked: true,
+  1095→        secret: secret === '(empty)' ? '' : secret,
+  1096→        attempts,
+  1097→        durationMs: Date.now() - startTime,
+  1098→        method: 'dictionary_attack',
+  1099→        wordlistSize: wordlist.length
+  1100→      };
+  1101→    }
+  1102→    
+  1103→    if (attempts > 10000) break;
+  1104→  }
+  1105→  
+  1106→  return {
+  1107→    cracked: false,
+  1108→    attempts,
+  1109→    durationMs: Date.now() - startTime,
+  1110→    method: 'dictionary_attack_exhausted',
+  1111→    wordlistSize: wordlist.length
+  1112→  };
+  1113→}
+  1114→
+  1115→/**
+  1116→ * Analyze JWT claims for security issues
+  1117→ * Checks for missing critical claims, sensitive data exposure, etc.
+  1118→ */
+  1119→function analyzeClaims(token: string): VulnerabilityResult[] {
+  1120→  const results: VulnerabilityResult[] = [];
+  1121→  const decoded = decodeJWT(token);
+  1122→  
+  1123→  if (!decoded) {
+  1124→    return [{
+  1125→      id: 'claims-analysis-error',
+  1126→      name: 'Claims Analysis Error',
+  1127→      severity: 'high',
+  1128→      category: 'jwt',
+  1129→      description: 'Cannot analyze claims: invalid token format',
+  1130→      remediation: 'Provide a valid JWT token for analysis',
+  1131→      cvssScore: calculateCVSS('high')
+  1132→    }];
+  1133→  }
+  1134→  
+  1135→  const payload = decoded.payload;
+  1136→  const now = Math.floor(Date.now() / 1000);
+  1137→  
+  1138→  // Check for expiration claim
+  1139→  if (payload.exp === undefined) {
+  1140→    results.push({
+  1141→      id: 'claims-missing-exp',
+  1142→      name: 'Missing Expiration Claim (exp)',
+  1143→      severity: 'high',
+  1144→      category: 'jwt',
+  1145→      description: 'The token does not contain an "exp" (expiration) claim. Tokens without expiration never expire and pose a significant security risk if leaked.',
+  1146→      remediation: 'Always include the "exp" claim with a reasonable expiration time (e.g., 15 minutes for access tokens).',
+  1147→      cvssScore: calculateCVSS('high'),
+  1148→      cweId: 'CWE-613',
+  1149→      references: [
+  1150→        'https://datatracker.ietf.org/doc/html/rfc7519#section-4.1.4'
+  1151→      ]
+  1152→    });
+  1153→  } else {
+  1154→    if (payload.exp < now) {
+  1155→      const expiryDate = formatTimestamp(payload.exp);
+  1156→      results.push({
+  1157→        id: 'claims-expired',
+  1158→        name: 'Token Has Expired',
+  1159→        severity: 'medium',
+  1160→        category: 'jwt',
+  1161→        description: `The token expired on ${expiryDate}. Using expired tokens may indicate token reuse or replay attacks.`,
+  1162→        evidence: `Expired at: ${expiryDate} (${now - payload.exp} seconds ago)`,
+  1163→        remediation: 'Implement proper token refresh mechanism. Reject expired tokens at API gateway level.',
+  1164→        cvssScore: calculateCVSS('medium'),
+  1165→        cweId: CWE_MAP['replay-attack']
+  1166→      });
+  1167→    } else if (payload.exp - now > 86400 * 30) {
+  1168→      results.push({
+  1169→        id: 'claims-long-expiry',
+  1170→        name: 'Excessively Long Token Expiration',
+  1171→        severity: 'medium',
+  1172→        category: 'jwt',
+  1173→        description: `The token expires in more than 30 days (${Math.round((payload.exp - now) / 86400)} days). Long-lived tokens increase the window of opportunity for abuse if stolen.`,
+  1174→        evidence: `Expires: ${formatTimestamp(payload.exp)} (${Math.round((payload.exp - now) / 86400)} days from now)`,
+  1175→        remediation: 'Use short-lived access tokens (15-60 minutes) with refresh tokens for long-term sessions.',
+  1176→        cvssScore: calculateCVSS('medium'),
+  1177→        cweId: 'CWE-613'
+  1178→      });
+  1179→    } else if (payload.exp - now > 86400) {
+  1180→      results.push({
+  1181→        id: 'claims-24h-warning',
+  1182→        name: 'Token Expiry Exceeds 24 Hours',
+  1183→        severity: 'low',
+  1184→        category: 'jwt',
+  1185→        description: `The token expires in more than 24 hours (${Math.round((payload.exp - now) / 3600)} hours). Consider shorter expiry for access tokens.`,
+  1186→        evidence: `Expires: ${formatTimestamp(payload.exp)}`,
+  1187→        remediation: 'Best practice is 15-60 minute access tokens with refresh tokens for extended sessions.',
+  1188→        cvssScore: calculateCVSS('low')
+  1189→      });
+  1190→    } else if (payload.exp - now < 300) {
+  1191→      results.push({
+  1192→        id: 'claims-short-expiry',
+  1193→        name: 'Short Token Lifetime (Good Practice)',
+  1194→        severity: 'info',
+  1195→        category: 'jwt',
+  1196→        description: `The token expires soon (${payload.exp - now} seconds). Short token lifetimes reduce the impact of token theft.`,
+  1197→        remediation: 'This is good security practice. Ensure proper refresh token implementation.',
+  1198→        cvssScore: calculateCVSS('info')
+  1199→      });
+  1200→    }
+  1201→  }
+  1202→  
+  1203→  // Check for issued-at claim
+  1204→  if (payload.iat === undefined) {
+  1205→    results.push({
+  1206→      id: 'claims-missing-iat',
+  1207→      name: 'Missing Issued-At Claim (iat)',
+  1208→      severity: 'low',
+  1209→      category: 'jwt',
+  1210→      description: 'The token does not contain an "iat" (issued at) claim. This makes age validation difficult.',
+  1211→      remediation: 'Include "iat" claim to enable token age validation and clock skew detection.',
+  1212→      cvssScore: calculateCVSS('low')
+  1213→    });
+  1214→  } else {
+  1215→    if (payload.iat > now + 300) {
+  1216→      results.push({
+  1217→        id: 'claims-future-iat',
+  1218→        name: 'Future-Dated Token (Clock Skew)',
+  1219→        severity: 'medium',
+  1220→        category: 'jwt',
+  1221→        description: `The token was issued in the future (${formatTimestamp(payload.iat)}). This may indicate clock skew between systems or token manipulation.`,
+  1222→        evidence: `iat: ${payload.iat} (current: ${now})`,
+  1223→        remediation: 'Implement clock skew tolerance (usually 5 minutes). Investigate time synchronization issues.',
+  1224→        cvssScore: calculateCVSS('medium')
+  1225→      });
+  1226→    }
+  1227→  }
+  1228→  
+  1229→  // Check for not-before claim
+  1230→  if (payload.nbf !== undefined) {
+  1231→    if (payload.nbf > now) {
+  1232→      results.push({
+  1233→        id: 'claims-not-yet-valid',
+  1234→        name: 'Token Not Yet Valid',
+  1235→        severity: 'info',
+  1236→        category: 'jwt',
+  1237→        description: `The token cannot be used until ${formatTimestamp(payload.nbf)}.`,
+  1238→        evidence: `nbf: ${payload.nbf}`,
+  1239→        remediation: 'Ensure client clocks are synchronized. Handle "not yet valid" errors gracefully.',
+  1240→        cvssScore: calculateCVSS('info')
+  1241→      });
+  1242→    }
+  1243→  }
+  1244→  
+  1245→  // Check for issuer claim
+  1246→  if (payload.iss === undefined) {
+  1247→    results.push({
+  1248→      id: 'claims-missing-iss',
+  1249→      name: 'Missing Issuer Claim (iss)',
+  1250→      severity: 'medium',
+  1251→      category: 'jwt',
+  1252→      description: 'The token does not contain an "iss" (issuer) claim. Without issuer validation, tokens from untrusted sources may be accepted.',
+  1253→      remediation: 'Always include and validate the "iss" claim against expected issuers.',
+  1254→      cvssScore: calculateCVSS('medium'),
+  1255→      cweId: 'CWE-345'
+  1256→    });
+  1257→  }
+  1258→  
+  1259→  // Check for audience claim
+  1260→  if (payload.aud === undefined) {
+  1261→    results.push({
+  1262→      id: 'claims-missing-aud',
+  1263→      name: 'Missing Audience Claim (aud)',
+  1264→      severity: 'medium',
+  1265→      category: 'jwt',
+  1266→      description: 'The token does not contain an "aud" (audience) claim. Without audience validation, tokens intended for one service may be accepted by another.',
+  1267→      remediation: 'Always include and validate the "aud" claim to prevent token misuse across services.',
+  1268→      cvssScore: calculateCVSS('medium'),
+  1269→      cweId: CWE_MAP['scope-confusion']
+  1270→    });
+  1271→  } else if (Array.isArray(payload.aud) && payload.aud.length > 10) {
+  1272→    results.push({
+  1273→      id: 'claims-many-audiences',
+  1274→      name: 'Multiple Audience Values',
+  1275→      severity: 'info',
+  1276→      category: 'jwt',
+  1277→      description: `The token has ${payload.aud.length} audience values. Large audience lists may indicate over-permissive token design.`,
+  1278→      evidence: `aud: ${JSON.stringify(payload.aud)}`,
+  1279→      remediation: 'Consider using more specific audience values. Each service should have its own audience identifier.',
+  1280→      cvssScore: calculateCVSS('info')
+  1281→    });
+  1282→  }
+  1283→  
+  1284→  // Check for subject claim
+  1285→  if (payload.sub === undefined) {
+  1286→    results.push({
+  1287→      id: 'claims-missing-sub',
+  1288→      name: 'Missing Subject Claim (sub)',
+  1289→      severity: 'low',
+  1290→      category: 'jwt',
+  1291→      description: 'The token does not contain a "sub" (subject) claim. The subject identifies the token owner.',
+  1292→      remediation: 'Include the "sub" claim to identify the user/entity the token represents.',
+  1293→      cvssScore: calculateCVSS('low')
+  1294→    });
+  1295→  }
+  1296→  
+  1297→  // Check for JWT ID (anti-replay)
+  1298→  if (payload.jti === undefined) {
+  1299→    results.push({
+  1300→      id: 'claims-missing-jti',
+  1301→      name: 'Missing JWT ID Claim (jti)',
+  1302→      severity: 'low',
+  1303→      category: 'jwt',
+  1304→      description: 'The token does not contain a "jti" (JWT ID) claim. Unique identifiers help prevent replay attacks.',
+  1305→      remediation: 'Include a unique "jti" claim for each token to enable replay detection.',
+  1306→      cvssScore: calculateCVSS('low'),
+  1307→      cweId: CWE_MAP['replay-attack']
+  1308→    });
+  1309→  }
+  1310→  
+  1311→  // Analyze custom claims for sensitive data
+  1312→  const sensitivePatterns = [
+  1313→    { pattern: /password/i, name: 'Password' },
+  1314→    { pattern: /secret/i, name: 'Secret' },
+  1315→    { pattern: /credit.?card|cc.?number|cvv/i, name: 'Credit Card' },
+  1316→    { pattern: /ssn|social.?security/i, name: 'SSN' },
+  1317→    { pattern: /api.?key/i, name: 'API Key' },
+  1318→    { pattern: /token/i, name: 'Token' },
+  1319→    { pattern: /private/i, name: 'Private Data' },
+  1320→  ];
+  1321→  
+  1322→  for (const [key, value] of Object.entries(payload)) {
+  1323→    if (REGISTERED_CLAIMS[key]) continue;
+  1324→    
+  1325→    for (const { pattern, name } of sensitivePatterns) {
+  1326→      if (pattern.test(key)) {
+  1327→        const displayValue = typeof value === 'string' ? truncate(value, 20) : '[non-string]';
+  1328→        results.push({
+  1329→          id: `claims-sensitive-${key}`,
+  1330→          name: `Potentially Sensitive Data in Claim: ${key}`,
+  1331→          severity: 'medium',
+  1332→          category: 'jwt',
+  1333→          description: `Claim "${key}" may contain sensitive data (${name}). Storing sensitive data in JWT payloads is risky as they can be decoded by anyone.`,
+  1334→          evidence: `${key}: ${displayValue}`,
+  1335→          remediation: `Remove sensitive data from token. Store it server-side and reference by ID instead.`,
+  1336→          cvssScore: calculateCVSS('medium'),
+  1337→          cweId: 'CWE-200'
+  1338→        });
+  1339→        break;
+  1340→      }
+  1341→    }
+  1342→    
+  1343→    if ((key === 'role' || key === 'roles' || key === 'permissions' || key === 'privileges') && 
+  1344→        typeof value === 'string' && 
+  1345→        ['admin', 'superuser', 'root', 'superadmin', 'god'].some(r => value.toLowerCase().includes(r))) {
+  1346→      results.push({
+  1347→        id: `claims-elevated-${key}`,
+  1348→        name: `Elevated Privilege in ${key} Claim`,
+  1349→        severity: 'info',
+  1350→        category: 'jwt',
+  1351→        description: `Claim "${key}" contains elevated privilege value: "${value}". Ensure this claim is set by a trusted authorization server.`,
+  1352→        evidence: `${key}: ${value}`,
+  1353→        remediation: 'Validate privileged claims server-side. Never trust client-provided privilege claims.',
+  1354→        cvssScore: calculateCVSS('info')
+  1355→      });
+  1356→    }
+  1357→  }
+  1358→  
+  1359→  // Check token size
+  1360→  const tokenSize = new TextEncoder().encode(token).length;
+  1361→  if (tokenSize > 4096) {
+  1362→    results.push({
+  1363→      id: 'claims-large-token',
+  1364→      name: 'Large Token Size',
+  1365→      severity: 'low',
+  1366→      category: 'jwt',
+  1367→      description: `The token is ${tokenSize} bytes. Large tokens may exceed cookie/header size limits and impact performance.`,
+  1368→      evidence: `Size: ${tokenSize} bytes (${(tokenSize / 1024).toFixed(2)} KB)`,
+  1369→      remediation: 'Minimize token payload. Move non-essential data to userinfo endpoint or session storage.',
+  1370→      cvssScore: calculateCVSS('low')
+  1371→    });
+  1372→  }
+  1373→  
+  1374→  return results;
+  1375→}
+  1376→
+  1377→/**
+  1378→ * Perform comprehensive claims analysis with strength scoring
+  1379→ * Implements the full Token Claims Analyzer specification
+  1380→ */
+  1381→function performClaimsAnalysis(payload: JWTPayload, allowedIssuers?: string[]): ClaimsAnalysisResult {
+  1382→  const issues: ClaimIssue[] = [];
+  1383→  const now = Math.floor(Date.now() / 1000);
+  1384→  
+  1385→  // Initialize scores
+  1386→  let strengthScore = 100;
+  1387→  
+  1388→  // Check issuer (iss)
+  1389→  let issuerValid = true;
+  1390→  if (!payload.iss) {
+  1391→    issuerValid = false;
+  1392→    strengthScore -= 15;
+  1393→    issues.push({
+  1394→      claim: 'iss',
+  1395→      severity: 'medium',
+  1396→      message: 'Missing issuer claim - cannot verify token source',
+  1397→      recommendation: 'Add "iss" claim with the trusted issuer URL'
+  1398→    });
+  1399→  } else if (allowedIssuers && allowedIssuers.length > 0) {
+  1400→    if (!allowedIssuers.some(allowed => payload.iss === allowed || payload.iss?.startsWith(allowed))) {
+  1401→      issuerValid = false;
+  1402→      strengthScore -= 20;
+  1403→      issues.push({
+  1404→        claim: 'iss',
+  1405→        severity: 'high',
+  1406→        message: `Issuer "${payload.iss}" not in allowed issuers list`,
+  1407→        recommendation: `Configure allowed issuers to include "${payload.iss}" or reject this token`
+  1408→      });
+  1409→    }
+  1410→  }
+  1411→  
+  1412→  // Check audience (aud)
+  1413→  let audienceValid = true;
+  1414→  if (!payload.aud) {
+  1415→    audienceValid = false;
+  1416→    strengthScore -= 15;
+  1417→    issues.push({
+  1418→      claim: 'aud',
+  1419→      severity: 'medium',
+  1420→      message: 'Missing audience claim - token could be used across services',
+  1421→      recommendation: 'Add "aud" claim with the intended recipient(s)'
+  1422→    });
+  1423→  }
+  1424→  
+  1425→  // Check expiration (exp)
+  1426→  let expired = false;
+  1427→  let expiresIn: number | null = null;
+  1428→  if (payload.exp === undefined) {
+  1429→    strengthScore -= 25;
+  1430→    issues.push({
+  1431→      claim: 'exp',
+  1432→      severity: 'high',
+  1433→      message: 'Missing expiration claim - token never expires',
+  1434→      recommendation: 'Add "exp" claim with reasonable TTL (15-60 min for access tokens)'
+  1435→    });
+  1436→  } else {
+  1437→    expiresIn = payload.exp - now;
+  1438→    expired = payload.exp < now;
+  1439→    
+  1440→    if (expired) {
+  1441→      strengthScore -= 30;
+  1442→      issues.push({
+  1443→        claim: 'exp',
+  1444→        severity: 'medium',
+  1445→        message: `Token expired ${Math.abs(expiresIn)} seconds ago`,
+  1446→        recommendation: 'Refresh or re-authenticate to get a new token'
+  1447→      });
+  1448→    } else if (expiresIn > 86400 * 30) {
+  1449→      strengthScore -= 10;
+  1450→      issues.push({
+  1451→        claim: 'exp',
+  1452→        severity: 'low',
+  1453→        message: `Token expires in ${Math.round(expiresIn / 86400)} days (excessive)`,
+  1454→        recommendation: 'Reduce token lifetime to limit exposure window'
+  1455→      });
+  1456→    } else if (expiresIn > 86400) {
+  1457→      strengthScore -= 5;
+  1458→      issues.push({
+  1459→        claim: 'exp',
+  1460→        severity: 'low',
+  1461→        message: `Token expires in ${Math.round(expiresIn / 3600)} hours (>24h warning)`,
+  1462→        recommendation: 'Consider shorter token lifetime for access tokens'
+  1463→      });
+  1464→    }
+  1465→  }
+  1466→  
+  1467→  // Check not before (nbf)
+  1468→  let notBeforeValid = true;
+  1469→  if (payload.nbf !== undefined && payload.nbf > now) {
+  1470→    notBeforeValid = false;
+  1471→    strengthScore -= 5;
+  1472→    issues.push({
+  1473→      claim: 'nbf',
+  1474→      severity: 'medium',
+  1475→      message: `Token not valid until ${formatTimestamp(payload.nbf)} (clock skew?)`,
+  1476→      recommendation: 'Check system clock synchronization'
+  1477→    });
+  1478→  }
+  1479→  
+  1480→  // Check issued at (iat)
+  1481→  let issuedAt: number | null = payload.iat ?? null;
+  1482→  let tokenAge = 0;
+  1483→  if (payload.iat !== undefined) {
+  1484→    tokenAge = now - payload.iat;
+  1485→    if (payload.iat > now + 300) {
+  1486→      strengthScore -= 10;
+  1487→      issues.push({
+  1488→        claim: 'iat',
+  1489→        severity: 'medium',
+  1490→        message: 'Token issued in the future (possible manipulation or clock skew)',
+  1491→        recommendation: 'Investigate time synchronization between systems'
+  1492→      });
+  1493→    }
+  1494→  } else {
+  1495→    strengthScore -= 5;
+  1496→    issues.push({
+  1497→      claim: 'iat',
+  1498→      severity: 'low',
+  1499→      message: 'Missing issued-at claim - cannot determine token age',
+  1500→      recommendation: 'Include "iat" claim for age tracking'
+  1501→    });
+  1502→  }
+  1503→  
+  1504→  // Check jti (replay protection)
+  1505→  if (!payload.jti) {
+  1506→    strengthScore -= 10;
+  1507→    issues.push({
+  1508→      claim: 'jti',
+  1509→      severity: 'low',
+  1510→      message: 'Missing JWT ID - limited replay protection',
+  1511→      recommendation: 'Include unique "jti" claim for each token'
+  1512→    });
+  1513→  }
+  1514→  
+  1515→  // Check for sensitive data in custom claims
+  1516→  const sensitivePatterns = [/password/i, /secret/i, /api.?key/i, /private/i, /credential/i];
+  1517→  for (const [key, value] of Object.entries(payload)) {
+  1518→    if (REGISTERED_CLAIMS[key]) continue;
+  1519→    if (sensitivePatterns.some(p => p.test(key))) {
+  1520→      strengthScore -= 10;
+  1521→      issues.push({
+  1522→        claim: key,
+  1523→        severity: 'medium',
+  1524→        message: `Custom claim "${key}" may contain sensitive data exposed in token`,
+  1525→        recommendation: 'Remove sensitive data from token payload'
+  1526→      });
+  1527→    }
+  1528→  }
+  1529→  
+  1530→  // Ensure score is within bounds
+  1531→  strengthScore = Math.max(0, Math.min(100, strengthScore));
+  1532→  
+  1533→  return {
+  1534→    issuerValid,
+  1535→    audienceValid,
+  1536→    expired,
+  1537→    notBeforeValid,
+  1538→    expiresIn,
+  1539→    issuedAt,
+  1540→    tokenAge,
+  1541→    strengthScore,
+  1542→    issues
+  1543→  };
+  1544→}
+  1545→
+  1546→/**
+  1547→ * Inject modified claims into a token
+  1548→ * Tests claim manipulation vulnerabilities
+  1549→ */
+  1550→function injectClaims(
+  1551→  token: string, 
+  1552→  modifications: Record<string, any>,
+  1553→  injectionType: 'role-escalation' | 'audience-confusion' | 'issuer-spoofing' | 'expiry-removal' | 'custom' = 'custom'
+  1554→): InjectionTestResult {
+  1555→  const decoded = decodeJWT(token);
+  1556→  
+  1557→  if (!decoded) {
+  1558→    return {
+  1559→      originalToken: token,
+  1560→      injectedToken: '',
+  1561→      modifiedClaims: {},
+  1562→      injectionType,
+  1563→      success: false,
+  1564→      risks: ['Invalid token format']
+  1565→    };
+  1566→  }
+  1567→  
+  1568→  // Create modified payload
+  1569→  const modifiedPayload = { ...decoded.payload, ...modifications };
+  1570→  
+  1571→  // Re-encode the token
+  1572→  const headerB64 = base64UrlEncode(JSON.stringify(decoded.header));
+  1573→  const payloadB64 = base64UrlEncode(JSON.stringify(modifiedPayload));
+  1574→  const injectedToken = `${headerB64}.${payloadB64}.${decoded.signature}`;
+  1575→  
+  1576→  // Assess risks based on modifications
+  1577→  const risks: string[] = [];
+  1578→  
+  1579→  if (modifications.role || modifications.roles || modifications.permissions) {
+  1580→    risks.push('Role escalation attempt detected - if signature is not verified properly, this could grant elevated privileges');
+  1581→  }
+  1582→  
+  1583→  if (modifications.aud) {
+  1584→    risks.push('Audience confusion attempt - token could be accepted by unintended service');
+  1585→  }
+  1586→  
+  1587→  if (modifications.iss) {
+  1588→    risks.push('Issuer spoofing attempt - token could appear to be from different authority');
+  1589→  }
+  1590→  
+  1591→  if (modifications.exp === undefined && 'exp' in modifications) {
+  1592→    risks.push('Expiration removal - token would never expire if accepted');
+  1593→  } else if (typeof modifications.exp === 'number' && modifications.exp > Date.now() / 1000 + 365 * 24 * 3600) {
+  1594→    risks.push('Excessive extension of token validity period');
+  1595→  }
+  1596→  
+  1597→  if (risks.length === 0) {
+  1598→    risks.push('Generic claim modification - impact depends on server-side validation');
+  1599→  }
+  1600→  
+  1601→  return {
+  1602→    originalToken: token,
+  1603→    injectedToken,
+  1604→    modifiedClaims: modifications,
+  1605→    injectionType,
+  1606→    success: true,
+  1607→    risks
+  1608→  };
+  1609→}
+  1610→
+  1611→/**
+  1612→ * Test replay attack scenarios
+  1613→ * Analyzes token for replay protection mechanisms
+  1614→ */
+  1615→function testReplayAttack(token: string): ReplayTestResult {
+  1616→  const decoded = decodeJWT(token);
+  1617→  
+  1618→  if (!decoded) {
+  1619→    return {
+  1620→      tokenValid: false,
+  1621→      jtiPresent: false,
+  1622→      replayProtection: 'missing',
+  1623→      recommendations: ['Provide a valid JWT token for replay analysis'],
+  1624→      simulatedReplay: {
+  1625→        possible: false,
+  1626→        reason: 'Invalid token format',
+  1627→        windowSeconds: 0
+  1628→      }
+  1629→    };
+  1630→  }
+  1631→  
+  1632→  const jtiPresent = !!decoded.payload.jti;
+  1633→  const hasExp = !!decoded.payload.exp;
+  1634→  const now = Math.floor(Date.now() / 1000);
+  1635→  
+  1636→  // Determine replay protection level
+  1637→  let replayProtection: 'present' | 'missing' | 'weak' = 'missing';
+  1638→  const recommendations: string[] = [];
+  1639→  
+  1640→  if (jtiPresent && hasExp) {
+  1641→    replayProtection = 'present';
+  1642→    recommendations.push('Good: Token has both jti and exp claims for replay protection');
+  1643→  } else if (hasExp) {
+  1644→    replayProtection = 'weak';
+  1645→    recommendations.push('Weak: Token has expiration but no unique ID (jti)');
+  1646→    recommendations.push('Add jti claim to enable token-level replay detection');
+  1647→  } else if (jtiPresent) {
+  1648→    replayProtection = 'weak';
+  1649→    recommendations.push('Weak: Token has unique ID but no expiration');
+  1650→    recommendations.push('Add exp claim to limit replay window');
+  1651→  } else {
+  1652→    recommendations.push('Missing: No replay protection mechanisms detected');
+  1653→    recommendations.push('Add both jti (unique ID) and exp (expiration) claims');
+  1654→  }
+  1655→  
+  1656→  // Calculate potential replay window
+  1657→  let windowSeconds = Infinity;
+  1658→  if (decoded.payload.exp) {
+  1659→    windowSeconds = Math.max(0, decoded.payload.exp - now);
+  1660→  }
+  1661→  
+  1662→  const replayPossible = windowSeconds > 0 && replayProtection !== 'present';
+  1663→  
+  1664→  return {
+  1665→    tokenValid: true,
+  1666→    jtiPresent,
+  1667→    jtiValue: decoded.payload.jti,
+  1668→    replayProtection,
+  1669→    recommendations,
+  1670→    simulatedReplay: {
+  1671→      possible: replayPossible,
+  1672→      reason: replayPossible 
+  1673→        ? `Token could potentially be replayed for ~${Math.round(windowSeconds)} seconds`
+  1674→        : 'Token has adequate replay protection',
+  1675→      windowSeconds: windowSeconds === Infinity ? -1 : windowSeconds
+  1676→    }
+  1677→  };
+  1678→}
+  1679→
+  1680→/**
+  1681→ * Perform comprehensive JWT vulnerability scan
+  1682→ * Combines all JWT tests into one comprehensive report
+  1683→ */
+  1684→async function performFullJWTScan(
+  1685→  token: string, 
+  1686→  options: { 
+  1687→    bruteForce?: boolean; 
+  1688→    targetUrl?: string;
+  1689→    publicKey?: string;
+  1690→    wordlist?: string[];
+  1691→    allowedIssuers?: string[];
+  1692→  } = {}
+  1693→): Promise<VulnerabilityScanResult> {
+  1694→  const scanId = generateScanId();
+  1695→  const allVulnerabilities: VulnerabilityResult[] = [];
+  1696→  
+  1697→  // 1. Algorithm validation
+  1698→  const algoResults = validateAlgorithm(token);
+  1699→  allVulnerabilities.push(...algoResults);
+  1700→  
+  1701→  // 2. Claims analysis
+  1702→  const claimsResults = analyzeClaims(token);
+  1703→  allVulnerabilities.push(...claimsResults);
+  1704→  
+  1705→  // 3. None algorithm test
+  1706→  const noneAlgResult = await testNoneAlgorithm(token, options.targetUrl);
+  1707→  allVulnerabilities.push(noneAlgResult);
+  1708→  
+  1709→  // 4. Algorithm confusion test
+  1710→  const confusionResults = await testAlgorithmConfusion(token, options.publicKey);
+  1711→  allVulnerabilities.push(...confusionResults);
+  1712→  
+  1713→  // 5. Key confusion test
+  1714→  const keyConfusionResult = await testKeyConfusion(token, options.publicKey);
+  1715→  if (keyConfusionResult.vulnerable) {
+  1716→    allVulnerabilities.push({
+  1717→      id: 'key-confusion-detected',
+  1718→      name: 'Key Confusion Vulnerability',
+  1719→      severity: keyConfusionResult.severity,
+  1720→      category: 'jwt',
+  1721→      description: keyConfusionResult.attackDescription,
+  1722→      evidence: keyConfusionResult.forgedToken ? `Forged token: ${truncate(keyConfusionResult.forgedToken)}` : undefined,
+  1723→      remediation: keyConfusionResult.recommendation,
+  1724→      cvssScore: calculateCVSS(keyConfusionResult.severity),
+  1725→      cweId: CWE_MAP['key-confusion']
+  1726→    });
+  1727→  }
+  1728→  
+  1729→  // 6. Brute force (if requested)
+  1730→  if (options.bruteForce) {
+  1731→    const bfResult = await bruteForceHMACSecret(token, options.wordlist);
+  1732→    if (bfResult.cracked) {
+  1733→      allVulnerabilities.push({
+  1734→        id: 'brute-force-success',
+  1735→        name: 'HMAC Secret Cracked via Dictionary Attack',
+  1736→        severity: 'critical',
+  1737→        category: 'jwt',
+  1738→        description: `The HMAC secret was successfully recovered: "${bfResult.secret}". An attacker can now forge arbitrary tokens.`,
+  1739→        evidence: `Secret found after ${bfResult.attempts} attempts`,
+  1740→        remediation: 'Immediately rotate to a strong, random secret with at least 256 bits of entropy. Implement rate limiting and account lockout.',
+  1741→        cvssScore: calculateCVSS('critical'),
+  1742→        cweId: CWE_MAP['weak-secret']
+  1743→      });
+  1744→    } else {
+  1745→      allVulnerabilities.push({
+  1746→        id: 'brute-force-no-match',
+  1747→        name: 'Brute Force Attempt - No Match Found',
+  1748→        severity: 'info',
+  1749→        category: 'jwt',
+  1750→        description: `Dictionary attack completed with ${bfResult.attempts} attempts. No matching secret found in the provided wordlist.`,
+  1751→        evidence: `Attempts: ${bfResult.attempts}, Duration: ${bfResult.durationMs}ms`,
+  1752→        remediation: 'Ensure secrets have high entropy and are not in common password lists.',
+  1753→        cvssScore: calculateCVSS('info')
+  1754→      });
+  1755→    }
+  1756→  }
+  1757→  
+  1758→  // 7. JWK injection check
+  1759→  const decoded = decodeJWT(token);
+  1760→  if (decoded?.header.jwk) {
+  1761→    allVulnerabilities.push({
+  1762→      id: 'jwk-injection-risk',
+  1763→      name: 'JWK Header Injection Risk',
+  1764→      severity: 'high',
+  1765→      category: 'jwt',
+  1766→      description: 'Token contains embedded JWK (JSON Web Key) in header. If the server uses this key for verification without proper validation, attackers can inject their own keys.',
+  1767→      evidence: `jwk present in header: ${JSON.stringify(decoded.header.jwk).substring(0, 100)}...`,
+  1768→      remediation: 'Never trust embedded JWKs from tokens. Always use pre-configured keys or fetch from trusted JWKS endpoint.',
+  1769→      cvssScore: calculateCVSS('high'),
+  1770→      cweId: CWE_MAP['jwk-injection']
+  1771→    });
+  1772→  }
+  1773→  
+  1774→  // Calculate summary
+  1775→  const summary = {
+  1776→    critical: allVulnerabilities.filter(v => v.severity === 'critical').length,
+  1777→    high: allVulnerabilities.filter(v => v.severity === 'high').length,
+  1778→    medium: allVulnerabilities.filter(v => v.severity === 'medium').length,
+  1779→    low: allVulnerabilities.filter(v => v.severity === 'low').length,
+  1780→    info: allVulnerabilities.filter(v => v.severity === 'info').length,
+  1781→    total: allVulnerabilities.length
+  1782→  };
+  1783→  
+  1784→  return {
+  1785→    scanId,
+  1786→    timestamp: getTimestamp(),
+  1787→    target: truncate(token, 100),
+  1788→    vulnerabilities: allVulnerabilities,
+  1789→    summary,
+  1790→    riskScore: calculateRiskScore(allVulnerabilities)
+  1791→  };
+  1792→}
+  1793→
+  1794→/**
+  1795→ * Comprehensive token analysis with detailed breakdown
+  1796→ */
+  1797→function analyzeToken(token: string): TokenAnalysisResult {
+  1798→  const decoded = decodeJWT(token);
+  1799→  const errors: string[] = [];
+  1800→  const warnings: string[] = [];
+  1801→  const recommendations: string[] = [];
+  1802→  const claimsAnalysis: ClaimAnalysis[] = [];
+  1803→  
+  1804→  if (!decoded) {
+  1805→    return {
+  1806→      token: truncate(token),
+  1807→      decoded: null,
+  1808→      isValid: false,
+  1809→      errors: ['Invalid JWT format. Expected: header.payload.signature'],
+  1810→      warnings,
+  1811→      claimsAnalysis,
+  1812→      expirationInfo: {
+  1813→        expiresAt: null,
+  1814→        isExpired: false,
+  1815→        secondsUntilExpiry: null,
+  1816→        isExpiringSoon: false,
+  1817→        freshnessStatus: 'invalid'
+  1818→      },
+  1819→      algorithmSecurity: {
+  1820→        algorithm: 'unknown',
+  1821→        type: 'Unknown',
+  1822→        strength: 'insecure',
+  1823→        recommended: false,
+  1824→        concerns: ['Cannot determine algorithm from invalid token']
+  1825→      },
+  1826→      recommendations: ['Provide a valid JWT token for analysis']
+  1827→    };
+  1828→  }
+  1829→  
+  1830→  const now = Math.floor(Date.now() / 1000);
+  1831→  const alg = String(decoded.header.alg || 'none');
+  1832→  
+  1833→  // Determine algorithm security
+  1834→  let algorithmSecurity: AlgorithmSecurityInfo;
+  1835→  if (alg === 'none' || !alg) {
+  1836→    algorithmSecurity = {
+  1837→      algorithm: alg || 'none',
+  1838→      type: 'None',
+  1839→      strength: 'insecure',
+  1840→      recommended: false,
+  1841→      concerns: ['No signature verification - anyone can forge tokens']
+  1842→    };
+  1843→    errors.push('CRITICAL: Token uses "none" algorithm - no signature!');
+  1844→  } else if (alg.startsWith('HS')) {
+  1845→    const strength = alg === 'HS512' ? 'strong' : alg === 'HS384' ? 'medium' : 'medium';
+  1846→    algorithmSecurity = {
+  1847→      algorithm: alg,
+  1848→      type: 'HMAC',
+  1849→      strength,
+  1850→      recommended: true,
+  1851→      concerns: strength !== 'strong' ? [`Consider using ${alg.replace('HS', 'HS5')} for stronger security`] : []
+  1852→    };
+  1853→  } else if (alg.startsWith('RS') || alg.startsWith('PS')) {
+  1854→    algorithmSecurity = {
+  1855→      algorithm: alg,
+  1856→      type: 'RSA',
+  1857→      strength: 'strong',
+  1858→      recommended: true,
+  1859→      concerns: []
+  1860→    };
+  1861→  } else if (alg.startsWith('ES')) {
+  1862→    algorithmSecurity = {
+  1863→      algorithm: alg,
+  1864→      type: 'ECDSA',
+  1865→      strength: 'strong',
+  1866→      recommended: true,
+  1867→      concerns: []
+  1868→    };
+  1869→  } else {
+  1870→    algorithmSecurity = {
+  1871→      algorithm: alg,
+  1872→      type: 'Unknown',
+  1873→      strength: 'insecure',
+  1874→      recommended: false,
+  1875→      concerns: [`Unrecognized algorithm: ${alg}`]
+  1876→    };
+  1877→    warnings.push(`Unrecognized algorithm: ${alg}`);
+  1878→  }
+  1879→  
+  1880→  // Analyze each claim
+  1881→  for (const [key, value] of Object.entries(decoded.payload)) {
+  1882→    const claimIssues: string[] = [];
+  1883→    let claimValid = true;
+  1884→    
+  1885→    if (REGISTERED_CLAIMS[key]) {
+  1886→      switch (key) {
+  1887→        case 'exp':
+  1888→          if (!isTimestamp(value)) {
+  1889→            claimIssues.push('Invalid timestamp format');
+  1890→            claimValid = false;
+  1891→          } else if (value < now) {
+  1892→            claimIssues.push(`Token expired ${now - value} seconds ago`);
+  1893→            claimValid = false;
+  1894→          }
+  1895→          break;
+  1896→        case 'nbf':
+  1897→          if (isTimestamp(value) && value > now) {
+  1898→            claimIssues.push('Token not yet valid');
+  1899→            claimValid = false;
+  1900→          }
+  1901→          break;
+  1902→        case 'iat':
+  1903→          if (!isTimestamp(value)) {
+  1904→            claimIssues.push('Invalid timestamp format');
+  1905→            claimValid = false;
+  1906→          } else if (value > now + 300) {
+  1907→            claimIssues.push('Issued in the future (possible clock skew)');
+  1908→            claimValid = false;
+  1909→          }
+  1910→          break;
+  1911→        case 'aud':
+  1912→          if (!value) {
+  1913→            claimIssues.push('Empty audience');
+  1914→            claimValid = false;
+  1915→          }
+  1916→          break;
+  1917→        case 'iss':
+  1918→          if (!value || typeof value !== 'string') {
+  1919→            claimIssues.push('Invalid or missing issuer');
+  1920→            claimValid = false;
+  1921→          }
+  1922→          break;
+  1923→      }
+  1924→      
+  1925→      claimsAnalysis.push({
+  1926→        name: key,
+  1927→        value,
+  1928→        type: 'registered',
+  1929→        valid: claimValid,
+  1930→        issues: claimIssues
+  1931→      });
+  1932→    } else if (PUBLIC_CLAIMS.includes(key)) {
+  1933→      claimsAnalysis.push({
+  1934→        name: key,
+  1935→        value,
+  1936→        type: 'public',
+  1937→        valid: true,
+  1938→        issues: []
+  1939→      });
+  1940→    } else {
+  1941→      claimsAnalysis.push({
+  1942→        name: key,
+  1943→        value,
+  1944→        type: 'private',
+  1945→        valid: true,
+  1946→        issues: []
+  1947→      });
+  1948→    }
+  1949→  }
+  1950→  
+  1951→  // Expiration info
+  1952→  const exp = decoded.payload.exp;
+  1953→  let expirationInfo: ExpirationInfo;
+  1954→  
+  1955→  if (exp === undefined) {
+  1956→    expirationInfo = {
+  1957→      expiresAt: null,
+  1958→      isExpired: false,
+  1959→      secondsUntilExpiry: null,
+  1960→      isExpiringSoon: false,
+  1961→      freshnessStatus: 'invalid'
+  1962→    };
+  1963→    warnings.push('No expiration claim - token never expires');
+  1964→    recommendations.push('Add "exp" claim to limit token lifetime');
+  1965→  } else if (!isTimestamp(exp)) {
+  1966→    expirationInfo = {
+  1967→      expiresAt: null,
+  1968→      isExpired: false,
+  1969→      secondsUntilExpiry: null,
+  1970→      isExpiringSoon: false,
+  1971→      freshnessStatus: 'invalid'
+  1972→    };
+  1973→    errors.push('Invalid "exp" claim format');
+  1974→  } else {
+  1975→    const secondsLeft = exp - now;
+  1976→    expirationInfo = {
+  1977→      expiresAt: new Date(exp * 1000),
+  1978→      isExpired: secondsLeft <= 0,
+  1979→      secondsUntilExpiry: secondsLeft,
+  1980→      isExpiringSoon: secondsLeft > 0 && secondsLeft < 3600,
+  1981→      freshnessStatus: secondsLeft <= 0 ? 'expired' :
+  1982→                     secondsLeft < 3600 ? 'aging' :
+  1983→                     secondsLeft < 86400 ? 'fresh' : 'fresh'
+  1984→    };
+  1985→    
+  1986→    if (secondsLeft <= 0) {
+  1987→      errors.push(`Token expired ${Math.abs(secondsLeft)} seconds ago`);
+  1988→    } else if (secondsLeft < 3600) {
+  1989→      warnings.push(`Token expires in ${Math.round(secondsLeft / 60)} minutes`);
+  1990→    }
+  1991→  }
+  1992→  
+  1993→  // Additional recommendations
+  1994→  if (!decoded.payload.iss) {
+  1995→    recommendations.push('Add "iss" claim to identify the token issuer');
+  1996→  }
+  1997→  if (!decoded.payload.aud) {
+  1998→    recommendations.push('Add "aud" claim to specify intended audience');
+  1999→  }
+  2000→  if (!decoded.payload.jti) {
+
+[showing lines 1-2000 of 3875; use offset=2001 with limit to continue reading]

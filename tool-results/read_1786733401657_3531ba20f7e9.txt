@@ -1,0 +1,889 @@
+     1→/**
+     2→ * JWT & OAuth Security Tester - Main Server
+     3→ * 
+     4→ * Enterprise-grade token security analysis microservice for SECURITI Platform
+     5→ * 
+     6→ * ## Features
+     7→ * 
+     8→ * ### JWT Security Testing
+     9→ * - Token decoding and structure validation
+    10→ * - Algorithm vulnerability detection (none, confusion, weak keys)
+    11→ * - HMAC secret brute force with dictionary attack
+    12→ * - Token generation/forging for pentesting
+    13→ * - Comprehensive vulnerability scanning
+    14→ * 
+    15→ * ### OAuth Security Testing  
+    16→ * - OpenID Connect discovery
+    17→ * - Misconfiguration scanning (redirect, CSRF, PKCE)
+    18→ * - Flow testing (Auth Code, Client Creds, Implicit, Device Code)
+    19→ * - Token introspection (RFC 7662)
+    20→ * 
+    21→ * ## API Endpoints
+    22→ * 
+    23→ * | Method | Endpoint | Description |
+    24→ * |--------|----------|-------------|
+    25→ * | POST   | /api/jwt/decode       | Decode JWT token |
+    26→ * | POST   | /api/jwt/scan         | Scan JWT for vulnerabilities |
+    27→ * | POST   | /api/jwt/generate     | Generate test/forged JWT |
+    28→ * | POST   | /api/jwt/crack        | Attempt to crack JWT secret |
+    29→ * | POST   | /api/oauth/discover   | Discover OAuth configuration |
+    30→ * | POST   | /api/oauth/scan       | Scan OAuth for misconfigurations |
+    31→ * | POST   | /api/oauth/test-flow  | Test OAuth flows |
+    32→ * | POST   | /api/oauth/introspect | Introspect token |
+    33→ * | GET    | /api/wordlist         | Get common secrets wordlist |
+    34→ * | GET    | /api/health           | Health check |
+    35→ * 
+    36→ * @author SECURITI Platform Team
+    37→ * @version 1.0.0
+    38→ * @license MIT
+    39→ */
+    40→
+    41→// ============================================================================
+    42→// IMPORTS
+    43→// ============================================================================
+    44→
+    45→import {
+    46→  decodeJwt,
+    47→  scanJwtVulnerabilities,
+    48→  generateJwt,
+    49→  crackJwtSecret,
+    50→} from './src/jwt-analyzer';
+    51→
+    52→import {
+    53→  discoverOAuthConfig,
+    54→  scanOAuthSecurity,
+    55→  testOAuthFlow,
+    56→  introspectToken,
+    57→} from './src/oauth-scanner';
+    58→
+    59→import {
+    60→  COMMON_SECRETS,
+    61→  PerformanceTimer,
+    62→  isValidJwtFormat,
+    63→  sanitizeInput,
+    64→  createSuccessResponse,
+    65→  createErrorResponse,
+    66→} from './src/utils';
+    67→
+    68→import type {
+    69→  JwtGenerateOptions,
+    70→  JwtCrackOptions,
+    71→  OAuthScanOptions,
+    72→  OAuthFlowTestOptions,
+    73→  IntrospectOptions,
+    74→  WordlistResponse,
+    75→  HealthCheckResponse,
+    76→} from './src/types';
+    77→
+    78→// ============================================================================
+    79→// SERVER CONFIGURATION
+    80→// ============================================================================
+    81→
+    82→const PORT = 3085;
+    83→const SERVICE_VERSION = '1.0.0';
+    84→const SERVICE_NAME = 'JWT/OAuth Security Tester';
+    85→const START_TIME = Date.now();
+    86→
+    87→console.log(`
+    88→╔══════════════════════════════════════════════════════════════╗
+    89→║                                                              ║
+    90→║     🔐 ${SERVICE_NAME} v${SERVICE_VERSION}                   ║
+    91→║                                                              ║
+    92→║     Enterprise-grade security analysis for:                  ║
+    93→║     • JSON Web Tokens (JWT)                                  ║
+    94→║     • OAuth 2.0 / OpenID Connect                             ║
+    95→║                                                              ║
+    96→╚══════════════════════════════════════════════════════════════╝
+    97→`);
+    98→
+    99→// ============================================================================
+   100→// HTTP SERVER WITH BUN
+   101→// ============================================================================
+   102→
+   103→/**
+   104→ * Main request handler - routes requests to appropriate handlers
+   105→ */
+   106→Bun.serve({
+   107→  port: PORT,
+   108→  
+   109→  async fetch(request: Request): Promise<Response> {
+   110→    const timer = new PerformanceTimer();
+   111→    const url = new URL(request.url);
+   112→    
+   113→    // CORS headers for all responses
+   114→    const corsHeaders = {
+   115→      'Access-Control-Allow-Origin': '*',
+   116→      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+   117→      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Requested-With',
+   118→      'Content-Type': 'application/json',
+   119→    };
+   120→    
+   121→    // Handle preflight OPTIONS requests
+   122→    if (request.method === 'OPTIONS') {
+   123→      return new Response(null, { status: 204, headers: corsHeaders });
+   124→    }
+   125→    
+   126→    try {
+   127→      // ──────────────────────────────────────────────
+   128→      // ROUTING
+   129→      // ──────────────────────────────────────────────
+   130→      
+   131→      const path = url.pathname;
+   132→      const method = request.method;
+   133→      
+   134→      // Health check endpoint
+   135→      if (method === 'GET' && path === '/api/health') {
+   136→        return handleHealthCheck(timer);
+   137→      }
+   138→      
+   139→      // Wordlist endpoint
+   140→      if (method === 'GET' && path === '/api/wordlist') {
+   141→        return handleGetWordlist(timer);
+   142→      }
+   143→      
+   144→      // JWT Endpoints
+   145→      if (path.startsWith('/api/jwt/')) {
+   146→        if (method !== 'POST') {
+   147→          return jsonResponse(
+   148→            createErrorResponse('METHOD_NOT_ALLOWED', 'Use POST for JWT endpoints', undefined, timer.elapsed()),
+   149→            405,
+   150→            corsHeaders
+   151→          );
+   152→        }
+   153→        
+   154→        switch (path) {
+   155→          case '/api/jwt/decode':
+   156→            return handleJwtDecode(await request.json(), timer, corsHeaders);
+   157→          case '/api/jwt/scan':
+   158→            return handleJwtScan(await request.json(), timer, corsHeaders);
+   159→          case '/api/jwt/generate':
+   160→            return handleJwtGenerate(await request.json(), timer, corsHeaders);
+   161→          case '/api/jwt/crack':
+   162→            return handleJwtCrack(await request.json(), timer, corsHeaders);
+   163→          default:
+   164→            return jsonResponse(
+   165→              createErrorResponse('NOT_FOUND', `Unknown JWT endpoint: ${path}`, undefined, timer.elapsed()),
+   166→              404,
+   167→              corsHeaders
+   168→            );
+   169→        }
+   170→      }
+   171→      
+   172→      // OAuth Endpoints
+   173→      if (path.startsWith('/api/oauth/')) {
+   174→        if (method !== 'POST') {
+   175→          return jsonResponse(
+   176→            createErrorResponse('METHOD_NOT_ALLOWED', 'Use POST for OAuth endpoints', undefined, timer.elapsed()),
+   177→            405,
+   178→            corsHeaders
+   179→          );
+   180→        }
+   181→        
+   182→        switch (path) {
+   183→          case '/api/oauth/discover':
+   184→            return handleOAuthDiscover(await request.json(), timer, corsHeaders);
+   185→          case '/api/oauth/scan':
+   186→            return handleOAuthScan(await request.json(), timer, corsHeaders);
+   187→          case '/api/oauth/test-flow':
+   188→            return handleOAuthTestFlow(await request.json(), timer, corsHeaders);
+   189→          case '/api/oauth/introspect':
+   190→            return handleOAuthIntrospect(await request.json(), timer, corsHeaders);
+   191→          default:
+   192→            return jsonResponse(
+   193→              createErrorResponse('NOT_FOUND', `Unknown OAuth endpoint: ${path}`, undefined, timer.elapsed()),
+   194→              404,
+   195→              corsHeaders
+   196→            );
+   197→        }
+   198→      }
+   199→      
+   200→      // Root endpoint - API info
+   201→      if (method === 'GET' && path === '/') {
+   202→        return handleRoot(timer, corsHeaders);
+   203→      }
+   204→      
+   205→      // 404 Not Found
+   206→      return jsonResponse(
+   207→        createErrorResponse('NOT_FOUND', `Endpoint not found: ${method} ${path}`, undefined, timer.elapsed()),
+   208→        404,
+   209→        corsHeaders
+   210→      );
+   211→      
+   212→    } catch (error) {
+   213→      console.error('Request handling error:', error);
+   214→      return jsonResponse(
+   215→        createErrorResponse(
+   216→          'INTERNAL_ERROR',
+   217→          error instanceof Error ? error.message : 'Unknown server error',
+   218→          { stack: error instanceof Error ? error.stack : undefined },
+   219→          timer.elapsed()
+   220→        ),
+   221→        500,
+   222→        corsHeaders
+   223→      );
+   224→    }
+   225→  },
+   226→});
+   227→
+   228→console.log(`✅ Server started successfully on http://localhost:${PORT}`);
+   229→console.log(`📡 API Documentation available at http://localhost:${PORT}/`);
+   230→console.log(`🏥 Health check at http://localhost:${PORT}/api/health`);
+   231→
+   232→// ============================================================================
+   233→// REQUEST HANDLERS
+   234→// ============================================================================
+   235→
+   236→/**
+   237→ * Handle root endpoint - return API information
+   238→ */
+   239→function handleRoot(timer: PerformanceTimer, headers: Record<string, string>): Response {
+   240→  const data = {
+   241→    service: SERVICE_NAME,
+   242→    version: SERVICE_VERSION,
+   243→    description: 'Enterprise-grade JWT & OAuth security testing microservice',
+   244→    endpoints: {
+   245→      jwt: {
+   246→        decode: { method: 'POST', path: '/api/jwt/decode', description: 'Decode JWT token' },
+   247→        scan: { method: 'POST', path: '/api/jwt/scan', description: 'Scan JWT for vulnerabilities' },
+   248→        generate: { method: 'POST', path: '/api/jwt/generate', description: 'Generate test/forged JWT' },
+   249→        crack: { method: 'POST', path: '/api/jwt/crack', description: 'Attempt to crack JWT secret' },
+   250→      },
+   251→      oauth: {
+   252→        discover: { method: 'POST', path: '/api/oauth/discover', description: 'Discover OAuth configuration' },
+   253→        scan: { method: 'POST', path: '/api/oauth/scan', description: 'Scan OAuth for misconfigurations' },
+   254→        testFlow: { method: 'POST', path: '/api/oauth/test-flow', description: 'Test OAuth flows' },
+   255→        introspect: { method: 'POST', path: '/api/oauth/introspect', description: 'Introspect token' },
+   256→      },
+   257→      utility: {
+   258→        wordlist: { method: 'GET', path: '/api/wordlist', description: 'Get common secrets wordlist' },
+   259→        health: { method: 'GET', path: '/api/health', description: 'Health check' },
+   260→      },
+   261→    },
+   262→    usage: {
+   263→      exampleDecode: {
+   264→        request: 'POST /api/jwt/decode',
+   265→        body: { token: 'your.jwt.token.here' },
+   266→      },
+   267→      exampleScan: {
+   268→        request: 'POST /api/jwt/scan',
+   269→        body: { token: 'your.jwt.token.here' },
+   270→      },
+   271→    },
+   272→  };
+   273→  
+   274→  return jsonResponse(createSuccessResponse(data, timer.elapsed()), 200, headers);
+   275→}
+   276→
+   277→/**
+   278→ * Handle health check endpoint
+   279→ */
+   280→function handleHealthCheck(timer: PerformanceTimer): Response {
+   281→  const uptimeSeconds = Math.floor((Date.now() - START_TIME) / 1000);
+   282→  
+   283→  const data: HealthCheckResponse = {
+   284→    status: 'healthy',
+   285→    version: SERVICE_VERSION,
+   286→    uptimeSeconds,
+   287→    timestamp: new Date().toISOString(),
+   288→    endpoints: [
+   289→      '/',
+   290→      '/api/health',
+   291→      '/api/wordlist',
+   292→      '/api/jwt/decode',
+   293→      '/api/jwt/scan',
+   294→      '/api/jwt/generate',
+   295→      '/api/jwt/crack',
+   296→      '/api/oauth/discover',
+   297→      '/api/oauth/scan',
+   298→      '/api/oauth/test-flow',
+   299→      '/api/oauth/introspect',
+   300→    ],
+   301→    features: {
+   302→      jwtDecoder: true,
+   303→      jwtScanner: true,
+   304→      jwtGenerator: true,
+   305→      jwtCracker: true,
+   306→      oauthDiscovery: true,
+   307→      oauthScanner: true,
+   308→      oauthFlowTester: true,
+   309→      tokenIntrospection: true,
+   310→    },
+   311→  };
+   312→  
+   313→  return jsonResponse(createSuccessResponse(data, timer.elapsed()), 200, {
+   314→    'Content-Type': 'application/json',
+   315→  });
+   316→}
+   317→
+   318→/**
+   319→ * Handle get wordlist endpoint
+   320→ */
+   321→function handleGetWordlist(timer: PerformanceTimer): Response {
+   322→  const data: WordlistResponse = {
+   323→    count: COMMON_SECRETS.length,
+   324→    source: 'Built-in common secrets database for JWT brute force testing',
+   325→    preview: COMMON_SECRETS.slice(0, 50),
+   326→    categories: [
+   327→      'Empty/Whitespace',
+   328→      'Single Characters',
+   329→      'Common Defaults',
+   330→      'Framework Defaults',
+   331→      'Environment Variables',
+   332→      'Common Passwords',
+   333→      'Numeric Sequences',
+   334→      'Keyboard Patterns',
+   335→      'API Key Formats',
+   336→      'Development Keys',
+   337→      'Hex Strings',
+   338→      'Base64 Encoded',
+   339→      'Laravel/Django/Rails',
+   340→      'Cloud Provider Patterns',
+   341→      'Tutorial Examples',
+   342→    ],
+   343→  };
+   344→  
+   345→  return jsonResponse(createSuccessResponse(data, timer.elapsed()));
+   346→}
+   347→
+   348→/**
+   349→ * Handle JWT decode endpoint
+   350→ */
+   351→async function handleJwtDecode(
+   352→  body: unknown,
+   353→  timer: PerformanceTimer,
+   354→  headers: Record<string, string>
+   355→): Promise<Response> {
+   356→  const { token } = body as { token?: string };
+   357→  
+   358→  // Validate input
+   359→  if (!token) {
+   360→    return jsonResponse(
+   361→      createErrorResponse('INVALID_INPUT', 'Token is required', { field: 'token' }, timer.elapsed()),
+   362→      400,
+   363→      headers
+   364→    );
+   365→  }
+   366→  
+   367→  // Sanitize input
+   368→  const sanitizedToken = sanitizeInput(token.trim());
+   369→  
+   370→  try {
+   371→    const decoded = decodeJwt(sanitizedToken);
+   372→    
+   373→    return jsonResponse(
+   374→      createSuccessResponse({
+   375→        decoded,
+   376→        formatValid: true,
+   377→        warnings: generateDecodedWarnings(decoded),
+   378→      }, timer.elapsed()),
+   379→      200,
+   380→      headers
+   381→    );
+   382→  } catch (error) {
+   383→    return jsonResponse(
+   384→      createErrorResponse(
+   385→        'DECODE_ERROR',
+   386→        'Failed to decode JWT token',
+   387→        { message: (error as Error).message },
+   388→        timer.elapsed()
+   389→      ),
+   390→      400,
+   391→      headers
+   392→    );
+   393→  }
+   394→}
+   395→
+   396→/**
+   397→ * Generate warnings based on decoded token content
+   398→ */
+   399→function generateDecodedWarnings(decoded: ReturnType<typeof decodeJwt>): string[] {
+   400→  const warnings: string[] = [];
+   401→  const { header, payload } = decoded;
+   402→  
+   403→  // Check algorithm
+   404→  if (!header.alg || header.alg.toLowerCase() === 'none') {
+   405→    warnings.push('⚠️ Token uses "none" algorithm - no signature verification possible');
+   406→  }
+   407→  
+   408→  // Check expiration
+   409→  if (!payload.exp) {
+   410→    warnings.push('⚠️ No expiration claim (exp) - token never expires');
+   411→  } else if (payload.exp < Date.now() / 1000) {
+   412→    warnings.push('⚠️ Token has expired');
+   413→  }
+   414→  
+   415→  // Check audience
+   416→  if (!payload.aud) {
+   417→    warnings.push('⚠️ No audience claim (aud) - token may be accepted by any service');
+   418→  }
+   419→  
+   420→  // Check issuer
+   421→  if (!payload.iss) {
+   422→    warnings.push('⚠️ No issuer claim (iss) - token origin cannot be verified');
+   423→  }
+   424→  
+   425→  // Check header injection risks
+   426→  if (header.jku) {
+   427→    warnings.push(`⚠️ JKU header present - points to external key set at ${header.jku}`);
+   428→  }
+   429→  if (header.jwk) {
+   430→    warnings.push('⚠️ JWK header present - embedded key in token header');
+   431→  }
+   432→  
+   433→  return warnings;
+   434→}
+   435→
+   436→/**
+   437→ * Handle JWT scan endpoint
+   438→ */
+   439→async function handleJwtScan(
+   440→  body: unknown,
+   441→  timer: PerformanceTimer,
+   442→  headers: Record<string, string>
+   443→): Promise<Response> {
+   444→  const { token } = body as { token?: string };
+   445→  
+   446→  // Validate input
+   447→  if (!token) {
+   448→    return jsonResponse(
+   449→      createErrorResponse('INVALID_INPUT', 'Token is required', { field: 'token' }, timer.elapsed()),
+   450→      400,
+   451→      headers
+   452→    );
+   453→  }
+   454→  
+   455→  const sanitizedToken = sanitizeInput(token.trim());
+   456→  
+   457→  try {
+   458→    const result = scanJwtVulnerabilities(sanitizedToken);
+   459→    
+   460→    return jsonResponse(
+   461→      createSuccessResponse(result, timer.elapsed()),
+   462→      200,
+   463→      headers
+   464→    );
+   465→  } catch (error) {
+   466→    return jsonResponse(
+   467→      createErrorResponse(
+   468→        'SCAN_ERROR',
+   469→        'Failed to scan JWT token',
+   470→        { message: (error as Error).message },
+   471→        timer.elapsed()
+   472→      ),
+   473→      500,
+   474→      headers
+   475→    );
+   476→  }
+   477→}
+   478→
+   479→/**
+   480→ * Handle JWT generate endpoint
+   481→ */
+   482→async function handleJwtGenerate(
+   483→  body: unknown,
+   484→  timer: PerformanceTimer,
+   485→  headers: Record<string, string>
+   486→): Promise<Response> {
+   487→  const options = body as Partial<JwtGenerateOptions>;
+   488→  
+   489→  // Validate required fields
+   490→  if (!options.algorithm) {
+   491→    return jsonResponse(
+   492→      createErrorResponse('INVALID_INPUT', 'Algorithm is required', { field: 'algorithm' }, timer.elapsed()),
+   493→      400,
+   494→      headers
+   495→    );
+   496→  }
+   497→  
+   498→  if (!options.payload) {
+   499→    return jsonResponse(
+   500→      createErrorResponse('INVALID_INPUT', 'Payload is required', { field: 'payload' }, timer.elapsed()),
+   501→      400,
+   502→      headers
+   503→    );
+   504→  }
+   505→  
+   506→  // Validate algorithm
+   507→  const validAlgorithms = ['none', 'HS256', 'HS384', 'HS512', 'RS256', 'RS384', 'RS512', 'ES256', 'ES384', 'ES512'];
+   508→  if (!validAlgorithms.includes(options.algorithm)) {
+   509→    return jsonResponse(
+   510→      createErrorResponse(
+   511→        'INVALID_INPUT',
+   512→        `Invalid algorithm: ${options.algorithm}. Valid options: ${validAlgorithms.join(', ')}`,
+   513→        { validAlgorithms },
+   514→        timer.elapsed()
+   515→      ),
+   516→      400,
+   517→      headers
+   518→    );
+   519→  }
+   520→  
+   521→  try {
+   522→    const result = await generateJwt(options as JwtGenerateOptions);
+   523→    
+   524→    return jsonResponse(
+   525→      createSuccessResponse(result, timer.elapsed()),
+   526→      200,
+   527→      headers
+   528→    );
+   529→  } catch (error) {
+   530→    return jsonResponse(
+   531→      createErrorResponse(
+   532→        'GENERATE_ERROR',
+   533→        'Failed to generate JWT token',
+   534→        { message: (error as Error).message },
+   535→        timer.elapsed()
+   536→      ),
+   537→      500,
+   538→      headers
+   539→    );
+   540→  }
+   541→}
+   542→
+   543→/**
+   544→ * Handle JWT crack endpoint
+   545→ */
+   546→async function handleJwtCrack(
+   547→  body: unknown,
+   548→  timer: PerformanceTimer,
+   549→  headers: Record<string, string>
+   550→): Promise<Response> {
+   551→  const options = body as Partial<JwtCrackOptions>;
+   552→  
+   553→  // Validate required fields
+   554→  if (!options.token) {
+   555→    return jsonResponse(
+   556→      createErrorResponse('INVALID_INPUT', 'Token is required', { field: 'token' }, timer.elapsed()),
+   557→      400,
+   558→      headers
+   559→    );
+   560→  }
+   561→  
+   562→  // Validate token format
+   563→  const tokenValidation = isValidJwtFormat(options.token);
+   564→  if (!tokenValidation.valid) {
+   565→    return jsonResponse(
+   566→      createErrorResponse(
+   567→        'INVALID_TOKEN',
+   568→        'Invalid JWT token format',
+   569→        { error: tokenValidation.error },
+   570→        timer.elapsed()
+   571→      ),
+   572→      400,
+   573→      headers
+   574→    );
+   575→  }
+   576→  
+   577→  // Check that token uses HS256 (only supported for cracking)
+   578→  let decodedHeader;
+   579→  try {
+   580→    const headerPart = options.token.split('.')[0];
+   581→    decodedHeader = JSON.parse(atob(headerPart.replace(/-/g, '+').replace(/_/g, '/') + '=='));
+   582→  } catch {
+   583→    return jsonResponse(
+   584→      createErrorResponse('INVALID_TOKEN', 'Could not decode JWT header', {}, timer.elapsed()),
+   585→      400,
+   586→      headers
+   587→    );
+   588→  }
+   589→  
+   590→  if (decodedHeader.alg && !decodedHeader.alg.toUpperCase().startsWith('HS')) {
+   591→    return jsonResponse(
+   592→      createErrorResponse(
+   593→        'UNSUPPORTED_ALGORITHM',
+   594→        `Cracking only supports HS256/HS384/HS512 algorithms. Token uses: ${decodedHeader.alg}`,
+   595→        { tokenAlgorithm: decodedHeader.alg },
+   596→        timer.elapsed()
+   597→      ),
+   598→      400,
+   599→      headers
+   600→    );
+   601→  }
+   602→  
+   603→  try {
+   604→    const result = await crackJwtSecret({
+   605→      token: options.token,
+   606→      customWordlist: options.customWordlist,
+   607→      maxAttempts: options.maxAttempts || 5000,
+   608→      timeoutMs: options.timeoutMs || 30000,
+   609→    });
+   610→    
+   611→    return jsonResponse(
+   612→      createSuccessResponse(result, timer.elapsed()),
+   613→      200,
+   614→      headers
+   615→    );
+   616→  } catch (error) {
+   617→    return jsonResponse(
+   618→      createErrorResponse(
+   619→        'CRACK_ERROR',
+   620→        'Failed to crack JWT token',
+   621→        { message: (error as Error).message },
+   622→        timer.elapsed()
+   623→      ),
+   624→      500,
+   625→      headers
+   626→    );
+   627→  }
+   628→}
+   629→
+   630→/**
+   631→ * Handle OAuth discover endpoint
+   632→ */
+   633→async function handleOAuthDiscover(
+   634→  body: unknown,
+   635→  timer: PerformanceTimer,
+   636→  headers: Record<string, string>
+   637→): Promise<Response> {
+   638→  const { baseUrl } = body as { baseUrl?: string };
+   639→  
+   640→  if (!baseUrl) {
+   641→    return jsonResponse(
+   642→      createErrorResponse('INVALID_INPUT', 'Base URL is required', { field: 'baseUrl' }, timer.elapsed()),
+   643→      400,
+   644→      headers
+   645→    );
+   646→  }
+   647→  
+   648→  try {
+   649→    const result = await discoverOAuthConfig(baseUrl);
+   650→    
+   651→    return jsonResponse(
+   652→      createSuccessResponse(result, timer.elapsed()),
+   653→      200,
+   654→      headers
+   655→    );
+   656→  } catch (error) {
+   657→    return jsonResponse(
+   658→      createErrorResponse(
+   659→        'DISCOVER_ERROR',
+   660→        'Failed to discover OAuth configuration',
+   661→        { message: (error as Error).message },
+   662→        timer.elapsed()
+   663→      ),
+   664→      500,
+   665→      headers
+   666→    );
+   667→  }
+   668→}
+   669→
+   670→/**
+   671→ * Handle OAuth scan endpoint
+   672→ */
+   673→async function handleOAuthScan(
+   674→  body: unknown,
+   675→  timer: PerformanceTimer,
+   676→  headers: Record<string, string>
+   677→): Promise<Response> {
+   678→  const options = body as Partial<OAuthScanOptions>;
+   679→  
+   680→  if (!options.baseUrl) {
+   681→    return jsonResponse(
+   682→      createErrorResponse('INVALID_INPUT', 'Base URL is required', { field: 'baseUrl' }, timer.elapsed()),
+   683→      400,
+   684→      headers
+   685→    );
+   686→  }
+   687→  
+   688→  try {
+   689→    const result = await scanOAuthSecurity({
+   690→      baseUrl: options.baseUrl!,
+   691→      clientId: options.clientId,
+   692→      redirectUri: options.redirectUri,
+   693→      scopes: options.scopes,
+   694→      activeTesting: options.activeTesting ?? false,
+   695→      requestTimeoutMs: options.requestTimeoutMs,
+   696→    });
+   697→    
+   698→    return jsonResponse(
+   699→      createSuccessResponse(result, timer.elapsed()),
+   700→      200,
+   701→      headers
+   702→    );
+   703→  } catch (error) {
+   704→    return jsonResponse(
+   705→      createErrorResponse(
+   706→        'SCAN_ERROR',
+   707→        'Failed to scan OAuth configuration',
+   708→        { message: (error as Error).message },
+   709→        timer.elapsed()
+   710→      ),
+   711→      500,
+   712→      headers
+   713→    );
+   714→  }
+   715→}
+   716→
+   717→/**
+   718→ * Handle OAuth test flow endpoint
+   719→ */
+   720→async function handleOAuthTestFlow(
+   721→  body: unknown,
+   722→  timer: PerformanceTimer,
+   723→  headers: Record<string, string>
+   724→): Promise<Response> {
+   725→  const options = body as Partial<OAuthFlowTestOptions>;
+   726→  
+   727→  // Validate required fields
+   728→  if (!options.authorizationServer) {
+   729→    return jsonResponse(
+   730→      createErrorResponse('INVALID_INPUT', 'Authorization server URL is required', { field: 'authorizationServer' }, timer.elapsed()),
+   731→      400,
+   732→      headers
+   733→    );
+   734→  }
+   735→  
+   736→  if (!options.clientId) {
+   737→    return jsonResponse(
+   738→      createErrorResponse('INVALID_INPUT', 'Client ID is required', { field: 'clientId' }, timer.elapsed()),
+   739→      400,
+   740→      headers
+   741→    );
+   742→  }
+   743→  
+   744→  if (!options.redirectUri && options.flowType !== 'client-credentials') {
+   745→    return jsonResponse(
+   746→      createErrorResponse('INVALID_INPUT', 'Redirect URI is required for this flow type', { field: 'redirectUri' }, timer.elapsed()),
+   747→      400,
+   748→      headers
+   749→    );
+   750→  }
+   751→  
+   752→  if (!options.flowType) {
+   753→    return jsonResponse(
+   754→      createErrorResponse('INVALID_INPUT', 'Flow type is required', { field: 'flowType' }, timer.elapsed()),
+   755→      400,
+   756→      headers
+   757→    );
+   758→  }
+   759→  
+   760→  // Validate flow type
+   761→  const validFlows = ['authorization-code', 'client-credentials', 'implicit', 'device-code'];
+   762→  if (!validFlows.includes(options.flowType)) {
+   763→    return jsonResponse(
+   764→      createErrorResponse(
+   765→        'INVALID_INPUT',
+   766→        `Invalid flow type: ${options.flowType}. Valid options: ${validFlows.join(', ')}`,
+   767→        { validFlows },
+   768→        timer.elapsed()
+   769→      ),
+   770→      400,
+   771→      headers
+   772→    );
+   773→  }
+   774→  
+   775→  try {
+   776→    const result = await testOAuthFlow(options as OAuthFlowTestOptions);
+   777→    
+   778→    return jsonResponse(
+   779→      createSuccessResponse(result, timer.elapsed()),
+   780→      200,
+   781→      headers
+   782→    );
+   783→  } catch (error) {
+   784→    return jsonResponse(
+   785→      createErrorResponse(
+   786→        'FLOW_TEST_ERROR',
+   787→        'Failed to test OAuth flow',
+   788→        { message: (error as Error).message },
+   789→        timer.elapsed()
+   790→      ),
+   791→      500,
+   792→      headers
+   793→    );
+   794→  }
+   795→}
+   796→
+   797→/**
+   798→ * Handle OAuth introspect endpoint
+   799→ */
+   800→async function handleOAuthIntrospect(
+   801→  body: unknown,
+   802→  timer: PerformanceTimer,
+   803→  headers: Record<string, string>
+   804→): Promise<Response> {
+   805→  const options = body as Partial<IntrospectOptions>;
+   806→  
+   807→  // Validate required fields
+   808→  if (!options.token) {
+   809→    return jsonResponse(
+   810→      createErrorResponse('INVALID_INPUT', 'Token is required', { field: 'token' }, timer.elapsed()),
+   811→      400,
+   812→      headers
+   813→    );
+   814→  }
+   815→  
+   816→  if (!options.introspectionEndpoint) {
+   817→    return jsonResponse(
+   818→      createErrorResponse('INVALID_INPUT', 'Introspection endpoint URL is required', { field: 'introspectionEndpoint' }, timer.elapsed()),
+   819→      400,
+   820→      headers
+   821→    );
+   822→  }
+   823→  
+   824→  if (!options.clientId) {
+   825→    return jsonResponse(
+   826→      createErrorResponse('INVALID_INPUT', 'Client ID is required', { field: 'clientId' }, timer.elapsed()),
+   827→      400,
+   828→      headers
+   829→    );
+   830→  }
+   831→  
+   832→  try {
+   833→    const result = await introspectToken({
+   834→      token: options.token,
+   835→      introspectionEndpoint: options.introspectionEndpoint,
+   836→      clientId: options.clientId,
+   837→      clientSecret: options.clientSecret,
+   838→      tokenTypeHint: options.tokenTypeHint,
+   839→    });
+   840→    
+   841→    if (!result.success) {
+   842→      return jsonResponse(
+   843→        createErrorResponse(
+   844→          'INTROSPECT_ERROR',
+   845→          result.error || 'Token introspection failed',
+   846→          {},
+   847→          timer.elapsed()
+   848→        ),
+   849→        400,
+   850→        headers
+   851→      );
+   852→    }
+   853→    
+   854→    return jsonResponse(
+   855→      createSuccessResponse(result.result!, timer.elapsed()),
+   856→      200,
+   857→      headers
+   858→    );
+   859→  } catch (error) {
+   860→    return jsonResponse(
+   861→      createErrorResponse(
+   862→        'INTROSPECT_ERROR',
+   863→        'Failed to introspect token',
+   864→        { message: (error as Error).message },
+   865→        timer.elapsed()
+   866→      ),
+   867→      500,
+   868→      headers
+   869→    );
+   870→  }
+   871→}
+   872→
+   873→// ============================================================================
+   874→// UTILITY FUNCTIONS
+   875→// ============================================================================
+   876→
+   877→/**
+   878→ * Create a JSON response with standard headers
+   879→ */
+   880→function jsonResponse(data: unknown, status: number = 200, headers: Record<string, string> = {}): Response {
+   881→  return new Response(JSON.stringify(data, null, 2), {
+   882→    status,
+   883→    headers: {
+   884→      'Content-Type': 'application/json',
+   885→      ...headers,
+   886→    },
+   887→  });
+   888→}
+   889→

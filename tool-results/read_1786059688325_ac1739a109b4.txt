@@ -1,0 +1,1826 @@
+     1→     1→/**
+     2→     2→ * Professional-Grade API Security Scanner
+     3→     3→ * For Security Auditing and Penetration Testing Only
+     4→     4→ * 
+     5→     5→ * Features:
+     6→     6→ * - REST API Testing (IDOR, Auth, Data Exposure, Rate Limiting, Mass Assignment, etc.)
+     7→     7→ * - GraphQL-Specific Testing (Introspection, DoS, Field Suggestion, BOLA)
+     8→     8→ * - JWT Security Testing (None Algorithm, Weak Secret, Algorithm Confusion)
+     9→     9→ * - API Discovery (OpenAPI/Swagger, GraphQL, Versioning)
+    10→    10→ */
+    11→    11→
+    12→    12→import { createServer, IncomingMessage, ServerResponse } from 'node:http';
+    13→    13→
+    14→    14→// ============================================================================
+    15→    15→// Type Definitions
+    16→    16→// ============================================================================
+    17→    17→
+    18→    18→interface ApiScanConfig {
+    19→    19→  targetUrl: string;
+    20→    20→  scanTypes: Array<'rest' | 'graphql' | 'jwt' | 'discovery'>;
+    21→    21→  customHeaders?: Record<string, string>;
+    22→    22→  authToken?: string;
+    23→    23→  rateLimitDelay?: number;
+    24→    24→  maxRequests?: number;
+    25→    25→}
+    26→    26→
+    27→    27→interface VulnerabilityFinding {
+    28→    28→  id: string;
+    29→    29→  title: string;
+    30→    30→  severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
+    31→    31→  category: string;
+    32→    32→  description: string;
+    33→    33→  evidence?: string;
+    34→    34→  remediation: string;
+    35→    35→  request?: {
+    36→    36→    method: string;
+    37→    37→    url: string;
+    38→    38→    headers?: Record<string, string>;
+    39→    39→    body?: string;
+    40→    40→  };
+    41→    41→  response?: {
+    42→    42→    status: number;
+    43→    43→    headers?: Record<string, string>;
+    44→    44→    body?: string;
+    45→    45→  };
+    46→    46→  cve?: string;
+    47→    47→  references?: string[];
+    48→    48→}
+    49→    49→
+    50→    50→interface ScanResult {
+    51→    51→  id: string;
+    52→    52→  config: ApiScanConfig;
+    53→    53→  status: 'idle' | 'running' | 'completed' | 'error';
+    54→    54→  startTime?: Date;
+    55→    55→  endTime?: Date;
+    56→    56→  findings: VulnerabilityFinding[];
+    57→    57→  summary: {
+    58→    58→    totalFindings: number;
+    59→    59→    critical: number;
+    60→    60→    high: number;
+    61→    61→    medium: number;
+    62→    62→    low: number;
+    63→    63→    info: number;
+    64→    64→  };
+    65→    65→  discoveredEndpoints: DiscoveredEndpoint[];
+    66→    66→  progress: {
+    67→    67→    currentPhase: string;
+    68→    68→    completedChecks: number;
+    69→    69→    totalChecks: number;
+    70→    70→    percentage: number;
+    71→    71→  };
+    72→    72→}
+    73→    73→
+    74→    74→interface DiscoveredEndpoint {
+    75→    75→  url: string;
+    76→    76→  method: string;
+    77→    77→  type: 'rest' | 'graphql' | 'websocket' | 'unknown';
+    78→    78→  authRequired: boolean;
+    79→    79→  parameters?: string[];
+    80→    80→  discoveredBy: string;
+    81→    81→}
+    82→    82→
+    83→    83→interface JwtAnalysisResult {
+    84→    84→  token: string;
+    85→    85→  header: Record<string, unknown>;
+    86→    86→  payload: Record<string, unknown>;
+    87→    87→  issues: Array<{
+    88→    88→    severity: string;
+    89→    89→    issue: string;
+    90→    90→    description: string;
+    91→    91→  }>;
+    92→    92→  isValid: boolean;
+    93→    93→  algorithm: string;
+    94→    94→  expiresAt?: Date;
+    95→    95→}
+    96→    96→
+    97→    97→interface ApiResponse<T = unknown> {
+    98→    98→  success: boolean;
+    99→    99→  data?: T;
+   100→   100→  error?: string;
+   101→   101→  timestamp: Date;
+   102→   102→}
+   103→   103→
+   104→   104→// ============================================================================
+   105→   105→// Common API Paths for Discovery
+   106→   106→// ============================================================================
+   107→   107→
+   108→   108→const COMMON_API_PATHS = [
+   109→   109→  // REST API paths
+   110→   110→  '/api', '/api/v1', '/api/v2', '/api/v3',
+   111→   111→  '/rest', '/rest/v1', '/rest/v2',
+   112→   112→  '/v1', '/v2', '/v3',
+   113→   113→  // OpenAPI/Swagger
+   114→   114→  '/swagger.json', '/swagger.yaml', '/api-docs', '/api-docs/json',
+   115→   115→  '/swagger-ui.html', '/swagger/', '/docs', '/openapi.json',
+   116→   116→  '/api/swagger.json', '/api/docs', '/api/swagger-ui',
+   117→   117→  // GraphQL
+   118→   118→  '/graphql', '/graphiql', '/playground', '/api/graphql',
+   119→   119→  '/query', '/gql', '/api/gql',
+   120→   120→  // Authentication
+   121→   121→  '/auth', '/auth/login', '/auth/register', '/auth/logout',
+   122→   122→  '/login', '/logout', '/register', '/signup', '/signin',
+   123→   123→  '/oauth', '/oauth2', '/token', '/api/auth', '/api/token',
+   124→   124→  '/api/login', '/api/register', '/api/logout',
+   125→   125→  // Users
+   126→   126→  '/users', '/user', '/users/me', '/me', '/profile',
+   127→   127→  '/api/users', '/api/user', '/api/users/me', '/api/me', '/api/profile',
+   128→   128→  '/admin/users', '/admin/user',
+   129→   129→  // Resources
+   130→   130→  '/items', '/products', '/posts', '/articles', '/comments',
+   131→   131→  '/orders', '/payments', '/transactions', '/accounts',
+   132→   132→  '/files', '/uploads', '/downloads', '/images',
+   133→   133→  '/api/items', '/api/products', '/api/posts', '/api/orders',
+   134→   134→  // Admin
+   135→   135→  '/admin', '/admin/dashboard', '/admin/settings', '/admin/config',
+   136→   136→  '/api/admin', '/api/admin/dashboard', '/api/admin/settings',
+   137→   137→  // Health/Monitoring
+   138→   138→  '/health', '/status', '/ping', '/metrics', '/info',
+   139→   139→  '/actuator', '/actuator/health', '/actuator/info', '/actuator/env',
+   140→   140→  '/api/health', '/api/status', '/api/ping', '/api/metrics',
+   141→   141→  // Debug/Test
+   142→   142→  '/debug', '/test', '/testing', '/dev', '/sandbox',
+   143→   143→  '/api/debug', '/api/test', '/.env', '/config', '/backup',
+   144→   144→  // Database
+   145→   145→  '/db', '/database', '/phpmyadmin', '/pgadmin', '/mongo-express',
+   146→   146→  // WebSocket
+   147→   147→  '/ws', '/socket', '/socket.io', '/realtime', '/live'
+   148→   148→];
+   149→   149→
+   150→   150→const COMMON_GRAPHQL_QUERIES = [
+   151→   151→  // Introspection query
+   152→   152→  `{
+   153→   153→    __schema {
+   154→   154→      types {
+   155→   155→        name
+   156→   156→        kind
+   157→   157→        fields {
+   158→   158→          name
+   159→   159→          args {
+   160→   160→            name
+   161→   161→            type { name kind }
+   162→   162→          }
+   163→   163→        }
+   164→   164→      }
+   165→   165→      queryType { name }
+   166→   166→      mutationType { name }
+   167→   167→      subscriptionType { name }
+   168→   168→    }
+   169→   169→  }`,
+   170→   170→  // Simplified introspection
+   171→   171→  `{ __schema { queryType { name } } }`,
+   172→   172→  // Field suggestion test
+   173→   173→  `{ user(id: "1") { __typename } }`
+   174→   174→];
+   175→   175→
+   176→   176→// ============================================================================
+   177→   177→// IDOR Test Payloads
+   178→   178→// ============================================================================
+   179→   179→
+   180→   180→const IDOR_TEST_IDS = [
+   181→   181→  { type: 'sequential', values: ['1', '2', '3', '4', '5', '10', '100', '999'] },
+   182→   182→  { type: 'uuid', values: [
+   183→   183→    '00000000-0000-0000-0000-000000000001',
+   184→   184→    '00000000-0000-0000-0000-000000000002',
+   185→   185→    '123e4567-e89b-12d3-a456-426614174000',
+   186→   186→    'ffffffff-ffff-ffff-ffff-ffffffffffff'
+   187→   187→  ]},
+   188→   188→  { type: 'manipulation', values: [
+   189→   189→    '../1', '..%2f1', '%2e%2e/1', '..;/1',
+   190→   190→    'null', 'undefined', 'true', 'false',
+   191→   191→    '0', '-1', '-999', '2147483647', '-2147483648'
+   192→   192→  ]}
+   193→   193→];
+   194→   194→
+   195→   195→// ============================================================================
+   196→   196→// Injection Payloads
+   197→   197→// ============================================================================
+   198→   198→
+   199→   199→const INJECTION_PAYLOADS = [
+   200→   200→  { category: 'sql', payloads: ["'", '"', "' OR '1'='1", '" OR "1"="1', "'; DROP TABLE users; --", "' UNION SELECT NULL--", "1' OR '1'='1' /*"] },
+   201→   201→  { category: 'nosql', payloads: [{ "$gt": "" }, { "$ne": null }, { "$where": "true" }, {"$gt": undefined}] },
+   202→   202→  { category: 'xss', payloads: ['<script>alert(1)</script>', '<img src=x onerror=alert(1)>', 'javascript:alert(1)', '"<script>alert(1)</script>'] },
+   203→   203→  { category: 'path_traversal', payloads: ['../../../etc/passwd', '..\\..\\..\\windows\\system32\\config\\sam', '....//....//....//etc/passwd', '%2e%2e%2fetc%2fpasswd'] },
+   204→   204→  { category: 'command_injection', payloads: ['; ls', '| ls', '$(ls)', '`ls`', '&& ls', '|| ls'] },
+   205→   205→  { category: 'ssti', payloads: ['{{7*7}}', '${7*7}', '#{7*7}', '{{config}}', '${_self.env}'] },
+   206→   206→  { category: 'ldap', payloads: ['*)(&(', '*)(|(objectClass=*))', '*)(uid=*))', '(|(uid=*)'] }
+   207→   207→];
+   208→   208→
+   209→   209→// ============================================================================
+   210→   210→// APIScannerEngine Class
+   211→   211→// ============================================================================
+   212→   212→
+   213→   213→class APIScannerEngine {
+   214→   214→  private scans: Map<string, ScanResult> = new Map();
+   215→   215→
+   216→   216→  /**
+   217→   217→   * Creates a new API security scan session
+   218→   218→   */
+   219→   219→  createScan(config: ApiScanConfig): ApiResponse {
+   220→   220→    try {
+   221→   221→      const scanId = this.generateId();
+   222→   222→      
+   223→   223→      const scan: ScanResult = {
+   224→   224→        id: scanId,
+   225→   225→        config,
+   226→   226→        status: 'idle',
+   227→   227→        findings: [],
+   228→   228→        summary: {
+   229→   229→          totalFindings: 0,
+   230→   230→          critical: 0,
+   231→   231→          high: 0,
+   232→   232→          medium: 0,
+   233→   233→          low: 0,
+   234→   234→          info: 0
+   235→   235→        },
+   236→   236→        discoveredEndpoints: [],
+   237→   237→        progress: {
+   238→   238→          currentPhase: 'initialized',
+   239→   239→          completedChecks: 0,
+   240→   240→          totalChecks: this.calculateTotalChecks(config),
+   241→   241→          percentage: 0
+   242→   242→        }
+   243→   243→      };
+   244→   244→
+   245→   245→      this.scans.set(scanId, scan);
+   246→   246→
+   247→   247→      return {
+   248→   248→        success: true,
+   249→   249→        data: { scanId, estimatedChecks: scan.progress.totalChecks },
+   250→   250→        timestamp: new Date()
+   251→   251→      };
+   252→   252→    } catch (error) {
+   253→   253→      return {
+   254→   254→        success: false,
+   255→   255→        error: error instanceof Error ? error.message : 'Failed to create scan',
+   256→   256→        timestamp: new Date()
+   257→   257→      };
+   258→   258→    }
+   259→   259→  }
+   260→   260→
+   261→   261→  /**
+   262→   262→   * Runs a comprehensive API security scan
+   263→   263→   */
+   264→   264→  async runScan(scanId: string): Promise<ApiResponse> {
+   265→   265→    const scan = this.scans.get(scanId);
+   266→   266→
+   267→   267→    if (!scan) {
+   268→   268→      return { success: false, error: 'Scan not found', timestamp: new Date() };
+   269→   269→    }
+   270→   270→
+   271→   271→    if (scan.status === 'running') {
+   272→   272→      return { success: false, error: 'Scan already running', timestamp: new Date() };
+   273→   273→    }
+   274→   274→
+   275→   275→    scan.status = 'running';
+   276→   276→    scan.startTime = new Date();
+   277→   277→
+   278→   278→    try {
+   279→   279→      const { targetUrl, scanTypes, customHeaders, authToken, maxRequests = 500 } = scan.config;
+   280→   280→
+   281→   281→      let requestsMade = 0;
+   282→   282→
+   283→   283→      // Build base headers
+   284→   284→      const headers: Record<string, string> = {
+   285→   285→        'User-Agent': 'APISecurityScanner/1.0',
+   286→   286→        'Accept': 'application/json, */*',
+   287→   287→        ...(customHeaders || {})
+   288→   288→      };
+   289→   289→
+   290→   290→      if (authToken) {
+   291→   291→        headers['Authorization'] = `Bearer ${authToken}`;
+   292→   292→      }
+   293→   293→
+   294→   294→      // Run selected scan types
+   295→   295→      if (scanTypes.includes('discovery') || scanTypes.length === 0) {
+   296→   296→        if (requestsMade < maxRequests) {
+   297→   297→          scan.progress.currentPhase = 'API Discovery';
+   298→   298→          const discoveryResults = await this.runApiDiscovery(targetUrl, headers);
+   299→   299→          scan.discoveredEndpoints.push(...discoveryResults.endpoints);
+   300→   300→          scan.findings.push(...discoveryResults.findings);
+   301→   301→          requestsMade += discoveryResults.requestsMade;
+   302→   302→          scan.progress.completedChecks += 5;
+   303→   303→          scan.progress.percentage = Math.round((scan.progress.completedChecks / scan.progress.totalChecks) * 100);
+   304→   304→        }
+   305→   305→      }
+   306→   306→      
+   307→   307→      if (scanTypes.includes('rest') && requestsMade < maxRequests) {
+   308→   308→        scan.progress.currentPhase = 'REST API Testing';
+   309→   309→        const restResults = await this.runRestTests(targetUrl, headers, scan.discoveredEndpoints, maxRequests - requestsMade);
+   310→   310→        scan.findings.push(...restResults.findings);
+   311→   311→        scan.discoveredEndpoints.push(...restResults.newEndpoints);
+   312→   312→        requestsMade += restResults.requestsMade;
+   313→   313→        scan.progress.completedChecks += 15;
+   314→   314→        scan.progress.percentage = Math.round((scan.progress.completedChecks / scan.progress.totalChecks) * 100);
+   315→   315→      }
+   316→   316→
+   317→   317→      if (scanTypes.includes('graphql') && requestsMade < maxRequests) {
+   318→   318→        scan.progress.currentPhase = 'GraphQL Testing';
+   319→   319→        const graphqlResults = await this.runGraphQLTests(targetUrl, headers, maxRequests - requestsMade);
+   320→   320→        scan.findings.push(...graphqlResults.findings);
+   321→   321→        scan.discoveredEndpoints.push(...graphqlResults.graphqlEndpoints);
+   322→   322→        requestsMade += graphqlResults.requestsMade;
+   323→   323→        scan.progress.completedChecks += 8;
+   324→   324→        scan.progress.percentage = Math.round((scan.progress.completedChecks / scan.progress.totalChecks) * 100);
+   325→   325→      }
+   326→   326→
+   327→   327→      if (scanTypes.includes('jwt') && requestsMade < maxRequests) {
+   328→   328→        scan.progress.currentPhase = 'JWT Analysis';
+   329→   329→        const jwtResults = await this.runJWTTests(targetUrl, headers, authToken);
+   330→   330→        scan.findings.push(...jwtResults.findings);
+   331→   331→        scan.progress.completedChecks += 5;
+   332→   332→        scan.progress.percentage = Math.round((scan.progress.completedChecks / scan.progress.totalChecks) * 100);
+   333→   333→      }
+   334→   334→
+   335→   335→      // Calculate final summary
+   336→   336→      scan.summary = this.calculateSummary(scan.findings);
+   337→   337→      scan.status = 'completed';
+   338→   338→      scan.endTime = new Date();
+   339→   339→
+   340→   340→      return {
+   341→   341→        success: true,
+   342→   342→        data: {
+   343→   343→          ...scan,
+   344→   344→          duration: scan.endTime.getTime() - scan.startTime.getTime(),
+   345→   345→          totalRequests: requestsMade
+   346→   346→        },
+   347→   347→        timestamp: new Date()
+   348→   348→      };
+   349→   349→    } catch (error) {
+   350→   350→      scan.status = 'error';
+   351→   351→      scan.endTime = new Date();
+   352→   352→      scan.summary = this.calculateSummary(scan.findings);
+   353→   353→
+   354→   354→      return {
+   355→   355→        success: false,
+   356→   356→        error: error instanceof Error ? error.message : 'Scan failed',
+   357→   357→        timestamp: new Date(),
+   358→   358→        data: {
+   359→   359→          partialResults: scan,
+   360→   360→          findingsCount: scan.findings.length
+   361→   361→        }
+   362→   362→      };
+   363→   363→    }
+   364→   364→  }
+   365→   365→
+   366→   366→  /**
+   367→   367→   * Gets scan results
+   368→   368→   */
+   369→   369→  getScanStatus(scanId: string): ApiResponse {
+   370→   370→    const scan = this.scans.get(scanId);
+   371→   371→
+   372→   372→    if (!scan) {
+   373→   373→      return { success: false, error: 'Scan not found', timestamp: new Date() };
+   374→   374→    }
+   375→   375→
+   376→   376→    return {
+   377→   377→      success: true,
+   378→   378→      data: scan,
+   379→   379→      timestamp: new Date()
+   380→   380→    };
+   381→   381→  }
+   382→   382→
+   383→   383→  /**
+   384→   384→   * Lists all scans
+   385→   385→   */
+   386→   386→  listScans(): ApiResponse {
+   387→   387→    const scans = Array.from(this.scans.values()).map(s => ({
+   388→   388→      id: s.id,
+   389→   389→      targetUrl: s.config.targetUrl,
+   390→   390→      status: s.status,
+   391→   391→      findingsCount: s.summary.totalFindings,
+   392→   392→      criticalCount: s.summary.critical,
+   393→   393→      highCount: s.summary.high,
+   394→   394→      startTime: s.startTime,
+   395→   395→      endTime: s.endTime
+   396→   396→    }));
+   397→   397→
+   398→   398→    return {
+   399→   399→      success: true,
+   400→   400→      data: { scans, count: scans.length },
+   401→   401→      timestamp: new Date()
+   402→   402→    };
+   403→   403→  }
+   404→   404→
+   405→   405→  /**
+   406→   406→   * Deletes a scan
+   407→   407→   */
+   408→   408→  deleteScan(scanId: string): ApiResponse {
+   409→   409→    if (!this.scans.has(scanId)) {
+   410→   410→      return { success: false, error: 'Scan not found', timestamp: new Date() };
+   411→   411→    }
+   412→   412→
+   413→   413→    this.scans.delete(scanId);
+   414→   414→    return { success: true, data: { deleted: true }, timestamp: new Date() };
+   415→   415→  }
+   416→   416→
+   417→   417→  /**
+   418→   418→   * Analyzes a JWT token
+   419→   419→   */
+   420→   420→  analyzeJwt(token: string): ApiResponse {
+   421→   421→    const analysis = this.analyzeToken(token);
+   422→   422→    
+   423→   423→    return {
+   424→   424→      success: true,
+   425→   425→      data: analysis,
+   426→   426→      timestamp: new Date()
+   427→   427→    };
+   428→   428→  }
+   429→   429→
+   430→   430→  // =========================================================================
+   431→   431→  // API Discovery Methods
+   432→   432→  // =========================================================================
+   433→   433→
+   434→   434→  /**
+   435→   435→   * Discovers API endpoints and documentation
+   436→   436→   */
+   437→   437→  private async runApiDiscovery(
+   438→   438→    baseUrl: string,
+   439→   439→    headers: Record<string, string>
+   440→   440→  ): Promise<{ endpoints: DiscoveredEndpoint[]; findings: VulnerabilityFinding[]; requestsMade: number }> {
+   441→   441→    const endpoints: DiscoveredEndpoint[] = [];
+   442→   442→    const findings: VulnerabilityFinding[] = [];
+   443→   443→    let requestsMade = 0;
+   444→   444→
+   445→   445→    const cleanUrl = baseUrl.replace(/\/$/, '');
+   446→   446→
+   447→   447→    // Check common documentation endpoints first
+   448→   448→    const docPaths = [
+   449→   449→      '/swagger.json', '/swagger.yaml', '/api-docs', '/api-docs/json',
+   450→   450→      '/openapi.json', '/openapi.yaml', '/docs', '/api-docs/',
+   451→   451→      '/swagger-ui.html', '/redoc', '/swagger/'
+   452→   452→    ];
+   453→   453→
+   454→   454→    for (const path of docPaths) {
+   455→   455→      try {
+   456→   456→        const url = `${cleanUrl}${path}`;
+   457→   457→        const response = await fetch(url, { method: 'GET', headers, signal: AbortSignal.timeout(5000) });
+   458→   458→        requestsMade++;
+   459→   459→
+   460→   460→        if (response.ok) {
+   461→   461→          const contentType = response.headers.get('content-type') || '';
+   462→   462→          
+   463→   463→          endpoints.push({
+   464→   464→            url,
+   465→   465→            method: 'GET',
+   466→   466→            type: 'rest',
+   467→   467→            authRequired: false,
+   468→   468→            discoveredBy: 'documentation-discovery'
+   469→   469→          });
+   470→   470→
+   471→   471→          findings.push({
+   472→   472→            id: this.generateId(),
+   473→   473→            title: 'API Documentation Exposed',
+   474→   474→            severity: 'medium',
+   475→   475→            category: 'information-disclosure',
+   476→   476→            description: `API documentation available at ${url}`,
+   477→   477→            evidence: `Status: ${response.status}, Content-Type: ${contentType}`,
+   478→   478→            remediation: 'Restrict access to API documentation in production environments',
+   479→   479→            request: { method: 'GET', url, headers },
+   480→   480→            response: { status: response.status, headers: Object.fromEntries(response.headers.entries()) }
+   481→   481→          });
+   482→   482→
+   483→   483→          // Parse OpenAPI spec to extract endpoints
+   484→   484→          try {
+   485→   485→            const body = await response.text();
+   486→   486→            if (body.includes('"paths"') || body.includes('"openapi"')) {
+   487→   487→              const spec = JSON.parse(body);
+   488→   488→              if (spec.paths) {
+   489→   489→                for (const [path, methods] of Object.entries(spec.paths)) {
+   490→   490→                  const methodObj = methods as Record<string, unknown>;
+   491→   491→                  for (const method of Object.keys(methodObj)) {
+   492→   492→                    if (['get', 'post', 'put', 'delete', 'patch'].includes(method)) {
+   493→   493→                      endpoints.push({
+   494→   494→                        url: `${cleanUrl}${path}`,
+   495→   495→                        method: method.toUpperCase(),
+   496→   496→                        type: 'rest',
+   497→   497→                        authRequired: false,
+   498→   498→                        discoveredBy: 'openapi-spec'
+   499→   499→                      });
+   500→   500→                    }
+   501→   501→                  }
+   502→   502→                }
+   503→   503→              }
+   504→   504→            }
+   505→   505→          } catch {
+   506→   506→            // Not valid JSON or not an OpenAPI spec
+   507→   507→          }
+   508→   508→        }
+   509→   509→      } catch {
+   510→   510→        // Endpoint doesn't exist or timeout
+   511→   511→      }
+   512→   512→    }
+   513→   513→
+   514→   514→    // Check GraphQL endpoints
+   515→   515→    const graphqlPaths = ['/graphql', '/api/graphql', '/graphiql', '/playground'];
+   516→   516→    
+   517→   517→    for (const path of graphqlPaths) {
+   518→   518→      try {
+   519→   519→        const url = `${cleanUrl}${path}`;
+   520→   520→        
+   521→   521→        // Try GET first
+   522→   522→        const getResponse = await fetch(url, { 
+   523→   523→          method: 'GET', 
+   524→   524→          headers: { ...headers, 'Accept': 'text/html,application/json' },
+   525→   525→          signal: AbortSignal.timeout(5000) 
+   526→   526→        });
+   527→   527→        requestsMade++;
+   528→   528→
+   529→   529→        if (getResponse.ok) {
+   530→   530→          const contentType = getResponse.headers.get('content-type') || '';
+   531→   531→          
+   532→   532→          if (contentType.includes('html') || contentType.includes('json')) {
+   533→   533→            endpoints.push({
+   534→   534→              url,
+   535→   535→              method: 'POST',
+   536→   536→              type: 'graphql',
+   537→   537→              authRequired: false,
+   538→   538→              discoveredBy: 'endpoint-probe'
+   539→   539→            });
+   540→   540→          }
+   541→   541→        }
+   542→   542→
+   543→   543→        // Try POST with introspection
+   544→   544→        const postResponse = await fetch(url, {
+   545→   545→          method: 'POST',
+   546→   546→          headers: { ...headers, 'Content-Type': 'application/json' },
+   547→   547→          body: JSON.stringify({ query: '{ __schema { queryType { name } } }' }),
+   548→   548→          signal: AbortSignal.timeout(5000)
+   549→   549→        });
+   550→   550→        requestsMade++;
+   551→   551→
+   552→   552→        if (postResponse.ok) {
+   553→   553→          endpoints.push({
+   554→   554→            url,
+   555→   555→            method: 'POST',
+   556→   556→            type: 'graphql',
+   557→   557→            authRequired: false,
+   558→   558→            discoveredBy: 'introspection-test'
+   559→   559→          });
+   560→   560→        }
+   561→   561→      } catch {
+   562→   562→        // Not a GraphQL endpoint
+   563→   563→      }
+   564→   564→    }
+   565→   565→
+   566→   566→    // Probe common API paths
+   567→   567→    for (const path of COMMON_API_PATHS.slice(0, 50)) { // Limit for performance
+   568→   568→      try {
+   569→   569→        const url = `${cleanUrl}${path}`;
+   570→   570→        const response = await fetch(url, { method: 'GET', headers, signal: AbortSignal.timeout(3000), redirect: 'manual' });
+   571→   571→        requestsMade++;
+   572→   572→
+   573→   573→        if ([200, 301, 302, 303, 307, 308].includes(response.status)) {
+   574→   574→          endpoints.push({
+   575→   575→            url,
+   576→   576→            method: 'GET',
+   577→   577→            type: path.toLowerCase().includes('graphql') ? 'graphql' : 'rest',
+   578→   578→            authRequired: response.status === 401 || response.status === 403,
+   579→   579→            discoveredBy: 'path-enumeration'
+   580→   580→          });
+   581→   581→        }
+   582→   582→      } catch {
+   583→   583→        // Path doesn't exist
+   584→   584→      }
+   585→   585→    }
+   586→   586→
+   587→   587→    return { endpoints, findings, requestsMade };
+   588→   588→  }
+   589→   589→
+   590→   590→  // =========================================================================
+   591→   591→  // REST API Testing Methods
+   592→   592→  // =========================================================================
+   593→   593→
+   594→   594→  /**
+   595→   595→   * Runs REST API security tests
+   596→   596→   */
+   597→   597→  private async runRestTests(
+   598→   598→    baseUrl: string,
+   599→   599→    headers: Record<string, string>,
+   600→   600→    existingEndpoints: DiscoveredEndpoint[],
+   601→   601→    maxRequests: number
+   602→   602→  ): Promise<{ findings: VulnerabilityFinding[]; newEndpoints: DiscoveredEndpoint[]; requestsMade: number }> {
+   603→   603→    const findings: VulnerabilityFinding[] = [];
+   604→   604→    const newEndpoints: DiscoveredEndpoint[] = [];
+   605→   605→    let requestsMade = 0;
+   606→   606→
+   607→   607→    const cleanUrl = baseUrl.replace(/\/$/, '');
+   608→   608→
+   609→   609→    // Find resource endpoints to test
+   610→   610→    const resourceEndpoints = existingEndpoints.filter(e => 
+   611→   611→      e.type === 'rest' && 
+   612→   612→      /\/(users?|items?|products?|posts?|orders?|accounts?)$/i.test(e.url.replace(cleanUrl, ''))
+   613→   613→    );
+   614→   614→
+   615→   615→    // If no specific resource endpoints, use common patterns
+   616→   616→    const testEndpoints = resourceEndpoints.length > 0 
+   617→   617→      ? resourceEndpoints 
+   618→   618→      : [
+   619→   619→          { url: `${cleanUrl}/api/users`, method: 'GET', type: 'rest' as const, authRequired: false },
+   620→   620→          { url: `${cleanUrl}/api/products`, method: 'GET', type: 'rest' as const, authRequired: false },
+   621→   621→          { url: `${cleanUrl}/api/posts`, method: 'GET', type: 'rest' as const, authRequired: false }
+   622→   622→        ];
+   623→   623→
+   624→   624→    // === IDOR Testing ===
+   625→   625→    for (const endpoint of testEndpoints.slice(0, 3)) {
+   626→   626→      if (requestsMade >= maxRequests) break;
+   627→   627→
+   628→   628→      for (const idGroup of IDOR_TEST_IDS) {
+   629→   629→        if (requestsMade >= maxRequests) break;
+   630→   630→
+   631→   631→        for (const id of idGroup.values.slice(0, 3)) {
+   632→   632→          if (requestsMade >= maxRequests) break;
+   633→   633→
+   634→   634→          const testUrl = endpoint.url.replace(/\/$/, '') + '/' + id;
+   635→   635→          
+   636→   636→          try {
+   637→   637→            const response = await fetch(testUrl, { 
+   638→   638→              method: 'GET', 
+   639→   639→              headers, 
+   640→   640→              signal: AbortSignal.timeout(5000) 
+   641→   641→            });
+   642→   642→            requestsMade++;
+   643→   643→
+   644→   644→            // Check for IDOR vulnerability
+   645→   645→            if (response.status === 200) {
+   646→   646→              const body = await response.clone().text();
+   647→   647→              
+   648→   648→              // If we can access another user's data without proper auth
+   649→   649→              if (body.length > 50 && !body.includes('not found') && !body.includes('unauthorized')) {
+   650→   650→                findings.push({
+   651→   651→                  id: this.generateId(),
+   652→   652→                  title: 'Potential IDOR Vulnerability',
+   653→   653→                  severity: 'high',
+   654→   654→                  category: 'idor',
+   655→   655→                  description: `Resource accessible with manipulated ID (${idGroup.type}: ${id})`,
+   656→   656→                  evidence: `URL: ${testUrl}, Status: ${response.status}, Response length: ${body.length}`,
+   657→   657→                  remediation: 'Implement proper authorization checks ensuring users can only access their own resources',
+   658→   658→                  request: { method: 'GET', url: testUrl, headers },
+   659→   659→                  response: { status: response.status, body: body.substring(0, 500) }
+   660→   660→                });
+   661→   661→              }
+   662→   662→            }
+   663→   663→          } catch {
+   664→   664→            // Request failed
+   665→   665→          }
+   666→   666→        }
+   667→   667→      }
+   668→   668→    }
+   669→   669→
+   670→   670→    // === HTTP Method Tampering ===
+   671→   671→    for (const endpoint of testEndpoints.slice(0, 2)) {
+   672→   672→      if (requestsMade >= maxRequests) break;
+   673→   673→
+   674→   674→      const dangerousMethods = ['PUT', 'DELETE', 'PATCH'];
+   675→   675→      
+   676→   676→      for (const method of dangerousMethods) {
+   677→   677→        if (requestsMade >= maxRequests) break;
+   678→   678→
+   679→   679→        try {
+   680→   680→          const response = await fetch(endpoint.url, {
+   681→   681→            method,
+   682→   682→            headers: { ...headers, 'Content-Type': 'application/json' },
+   683→   683→            body: '{}',
+   684→   684→            signal: AbortSignal.timeout(5000)
+   685→   685→          });
+   686→   686→          requestsMade++;
+   687→   687→
+   688→   688→          // If dangerous methods work without proper auth
+   689→   689→          if ([200, 201, 204].includes(response.status)) {
+   690→   690→            findings.push({
+   691→   691→              id: this.generateId(),
+   692→   692→              title: 'HTTP Method Tampering - Unsafe Method Allowed',
+   693→   693→              severity: 'high',
+   694→   694→              category: 'misconfiguration',
+   695→   695→              description: `HTTP ${method} allowed on ${endpoint.url} without proper authorization`,
+   696→   696→              evidence: `Method: ${method}, Status: ${response.status}`,
+   697→   697→              remediation: 'Restrict HTTP methods using proper middleware and CORS configuration',
+   698→   698→              request: { method, url: endpoint.url, headers, body: '{}' },
+   699→   699→              response: { status: response.status }
+   700→   700→            });
+   701→   701→          }
+   702→   702→        } catch {
+   703→   703→          // Request failed
+   704→   704→        }
+   705→   705→      }
+   706→   706→    }
+   707→   707→
+   708→   708→    // === Parameter Pollution ===
+   709→   709→    for (const endpoint of testEndpoints.slice(0, 2)) {
+   710→   710→      if (requestsMade >= maxRequests) break;
+   711→   711→
+   712→   712→      const polluteParams = ['id', 'user_id', 'page', 'limit', 'sort'];
+   713→   713→      
+   714→   714→      for (const param of polluteParams.slice(0, 2)) {
+   715→   715→        if (requestsMade >= maxRequests) break;
+   716→   716→
+   717→   717→        try {
+   718→   718→          const pollutedUrl = `${endpoint.url}?${param}=1&${param}=2`;
+   719→   719→          const response = await fetch(pollutedUrl, {
+   720→   720→            method: 'GET',
+   721→   721→            headers,
+   722→   722→            signal: AbortSignal.timeout(5000)
+   723→   723→          });
+   724→   724→          requestsMade++;
+   725→   725→
+   726→   726→          if (response.status === 200) {
+   727→   727→            const body = await response.text();
+   728→   728→            
+   729→   729→            // Check if parameter pollution had any effect
+   730→   730→            if (body.includes('1') && body.includes('2')) {
+   731→   731→              findings.push({
+   732→   732→                id: this.generateId(),
+   733→   733→                title: 'HTTP Parameter Pollution',
+   734→   734→                severity: 'medium',
+   735→   735→                category: 'injection',
+   736→   736→                description: `Parameter "${param}" accepts multiple values which may cause unexpected behavior`,
+   737→   737→                evidence: `URL: ${pollutedUrl}`,
+   738→   738→                remediation: 'Use parameter allowlists and validate/sanitize all input parameters',
+   739→   739→                request: { method: 'GET', url: pollutedUrl, headers },
+   740→   740→                response: { status: response.status, body: body.substring(0, 300) }
+   741→   741→              });
+   742→   742→            }
+   743→   743→          }
+   744→   744→        } catch {
+   745→   745→          // Request failed
+   746→   746→        }
+   747→   747→      }
+   748→   748→    }
+   749→   749→
+   750→   750→    // === Broken Authentication Tests ===
+   751→   751→    // Test without authentication
+   752→   752→    if (headers['Authorization']) {
+   753→   753→      const noAuthHeaders = { ...headers };
+   754→   754→      delete noAuthHeaders['Authorization'];
+   755→   755→
+   756→   756→      for (const endpoint of testEndpoints.slice(0, 2)) {
+   757→   757→        if (requestsMade >= maxRequests) break;
+   758→   758→
+   759→   759→        try {
+   760→   760→          const response = await fetch(endpoint.url, {
+   761→   761→            method: 'GET',
+   762→   762→            headers: noAuthHeaders,
+   763→   763→            signal: AbortSignal.timeout(5000)
+   764→   764→          });
+   765→   765→          requestsMade++;
+   766→   766→
+   767→   767→          // If endpoint works without auth when it shouldn't
+   768→   768→          if (response.status === 200) {
+   769→   769→            findings.push({
+   770→   770→              id: this.generateId(),
+   771→   771→              title: 'Broken Authentication - No Auth Required',
+   772→   772→              severity: endpoint.authRequired ? 'high' : 'low',
+   773→   773→              category: 'authentication',
+   774→   774→              description: `Endpoint accessible without authentication: ${endpoint.url}`,
+   775→   775→              evidence: `Status: ${response.status} without Authorization header`,
+   776→   776→              remediation: 'Implement proper authentication middleware for protected endpoints',
+   777→   777→              request: { method: 'GET', url: endpoint.url, headers: noAuthHeaders },
+   778→   778→              response: { status: response.status }
+   779→   779→            });
+   780→   780→          }
+   781→   781→        } catch {
+   782→   782→          // Request failed
+   783→   783→        }
+   784→   784→      }
+   785→   785→    }
+   786→   786→
+   787→   787→    // === Rate Limiting Detection ===
+   788→   788→    if (testEndpoints.length > 0) {
+   789→   789→      const testEndpoint = testEndpoints[0];
+   790→   790→      const rapidRequests = 20;
+   791→   791→      const responses: number[] = [];
+   792→   792→
+   793→   793→      for (let i = 0; i < rapidRequests && requestsMade < maxRequests; i++) {
+   794→   794→        try {
+   795→   795→          const response = await fetch(testEndpoint.url, {
+   796→   796→            method: 'GET',
+   797→   797→            headers,
+   798→   798→            signal: AbortSignal.timeout(3000)
+   799→   799→          });
+   800→   800→          requestsMade++;
+   801→   801→          responses.push(response.status);
+   802→   802→        } catch {
+   803→   803→          responses.push(0);
+   804→   804→        }
+   805→   805→      }
+   806→   806→
+   807→   807→      // If no 429 responses after rapid requests, likely no rate limiting
+   808→   808→      const hasRateLimiting = responses.some(r => r === 429);
+   809→   809→      
+   810→   810→      if (!hasRateLimiting && responses.filter(r => r === 200).length > 15) {
+   811→   811→        findings.push({
+   812→   812→          id: this.generateId(),
+   813→   813→          title: 'Missing Rate Limiting',
+   814→   814→          severity: 'medium',
+   815→   815→          category: 'denial-of-service',
+   816→   816→          description: `No rate limiting detected after ${rapidRequests} rapid requests`,
+   817→   817→          evidence: `Responses: ${responses.join(',')}`,
+   818→   818→          remediation: 'Implement rate limiting to prevent brute force attacks and DoS',
+   819→   819→          request: { method: 'GET', url: testEndpoint.url, headers }
+   820→   820→        });
+   821→   821→      }
+   822→   822→    }
+   823→   823→
+   824→   824→    // === Excessive Data Exposure ===
+   825→   825→    for (const endpoint of testEndpoints.slice(0, 2)) {
+   826→   826→      if (requestsMade >= maxRequests) break;
+   827→   827→
+   828→   828→      try {
+   829→   829→        const response = await fetch(endpoint.url, {
+   830→   830→          method: 'GET',
+   831→   831→          headers: { ...headers, 'Accept': 'application/json' },
+   832→   832→          signal: AbortSignal.timeout(5000)
+   833→   833→        });
+   834→   834→        requestsMade++;
+   835→   835→
+   836→   836→        if (response.status === 200) {
+   837→   837→          const body = await response.text();
+   838→   838→          
+   839→   839→          // Check for sensitive fields in response
+   840→   840→          const sensitivePatterns = [
+   841→   841→            /password/i, /secret/i, /token/i, /api_key/i, /apikey/i,
+   842→   842→            /credit_card|cc_number|cvv/i, /ssn|social_security/i,
+   843→   843→            /private_key/i, /authorization/i, /session_id/i
+   844→   844→          ];
+   845→   845→
+   846→   846→          const matchedFields: string[] = [];
+   847→   847→          for (const pattern of sensitivePatterns) {
+   848→   848→            if (pattern.test(body)) {
+   849→   849→              matchedFields.push(pattern.source.replace('/i', '').replace(/\//g, ''));
+   850→   850→            }
+   851→   851→          }
+   852→   852→
+   853→   853→          if (matchedFields.length > 0) {
+   854→   854→            findings.push({
+   855→   855→              id: this.generateId(),
+   856→   856→              title: 'Excessive Data Exposure',
+   857→   857→              severity: 'high',
+   858→   858→              category: 'data-exposure',
+   859→   859→              description: `API response contains potentially sensitive fields: ${matchedFields.join(', ')}`,
+   860→   860→              evidence: `Matched patterns: ${matchedFields.join(', ')}`,
+   861→   861→              remediation: 'Filter API responses to only include necessary fields. Use DTOs or projection.',
+   862→   862→              request: { method: 'GET', url: endpoint.url, headers },
+   863→   863→              response: { status: response.status, body: body.substring(0, 500) }
+   864→   864→            });
+   865→   865→          }
+   866→   866→
+   867→   867→          // Check for large responses that might indicate over-fetching
+   868→   868→          if (body.length > 10000) {
+   869→   869→            findings.push({
+   870→   870→              id: this.generateId(),
+   871→   871→              title: 'Potential Over-Fetching of Data',
+   872→   872→              severity: 'low',
+   873→   873→              category: 'performance',
+   874→   874→              description: `Large API response (${body.length} bytes). Consider pagination or field filtering.`,
+   875→   875→              remediation: 'Implement pagination and field selection to reduce response size'
+   876→   876→            });
+   877→   877→          }
+   878→   878→        }
+   879→   879→      } catch {
+   880→   880→        // Request failed
+   881→   881→      }
+   882→   882→    }
+   883→   883→
+   884→   884→    // === Injection Tests (limited) ===
+   885→   885→    for (const endpoint of testEndpoints.slice(0, 1)) {
+   886→   886→      if (requestsMade >= maxRequests) break;
+   887→   887→
+   888→   888→      // SQL Injection test
+   889→   889→      const sqliPayloads = INJECTION_PAYLOADS.find(p => p.category === 'sql')?.payloads?.slice(0, 3) || [];
+   890→   890→      
+   891→   891→      for (const payload of sqliPayloads) {
+   892→   892→        if (requestsMade >= maxRequests) break;
+   893→   893→
+   894→   894→        try {
+   895→   895→          const injectUrl = `${endpoint.url}?id=${encodeURIComponent(payload)}`;
+   896→   896→          const response = await fetch(injectUrl, {
+   897→   897→            method: 'GET',
+   898→   898→            headers,
+   899→   899→            signal: AbortSignal.timeout(5000)
+   900→   900→          });
+   901→   901→          requestsMade++;
+   902→   902→
+   903→   903→          const body = await response.text();
+   904→   904→          
+   905→   905→          // Look for SQL error messages
+   906→   906→          const sqlErrors = [
+   907→   907→            /sql syntax/i, /mysql/i, /postgresql/i, /oracle/i,
+   908→   908→            /sqlite/i, /unclosed quotation/i, /quoted string/i,
+   909→   909→            /mysql_fetch/i, /ORA-/i, /PLS-/i, /SQLSTATE/
+   910→   910→          ];
+   911→   911→
+   912→   912→          for (const errorPattern of sqlErrors) {
+   913→   913→            if (errorPattern.test(body)) {
+   914→   914→              findings.push({
+   915→   915→                id: this.generateId(),
+   916→   916→                title: 'SQL Injection Detected',
+   917→   917→                severity: 'critical',
+   918→   918→                category: 'injection',
+   919→   919→                description: `SQL injection vulnerability detected in ${endpoint.url}`,
+   920→   920→                evidence: `Payload: ${payload}, Error pattern: ${errorPattern.source}`,
+   921→   921→                remediation: 'Use parameterized queries or prepared statements',
+   922→   922→                request: { method: 'GET', url: injectUrl, headers },
+   923→   923→                response: { status: response.status, body: body.substring(0, 500) }
+   924→   924→              });
+   925→   925→              break;
+   926→   926→            }
+   927→   927→          }
+   928→   928→        } catch {
+   929→   929→          // Request failed
+   930→   930→        }
+   931→   931→      }
+   932→   932→
+   933→   933→      // XSS test
+   934→   934→      const xssPayloads = INJECTION_PAYLOADS.find(p => p.category === 'xss')?.payloads?.slice(0, 2) || [];
+   935→   935→      
+   936→   936→      for (const payload of xssPayloads) {
+   937→   937→        if (requestsMade >= maxRequests) break;
+   938→   938→
+   939→   939→        try {
+   940→   940→          const injectUrl = `${endpoint.url}?search=${encodeURIComponent(payload)}`;
+   941→   941→          const response = await fetch(injectUrl, {
+   942→   942→            method: 'GET',
+   943→   943→            headers,
+   944→   944→            signal: AbortSignal.timeout(5000)
+   945→   945→          });
+   946→   946→          requestsMade++;
+   947→   947→
+   948→   948→          const body = await response.text();
+   949→   949→          
+   950→   950→          if (body.includes(payload) || body.includes('<script>alert(1)</script>')) {
+   951→   951→            findings.push({
+   952→   952→              id: this.generateId(),
+   953→   953→              title: 'Cross-Site Scripting (XSS)',
+   954→   954→              severity: 'high',
+   955→   955→              category: 'xss',
+   956→   956→              description: `XSS vulnerability detected in ${endpoint.url}. Reflected payload in response.`,
+   957→   957→              evidence: `Payload reflected in response`,
+   958→   958→              remediation: 'Encode output and use Content-Security-Policy headers',
+   959→   959→              request: { method: 'GET', url: injectUrl, headers },
+   960→   960→              response: { status: response.status, body: body.substring(0, 300) }
+   961→   961→            });
+   962→   962→          }
+   963→   963→        } catch {
+   964→   964→          // Request failed
+   965→   965→        }
+   966→   966→      }
+   967→   967→    }
+   968→   968→
+   969→   969→    return { findings, newEndpoints, requestsMade };
+   970→   970→  }
+   971→   971→
+   972→   972→  // =========================================================================
+   973→   973→  // GraphQL Testing Methods
+   974→   974→  // =========================================================================
+   975→   975→
+   976→   976→  /**
+   977→   977→   * Runs GraphQL-specific security tests
+   978→   978→   */
+   979→   979→  private async runGraphQLTests(
+   980→   980→    baseUrl: string,
+   981→   981→    headers: Record<string, string>,
+   982→   982→    maxRequests: number
+   983→   983→  ): Promise<{ findings: VulnerabilityFinding[]; graphqlEndpoints: DiscoveredEndpoint[]; requestsMade: number }> {
+   984→   984→    const findings: VulnerabilityFinding[] = [];
+   985→   985→    const graphqlEndpoints: DiscoveredEndpoint[] = [];
+   986→   986→    let requestsMade = 0;
+   987→   987→
+   988→   988→    const cleanUrl = baseUrl.replace(/\/$/, '');
+   989→   989→    
+   990→   990→    // GraphQL endpoints to test
+   991→   991→    const potentialGraphqlEndpoints = [
+   992→   992→      `${cleanUrl}/graphql`,
+   993→   993→      `${cleanUrl}/api/graphql`,
+   994→   994→      `${cleanUrl}/graphiql`,
+   995→   995→      `${cleanUrl}/playground`
+   996→   996→    ];
+   997→   997→
+   998→   998→    for (const gqlUrl of potentialGraphqlEndpoints) {
+   999→   999→      if (requestsMade >= maxRequests) break;
+  1000→  1000→
+  1001→  1001→      // === Introspection Query Test ===
+  1002→  1002→      try {
+  1003→  1003→        const introspectionQuery = `
+  1004→  1004→          query IntrospectionQuery {
+  1005→  1005→            __schema {
+  1006→  1006→              queryType { name }
+  1007→  1007→              mutationType { name }
+  1008→  1008→              subscriptionType { name }
+  1009→  1009→              types {
+  1010→  1010→                name
+  1011→  1011→                kind
+  1012→  1012→                description
+  1013→  1013→                fields(includeDeprecated: true) {
+  1014→  1014→                  name
+  1015→  1015→                  description
+  1016→  1016→                  args {
+  1017→  1017→                    name
+  1018→  1018→                    description
+  1019→  1019→                    type { name kind ofType { name kind } }
+  1020→  1020→                    defaultValue
+  1021→  1021→                  }
+  1022→  1022→                }
+  1023→  1023→              }
+  1024→  1024→              directives {
+  1025→  1025→                name
+  1026→  1026→                description
+  1027→  1027→                locations
+  1028→  1028→                args { name description defaultValue type { name kind ofType { name kind } } }
+  1029→  1029→              }
+  1030→  1030→            }
+  1031→  1031→          }
+  1032→  1032→        `;
+  1033→  1033→
+  1034→  1034→        const response = await fetch(gqlUrl, {
+  1035→  1035→          method: 'POST',
+  1036→  1036→          headers: { ...headers, 'Content-Type': 'application/json' },
+  1037→  1037→          body: JSON.stringify({ query: introspectionQuery }),
+  1038→  1038→          signal: AbortSignal.timeout(10000)
+  1039→  1039→        });
+  1040→  1040→        requestsMade++;
+  1041→  1041→
+  1042→  1042→        if (response.ok) {
+  1043→  1043→          const result = await response.json();
+  1044→  1044→          
+  1045→  1045→          if (result.data?.__schema) {
+  1046→  1046→            graphqlEndpoints.push({
+  1047→  1047→              url: gqlUrl,
+  1048→  1048→              method: 'POST',
+  1049→  1049→              type: 'graphql',
+  1050→  1050→              authRequired: false,
+  1051→  1051→              discoveredBy: 'introspection-success'
+  1052→  1052→            });
+  1053→  1053→
+  1054→  1054→            findings.push({
+  1055→  1055→              id: this.generateId(),
+  1056→  1056→              title: 'GraphQL Introspection Enabled',
+  1057→  1057→              severity: 'medium',
+  1058→  1058→              category: 'configuration',
+  1059→  1059→              description: 'GraphQL introspection query is enabled, exposing full schema information',
+  1060→  1060→              evidence: `Schema types exposed: ${result.data.__schema.types?.length || 0}`,
+  1061→  1061→              remediation: 'Disable introspection in production by setting introspection: false or using middleware',
+  1062→  1062→              request: { method: 'POST', url: gqlUrl, headers, body: introspectionQuery },
+  1063→  1063→              response: { status: response.status, body: JSON.stringify(result).substring(0, 1000) }
+  1064→  1064→            });
+  1065→  1065→
+  1066→  1066→            // Extract schema info for further testing
+  1067→  1067→            const types = result.data.__schema.types || [];
+  1068→  1068→            const queryType = result.data.__schema.queryType?.name;
+  1069→  1069→            
+  1070→  1070→            // Get field suggestions from errors
+  1071→  1071→            for (const type of types.slice(0, 10)) {
+  1072→  1072→              if (type.kind === 'OBJECT' && type.fields) {
+  1073→  1073→                for (const field of type.fields.slice(0, 5)) {
+  1074→  1074→                  // Note field names for BOLA testing
+  1075→  1075→                }
+  1076→  1076→              }
+  1077→  1077→            }
+  1078→  1078→          }
+  1079→  1079→        }
+  1080→  1080→      } catch {
+  1081→  1081→        // Not a GraphQL endpoint or error
+  1082→  1082→      }
+  1083→  1083→
+  1084→  1084→      // === Field Suggestion Test ===
+  1085→  1085→      if (requestsMade < maxRequests) {
+  1086→  1086→        try {
+  1087→  1087→          const invalidFieldQuery = '{ user(id: "1") { invalidFieldNameThatDoesNotExist } }';
+  1088→  1088→          
+  1089→  1089→          const response = await fetch(gqlUrl, {
+  1090→  1090→            method: 'POST',
+  1091→  1091→            headers: { ...headers, 'Content-Type': 'application/json' },
+  1092→  1092→            body: JSON.stringify({ query: invalidFieldQuery }),
+  1093→  1093→            signal: AbortSignal.timeout(5000)
+  1094→  1094→          });
+  1095→  1095→          requestsMade++;
+  1096→  1096→
+  1097→  1097→          if (response.ok) {
+  1098→  1098→            const result = await response.json();
+  1099→  1099→            
+  1100→  1100→            if (result.errors) {
+  1101→  1101→              const errorMessage = JSON.stringify(result.errors);
+  1102→  1102→              
+  1103→  1103→              // Check if error reveals field names
+  1104→  1104→              if (/Cannot query field/.test(errorMessage) || /Did you mean/.test(errorMessage)) {
+  1105→  1105→                findings.push({
+  1106→  1106→                  id: this.generateId(),
+  1107→  1107→                  title: 'GraphQL Field Suggestions Enabled',
+  1108→  1108→                  severity: 'low',
+  1109→  1109→                  category: 'information-disclosure',
+  1110→  1110→                  description: 'GraphQL errors reveal field suggestions, aiding enumeration',
+  1111→  1111→                  evidence: `Error message: ${errorMessage.substring(0, 300)}`,
+  1112→  1112→                  remediation: 'Customize error messages to not reveal schema information'
+  1113→  1113→                });
+  1114→  1114→              }
+  1115→  1115→            }
+  1116→  1116→          }
+  1117→  1117→        } catch {
+  1118→  1118→          // Request failed
+  1119→  1119→        }
+  1120→  1120→      }
+  1121→  1121→
+  1122→  1122→      // === GraphQL DoS - Depth Limiting ===
+  1123→  1123→      if (requestsMade < maxRequests) {
+  1124→  1124→        try {
+  1125→  1125→          // Create deeply nested query
+  1126→  1126→          const depth = 20;
+  1127→  1127→          let deepQuery = '{';
+  1128→  1128→          let currentLevel = 'a';
+  1129→  1129→          
+  1130→  1130→          for (let i = 0; i < depth; i++) {
+  1131→  1131→            deepQuery += `${currentLevel} { `;
+  1132→  1132→            currentLevel = String.fromCharCode(currentLevel.charCodeAt(0) + 1);
+  1133→  1133→          }
+  1134→  1134→          
+  1135→  1135→          deepQuery += 'id '.repeat(depth) + '}'.repeat(depth);
+  1136→  1136→          deepQuery += '}';
+  1137→  1137→
+  1138→  1138→          const startTime = Date.now();
+  1139→  1139→          
+  1140→  1140→          const response = await fetch(gqlUrl, {
+  1141→  1141→            method: 'POST',
+  1142→  1142→            headers: { ...headers, 'Content-Type': 'application/json' },
+  1143→  1143→            body: JSON.stringify({ query: deepQuery }),
+  1144→  1144→            signal: AbortSignal.timeout(15000)
+  1145→  1145→          });
+  1146→  1146→          requestsMade++;
+  1147→  1147→
+  1148→  1148→          const responseTime = Date.now() - startTime;
+  1149→  1149→          
+  1150→  1150→          // If deep query succeeds or takes too long, may lack depth limiting
+  1151→  1151→          if (response.ok && responseTime > 5000) {
+  1152→  1152→            findings.push({
+  1153→  1153→              id: this.generateId(),
+  1154→  1154→              title: 'GraphQL Depth Limiting Not Configured',
+  1155→  1155→              severity: 'medium',
+  1156→  1156→              category: 'denial-of-service',
+  1157→  1157→              description: `Deeply nested query (${depth} levels) took ${responseTime}ms, indicating possible DoS vector`,
+  1158→  1158→              evidence: `Response time: ${responseTime}ms for depth-${depth} query`,
+  1159→  1159→              remediation: 'Implement query depth limiting (recommended: 6-10 levels)'
+  1160→  1160→            });
+  1161→  1161→          }
+  1162→  1162→        } catch (error) {
+  1163→  1163→          // Timeout might indicate lack of depth limiting
+  1164→  1164→          if ((error as Error).name === 'TimeoutError') {
+  1165→  1165→            findings.push({
+  1166→  1166→              id: this.generateId(),
+  1167→  1167→              title: 'Possible GraphQL DoS via Deep Queries',
+  1168→  1168→              severity: 'high',
+  1169→  1169→              category: 'denial-of-service',
+  1170→  1170→              description: 'Deeply nested query caused timeout, indicating missing depth limits',
+  1171→  1171→              remediation: 'Implement strict query complexity analysis and depth limiting'
+  1172→  1172→            });
+  1173→  1173→          }
+  1174→  1174→        }
+  1175→  1175→      }
+  1176→  1176→
+  1177→  1177→      // === Alias Bombing Test ===
+  1178→  1178→      if (requestsMade < maxRequests) {
+  1179→  1179→        try {
+  1180→  1180→          // Create query with many aliases
+  1181→  1181→          const aliasCount = 100;
+  1182→  1182→          let aliases = '';
+  1183→  1183→          
+  1184→  1184→          for (let i = 0; i < aliasCount; i++) {
+  1185→  1185→            aliases += `alias${i}: user(id: "${i}") { id name email } `;
+  1186→  1186→          }
+  1187→  1187→          
+  1188→  1188→          const aliasQuery = `{ ${aliases} }`;
+  1189→  1189→
+  1190→  1190→          const startTime = Date.now();
+  1191→  1191→          
+  1192→  1192→          const response = await fetch(gqlUrl, {
+  1193→  1193→            method: 'POST',
+  1194→  1194→            headers: { ...headers, 'Content-Type': 'application/json' },
+  1195→  1195→            body: JSON.stringify({ query: aliasQuery }),
+  1196→  1196→            signal: AbortSignal.timeout(15000)
+  1197→  1197→          });
+  1198→  1198→          requestsMade++;
+  1199→  1199→
+  1200→  1200→          const responseTime = Date.now() - startTime;
+  1201→  1201→          
+  1202→  1202→          if (response.ok && responseTime > 3000) {
+  1203→  1203→            findings.push({
+  1204→  1204→              id: this.generateId(),
+  1205→  1205→              title: 'GraphQL Alias Bombing Possible',
+  1206→  1206→              severity: 'medium',
+  1207→  1207→              category: 'denial-of-service',
+  1208→  1208→              description: `Query with ${aliasCount} aliases took ${responseTime}ms`,
+  1209→  1209→              evidence: `Response time: ${responseTime}ms for ${aliasCount} aliases`,
+  1210→  1210→              remediation: 'Implement alias count limiting and query complexity analysis'
+  1211→  1211→            });
+  1212→  1212→          }
+  1213→  1213→        } catch {
+  1214→  1214→          // Timeout
+  1215→  1215→        }
+  1216→  1216→      }
+  1217→  1217→
+  1218→  1218→      // === BOLA (Broken Object Level Authorization) Test ===
+  1219→  1219→      if (requestsMade < maxRequests) {
+  1220→  1220→        try {
+  1221→  1221→          // Try accessing different user IDs
+  1222→  1222→          const bolaQueries = [
+  1223→  1223→            '{ user(id: "1") { id email passwordHash apiKey } }',
+  1224→  1224→            '{ user(id: "2") { id email passwordHash apiKey } }',
+  1225→  1225→            '{ me { id email passwordHash apiKey isAdmin } }',
+  1226→  1226→            '{ account(id: "999999") { id balance transactions { amount } } }'
+  1227→  1227→          ];
+  1228→  1228→
+  1229→  1229→          for (const query of bolaQueries.slice(0, 2)) {
+  1230→  1230→            if (requestsMade >= maxRequests) break;
+  1231→  1231→
+  1232→  1232→            const response = await fetch(gqlUrl, {
+  1233→  1233→              method: 'POST',
+  1234→  1234→              headers: { ...headers, 'Content-Type': 'application/json' },
+  1235→  1235→              body: JSON.stringify({ query }),
+  1236→  1236→              signal: AbortSignal.timeout(5000)
+  1237→  1237→            });
+  1238→  1238→            requestsMade++;
+  1239→  1239→
+  1240→  1240→            if (response.ok) {
+  1241→  1241→              const result = await response.json();
+  1242→  1242→              
+  1243→  1243→              if (result.data) {
+  1244→  1244→                const resultStr = JSON.stringify(result.data);
+  1245→  1245→                
+  1246→  1246→                // Check for sensitive data exposure
+  1247→  1247→                if (/password|apiKey|secret|token|balance/i.test(resultStr)) {
+  1248→  1248→                  findings.push({
+  1249→  1249→                    id: this.generateId(),
+  1250→  1250→                    title: 'Potential GraphQL BOLA Vulnerability',
+  1251→  1251→                    severity: 'high',
+  1252→  1252→                    category: 'authorization',
+  1253→  1253→                    description: 'GraphQL query may expose unauthorized data through object ID manipulation',
+  1254→  1254→                    evidence: `Query returned potentially sensitive data`,
+  1255→  1255→                    remediation: 'Implement authorization checks at resolver level'
+  1256→  1256→                  });
+  1257→  1257→                }
+  1258→  1258→              }
+  1259→  1259→            }
+  1260→  1260→          }
+  1261→  1261→        } catch {
+  1262→  1262→          // Request failed
+  1263→  1263→        }
+  1264→  1264→      }
+  1265→  1265→    }
+  1266→  1266→
+  1267→  1267→    return { findings, graphqlEndpoints, requestsMade };
+  1268→  1268→  }
+  1269→  1269→
+  1270→  1270→  // =========================================================================
+  1271→  1271→  // JWT Testing Methods
+  1272→  1272→  // =========================================================================
+  1273→  1273→
+  1274→  1274→  /**
+  1275→  1275→   * Runs JWT security tests
+  1276→  1276→   */
+  1277→  1277→  private async runJWTTests(
+  1278→  1278→    baseUrl: string,
+  1279→  1279→    headers: Record<string, string>,
+  1280→  1280→    authToken?: string
+  1281→  1281→  ): Promise<{ findings: VulnerabilityFinding[] }> {
+  1282→  1282→    const findings: VulnerabilityFinding[] = [];
+  1283→  1283→
+  1284→  1284→    if (!authToken) {
+  1285→  1285→      // Try to extract JWT from login
+  1286→  1286→      const loginEndpoints = [
+  1287→  1287→        `${baseUrl}/auth/login`,
+  1288→  1288→        `${baseUrl}/api/auth/login`,
+  1289→  1289→        `${baseUrl}/login`,
+  1290→  1290→        `${baseUrl}/api/login`,
+  1291→  1291→        `${baseUrl}/token`,
+  1292→  1292→        `${baseUrl}/api/token`
+  1293→  1293→      ];
+  1294→  1294→
+  1295→  1295→      for (const loginUrl of loginEndpoints) {
+  1296→  1296→        try {
+  1297→  1297→          const response = await fetch(loginUrl, {
+  1298→  1298→            method: 'POST',
+  1299→  1299→            headers: { ...headers, 'Content-Type': 'application/json' },
+  1300→  1300→            body: JSON.stringify({ username: 'admin', password: 'admin' }),
+  1301→  1301→            signal: AbortSignal.timeout(5000)
+  1302→  1302→          });
+  1303→  1303→
+  1304→  1304→          if (response.ok) {
+  1305→  1305→            const result = await response.json();
+  1306→  1306→            const token = result.token || result.access_token || result.jwt || result.accessToken;
+  1307→  1307→            
+  1308→  1308→            if (token && typeof token === 'string') {
+  1309→  1309→              authToken = token;
+  1310→  1310→              break;
+  1311→  1311→            }
+  1312→  1312→          }
+  1313→  1313→        } catch {
+  1314→  1314→          // Login failed
+  1315→  1315→        }
+  1316→  1316→      }
+  1317→  1317→    }
+  1318→  1318→
+  1319→  1319→    if (!authToken) {
+  1320→  1320→      return { findings };
+  1321→  1321→    }
+  1322→  1322→
+  1323→  1323→    // Analyze the token
+  1324→  1324→    const analysis = this.analyzeToken(authToken);
+  1325→  1325→    
+  1326→  1326→    findings.push(...analysis.issues.map(issue => ({
+  1327→  1327→      id: this.generateId(),
+  1328→  1328→      title: `JWT Issue: ${issue.issue}`,
+  1329→  1329→      severity: issue.severity as VulnerabilityFinding['severity'],
+  1330→  1330→      category: 'jwt-security',
+  1331→  1331→      description: issue.description,
+  1332→  1332→      remediation: this.getJwtRemediation(issue.issue),
+  1333→  1333→      cve: this.getJwtCve(issue.issue),
+  1334→  1334→      references: [
+  1335→  1335→        'https://auth0.com/blog/critical-vulnerabilities-in-jwt-libraries/',
+  1336→  1336→        'https://owasp.org/www-community/vulnerabilities/JWT_Tokens'
+  1337→  1337→      ]
+  1338→  1338→    })));
+  1339→  1339→
+  1340→  1340→    // Test None algorithm attack
+  1341→  1341→    try {
+  1342→  1342→      const parts = authToken.split('.');
+  1343→  1343→      if (parts.length === 3) {
+  1344→  1344→        // Decode header
+  1345→  1345→        const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString());
+  1346→  1346→        
+  1347→  1347→        // Create forged token with none algorithm
+  1348→  1348→        const noneHeader = { ...header, alg: 'none' };
+  1349→  1349→        const forgedPayload = { ...analysis.payload, admin: true, role: 'admin' };
+  1350→  1350→        
+  1351→  1351→        const forgedToken = [
+  1352→  1352→          Buffer.from(JSON.stringify(noneHeader)).toString('base64url'),
+  1353→  1353→          Buffer.from(JSON.stringify(forgedPayload)).toString('base64url'),
+  1354→  1354→          ''
+  1355→  1355→        ].join('.');
+  1356→  1356→
+  1357→  1357→        // Test forged token
+  1358→  1358→        const testHeaders = { ...headers, 'Authorization': `Bearer ${forgedToken}` };
+  1359→  1359→        const testUrl = `${baseUrl}/api/me` || `${baseUrl}/me` || `${baseUrl}/api/users/me`;
+  1360→  1360→        
+  1361→  1361→        try {
+  1362→  1362→          const response = await fetch(testUrl, {
+  1363→  1363→            method: 'GET',
+  1364→  1364→            headers: testHeaders,
+  1365→  1365→            signal: AbortSignal.timeout(5000)
+  1366→  1366→          });
+  1367→  1367→
+  1368→  1368→          if (response.status === 200) {
+  1369→  1369→            findings.push({
+  1370→  1370→              id: this.generateId(),
+  1371→  1371→              title: 'JWT None Algorithm Accepted',
+  1372→  1372→              severity: 'critical',
+  1373→  1373→              category: 'jwt-security',
+  1374→  1374→              description: 'Server accepts JWT tokens with "none" algorithm, allowing token forgery',
+  1375→  1375→              evidence: 'Forged token with alg:none was accepted',
+  1376→  1376→              remediation: 'Reject tokens with "none" or empty algorithm. Validate algorithm explicitly.',
+  1377→  1377→              cve: 'CVE-2016-10555',
+  1378→  1378→              references: ['https://auth0.com/blog/critical-vulnerabilities-in-jwt-libraries/']
+  1379→  1379→            });
+  1380→  1380→          }
+  1381→  1381→        } catch {
+  1382→  1382→          // Test failed
+  1383→  1383→        }
+  1384→  1384→      }
+  1385→  1385→    } catch {
+  1386→  1386→      // Token parsing failed
+  1387→  1387→    }
+  1388→  1388→
+  1389→  1389→    // Test algorithm confusion (RS256 -> HS256)
+  1390→  1390→    if (analysis.algorithm?.startsWith('RS')) {
+  1391→  1391→      try {
+  1392→  1392→        const parts = authToken.split('.');
+  1393→  1393→        
+  1394→  1394→        // Change algorithm to HS256
+  1395→  1395→        const confusedHeader = { alg: 'HS256', typ: 'JWT' };
+  1396→  1396→        const confusedToken = [
+  1397→  1397→          Buffer.from(JSON.stringify(confusedHeader)).toString('base64url'),
+  1398→  1398→          parts[1],
+  1399→  1399→          Buffer.from('fake_signature').toString('base64url')
+  1400→  1400→        ].join('.');
+  1401→  1401→
+  1402→  1402→        const testHeaders = { ...headers, 'Authorization': `Bearer ${confusedToken}` };
+  1403→  1403→        const testUrl = `${baseUrl}/api/me` || `${baseUrl}/me`;
+  1404→  1404→        
+  1405→  1405→        try {
+  1406→  1406→          const response = await fetch(testUrl, {
+  1407→  1407→            method: 'GET',
+  1408→  1408→            headers: testHeaders,
+  1409→  1409→            signal: AbortSignal.timeout(5000)
+  1410→  1410→          });
+  1411→  1411→
+  1412→  1412→          // Some servers might accept this if they use public key as HMAC secret
+  1413→  1413→          if (response.status !== 401 && response.status !== 403) {
+  1414→  1414→            findings.push({
+  1415→  1415→              id: this.generateId(),
+  1416→  1416→              title: 'Potential JWT Algorithm Confusion',
+  1417→  1417→              severity: 'high',
+  1418→  1418→              category: 'jwt-security',
+  1419→  1419→              description: 'Server may be vulnerable to JWT algorithm confusion attack (RS256 -> HS256)',
+  1420→  1420→              evidence: 'Algorithm confusion test returned non-error status',
+  1421→  1421→              remediation: 'Explicitly verify the algorithm matches expected value. Reject mismatched algorithms.'
+  1422→  1422→            });
+  1423→  1423→          }
+  1424→  1424→        } catch {
+  1425→  1425→          // Test failed
+  1426→  1426→        }
+  1427→  1427→      } catch {
+  1428→  1428→        // Token manipulation failed
+  1429→  1429→      }
+  1430→  1430→    }
+  1431→  1431→
+  1432→  1432→    return { findings };
+  1433→  1433→  }
+  1434→  1434→
+  1435→  1435→  /**
+  1436→  1436→   * Analyzes a JWT token
+  1437→  1437→   */
+  1438→  1438→  private analyzeToken(token: string): JwtAnalysisResult {
+  1439→  1439→    const issues: JwtAnalysisResult['issues'] = [];
+  1440→  1440→    
+  1441→  1441→    try {
+  1442→  1442→      const parts = token.split('.');
+  1443→  1443→      
+  1444→  1444→      if (parts.length !== 3) {
+  1445→  1445→        return {
+  1446→  1446→          token,
+  1447→  1447→          header: {},
+  1448→  1448→          payload: {},
+  1449→  1449→          issues: [{ severity: 'error', issue: 'Invalid format', description: 'Token does not have 3 parts' }],
+  1450→  1450→          isValid: false,
+  1451→  1451→          algorithm: 'unknown'
+  1452→  1452→        };
+  1453→  1453→      }
+  1454→  1454→
+  1455→  1455→      // Decode header
+  1456→  1456→      const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString());
+  1457→  1457→      const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString());
+  1458→  1458→      const algorithm = header.alg || 'unknown';
+  1459→  1459→
+  1460→  1460→      // Check algorithm
+  1461→  1461→      if (algorithm === 'none' || algorithm === '' || algorithm === undefined) {
+  1462→  1462→        issues.push({
+  1463→  1463→          severity: 'critical',
+  1464→  1464→          issue: 'None Algorithm',
+  1465→  1465→          description: 'Token uses "none" algorithm which allows forgery'
+  1466→  1466→        });
+  1467→  1467→      }
+  1468→  1468→
+  1469→  1469→      if (algorithm === 'HS256' || algorithm === 'HS384' || algorithm === 'HS512') {
+  1470→  1470→        issues.push({
+  1471→  1471→          severity: 'info',
+  1472→  1472→          issue: 'HMAC Algorithm',
+  1473→  1473→          description: 'Token uses symmetric algorithm (HMAC). Ensure secret is properly secured.'
+  1474→  1474→        });
+  1475→  1475→      }
+  1476→  1476→
+  1477→  1477→      if (algorithm.startsWith('RS') || algorithm.startsWith('ES') || algorithm.startsWith('PS')) {
+  1478→  1478→        issues.push({
+  1479→  1479→          severity: 'info',
+  1480→  1480→          issue: 'Asymmetric Algorithm',
+  1481→  1481→          description: 'Token uses asymmetric algorithm. Verify public key integrity.'
+  1482→  1482→        });
+  1483→  1483→      }
+  1484→  1484→
+  1485→  1485→      // Check expiry
+  1486→  1486→      if (payload.exp) {
+  1487→  1487→        const expDate = new Date(payload.exp * 1000);
+  1488→  1488→        if (expDate < new Date()) {
+  1489→  1489→          issues.push({
+  1490→  1490→            severity: 'medium',
+  1491→  1491→            issue: 'Token Expired',
+  1492→  1492→            description: `Token expired at ${expDate.toISOString()}`
+  1493→  1493→          });
+  1494→  1494→        }
+  1495→  1495→        
+  1496→  1496→        // Check for very long expiry
+  1497→  1497→        const daysUntilExpiry = (expDate.getTime() - Date.now()) / (1000 * 60 * 60 * 24);
+  1498→  1498→        if (daysUntilExpiry > 365) {
+  1499→  1499→          issues.push({
+  1500→  1500→            severity: 'medium',
+  1501→  1501→            issue: 'Long Expiry Time',
+  1502→  1502→            description: `Token valid for ${Math.round(daysUntilExpiry)} days. Consider shorter expiry.`
+  1503→  1503→          });
+  1504→  1504→        }
+  1505→  1505→      } else {
+  1506→  1506→        issues.push({
+  1507→  1507→          severity: 'high',
+  1508→  1508→          issue: 'No Expiry',
+  1509→  1509→          description: 'Token has no expiration claim (exp). Tokens should always expire.'
+  1510→  1510→        });
+  1511→  1511→      }
+  1512→  1512→
+  1513→  1513→      // Check issued at
+  1514→  1514→      if (payload.iat) {
+  1515→  1515→        const iatDate = new Date(payload.iat * 1000);
+  1516→  1516→        const hoursSinceIssued = (Date.now() - iatDate.getTime()) / (1000 * 60 * 60);
+  1517→  1517→        
+  1518→  1518→        if (hoursSinceIssued < 0) {
+  1519→  1519→          issues.push({
+  1520→  1520→            severity: 'high',
+  1521→  1521→            issue: 'Token Issued in Future',
+  1522→  1522→            description: 'Token iat claim is in the future. Possible clock skew or forgery.'
+  1523→  1523→          });
+  1524→  1524→        }
+  1525→  1525→      }
+  1526→  1526→
+  1527→  1527→      // Check not before
+  1528→  1528→      if (payload.nbf) {
+  1529→  1529→        const nbfDate = new Date(payload.nbf * 1000);
+  1530→  1530→        if (nbfDate > new Date()) {
+  1531→  1531→          issues.push({
+  1532→  1532→            severity: 'info',
+  1533→  1533→            issue: 'Not Yet Valid',
+  1534→  1534→            description: `Token not valid until ${nbfDate.toISOString()}`
+  1535→  1535→          });
+  1536→  1536→        }
+  1537→  1537→      }
+  1538→  1538→
+  1539→  1539→      // Check audience
+  1540→  1540→      if (!payload.aud) {
+  1541→  1541→        issues.push({
+  1542→  1542→          severity: 'medium',
+  1543→  1543→          issue: 'No Audience',
+  1544→  1544→          description: 'Token has no audience claim (aud). Audience validation is recommended.'
+  1545→  1545→        });
+  1546→  1546→      }
+  1547→  1547→
+  1548→  1548→      // Check issuer
+  1549→  1549→      if (!payload.iss) {
+  1550→  1550→        issues.push({
+  1551→  1551→          severity: 'medium',
+  1552→  1552→          issue: 'No Issuer',
+  1553→  1553→          description: 'Token has no issuer claim (iss). Issuer validation is recommended.'
+  1554→  1554→        });
+  1555→  1555→      }
+  1556→  1556→
+  1557→  1557→      // Check for sensitive data in payload
+  1558→  1558→      const payloadStr = JSON.stringify(payload).toLowerCase();
+  1559→  1559→      const sensitivePatterns = [/password/, /secret/, /private_key/, /ssn/, /credit/i];
+  1560→  1560→      
+  1561→  1561→      for (const pattern of sensitivePatterns) {
+  1562→  1562→        if (pattern.test(payloadStr)) {
+  1563→  1563→          issues.push({
+  1564→  1564→            severity: 'high',
+  1565→  1565→            issue: 'Sensitive Data in Payload',
+  1566→  1566→            description: 'Token payload appears to contain sensitive information. Payloads are base64-encoded, not encrypted.'
+  1567→  1567→          });
+  1568→  1568→          break;
+  1569→  1569→        }
+  1570→  1570→      }
+  1571→  1571→
+  1572→  1572→      // Check for role/privilege escalation vectors
+  1573→  1573→      if (payload.role === 'admin' || payload.isAdmin === true || payload.admin === true) {
+  1574→  1574→        issues.push({
+  1575→  1575→          severity: 'info',
+  1576→  1576→          issue: 'Admin Claims Present',
+  1577→  1577→          description: 'Token contains administrative privilege claims. Ensure these are validated server-side.'
+  1578→  1578→        });
+  1579→  1579→      }
+  1580→  1580→
+  1581→  1581→      return {
+  1582→  1582→        token,
+  1583→  1583→        header,
+  1584→  1584→        payload,
+  1585→  1585→        issues,
+  1586→  1586→        isValid: true,
+  1587→  1587→        algorithm,
+  1588→  1588→        expiresAt: payload.exp ? new Date(payload.exp * 1000) : undefined
+  1589→  1589→      };
+  1590→  1590→    } catch (error) {
+  1591→  1591→      return {
+  1592→  1592→        token,
+  1593→  1593→        header: {},
+  1594→  1594→        payload: {},
+  1595→  1595→        issues: [{
+  1596→  1596→          severity: 'error',
+  1597→  1597→          issue: 'Parse Error',
+  1598→  1598→          description: `Failed to parse token: ${(error as Error).message}`
+  1599→  1599→        }],
+  1600→  1600→        isValid: false,
+  1601→  1601→        algorithm: 'unknown'
+  1602→  1602→      };
+  1603→  1603→    }
+  1604→  1604→  }
+  1605→  1605→
+  1606→  1606→  // =========================================================================
+  1607→  1607→  // Utility Methods
+  1608→  1608→  // =========================================================================
+  1609→  1609→
+  1610→  1610→  /**
+  1611→  1611→   * Gets JWT remediation recommendation
+  1612→  1612→   */
+  1613→  1613→  private getJwtRemediation(issue: string): string {
+  1614→  1614→    const remediations: Record<string, string> = {
+  1615→  1615→      'None Algorithm': 'Reject tokens with "none" algorithm. Always validate algorithm explicitly.',
+  1616→  1616→      'No Expiry': 'Add exp claim to all tokens. Use short-lived tokens (15-30 minutes for sessions).',
+  1617→  1617→      'Long Expiry Time': 'Reduce token lifetime. Use refresh tokens for long-lived sessions.',
+  1618→  1618→      'No Audience': 'Add aud claim and validate it on each request.',
+  1619→  1619→      'No Issuer': 'Add iss claim and validate it against expected issuer.',
+  1620→  1620→      'Token Expired': 'Implement proper token refresh mechanism.',
+  1621→  1621→      'Token Issued in Future': 'Check system clock synchronization. Validate iat claim.',
+  1622→  1622→      'Sensitive Data in Payload': 'Remove sensitive data from payload. Use reference IDs instead.',
+  1623→  1623→      'Admin Claims Present': 'Always validate privilege claims server-side, never trust client claims.'
+  1624→  1624→    };
+  1625→  1625→    
+  1626→  1626→    return remediations[issue] || 'Review JWT implementation against OWASP best practices.';
+  1627→  1627→  }
+  1628→  1628→
+  1629→  1629→  /**
+  1630→  1630→   * Gets CVE for JWT issue
+  1631→  1631→   */
+  1632→  1632→  private getJwtCve(issue: string): string | undefined {
+  1633→  1633→    const cves: Record<string, string> = {
+  1634→  1634→      'None Algorithm': 'CVE-2016-10555',
+  1635→  1635→      'Algorithm Confusion': 'CVE-2016-5431',
+  1636→  1636→      'No Expiry': 'N/A',
+  1637→  1637→      'Sensitive Data in Payload': 'N/A'
+  1638→  1638→    };
+  1639→  1639→    
+  1640→  1640→    return cves[issue];
+  1641→  1641→  }
+  1642→  1642→
+  1643→  1643→  /**
+  1644→  1644→   * Calculates total checks based on config
+  1645→  1645→   */
+  1646→  1646→  private calculateTotalChecks(config: ApiScanConfig): number {
+  1647→  1647→    let total = 0;
+  1648→  1648→    
+  1649→  1649→    if (config.scanTypes.includes('discovery') || config.scanTypes.length === 0) total += 5;
+  1650→  1650→    if (config.scanTypes.includes('rest')) total += 15;
+  1651→  1651→    if (config.scanTypes.includes('graphql')) total += 8;
+  1652→  1652→    if (config.scanTypes.includes('jwt')) total += 5;
+  1653→  1653→    
+  1654→  1654→    return total || 33; // Default if nothing specified
+  1655→  1655→  }
+  1656→  1656→
+  1657→  1657→  /**
+  1658→  1658→   * Calculates summary statistics
+  1659→  1659→   */
+  1660→  1660→  private calculateSummary(findings: VulnerabilityFinding[]): ScanResult['summary'] {
+  1661→  1661→    return {
+  1662→  1662→      totalFindings: findings.length,
+  1663→  1663→      critical: findings.filter(f => f.severity === 'critical').length,
+  1664→  1664→      high: findings.filter(f => f.severity === 'high').length,
+  1665→  1665→      medium: findings.filter(f => f.severity === 'medium').length,
+  1666→  1666→      low: findings.filter(f => f.severity === 'low').length,
+  1667→  1667→      info: findings.filter(f => f.severity === 'info').length
+  1668→  1668→    };
+  1669→  1669→  }
+  1670→  1670→
+  1671→  1671→  /**
+  1672→  1672→   * Generates unique ID
+  1673→  1673→   */
+  1674→  1674→  private generateId(): string {
+  1675→  1675→    return `find_${Date.now()}_${Math.random().toString(36).substring(2, 10)}`;
+  1676→  1676→  }
+  1677→  1677→}
+  1678→  1678→
+  1679→  1679→// ============================================================================
+  1680→  1680→// HTTP API Server
+  1681→  1681→// ============================================================================
+  1682→  1682→
+  1683→  1683→const engine = new APIScannerEngine();
+  1684→  1684→
+  1685→  1685→const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+  1686→  1686→  res.setHeader('Access-Control-Allow-Origin', '*');
+  1687→  1687→  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+  1688→  1688→  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  1689→  1689→
+  1690→  1690→  if (req.method === 'OPTIONS') {
+  1691→  1691→    res.writeHead(204);
+  1692→  1692→    res.end();
+  1693→  1693→    return;
+  1694→  1694→  }
+  1695→  1695→
+  1696→  1696→  const url = new URL(req.url || '/', `http://localhost:${PORT}`);
+  1697→  1697→  const path = url.pathname;
+  1698→  1698→
+  1699→  1699→  let body = '';
+  1700→  1700→  if (req.method === 'POST') {
+  1701→  1701→    body = await new Promise<string>((resolve) => {
+  1702→  1702→      req.on('data', chunk => resolve(body + chunk.toString()));
+  1703→  1703→      req.on('end', () => resolve(body));
+  1704→  1704→    });
+  1705→  1705→  }
+  1706→  1706→
+  1707→  1707→  try {
+  1708→  1708→    let response: ApiResponse;
+  1709→  1709→
+  1710→  1710→    switch (`${req.method} ${path}`) {
+  1711→  1711→      case 'GET /health':
+  1712→  1712→        response = { success: true, data: { status: 'ok', service: 'api-scanner' }, timestamp: new Date() };
+  1713→  1713→        break;
+  1714→  1714→
+  1715→  1715→      case 'POST /api/scans': {
+  1716→  1716→        const config: ApiScanConfig = JSON.parse(body);
+  1717→  1717→        response = engine.createScan(config);
+  1718→  1718→        break;
+  1719→  1719→      }
+  1720→  1720→
+  1721→  1721→      case 'POST /api/scans/run': {
+  1722→  1722→        const { scanId } = JSON.parse(body);
+  1723→  1723→        response = await engine.runScan(scanId);
+  1724→  1724→        break;
+  1725→  1725→      }
+  1726→  1726→
+  1727→  1727→      case 'GET /api/scans/status': {
+  1728→  1728→        const scanId = url.searchParams.get('scanId') || '';
+  1729→  1729→        response = engine.getScanStatus(scanId);
+  1730→  1730→        break;
+  1731→  1731→      }
+  1732→  1732→
+  1733→  1733→      case 'GET /api/scans':
+  1734→  1734→        response = engine.listScans();
+  1735→  1735→        break;
+  1736→  1736→
+  1737→  1737→      case 'DELETE /api/scans': {
+  1738→  1738→        const { scanId } = JSON.parse(body);
+  1739→  1739→        response = engine.deleteScan(scanId);
+  1740→  1740→        break;
+  1741→  1741→      }
+  1742→  1742→
+  1743→  1743→      case 'POST /api/jwt/analyze': {
+  1744→  1744→        const { token } = JSON.parse(body);
+  1745→  1745→        response = engine.analyzeJwt(token);
+  1746→  1746→        break;
+  1747→  1747→      }
+  1748→  1748→
+  1749→  1749→      case 'GET /api/info':
+  1750→  1750→        response = {
+  1751→  1751→          success: true,
+  1752→  1752→          data: {
+  1753→  1753→            supportedScans: ['rest', 'graphql', 'jwt', 'discovery'],
+  1754→  1754→            restTests: [
+  1755→  1755→              'IDOR Detection',
+  1756→  1756→              'Broken Authentication',
+  1757→  1757→              'Excessive Data Exposure',
+  1758→  1758→              'Rate Limiting Detection',
+  1759→  1759→              'Mass Assignment',
+  1760→  1760→              'HTTP Method Tampering',
+  1761→  1761→              'Parameter Pollution',
+  1762→  1762→              'SQL Injection',
+  1763→  1763→              'XSS Detection'
+  1764→  1764→            ],
+  1765→  1765→            graphqlTests: [
+  1766→  1766→              'Introspection Detection',
+  1767→  1767→              'DoS via Deep Queries',
+  1768→  1768→              'Alias Bombing',
+  1769→  1769→              'Field Suggestion',
+  1770→  1770→              'BOLA Detection'
+  1771→  1771→            ],
+  1772→  1772→            jwtTests: [
+  1773→  1773→              'Algorithm Validation',
+  1774→  1774→              'None Algorithm Attack',
+  1775→  1775→              'Algorithm Confusion',
+  1776→  1776→              'Expiry Validation',
+  1777→  1777→              'Audience/Issuer Validation'
+  1778→  1778→            ],
+  1779→  1779→            discoveryFeatures: [
+  1780→  1780→              'OpenAPI/Swagger Detection',
+  1781→  1781→              'GraphQL Endpoint Discovery',
+  1782→  1782→              'Common API Path Enumeration',
+  1783→  1783→              'Documentation Discovery'
+  1784→  1784→            ]
+  1785→  1785→          },
+  1786→  1786→          timestamp: new Date()
+  1787→  1787→        };
+  1788→  1788→        break;
+  1789→  1789→
+  1790→  1790→      default:
+  1791→  1791→        response = { success: false, error: 'Not found', timestamp: new Date() };
+  1792→  1792→        res.writeHead(404);
+  1793→  1793→        res.end(JSON.stringify(response));
+  1794→  1794→        return;
+  1795→  1795→    }
+  1796→  1796→
+  1797→  1797→    res.writeHead(200, { 'Content-Type': 'application/json' });
+  1798→  1798→    res.end(JSON.stringify(response));
+  1799→  1799→  } catch (error) {
+  1800→  1800→    const errorResponse: ApiResponse = {
+  1801→  1801→      success: false,
+  1802→  1802→      error: error instanceof Error ? error.message : 'Internal server error',
+  1803→  1803→      timestamp: new Date()
+  1804→  1804→    };
+  1805→  1805→    res.writeHead(500, { 'Content-Type': 'application/json' });
+  1806→  1806→    res.end(JSON.stringify(errorResponse));
+  1807→  1807→  }
+  1808→  1808→});
+  1809→  1809→
+  1810→  1810→const PORT = 3053;
+  1811→  1811→
+  1812→  1812→server.listen(PORT, () => {
+  1813→  1813→  console.log(`[API Security Scanner] Running on port ${PORT}`);
+  1814→  1814→  console.log(`[API Security Scanner] Endpoints:`);
+  1815→  1815→  console.log(`  GET  /health                      - Health check`);
+  1816→  1816→  console.log(`  POST /api/scans                   - Create scan`);
+  1817→  1817→  console.log(`  POST /api/scans/run               - Run scan`);
+  1818→  1818→  console.log(`  GET  /api/scans/status?scanId=X    - Get scan status`);
+  1819→  1819→  console.log(`  GET  /api/scans                   - List scans`);
+  1820→  1820→  console.log(`  DELETE /api/scans                 - Delete scan`);
+  1821→  1821→  console.log(`  POST /api/jwt/analyze             - Analyze JWT token`);
+  1822→  1822→  console.log(`  GET  /api/info                    - Service info`);
+  1823→  1823→});
+  1824→  1824→
+  1825→  1825→export default server;
+  1826→  1826→

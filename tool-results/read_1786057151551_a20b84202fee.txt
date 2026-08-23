@@ -1,0 +1,1148 @@
+     1→/**
+     2→ * ============================================================================
+     3→ * NATIVE SERVICE FINGERPRINTER ENGINE
+     4→ * ============================================================================
+     5→ * 
+     6→ * 100% Self-Contained Implementation
+     7→ * NO external tools or databases
+     8→ * 
+     9→ * Features:
+    10→ * - Banner grabbing and analysis
+    11→ * - Regex-based signature matching against internal database
+    12→ * - Service version detection
+    13→ * - OS fingerprinting hints
+    14→ * - SSL/TLS certificate analysis
+    15→ * - CPE (Common Platform Enumeration) generation
+    16→ * 
+    17→ * Author: Enterprise Security Audit Platform
+    18→ * Version: 1.0.0
+    19→ * ============================================================================
+    20→ */
+    21→
+    22→import { createConnection, Socket } from 'net';
+    23→import { EventEmitter } from 'events';
+    24→import { TlsSocket, connect as tlsConnect } from 'tls';
+    25→
+    26→// ============================================================================
+    27→// TYPE DEFINITIONS
+    28→// ============================================================================
+    29→
+    30→export interface ServiceSignature {
+    31→  id: string;
+    32→  service: string;
+    33→  product?: string;
+    34→  versionPattern?: string;
+    35→  bannerRegex: RegExp;
+    36→  confidence: number;
+    37→  cpeIdentifier?: string;
+    38→  category?: string;
+    39→  description?: string;
+    40→  defaultPorts?: number[];
+    41→  knownCves?: string[];
+    42→}
+    43→
+    44→export interface FingerprintResult {
+    45→  target: string;
+    46→  ip: string;
+    47→  port: number;
+    48→  protocol: 'tcp' | 'udp';
+    49→  
+    50→  // Raw data
+    51→  rawBanner: string;
+    52→  
+    53→  // Matched fingerprint
+    54→  service: string;
+    55→  product: string;
+    56→  version: string;
+    57→  confidence: number;
+    58→  cpe?: string;
+    59→  
+    60→  // Additional info
+    61→  osGuess?: string;
+    62→  description?: string;
+    63→  knownVulnerabilities: string[];
+    64→  
+    65→  // TLS specific (if applicable)
+    66→  tlsInfo?: TlsInfo;
+    67→  
+    68→  timestamp: Date;
+    69→}
+    70→
+    71→export interface TlsInfo {
+    72→  version: string;
+    73→  cipher: string;
+    74→  protocol: string;
+    75→  certificate: CertificateInfo;
+    76→  vulnerabilities: string[];
+    77→}
+    78→
+    79→export interface CertificateInfo {
+    80→  subject: string;
+    81→  issuer: string;
+    82→  serialNumber: string;
+    83→  validFrom: Date;
+    84→  validTo: Date;
+    85→  fingerprints: { sha256: string; sha1: string };
+    86→  isExpired: boolean;
+    87→  isSelfSigned: boolean;
+    88→  altNames: string[];
+    89→}
+    90→
+    91→export interface FingerprintConfig {
+    92→  /** Timeout for banner grab in ms */
+    93→  timeout?: number;
+    94→  /** Whether to analyze TLS certificates */
+    95→  analyzeTls?: boolean;
+    96→  /** Maximum banner length to capture */
+    97→  maxBannerLength?: number;
+    98→  /** Whether to send probes for ambiguous services */
+    99→  aggressiveDetection?: boolean;
+   100→}
+   101→
+   102→// ============================================================================
+   103→// SERVICE SIGNATURE DATABASE
+   104→// ============================================================================
+   105→
+   106→/**
+   107→ * Comprehensive service signature database
+   108→ * Each entry contains regex patterns to match against banners
+   109→ * This is a self-contained database - no external dependencies
+   110→ */
+   111→const SERVICE_SIGNATURES: Omit<ServiceSignature, 'id' | 'bannerRegex'>[] = [
+   112→  // ========== WEB SERVERS ==========
+   113→  {
+   114→    service: 'http',
+   115→    product: 'Apache',
+   116→    bannerRegex: /^(?:HTTP\/\d\.\d \d+).*?\bApache(?:\/([\d.]+))?/i,
+   117→    confidence: 0.95,
+   118→    cpeIdentifier: 'cpe:/a:apache:http_server',
+   119→    category: 'Web Server',
+   120→    description: 'Apache HTTP Server',
+   121→    defaultPorts: [80, 443, 8080, 8443],
+   122→    knownCves: ['CVE-2023-25690', 'CVE-2023-27522', 'CVE-2022-29404'],
+   123→  },
+   124→  {
+   125→    service: 'http',
+   126→    product: 'nginx',
+   127→    bannerRegex: /^(?:HTTP\/\d\.\d \d+).*?\bnginx(?:\/([\d.]+))?/i,
+   128→    confidence: 0.95,
+   129→    cpeIdentifier: 'cpe:/a:nginx:nginx',
+   130→    category: 'Web Server',
+   131→    description: 'Nginx Web Server/Reverse Proxy',
+   132→    defaultPorts: [80, 443, 8080, 8443],
+   133→    knownCves: ['CVE-2023-50438', 'CVE-2022-41742'],
+   134→  },
+   135→  {
+   136→    service: 'http',
+   137→    product: 'Microsoft-IIS',
+   138→    bannerRegex: /^(?:HTTP\/\d\.\d \d+).*?\bMicrosoft-IIS(?:\/([\d.]+))?/i,
+   139→    confidence: 0.95,
+   140→    cpeIdentifier: 'cpe:/a:microsoft:iis',
+   141→    category: 'Web Server',
+   142→    description: 'Microsoft Internet Information Services',
+   143→    defaultPorts: [80, 443],
+   144→    knownCves: ['CVE-2023-36602', 'CVE-2022-21907'],
+   145→  },
+   146→  {
+   147→    service: 'http',
+   148→    product: 'lighttpd',
+   149→    bannerRegex: /^(?:HTTP\/\d\.\d \d+).*?\blighttpd(?:\/([\d.]+))?/i,
+   150→    confidence: 0.92,
+   151→    cpeIdentifier: 'cpe:/a:lighttpd:lighttpd',
+   152→    category: 'Web Server',
+   153→    description: 'Lighttpd Web Server',
+   154→    defaultPorts: [80],
+   155→  },
+   156→  {
+   157→    service: 'http',
+   158→    product: 'Tomcat',
+   159→    bannerRegex: /(?:Apache-Coyote|Tomcat)[/-]?([\d.]+)?/i,
+   160→    confidence: 0.9,
+   161→    cpeIdentifier: 'cpe:/a:apache:tomcat',
+   162→    category: 'Application Server',
+   163→    description: 'Apache Tomcat Application Server',
+   164→    defaultPorts: [8080, 8443, 8009],
+   165→    knownCves: ['CVE-2023-46589', 'CVE-2022-23802', 'CVE-2020-1938'],
+   166→  },
+   167→  {
+   168→    service: 'http',
+   169→    product: 'Node.js',
+   170→    bannerRegex: /Node\.js[\/\s]*([\d.]+)/i,
+   171→    confidence: 0.85,
+   172→    cpeIdentifier: 'cpe:/a:nodejs:node.js',
+   173→    category: 'Runtime',
+   174→    description: 'Node.js Runtime (Express/HTTP module)',
+   175→    defaultPorts: [3000, 8000, 8888],
+   176→  },
+   177→  {
+   178→    service: 'http',
+   179→    product: 'Python',
+   180→    bannerRegex: /(Python[/\s]*[\d.]+.*?(?:SimpleHTTP|uvicorn|gunicorn|Django|Flask))/i,
+   181→    confidence: 0.85,
+   182→    cpeIdentifier: 'cpe:/a:python:python',
+   183→    category: 'Runtime',
+   184→    description: 'Python-based Web Server',
+   185→    defaultPorts: [8000, 5000, 8080],
+   186→  },
+   187→  {
+   188→    service: 'http',
+   189→    product: 'Go',
+   190→    bannerRegex: /Go-http-client|go\s*[\d.]+/i,
+   191→    confidence: 0.8,
+   192→    cpeIdentifier: 'cpe:/a:golang:go',
+   193→    category: 'Runtime',
+   194→    description: 'Go Language HTTP Server',
+   195→    defaultPorts: [8080, 9000],
+   196→  },
+   197→
+   198→  // ========== SSH SERVERS ==========
+   199→  {
+   200→    service: 'ssh',
+   201→    product: 'OpenSSH',
+   202→    bannerRegex: /^SSH[-_.]?\d.*?OpenSSH[_-]?([\d.]+p?\d*)/i,
+   203→    confidence: 0.98,
+   204→    cpeIdentifier: 'cpe:/a:openbsd:openssh',
+   205→    category: 'Remote Access',
+   206→    description: 'OpenBSD OpenSSH Server',
+   207→    defaultPorts: [22],
+   208→    knownCves: ['CVE-2023-38408', 'CVE-2023-25194', 'CVE-2021-28041'],
+   209→  },
+   210→  {
+   211→    service: 'ssh',
+   212→    product: 'Dropbear',
+   213→    bannerRegex: /^SSH[-_.]?\d.*?dropbear[_-]?([\d.]+)?/i,
+   214→    confidence: 0.95,
+   215→    cpeIdentifier: 'cpe:/a:matt_johnston:dropbear_ssh_server',
+   216→    category: 'Remote Access',
+   217→    description: 'Dropbear SSH Server (Lightweight)',
+   218→    defaultPorts: [22],
+   219→  },
+   220→  {
+   221→    service: 'ssh',
+   222→    product: 'libssh',
+   223→    bannerRegex: /^SSH[-_.]?\d.*?libssh/i,
+   224→    confidence: 0.9,
+   225→    cpeIdentifier: 'cpe:/a:libssh:libssh',
+   226→    category: 'Library',
+   227→    description: 'libssh-based SSH Implementation',
+   228→    defaultPorts: [22],
+   229→    knownCves: ['CVE-2023-6933', 'CVE-2018-10933'],
+   230→  },
+   231→
+   232→  // ========== FTP SERVERS ==========
+   233→  {
+   234→    service: 'ftp',
+   235→    product: 'vsftpd',
+   236→    bannerRegex: /^220.*?vsftpd\s*([\d.]+)?/i,
+   237→    confidence: 0.95,
+   238→    cpeIdentifier: 'cpe:/a:beasts:vsftpd',
+   239→    category: 'File Transfer',
+   240→    description: 'Very Secure FTP Daemon',
+   241→    defaultPorts: [21],
+   242→    knownCves: ['CVE-2021-21741'],
+   243→  },
+   244→  {
+   245→    service: 'ftp',
+   246→    product: 'ProFTPD',
+   247→    bannerRegex: /^220.*?ProFTPD\s*([\d.]+)?/i,
+   248→    confidence: 0.95,
+   249→    cpeIdentifier: 'cpe:/a:proftpd:proftpd',
+   250→    category: 'File Transfer',
+   251→    description: 'Professional FTP Daemon',
+   252→    defaultPorts: [21],
+   253→    knownCves: ['CVE-2023-48632', 'CVE-2022-22754'],
+   254→  },
+   255→  {
+   256→    service: 'ftp',
+   257→    product: 'Pure-FTPd',
+   258→    bannerRegex: /^220.*?Pure-FTPd\s*([\d.]+)?/i,
+   259→    confidence: 0.93,
+   260→    cpeIdentifier: 'cpe:/a:pureftpd:pure-ftpd',
+   261→    category: 'File Transfer',
+   262→    description: 'Pure FTP Server',
+   263→    defaultPorts: [21],
+   264→  },
+   265→  {
+   266→    service: 'ftp',
+   267→    product: 'FileZilla Server',
+   268→    bannerRegex: /^220.*?FileZilla Server version ([\d.]+)/i,
+   269→    confidence: 0.92,
+   270→    cpeIdentifier: 'cpe:/a:filezilla_project:filezilla_server',
+   271→    category: 'File Transfer',
+   272→    description: 'FileZilla FTP Server',
+   273→    defaultPorts: [21],
+   274→  },
+   275→  {
+   276→    service: 'ftp',
+   277→    product: 'Microsoft ftpd',
+   278→    bannerRegex: /^220.*?Microsoft FTP Service/i,
+   279→    confidence: 0.9,
+   280→    cpeIdentifier: 'cpe:/a:microsoft:ftp_service',
+   281→    category: 'File Transfer',
+   282→    description: 'Windows Built-in FTP Service',
+   283→    defaultPorts: [21],
+   284→  },
+   285→
+   286→  // ========== MAIL SERVERS ==========
+   287→  {
+   288→    service: 'smtp',
+   289→    product: 'Postfix',
+   290→    bannerRegex: /^220.*?Postfix/i,
+   291→    confidence: 0.94,
+   292→    cpeIdentifier: 'cpe:/a:postfix:postfix',
+   293→    category: 'Mail Server',
+   294→    description: 'Postfix Mail Transfer Agent',
+   295→    defaultPorts: [25, 587, 465],
+   296→  },
+   297→  {
+   298→    service: 'smtp',
+   299→    product: 'Sendmail',
+   300→    bannerRegex: /^220.*?Sendmail/i,
+   301→    confidence: 0.93,
+   302→    cpeIdentifier: 'cpe:/a:sendmail:sendmail',
+   303→    category: 'Mail Server',
+   304→    description: 'Sendmail MTA',
+   305→    defaultPorts: [25, 587],
+   306→  },
+   307→  {
+   308→    service: 'smtp',
+   309→    product: 'Exim',
+   310→    bannerRegex: /^220.*?Exim\s*([\d.]+)?/i,
+   311→    confidence: 0.94,
+   312→    cpeIdentifier: 'cpe:/a:exim:exim-mta',
+   313→    category: 'Mail Server',
+   314→    description: 'Exim Mail Transfer Agent',
+   315→    defaultPorts: [25, 587, 465],
+   316→    knownCves: ['CVE-2023-42314', 'CVE-2023-42315', 'CVE-2020-28011'],
+   317→  },
+   318→  {
+   319→    service: 'smtp',
+   320→    product: 'Microsoft SMTP',
+   321→    bannerRegex: /^220.*?Microsoft ESMTP/i,
+   322→    confidence: 0.9,
+   323→    cpeIdentifier: 'cpe:/a:microsoft:exchange_server',
+   324→    category: 'Mail Server',
+   325→    description: 'Microsoft Exchange/SMTP Service',
+   326→    defaultPorts: [25, 587],
+   327→  },
+   328→  {
+   329→    service: 'imap',
+   330→    product: 'Courier IMAP',
+   331→    bannerRegex: /^\*\s*OK.*?Courier-IMAP/i,
+   332→    confidence: 0.92,
+   333→    cpeIdentifier: 'cpe:/a:courier:courier_imap_server',
+   334→    category: 'Mail Server',
+   335→    description: 'Courier IMAP Server',
+   336→    defaultPorts: [143, 993],
+   337→  },
+   338→  {
+   339→    service: 'imap',
+   340→    product: 'Dovecot',
+   341→    bannerRegex: /^\*\s*OK.*?Dovecot/i,
+   342→    confidence: 0.94,
+   343→    cpeIdentifier: 'cpe:/a:dovecot:dovecot',
+   344→    category: 'Mail Server',
+   345→    description: 'Dovecot IMAP/POP3 Server',
+   346→    defaultPorts: [143, 993, 110, 995],
+   347→  },
+   348→  {
+   349→    service: 'pop3',
+   350→    product: 'Dovecot POP3',
+   351→    bannerRegex: /^\+OK.*?Dovecot/i,
+   352→    confidence: 0.93,
+   353→    cpeIdentifier: 'cpe:/a:dovecot:dovecot',
+   354→    category: 'Mail Server',
+   355→    description: 'Dovecot POP3 Server',
+   356→    defaultPorts: [110, 995],
+   357→  },
+   358→
+   359→  // ========== DATABASES ==========
+   360→  {
+   361→    service: 'mysql',
+   362→    product: 'MySQL',
+   363→    bannerRegex: /[^\n]*\d+\.\d+\.\d+[^\n]*mysql/i,
+   364→    confidence: 0.92,
+   365→    cpeIdentifier: 'cpe:/a:mysql:mysql',
+   366→    category: 'Database',
+   367→    description: 'MySQL/MariaDB Database Server',
+   368→    defaultPorts: [3306],
+   369→    knownCves: ['CVE-2022-27456', 'CVE-2021-2470'],
+   370→  },
+   371→  {
+   372→    service: 'postgresql',
+   373→    product: 'PostgreSQL',
+   374→    bannerRegex: /(?:NBE|GAB) PostgreSQL server ([\d.]+)/i,
+   375→    confidence: 0.95,
+   376→    cpeIdentifier: 'cpe:/a:postgresql:postgresql',
+   377→    category: 'Database',
+   378→    description: 'PostgreSQL Database Server',
+   379→    defaultPorts: [5432],
+   380→    knownCves: ['CVE-2023-39417', 'CVE-2022-2655'],
+   381→  },
+   382→  {
+   383→    service: 'mssql',
+   384→    product: 'Microsoft SQL Server',
+   385→    bannerRegex: /Microsoft SQL Server|TDS protocol/i,
+   386→    confidence: 0.9,
+   387→    cpeIdentifier: 'cpe:/a:microsoft:sql_server',
+   388→    category: 'Database',
+   389→    description: 'Microsoft SQL Server',
+   390→    defaultPorts: [1433],
+   391→    knownCves: ['CVE-2023-35369', 'CVE-2023-29296'],
+   392→  },
+   393→  {
+   394→    service: 'redis',
+   395→    product: 'Redis',
+   396→    bannerRegex: /^-NOAUTH Authentication required|^-\s*ERR operation not permitted/i,
+   397→    confidence: 0.88,
+   398→    cpeIdentifier: 'cpe:/a:redis:redis',
+   399→    category: 'Cache/Message Queue',
+   400→    description: 'Redis In-Memory Data Store',
+   401→    defaultPorts: [6379],
+   402→    knownCves: ['CVE-2023-28842', 'CVE-2022-0543'],
+   403→  },
+   404→  {
+   405→    service: 'mongodb',
+   406→    product: 'MongoDB',
+   407→    bannerRegex: /MongoDB/i,
+   408→    confidence: 0.9,
+   409→    cpeIdentifier: 'cpe:/a:mongodb:mongodb',
+   410→    category: 'Database',
+   411→    description: 'MongoDB Document Database',
+   412→    defaultPorts: [27017],
+   413→    knownCves: ['CVE-2023-37447', 'CVE-2022-26277'],
+   414→  },
+   415→  {
+   416→    service: 'elasticsearch',
+   417→    product: 'Elasticsearch',
+   418→    bannerRegex: /"version"\s*:\s*"[\d.]+".*"name"\s*:\s*"[^"]+"/i,
+   419→    confidence: 0.92,
+   420→    cpeIdentifier: 'cpe:/a:elastic:elasticsearch',
+   421→    category: 'Search Engine',
+   422→    description: 'Elasticsearch Search Engine',
+   423→    defaultPorts: [9200, 9300],
+   424→  },
+   425→  {
+   426→    service: 'cassandra',
+   427→    product: 'Apache Cassandra',
+   428→    bannerRegex: /Cassandra/i,
+   429→    confidence: 0.88,
+   430→    cpeIdentifier: 'cpe:/a:apache:cassandra',
+   431→    category: 'Database',
+   432→    description: 'Apache Cassandra Distributed DB',
+   433→    defaultPorts: [9042],
+   434→  },
+   435→
+   436→  // ========== LDAP/DIRECTORY ==========
+   437→  {
+   438→    service: 'ldap',
+   439→    product: 'OpenLDAP',
+   440→    bannerRegex: /OpenLDAP/i,
+   441→    confidence: 0.92,
+   442→    cpeIdentifier: 'cpe:/a:openldap:openldap',
+   443→    category: 'Directory Service',
+   444→    description: 'OpenLDAP Directory Server',
+   445→    defaultPorts: [389, 636],
+   446→  },
+   447→  {
+   448→    service: 'ldap',
+   449→    product: 'Microsoft Active Directory',
+   450→    bannerRegex: /Active Directory|Microsoft LDAP/i,
+   451→    confidence: 0.9,
+   452→    cpeIdentifier: 'cpe:/a:microsoft:active_directory',
+   453→    category: 'Directory Service',
+   454→    description: 'Microsoft Active Directory Domain Controller',
+   455→    defaultPorts: [389, 636, 3268, 3269],
+   456→  },
+   457→
+   458→  // ========== VNC/RDP ==========
+   459→  {
+   460→    service: 'vnc',
+   461→    product: 'VNC/TightVNC/TigerVNC',
+   462→    bannerRegex: /RFB \d{3}\.\d{3}/i,
+   463→    confidence: 0.9,
+   464→    cpeIdentifier: 'cpe:/a:realvnc:vnc',
+   465→    category: 'Remote Desktop',
+   466→    description: 'VNC Remote Desktop Protocol',
+   467→    defaultPorts: [5900, 5901, 5902],
+   468→  },
+   469→  {
+   470→    service: 'rdp',
+   471→    product: 'Remote Desktop Protocol',
+   472→    bannerRegex: /\x03\x00\x00.*?\x0d\x12\x00\x00/i,
+   473→    confidence: 0.85,
+   474→    cpeIdentifier: 'cpe:/a:microsoft:remote_desktop_services',
+   475→    category: 'Remote Desktop',
+   476→    description: 'Microsoft RDP (Cerdent detected)',
+   477→    defaultPorts: [3389],
+   478→  },
+   479→
+   480→  // ========== DNS ==========
+   481→  {
+   482→    service: 'dns',
+   483→    product: 'BIND',
+   484→    bannerRegex: /BIND\s*([\d.]+)?/i,
+   485→    confidence: 0.9,
+   486→    cpeIdentifier: 'cpe:/a:isc:bind',
+   487→    category: 'DNS',
+   488→    description: 'ISC BIND DNS Server',
+   489→    defaultPorts: [53],
+   490→    knownCves: ['CVE-2023-28771', 'CVE-2023-33791'],
+   491→  },
+   492→  {
+   493→    service: 'dns',
+   494→    product: 'dnsmasq',
+   495→    bannerRegex: /dnsmasq/i,
+   496→    confidence: 0.88,
+   497→    cpeIdentifier: 'cpe:/a:thekelleys:dnsmasq',
+   498→    category: 'DNS/DHCP',
+   499→    description: 'DNSmasq DNS Forwarder',
+   500→    defaultPorts: [53],
+   501→  },
+   502→
+   503→  // ========== SNMP ==========
+   504→  {
+   505→    service: 'snmp',
+   506→    product: 'Net-SNMP',
+   507→    bannerRegex: /net-snmp/i,
+   508→    confidence: 0.88,
+   509→    cpeIdentifier: 'cpe:/a:net-snmp:net-snmp',
+   510→    category: 'Network Management',
+   511→    description: 'Net-SNMP Agent',
+   512→    defaultPorts: [161],
+   513→  },
+   514→
+   515→  // ========== MISCELLANEOUS ==========
+   516→  {
+   517→    service: 'telnet',
+   518→    product: 'Telnet',
+   519→    bannerRegex: /telnet|login:\s*$/i,
+   520→    confidence: 0.75,
+   521→    cpeIdentifier: 'cpe:/a:microsoft:telnet_service',
+   522→    category: 'Remote Access',
+   523→    description: 'Generic Telnet Service',
+   524→    defaultPorts: [23],
+   525→  },
+   526→  {
+   527→    service: 'rpcbind',
+   528→    product: 'RPC Bind',
+   529→    bannerRegex: /rpcbind|portmapper/i,
+   530→    confidence: 0.85,
+   531→    cpeIdentifier: 'cpe:/a:rpcbind_project:rpcbind',
+   532→    category: 'RPC',
+   533→    description: 'RPC Portmapper/Binder',
+   534→    defaultPorts: [111],
+   535→  },
+   536→  {
+   537→    service: 'rsync',
+   538→    product: 'Rsync',
+   539→    bannerRegex: /^@RSYNCD: [\d.]+/i,
+   540→    confidence: 0.92,
+   541→    cpeIdentifier: 'cpe:/a:samba:rsync',
+   542→    category: 'File Sync',
+   543→    description: 'Rsync File Synchronization',
+   544→    defaultPorts: [873],
+   545→  },
+   546→  {
+   547→    service: 'git',
+   548→    product: 'Git Daemon',
+   549→    bannerRegex: /^[0-9a-f]{40} HEAD/i,
+   550→    confidence: 0.9,
+   551→    cpeIdentifier: 'cpe:/a:git-scm:git',
+   552→    category: 'Version Control',
+   553→    description: 'Git Version Control Daemon',
+   554→    defaultPorts: [9418],
+   555→  },
+   556→  {
+   557→    service: 'memcached',
+   558→    product: 'Memcached',
+   559→    bannerRegex: /STAT pid [\d]+/i,
+   560→    confidence: 0.9,
+   561→    cpeIdentifier: 'cpe:/a:memcached:memcached',
+   562→    category: 'Cache',
+   563→    description: 'Memcached Distributed Cache',
+   564→    defaultPorts: [11211],
+   565→  },
+   566→  {
+   567→    service: 'rabbitmq',
+   568→    product: 'RabbitMQ',
+   569→    bannerRegex: /AMQP/i,
+   570→    confidence: 0.88,
+   571→    cpeIdentifier: 'cpe:/a:pivotal_software:rabbitmq',
+   572→    category: 'Message Queue',
+   573→    description: 'RabbitMQ Message Broker',
+   574→    defaultPorts: [5672, 15672, 25672],
+   575→  },
+   576→  {
+   577→    service: 'zookeeper',
+   578→    product: 'Apache ZooKeeper',
+   579→    bannerRegex: /zookeeper/i,
+   580→    confidence: 0.87,
+   581→    cpeIdentifier: 'cpe:/a:apache:zookeeper',
+   582→    category: 'Coordination',
+   583→    description: 'Apache ZooKeeper Coordination Service',
+   584→    defaultPorts: [2181],
+   585→  },
+   586→  {
+   587→    service: 'kubernetes-api',
+   588→    product: 'Kubernetes API Server',
+   589→    bannerRegex: /kubernetes/i,
+   590→    confidence: 0.9,
+   591→    cpeIdentifier: 'cpe:/a:kubernetes:kubernetes',
+   592→    category: 'Container Orchestration',
+   593→    description: 'Kubernetes API Server',
+   594→    defaultPorts: [6443, 443, 8080],
+   595→  },
+   596→  {
+   597→    service: 'docker',
+   598→    product: 'Docker',
+   599→    bannerRegex: /docker/i,
+   600→    confidence: 0.9,
+   601→    cpeIdentifier: 'cpe:/a:docker:docker',
+   602→    category: 'Container Runtime',
+   603→    description: 'Docker Registry/API',
+   604→    defaultPorts: [2375, 2376, 5000],
+   605→  },
+   606→];
+   607→
+   608→// Compile all signatures into usable format
+   609→const COMPILED_SIGNATURES: ServiceSignature[] = SERVICE_SIGNATURES.map((sig, index) => ({
+   610→  ...sig,
+   611→  id: `sig-${index}`,
+   612→}));
+   613→
+   614→// ============================================================================
+   615→// SERVICE FINGERPRINTER CLASS
+   616→// ============================================================================
+   617→
+   618→export class NativeServiceFingerprinter extends EventEmitter {
+   619→  private config: Required<FingerprintConfig>;
+   620→  private isRunning: boolean = false;
+   621→
+   622→  constructor(config: FingerprintConfig = {}) {
+   623→    super();
+   624→    this.config = {
+   625→      timeout: config.timeout ?? 10000,
+   626→      analyzeTls: config.analyzeTls ?? true,
+   627→      maxBannerLength: config.maxBannerLength ?? 16384,
+   628→      aggressiveDetection: config.aggressiveDetection ?? true,
+   629→    };
+   630→  }
+   631→
+   632→  /**
+   633→   * Grab banner from a TCP socket
+   634→   */
+   635→  private async grabBanner(
+   636→    ip: string,
+   637→    port: number,
+   638→    useTls: boolean = false
+   639→  ): Promise<{ banner: string; socket: Socket | TlsSocket }> {
+   640→    return new Promise((resolve, reject) => {
+   641→      const timeout = setTimeout(() => {
+   642→        try { socket.destroy(); } catch {}
+   643→        reject(new Error(`Banner grab timed out after ${this.config.timeout}ms`));
+   644→      }, this.config.timeout);
+   645→
+   646→      let socket: Socket | TlsSocket;
+   647→
+   648→      if (useTls) {
+   649→        socket = tlsConnect(
+   650→          { host: ip, port, rejectUnauthorized: false },
+   651→          () => {
+   652→            clearTimeout(timeout);
+   653→            resolve({ banner: '', socket });
+   654→          }
+   655→        );
+   656→      } else {
+   657→        socket = createConnection({ host: ip, port }, () => {
+   658→          // Wait briefly for banner data
+   659→        });
+   660→      }
+   661→
+   662→      let bannerData = Buffer.alloc(0);
+   663→      
+   664→      socket.on('data', (data: Buffer) => {
+   665→        bannerData = Buffer.concat([bannerData, data]);
+   666→        
+   667→        if (bannerData.length >= this.config.maxBannerLength) {
+   668→          clearTimeout(timeout);
+   669→          resolve({ 
+   670→            banner: bannerData.toString('utf-8').substring(0, this.config.maxBannerLength), 
+   671→            socket 
+   672→          });
+   673→        }
+   674→      });
+   675→
+   676→      // Set a secondary timeout for waiting on more data
+   677→      setTimeout(() => {
+   678→        if (bannerData.length > 0) {
+   679→          clearTimeout(timeout);
+   680→          resolve({
+   681→            banner: bannerData.toString('utf-8'),
+   682→            socket,
+   683→          });
+   684→        }
+   685→      }, this.config.timeout / 2);
+   686→
+   687→      socket.on('error', (err: Error) => {
+   688→        clearTimeout(timeout);
+   689→        reject(err);
+   690→      });
+   691→
+   692→      socket.setTimeout(this.config.timeout);
+   693→      socket.on('timeout', () => {
+   694→        clearTimeout(timeout);
+   695→        if (bannerData.length > 0) {
+   696→          resolve({ banner: bannerData.toString('utf-8'), socket });
+   697→        } else {
+   698→          reject(new Error('Timeout waiting for banner'));
+   699→        }
+   700→      });
+   701→    });
+   702→  }
+   703→
+   704→  /**
+   705→   * Send probe and get response
+   706→   */
+   707→  private async sendProbe(socket: Socket | TlsSocket, probe: string): Promise<string> {
+   708→    return new Promise((resolve, reject) => {
+   709→      const timeout = setTimeout(() => {
+   710→        resolve('');
+   711→      }, 5000);
+   712→
+   713→      let responseData = Buffer.alloc(0);
+   714→
+   715→      socket.once('data', (data: Buffer) => {
+   716→        responseData = data;
+   717→        clearTimeout(timeout);
+   718→        resolve(data.toString('utf-8'));
+   719→      });
+   720→
+   721→      socket.write(probe, (err) => {
+   722→        if (err) {
+   723→          clearTimeout(timeout);
+   724→          reject(err);
+   725→        }
+   726→      });
+   727→    });
+   728→  }
+   729→
+   730→  /**
+   731→   * Analyze TLS connection details
+   732→   */
+   733→  private async analyzeTls(socket: TlsSocket): Promise<TlsInfo> {
+   734→    const cert = socket.getPeerCertificate(false);
+   735→    
+   736→    const certInfo: CertificateInfo = {
+   737→      subject: cert.subject?.CN || cert.subject?.O || 'Unknown',
+   738→      issuer: cert.issuer?.CN || cert.issuer?.O || 'Unknown',
+   739→      serialNumber: cert.serialNumber || 'Unknown',
+   740→      validFrom: new Date(cert.valid_from || 0),
+   741→      validTo: new Date(cert.valid_to || 0),
+   742→      fingerprints: {
+   743→        sha256: cert.fingerprint256 || 'Unknown',
+   744→        sha1: cert.fingerprint || 'Unknown',
+   745→      },
+   746→      isExpired: new Date() > new Date(cert.valid_to || 0),
+   747→      isSelfSigned: cert.issuer?.CN === cert.subject?.CN,
+   748→      altNames: cert.subjectaltname?.split(',').map(s => s.trim()) || [],
+   749→    };
+   750→
+   751→    const tlsVersion = socket.getProtocol() || 'Unknown';
+   752→    const cipher = socket.getCipher()?.name || 'Unknown';
+   753→
+   754→    // Check for TLS vulnerabilities
+   755→    const vulns: string[] = [];
+   756→    if (tlsVersion.includes('SSLv3')) vulns.push('POODLE (SSLv3)');
+   757→    if (tlsVersion.includes('TLSv1') && !tlsVersion.includes('.')) vulns.push('BEAST (TLS 1.0)');
+   758→    if (cipher.startsWith('RC4')) vulns.push('RC4 Weak Cipher');
+   759→    if (cipher.startsWith('DES') || cipher.startsWith('3DES')) vulns.push('DES/3DES Weak Cipher');
+   760→    if (certInfo.isSelfSigned) vulns.push('Self-Signed Certificate');
+   761→    if (certInfo.isExpired) vulns.push('Expired Certificate');
+   762→
+   763→    return {
+   764→      version: tlsVersion,
+   765→      cipher,
+   766→      protocol: tlsVersion,
+   767→      certificate: certInfo,
+   768→      vulnerabilities: vulns,
+   769→    };
+   770→  }
+   771→
+   772→  /**
+   773→   * Match banner against signature database
+   774→   */
+   775→  private matchSignatures(banner: string, port: number): ServiceSignature[] {
+   776→    const matches: ServiceSignature[] = [];
+   777→
+   778→    for (const sig of COMPILED_SIGNATURES) {
+   779→      // Check if port is in default ports for this service (boost confidence)
+   780→      const portMatch = !sig.defaultPorts || sig.defaultPorts.includes(port);
+   781→      
+   782→      try {
+   783→        if (sig.bannerRegex.test(banner)) {
+   784→          // Adjust confidence based on port match
+   785→          const adjustedSig = {
+   786→            ...sig,
+   787→            confidence: portMatch ? sig.confidence : sig.confidence * 0.8,
+   788→          };
+   789→          matches.push(adjustedSig);
+   790→        }
+   791→      } catch {
+   792→        // Invalid regex - skip
+   793→      }
+   794→    }
+   795→
+   796→    // Sort by confidence descending
+   797→    return matches.sort((a, b) => b.confidence - a.confidence);
+   798→  }
+   799→
+   800→  /**
+   801→   * Extract version from banner using matched pattern
+   802→   */
+   803→  private extractVersion(banner: string, signature: ServiceSignature): string {
+   804→    const match = banner.match(signature.bannerRegex);
+   805→    if (match && match[1]) {
+   806→      return match[1].trim();
+   807→    }
+   808→    return 'Unknown';
+   809→  }
+   810→
+   811→  /**
+   812→   * Generate CPE string
+   813→   */
+   814→  private generateCpe(signature: ServiceSignature, version: string): string {
+   815→    if (!signature.cpeIdentifier) return '';
+   816→    
+   817→    if (version && version !== 'Unknown') {
+   818→      return `${signature.cpeIdentifier}:${version}`;
+   819→    }
+   820→    return signature.cpeIdentifier;
+   821→  }
+   822→
+   823→  /**
+   824→   * Guess OS based on service fingerprints
+   825→   */
+   826→  private guessOs(fingerprints: FingerprintResult[]): string | undefined {
+   827→    const indicators: Record<string, number> = {};
+   828→
+   829→    for (const fp of fingerprints) {
+   830→      // Windows indicators
+   831→      if (fp.product.includes('Microsoft') || fp.product.includes('IIS')) {
+   832→        indicators['Windows'] = (indicators['Windows'] || 0) + 2;
+   833→      }
+   834→      if (fp.service === 'rdp' || fp.service === 'mssql') {
+   835→        indicators['Windows'] = (indicators['Windows'] || 0) + 2;
+   836→      }
+   837→      
+   838→      // Linux indicators
+   839→      if (fp.product.includes('OpenSSH') || fp.product.includes('Apache')) {
+   840→        indicators['Linux'] = (indicators['Linux'] || 0) + 1;
+   841→      }
+   842→      if (fp.product.includes('nginx') || fp.product.includes('vsftpd')) {
+   843→        indicators['Linux'] = (indicators['Linux'] || 0) + 1;
+   844→      }
+   845→      if (fp.product.includes('PostgreSQL') || fp.product.includes('Redis')) {
+   846→        indicators['Linux'] = (indicators['Linux'] || 0) + 1;
+   847→      }
+   848→
+   849→      // Network device indicators
+   850→      if (fp.service === 'snmp' || fp.banner.toLowerCase().includes('cisco')) {
+   851→        indicators['Network Device'] = (indicators['Network Device'] || 0) + 2;
+   852→      }
+   853→    }
+   854→
+   855→    // Return highest scoring OS guess
+   856→    const sorted = Object.entries(indicators).sort(([, a], [, b]) => b - a);
+   857→    return sorted.length > 0 && sorted[0][1] >= 2 ? sorted[0][0] : undefined;
+   858→  }
+   859→
+   860→  /**
+   861→   * Fingerprint a single port
+   862→   */
+   863→  public async fingerprintPort(
+   864→    target: string,
+   865→    ip: string,
+   866→    port: number,
+   867→    protocol: 'tcp' | 'udp' = 'tcp'
+   868→  ): Promise<FingerprintResult | null> {
+   869→    this.emit('fingerprint-start', { target, ip, port, protocol });
+   870→
+   871→    try {
+   872→      // Determine if we should try TLS first
+   873→      const tlsPorts = [443, 8443, 9443, 465, 993, 995, 636];
+   874→      const shouldTryTls = this.config.analyzeTls && tlsPorts.includes(port);
+   875→
+   876→      // Grab banner
+   877→      const { banner: rawBanner, socket } = await this.grabBanner(ip, port, shouldTryTls);
+   878→
+   879→      // If no banner received, try sending probes
+   880→      let finalBanner = rawBanner;
+   881→      
+   882→      if (!finalBanner || finalBanner.length < 10) {
+   883→        // Try common probes based on port
+   884→        const probes = this.getProbeForPort(port);
+   885→        for (const probe of probes) {
+   886→          try {
+   887→            const response = await this.sendProbe(socket, probe);
+   888→            if (response) {
+   889→              finalBanner = finalBanner ? `${finalBanner}\n${response}` : response;
+   890→              break;
+   891→            }
+   892→          } catch {
+   893→            continue;
+   894→          }
+   895→        }
+   896→      }
+   897→
+   898→      // Clean up socket
+   899→      try { socket.destroy(); } catch {}
+   900→
+   901→      if (!finalBanner) {
+   902→        this.emit('no-banner', { target, ip, port });
+   903→        return null;
+   904→      }
+   905→
+   906→      // Match signatures
+   907→      const matches = this.matchSignatures(finalBanner, port);
+   908→      
+   909→      if (matches.length === 0) {
+   910→        this.emit('no-match', { target, ip, port, banner: finalBanner });
+   911→        return null;
+   912→      }
+   913→
+   914→      // Use best match
+   915→      const bestMatch = matches[0];
+   916→      const version = this.extractVersion(finalBanner, bestMatch);
+   917→      const cpe = this.generateCpe(bestMatch, version);
+   918→
+   919→      // Get TLS info if applicable
+   920→      let tlsInfo: TlsInfo | undefined;
+   921→      if (shouldTryTls && socket instanceof TlsSocket) {
+   922→        tlsInfo = await this.analyzeTls(socket);
+   923→      }
+   924→
+   925→      const result: FingerprintResult = {
+   926→        target,
+   927→        ip,
+   928→        port,
+   929→        protocol,
+   930→        rawBanner: finalBanner,
+   931→        service: bestMatch.service,
+   932→        product: bestMatch.product || bestMatch.service,
+   933→        version,
+   934→        confidence: bestMatch.confidence,
+   935→        cpe,
+   936→        description: bestMatch.description,
+   937→        knownVulnerabilities: bestMatch.knownCves || [],
+   938→        tlsInfo,
+   939→        timestamp: new Date(),
+   940→      };
+   941→
+   942→      this.emit('fingerprint-complete', result);
+   943→      return result;
+   944→
+   945→    } catch (error) {
+   946→      this.emit('fingerprint-error', { target, ip, port, error });
+   947→      return null;
+   948→    }
+   949→  }
+   950→
+   951→  /**
+   952→   * Get appropriate probes for a given port
+   953→   */
+   954→  private getProbeForPort(port: number): string[] {
+   955→    const probesByPort: Record<number, string[]> = {
+   956→      80: ['GET / HTTP/1.1\r\nHost: target\r\n\r\n', 'HEAD / HTTP/1.0\r\n\r\n'],
+   957→      443: ['GET / HTTP/1.1\r\nHost: target\r\n\r\n'],
+   958→      21: ['USER test\r\n'],
+   959→      22: ['\r\n'], // SSH sends banner automatically
+   960→      25: ['EHLO test\r\n'],
+   961→      110: ['USER test\r\n'],
+   962→      143: ['A001 CAPABILITY\r\n'],
+   963→      3306: ['\n'], // MySQL sends greeting
+   964→      5432: ['\r\n'], // PostgreSQL sends error
+   965→      6379: ['INFO\r\n', 'PING\r\n'],
+   966→      27017: ['\r\n'], // MongoDB sends info
+   967→      9200: ['GET / HTTP/1.1\r\nHost: target\r\n\r\n'],
+   968→      11211: ['version\r\n', 'stats\r\n'],
+   969→      5900: ['\x03\x00'], // RFB protocol
+   970→      3389: ['\x03\x00\x00'], // RDP negotiation
+   971→      23: ['\r\n'],
+   972→      111: ['\r\n'],
+   973→    };
+   974→
+   975→    return probesByPort[port] || ['\r\n', '\n'];
+   976→  }
+   977→
+   978→  /**
+   979→   * Fingerprint multiple ports on a target
+   980→   */
+   981→  public async fingerprintTarget(
+   982→    target: string,
+   983→    ip: string,
+   984→    openPorts: Array<{ port: number; protocol: 'tcp' | 'udp' }>
+   985→  ): Promise<FingerprintResult[]> {
+   986→    this.isRunning = true;
+   987→    const results: FingerprintResult[] = [];
+   988→    const total = openPorts.length;
+   989→
+   990→    this.emit('target-start', { target, ip, totalPorts: total });
+   991→
+   992→    for (let i = 0; i < openPorts.length; i++) {
+   993→      if (!this.isRunning) break;
+   994→
+   995→      const { port, protocol } = openPorts[i];
+   996→      const result = await this.fingerprintPort(target, ip, port, protocol);
+   997→      
+   998→      if (result) {
+   999→        results.push(result);
+  1000→      }
+  1001→
+  1002→      this.emit('progress', {
+  1003→        current: i + 1,
+  1004→        total,
+  1005→        percentage: Math.round(((i + 1) / total) * 100),
+  1006→      });
+  1007→    }
+  1008→
+  1009→    // Attempt OS guessing
+  1010→    const osGuess = this.guessOs(results);
+  1011→    if (osGuess) {
+  1012→      this.emit('os-guess', { target, os: osGuess });
+  1013→    }
+  1014→
+  1015→    this.emit('target-complete', { target, resultsCount: results.length });
+  1016→    this.isRunning = false;
+  1017→    return results;
+  1018→  }
+  1019→
+  1020→  /**
+  1021→   * Cancel ongoing fingerprinting
+  1022→   */
+  1023→  public cancel(): void {
+  1024→    this.isRunning = false;
+  1025→    this.emit('cancelled');
+  1026→  }
+  1027→
+  1028→  /**
+  1029→   * Get all available signatures
+  1030→   */
+  1031→  public static getSignatures(): ServiceSignature[] {
+  1032→    return [...COMPILED_SIGNATURES];
+  1033→  }
+  1034→
+  1035→  /**
+  1036→   * Get signatures by service name
+  1037→   */
+  1038→  public static getSignaturesByService(service: string): ServiceSignature[] {
+  1039→    return COMPILED_SIGNATURES.filter(s => s.service === service);
+  1040→  }
+  1041→
+  1042→  /**
+  1043→   * Get signatures by category
+  1044→   */
+  1045→  public static getSignaturesByCategory(category: string): ServiceSignature[] {
+  1046→    return COMPILED_SIGNATURES.filter(s => s.category === category);
+  1047→  }
+  1048→}
+  1049→
+  1050→// ============================================================================
+  1051→// EXPORTS
+  1052→// ============================================================================
+  1053→
+  1054→export default NativeServiceFingerprinter;
+  1055→
+  1056→// ============================================================================
+  1057→// HTTP SERVER - Microservice Endpoint
+  1058→// ============================================================================
+  1059→
+  1060→const SERVER_PORT = parseInt(process.env.PORT || '3009', 10);
+  1061→
+  1062→const server = Bun.serve({
+  1063→  port: SERVER_PORT,
+  1064→  async fetch(req: Request): Promise<Response> {
+  1065→    const url = new URL(req.url);
+  1066→    
+  1067→    // CORS headers
+  1068→    const corsHeaders = {
+  1069→      'Access-Control-Allow-Origin': '*',
+  1070→      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  1071→      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  1072→    };
+  1073→    
+  1074→    if (req.method === 'OPTIONS') {
+  1075→      return new Response(null, { status: 204, headers: corsHeaders });
+  1076→    }
+  1077→    
+  1078→    // Health check
+  1079→    if (url.pathname === '/health' && req.method === 'GET') {
+  1080→      return Response.json({
+  1081→        status: 'ok',
+  1082→        service: 'service-fingerprinter',
+  1083→        version: '1.0.0',
+  1084→        timestamp: new Date().toISOString(),
+  1085→        endpoints: ['/health', '/api/execute'],
+  1086→      }, { headers: corsHeaders });
+  1087→    }
+  1088→    
+  1089→    // Execute endpoint
+  1090→    if (url.pathname === '/api/execute' && req.method === 'POST') {
+  1091→      try {
+  1092→        const body = await req.json();
+  1093→        const { target, ip, port, ports, timeout } = body;
+  1094→        
+  1095→        if (!target || !ip) {
+  1096→          return Response.json({ 
+  1097→            success: false, 
+  1098→            error: 'Missing required parameters: target and ip' 
+  1099→          }, { status: 400, headers: corsHeaders });
+  1100→        }
+  1101→        
+  1102→        const fingerprinter = new NativeServiceFingerprinter({ timeout });
+  1103→        
+  1104→        let result;
+  1105→        
+  1106→        if (port) {
+  1107→          // Fingerprint single port
+  1108→          result = await fingerprinter.fingerprintPort(target, ip, port);
+  1109→        } else if (ports && Array.isArray(ports)) {
+  1110→          // Fingerprint multiple ports
+  1111→          const openPorts = ports.map((p: number) => ({ 
+  1112→            port: p, 
+  1113→            protocol: 'tcp' as const 
+  1114→          }));
+  1115→          
+  1116→          // Set a timeout for fingerprinting (5 minutes max)
+  1117→          const fingerprintPromise = fingerprinter.fingerprintTarget(target, ip, openPorts);
+  1118→          const timeoutPromise = new Promise((_, reject) => 
+  1119→            setTimeout(() => reject(new Error('Fingerprinting timeout exceeded (5 minutes)')), 300000)
+  1120→          );
+  1121→          
+  1122→          result = await Promise.race([fingerprintPromise, timeoutPromise]);
+  1123→        } else {
+  1124→          return Response.json({ 
+  1125→            success: false, 
+  1126→            error: 'Missing required parameter: port or ports array' 
+  1127→          }, { status: 400, headers: corsHeaders });
+  1128→        }
+  1129→        
+  1130→        return Response.json({
+  1131→          success: true,
+  1132→          data: result,
+  1133→        }, { headers: corsHeaders });
+  1134→      } catch (error) {
+  1135→        return Response.json({ 
+  1136→          success: false, 
+  1137→          error: error instanceof Error ? error.message : String(error) 
+  1138→        }, { status: 500, headers: corsHeaders });
+  1139→      }
+  1140→    }
+  1141→    
+  1142→    return Response.json({ error: 'Not Found' }, { status: 404, headers: corsHeaders });
+  1143→  },
+  1144→});
+  1145→
+  1146→console.log(`[service-fingerprinter] Service running on port ${SERVER_PORT}`);
+  1147→export { server };
+  1148→

@@ -1,0 +1,979 @@
+     1→/**
+     2→ * SECURITI PDF Report Export API
+     3→ * Generates professional PDF reports with full findings and recommendations
+     4→ */
+     5→
+     6→import { NextRequest, NextResponse } from 'next/server';
+     7→import { db } from '@/lib/db';
+     8→import { exec } from 'child_process';
+     9→import { promisify } from 'util';
+    10→import fs from 'fs';
+    11→import path from 'path';
+    12→import os from 'os';
+    13→
+    14→const execAsync = promisify(exec);
+    15→
+    16→const PDF_SCRIPT_PATH = '/home/z/my-project/skills/pdf/scripts/html2pdf-next.js';
+    17→
+    18→// ============================================================================
+    19→// POST /api/reports/export/pdf - Generate PDF report
+    20→// ============================================================================
+    21→export async function POST(request: NextRequest) {
+    22→  try {
+    23→    const body = await request.json();
+    24→    const { scanId, reportId, data } = body;
+    25→
+    26→    let reportData: any;
+    27→
+    28→    // Get data from different sources
+    29→    if (data) {
+    30→      // Direct data provided
+    31→      reportData = data;
+    32→    } else if (reportId) {
+    33→      // Load from report ID
+    34→      reportData = await loadReportData(reportId);
+    35→    } else if (scanId) {
+    36→      // Load from scan ID
+    37→      reportData = await loadScanData(scanId);
+    38→    } else {
+    39→      return NextResponse.json(
+    40→        { success: false, error: 'No data, reportId, or scanId provided' },
+    41→        { status: 400 }
+    42→      );
+    43→    }
+    44→
+    45→    // Generate HTML content
+    46→    const htmlContent = generateReportHTML(reportData);
+    47→
+    48→    // Write HTML to temp file
+    49→    const tempDir = os.tmpdir();
+    50→    const htmlPath = path.join(tempDir, `securiti-report-${Date.now()}.html`);
+    51→    const pdfPath = path.join(tempDir, `securiti-report-${Date.now()}.pdf`);
+    52→    
+    53→    fs.writeFileSync(htmlPath, htmlContent, 'utf-8');
+    54→
+    55→    try {
+    56→      // Convert HTML to PDF using Playwright
+    57→      await execAsync(`node "${PDF_SCRIPT_PATH}" "${htmlPath}" --output "${pdfPath}" --width 210mm --height 297mm`, {
+    58→        timeout: 60000,
+    59→        env: { ...process.env },
+    60→      });
+    61→
+    62→      // Read the generated PDF
+    63→      const pdfBuffer = fs.readFileSync(pdfPath);
+    64→
+    65→      // Clean up temp files
+    66→      fs.unlinkSync(htmlPath);
+    67→      fs.unlinkSync(pdfPath);
+    68→
+    69→      // Return PDF file
+    70→      return new NextResponse(pdfBuffer, {
+    71→        headers: {
+    72→          'Content-Type': 'application/pdf',
+    73→          'Content-Disposition': `attachment; filename="securiti-security-report-${new Date().toISOString().split('T')[0]}.pdf"`,
+    74→          'Content-Length': pdfBuffer.length.toString(),
+    75→        },
+    76→      });
+    77→    } catch (pdfError) {
+    78→      // Clean up HTML file on error
+    79→      if (fs.existsSync(htmlPath)) fs.unlinkSync(htmlPath);
+    80→      if (fs.existsSync(pdfPath)) fs.unlinkSync(pdfPath);
+    81→      
+    82→      console.error('PDF generation error:', pdfError);
+    83→      
+    84→      // Fallback: return HTML as downloadable
+    85→      return new NextResponse(htmlContent, {
+    86→        headers: {
+    87→          'Content-Type': 'text/html; charset=utf-8',
+    88→          'Content-Disposition': `attachment; filename="securiti-report-fallback.html"`,
+    89→        },
+    90→      });
+    91→    }
+    92→  } catch (error) {
+    93→    console.error('PDF export error:', error);
+    94→    return NextResponse.json(
+    95→      { success: false, error: 'Failed to generate PDF report' },
+    96→      { status: 500 }
+    97→    );
+    98→  }
+    99→}
+   100→
+   101→// ============================================================================
+   102→// Data Loading Functions
+   103→// ============================================================================
+   104→
+   105→async function loadReportData(reportId: string): Promise<any> {
+   106→  const report = await db.report.findUnique({
+   107→    where: { id: reportId },
+   108→    include: {
+   109→      scan: {
+   110→        include: {
+   111→          targets: {
+   112→            include: {
+   113→              asset: {
+   114→                include: {
+   115→                  services: true,
+   116→                  vulnerabilities: {
+   117→                    orderBy: { severity: 'desc' },
+   118→                  },
+   119→                },
+   120→              },
+   121→            },
+   122→          },
+   123→        },
+   124→      },
+   125→    },
+   126→  });
+   127→
+   128→  if (!report) throw new Error('Report not found');
+   129→
+   130→  return formatReportData(report);
+   131→}
+   132→
+   133→async function loadScanData(scanId: string): Promise<any> {
+   134→  const scan = await db.scan.findUnique({
+   135→    where: { id: scanId },
+   136→    include: {
+   137→      targets: {
+   138→        include: {
+   139→          asset: {
+   140→            include: {
+   141→              services: true,
+   142→              vulnerabilities: {
+   143→                orderBy: { severity: 'desc' },
+   144→              },
+   145→            },
+   146→          },
+   147→        },
+   148→      },
+   149→      reports: {
+   150→        orderBy: { generatedAt: 'desc' },
+   151→        take: 1,
+   152→      },
+   153→    },
+   154→  });
+   155→
+   156→  if (!scan) throw new Error('Scan not found');
+   157→
+   158→  return formatScanData(scan);
+   159→}
+   160→
+   161→function formatReportData(report: any): any {
+   162→  const allVulns = report.scan?.targets?.flatMap((t: any) => 
+   163→    t.asset?.vulnerabilities || []
+   164→  ) || [];
+   165→  
+   166→  const allServices = report.scan?.targets?.flatMap((t: any) => 
+   167→    t.asset?.services || []
+   168→  ) || [];
+   169→
+   170→  return {
+   171→    title: report.title || 'Security Audit Report',
+   172→    generatedAt: report.generatedAt || new Date(),
+   173→    executiveSummary: report.executiveSummary,
+   174→    methodology: report.methodology,
+   175→    findingsSummary: report.findingsSummary ? JSON.parse(report.findingsSummary) : null,
+   176→    riskScore: report.riskScore,
+   177→    vulnerabilities: allVulns,
+   178→    services: allServices,
+   179→    targets: report.scan?.targets || [],
+   180→    recommendations: report.recommendations,
+   181→    networkFindings: report.networkFindings,
+   182→    webFindings: report.webFindings,
+   183→    attackPaths: report.attackPaths,
+   184→  };
+   185→}
+   186→
+   187→function formatScanData(scan: any): any {
+   188→  const allVulns = scan.targets?.flatMap((t: any) => 
+   189→    t.asset?.vulnerabilities || []
+   190→  ) || [];
+   191→  
+   192→  const allServices = scan.targets?.flatMap((t: any) => 
+   193→    t.asset?.services || []
+   194→  ) || [];
+   195→
+   196→  const vulnsBySeverity = {
+   197→    critical: allVulns.filter((v: any) => v.severity === 'CRITICAL').length,
+   198→    high: allVulns.filter((v: any) => v.severity === 'HIGH').length,
+   199→    medium: allVulns.filter((v: any) => v.severity === 'MEDIUM').length,
+   200→    low: allVulns.filter((v: any) => v.severity === 'LOW').length,
+   201→    info: allVulns.filter((v: any) => v.severity === 'INFO').length,
+   202→  };
+   203→
+   204→  const riskScore = Math.min(100, Math.round(
+   205→    (vulnsBySeverity.critical * 25 + 
+   206→     vulnsBySeverity.high * 15 + 
+   207→     vulnsBySeverity.medium * 8 + 
+   208→     vulnsBySeverity.low * 3 +
+   209→     vulnsBySeverity.info * 0.5)
+   210→  ));
+   211→
+   212→  return {
+   213→    title: `Security Scan Report - ${scan.name || scan.id}`,
+   214→    generatedAt: scan.createdAt || new Date(),
+   215→    vulnerabilities: allVulns,
+   216→    services: allServices,
+   217→    targets: scan.targets || [],
+   218→    riskScore,
+   219→    vulnsBySeverity,
+   220→    scanType: scan.scanType,
+   221→    status: scan.status,
+   222→  };
+   223→}
+   224→
+   225→// ============================================================================
+   226→// HTML Report Generation
+   227→// ============================================================================
+   228→
+   229→function generateReportHTML(data: any): string {
+   230→  const vulns = data.vulnerabilities || [];
+   231→  const services = data.services || [];
+   232→  const targets = data.targets || [];
+   233→  
+   234→  // Calculate statistics
+   235→  const stats = {
+   236→    critical: vulns.filter((v: any) => v.severity === 'CRITICAL').length,
+   237→    high: vulns.filter((v: any) => v.severity === 'HIGH').length,
+   238→    medium: vulns.filter((v: any) => v.severity === 'MEDIUM').length,
+   239→    low: vulns.filter((v: any) => v.severity === 'LOW').length,
+   240→    info: vulns.filter((v: any) => v.severity === 'INFO').length,
+   241→  };
+   242→  
+   243→  const totalVulns = Object.values(stats).reduce((a: number, b: number) => a + b, 0);
+   244→  const riskScore = data.riskScore || calculateRiskScore(stats);
+   245→  const riskLevel = getRiskLevel(riskScore);
+   246→
+   247→  const generatedAt = data.generatedAt ? new Date(data.generatedAt).toLocaleString() : new Date().toLocaleString();
+   248→
+   249→  return `<!DOCTYPE html>
+   250→<html lang="en">
+   251→<head>
+   252→  <meta charset="UTF-8">
+   253→  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+   254→  <title>SECURITI Security Audit Report</title>
+   255→  <style>
+   256→    @page {
+   257→      size: A4;
+   258→      margin: 20mm 15mm;
+   259→    }
+   260→    
+   261→    * {
+   262→      margin: 0;
+   263→      padding: 0;
+   264→      box-sizing: border-box;
+   265→    }
+   266→    
+   267→    body {
+   268→      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+   269→      font-size: 10pt;
+   270→      line-height: 1.5;
+   271→      color: #1e293b;
+   272→      background: #ffffff;
+   273→    }
+   274→    
+   275→    /* Cover Page */
+   276→    .cover {
+   277→      page-break-after: always;
+   278→      display: flex;
+   279→      flex-direction: column;
+   280→      justify-content: center;
+   281→      align-items: center;
+   282→      min-height: 100vh;
+   283→      text-align: center;
+   284→      padding: 40px;
+   285→      background: linear-gradient(135deg, #1e3a5f 0%, #0f172a 100%);
+   286→      color: white;
+   287→    }
+   288→    
+   289→    .cover-logo {
+   290→      font-size: 48pt;
+   291→      font-weight: bold;
+   292→      letter-spacing: 4px;
+   293→      margin-bottom: 20px;
+   294→    }
+   295→    
+   296→    .cover-title {
+   297→      font-size: 28pt;
+   298→      font-weight: 600;
+   299→      margin-bottom: 30px;
+   300→      max-width: 600px;
+   301→    }
+   302→    
+   303→    .cover-meta {
+   304→      font-size: 12pt;
+   305→      opacity: 0.85;
+   306→      line-height: 2;
+   307→    }
+   308→    
+   309→    .cover-badge {
+   310→      display: inline-block;
+   311→      padding: 8px 24px;
+   312→      border-radius: 20px;
+   313→      font-size: 11pt;
+   314→      font-weight: 600;
+   315→      margin-top: 30px;
+   316→      background: rgba(255,255,255,0.15);
+   317→      border: 1px solid rgba(255,255,255,0.3);
+   318→    }
+   319→    
+   320→    /* Content Pages */
+   321→    .page {
+   322→      padding: 20px 0;
+   323→    }
+   324→    
+   325→    h1 {
+   326→      font-size: 22pt;
+   327→      color: #0f172a;
+   328→      border-bottom: 3px solid #3b82f6;
+   329→      padding-bottom: 10px;
+   330→      margin-bottom: 25px;
+   331→      page-break-after: avoid;
+   332→    }
+   333→    
+   334→    h2 {
+   335→      font-size: 16pt;
+   336→      color: #1e40af;
+   337→      margin-top: 30px;
+   338→      margin-bottom: 15px;
+   339→      padding-left: 12px;
+   340→      border-left: 4px solid #3b82f6;
+   341→      page-break-after: avoid;
+   342→    }
+   343→    
+   344→    h3 {
+   345→      font-size: 12pt;
+   346→      color: #334155;
+   347→      margin-top: 20px;
+   348→      margin-bottom: 10px;
+   349→      page-break-after: avoid;
+   350→    }
+   351→    
+   352→    p {
+   353→      margin-bottom: 12px;
+   354→      text-align: justify;
+   355→    }
+   356→    
+   357→    /* Executive Summary */
+   358→    .summary-grid {
+   359→      display: grid;
+   360→      grid-template-columns: repeat(4, 1fr);
+   361→      gap: 15px;
+   362→      margin: 25px 0;
+   363→    }
+   364→    
+   365→    .summary-card {
+   366→      background: #f8fafc;
+   367→      border-radius: 8px;
+   368→      padding: 18px;
+   369→      text-align: center;
+   370→      border: 1px solid #e2e8f0;
+   371→    }
+   372→    
+   373→    .summary-card-value {
+   374→      font-size: 28pt;
+   375→      font-weight: bold;
+   376→      line-height: 1;
+   377→    }
+   378→    
+   379→    .summary-card-label {
+   380→      font-size: 9pt;
+   381→      color: #64748b;
+   382→      margin-top: 6px;
+   383→      text-transform: uppercase;
+   384→      letter-spacing: 0.5px;
+   385→    }
+   386→    
+   387→    .critical { color: #dc2626; }
+   388→    .high { color: #ea580c; }
+   389→    .medium { color: #d97706; }
+   390→    .low { color: #2563eb; }
+   391→    .info { color: #6b7280; }
+   392→    
+   393→    /* Risk Score */
+   394→    .risk-section {
+   395→      background: linear-gradient(135deg, #fef3c7 0%, #fde68a 100%);
+   396→      border-radius: 10px;
+   397→      padding: 25px;
+   398→      margin: 25px 0;
+   399→      display: flex;
+   400→      align-items: center;
+   401→      gap: 30px;
+   402→    }
+   403→    
+   404→    .risk-score-circle {
+   405→      width: 90px;
+   406→      height: 90px;
+   407→      border-radius: 50%;
+   408→      display: flex;
+   409→      align-items: center;
+   410→      justify-content: center;
+   411→      font-size: 24pt;
+   412→      font-weight: bold;
+   413→      color: white;
+   414→      flex-shrink: 0;
+   415→    }
+   416→    
+   417→    .risk-critical { background: linear-gradient(135deg, #dc2626, #991b1b); }
+   418→    .risk-high { background: linear-gradient(135deg, #ea580c, #c2410c); }
+   419→    .risk-medium { background: linear-gradient(135deg, #d97706, #b45309); }
+   420→    .risk-low { background: linear-gradient(135deg, #2563eb, #1d4ed8); }
+   421→    
+   422→    .risk-details h3 {
+   423→      margin-top: 0;
+   424→      color: #92400e;
+   425→    }
+   426→    
+   427→    /* Tables */
+   428→    table {
+   429→      width: 100%;
+   430→      border-collapse: collapse;
+   431→      margin: 20px 0;
+   432→      font-size: 9pt;
+   433→      page-break-inside: avoid;
+   434→    }
+   435→    
+   436→    thead {
+   437→      background: #1e293b;
+   438→      color: white;
+   439→    }
+   440→    
+   441→    th {
+   442→      padding: 12px 10px;
+   443→      text-align: left;
+   444→      font-weight: 600;
+   445→      font-size: 9pt;
+   446→      text-transform: uppercase;
+   447→      letter-spacing: 0.3px;
+   448→    }
+   449→    
+   450→    td {
+   451→      padding: 10px;
+   452→      border-bottom: 1px solid #e2e8f0;
+   453→      vertical-align: top;
+   454→    }
+   455→    
+   456→    tbody tr:nth-child(even) {
+   457→      background: #f8fafc;
+   458→    }
+   459→    
+   460→    tbody tr:hover {
+   461→      background: #f1f5f9;
+   462→    }
+   463→    
+   464→    /* Severity Badges */
+   465→    .severity-badge {
+   466→      display: inline-block;
+   467→      padding: 3px 10px;
+   468→      border-radius: 12px;
+   469→      font-size: 8pt;
+   470→      font-weight: 600;
+   471→      text-transform: uppercase;
+   472→      letter-spacing: 0.3px;
+   473→    }
+   474→    
+   475→    .severity-critical {
+   476→      background: #fef2f2;
+   477→      color: #dc2626;
+   478→      border: 1px solid #fecaca;
+   479→    }
+   480→    
+   481→    .severity-high {
+   482→      background: #fff7ed;
+   483→      color: #ea580c;
+   484→      border: 1px solid #fed7aa;
+   485→    }
+   486→    
+   487→    .severity-medium {
+   488→      background: #fffbeb;
+   489→      color: #d97706;
+   490→      border: 1px solid #fde68a;
+   491→    }
+   492→    
+   493→    .severity-low {
+   494→      background: #eff6ff;
+   495→      color: #2563eb;
+   496→      border: 1px solid #bfdbfe;
+   497→    }
+   498→    
+   499→    .severity-info {
+   500→      background: #f9fafb;
+   501→      color: #6b7280;
+   502→      border: 1px solid #e5e7eb;
+   503→    }
+   504→    
+   505→    /* Findings Detail */
+   506→    .finding-item {
+   507→      margin: 20px 0;
+   508→      padding: 20px;
+   509→      background: #ffffff;
+   510→      border: 1px solid #e2e8f0;
+   511→      border-radius: 8px;
+   512→      page-break-inside: avoid;
+   513→    }
+   514→    
+   515→    .finding-header {
+   516→      display: flex;
+   517→      justify-content: space-between;
+   518→      align-items: flex-start;
+   519→      margin-bottom: 12px;
+   520→    }
+   521→    
+   522→    .finding-title {
+   523→      font-size: 11pt;
+   524→      font-weight: 600;
+   525→      color: #0f172a;
+   526→      flex: 1;
+   527→    }
+   528→    
+   529→    .finding-meta {
+   530→      font-size: 8pt;
+   531→      color: #64748b;
+   532→      margin-top: 4px;
+   533→    }
+   534→    
+   535→    .finding-description {
+   536→      color: #475569;
+   537→      margin-bottom: 15px;
+   538→      line-height: 1.6;
+   539→    }
+   540→    
+   541→    .finding-evidence {
+   542→      background: #f1f5f9;
+   543→      border-radius: 6px;
+   544→      padding: 12px;
+   545→      font-family: 'Courier New', monospace;
+   546→      font-size: 8pt;
+   547→      margin: 10px 0;
+   548→      overflow-x: auto;
+   549→      white-space: pre-wrap;
+   550→      word-wrap: break-word;
+   551→    }
+   552→    
+   553→    .finding-label {
+   554→      font-size: 8pt;
+   555→      font-weight: 600;
+   556→      color: #64748b;
+   557→      text-transform: uppercase;
+   558→      letter-spacing: 0.5px;
+   559→      margin-bottom: 4px;
+   560→    }
+   561→    
+   562→    /* Recommendations */
+   563→    .recommendation-item {
+   564→      background: #f0fdf4;
+   565→      border-left: 4px solid #22c55e;
+   566→      padding: 15px 18px;
+   567→      margin: 12px 0;
+   568→      border-radius: 0 8px 8px 0;
+   569→      page-break-inside: avoid;
+   570→    }
+   571→    
+   572→    .recommendation-item h4 {
+   573→      color: #166534;
+   574→      font-size: 10pt;
+   575→      margin-bottom: 8px;
+   576→    }
+   577→    
+   578→    .recommendation-item p {
+   579→      color: #3f6212;
+   580→      font-size: 9pt;
+   581→      margin-bottom: 0;
+   582→    }
+   583→    
+   584→    /* Target/Asset Info */
+   585→    .target-grid {
+   586→      display: grid;
+   587→      grid-template-columns: repeat(2, 1fr);
+   588→      gap: 12px;
+   589→      margin: 15px 0;
+   590→    }
+   591→    
+   592→    .target-card {
+   593→      background: #f8fafc;
+   594→      border: 1px solid #e2e8f0;
+   595→      border-radius: 6px;
+   596→      padding: 12px 15px;
+   597→    }
+   598→    
+   599→    .target-name {
+   600→      font-weight: 600;
+   601→      color: #1e293b;
+   602→      font-size: 10pt;
+   603→    }
+   604→    
+   605→    .target-url {
+   606→      font-size: 8pt;
+   607→      color: #64748b;
+   608→      word-break: break-all;
+   609→    }
+   610→    
+   611→    /* Footer */
+   612→    .footer {
+   613→      margin-top: 50px;
+   614→      padding-top: 20px;
+   615→      border-top: 2px solid #e2e8f0;
+   616→      text-align: center;
+   617→      font-size: 8pt;
+   618→      color: #94a3b8;
+   619→    }
+   620→    
+   621→    /* Section divider */
+   622→    .section-divider {
+   623→      page-break-before: always;
+   624→    }
+   625→    
+   626→    /* No break for these elements */
+   627→    .no-break {
+   628→      page-break-inside: avoid;
+   629→    }
+   630→    
+   631→    /* Print optimization */
+   632→    @media print {
+   633→      body {
+   634→        print-color-adjust: exact;
+   635→        -webkit-print-color-adjust: exact;
+   636→      }
+   637→    }
+   638→  </style>
+   639→</head>
+   640→<body>
+   641→
+   642→<!-- COVER PAGE -->
+   643→<div class="cover">
+   644→  <div class="cover-logo">SECURITI</div>
+   645→  <div class="cover-title">Enterprise Security Audit Report</div>
+   646→  <div class="cover-meta">
+   647→    <p><strong>Generated:</strong> ${generatedAt}</p>
+   648→    <p><strong>Report Type:</strong> Comprehensive Vulnerability Assessment</p>
+   649→    <p><strong>Classification:</strong> Confidential</p>
+   650→  </div>
+   651→  <div class="cover-badge">Risk Level: ${riskLevel.toUpperCase()} (${riskScore}/100)</div>
+   652→</div>
+   653→
+   654→<!-- EXECUTIVE SUMMARY -->
+   655→<div class="page section-divider">
+   656→  <h1>1. Executive Summary</h1>
+   657→  
+   658→  <p>This security audit report presents a comprehensive analysis of the assessed systems and applications. The assessment was conducted using industry-standard methodologies and tools to identify potential security vulnerabilities that could impact the confidentiality, integrity, and availability of your assets.</p>
+   659→  
+   660→  <div class="summary-grid no-break">
+   661→    <div class="summary-card">
+   662→      <div class="summary-card-value critical">${stats.critical}</div>
+   663→      <div class="summary-card-label">Critical</div>
+   664→    </div>
+   665→    <div class="summary-card">
+   666→      <div class="summary-card-value high">${stats.high}</div>
+   667→      <div class="summary-card-label">High</div>
+   668→    </div>
+   669→    <div class="summary-card">
+   670→      <div class="summary-card-value medium">${stats.medium}</div>
+   671→      <div class="summary-card-label">Medium</div>
+   672→    </div>
+   673→    <div class="summary-card">
+   674→      <div class="summary-card-value low">${stats.low}</div>
+   675→      <div class="summary-card-label">Low / Info</div>
+   676→    </div>
+   677→  </div>
+   678→  
+   679→  <div class="risk-section no-break">
+   680→    <div class="risk-score-circle risk-${riskLevel.toLowerCase()}">${riskScore}</div>
+   681→    <div class="risk-details">
+   682→      <h3>Overall Risk Score: ${riskLevel.toUpperCase()}</h3>
+   683→      <p>The overall risk score is calculated based on the number and severity of identified vulnerabilities, their potential business impact, and the ease of exploitation. A score of ${riskScore}/100 indicates a <strong>${riskLevel.toLowerCase()}</strong> risk level that requires ${getRiskAction(riskLevel)}.</p>
+   684→    </div>
+   685→  </div>
+   686→  
+   687→  ${data.executiveSummary ? `<div class="no-break"><h2>Assessment Overview</h2><p>${data.executiveSummary}</p></div>` : ''}
+   688→  
+   689→  <h2>Key Findings Summary</h2>
+   690→  <table>
+   691→    <thead>
+   692→      <tr>
+   693→        <th>Metric</th>
+   694→        <th>Value</th>
+   695→        <th>Assessment</th>
+   696→      </tr>
+   697→    </thead>
+   698→    <tbody>
+   699→      <tr>
+   700→        <td>Total Vulnerabilities</td>
+   701→        <td><strong>${totalVulns}</strong></td>
+   702→        <td>${totalVulns > 20 ? 'Requires Immediate Attention' : totalVulns > 10 ? 'Needs Review' : 'Acceptable Level'}</td>
+   703→      </tr>
+   704→      <tr>
+   705→        <td>Critical Issues</td>
+   706→        <td><strong class="critical">${stats.critical}</strong></td>
+   707→        <td>${stats.critical > 0 ? 'Immediate Remediation Required' : 'None Detected'}</td>
+   708→      </tr>
+   709→      <tr>
+   710→        <td>High Severity Issues</td>
+   711→        <td><strong class="high">${stats.high}</strong></td>
+   712→        <td>${stats.high > 5 ? 'Priority Attention Needed' : stats.high > 0 ? 'Schedule Fixes' : 'None Detected'}</td>
+   713→      </tr>
+   714→      <tr>
+   715→        <td>Targets Assessed</td>
+   716→        <td><strong>${targets.length}</strong></td>
+   717→        <td>${targets.length > 0 ? 'Complete' : 'No Targets'}</td>
+   718→      </tr>
+   719→      <tr>
+   720→        <td>Services Identified</td>
+   721→        <td><strong>${services.length}</strong></td>
+   722→        <td>${services.length > 0 ? 'Analysis Complete' : 'No Services'}</td>
+   723→      </tr>
+   724→    </tbody>
+   725→  </table>
+   726→</div>
+   727→
+   728→<!-- SCOPE & TARGETS -->
+   729→<div class="page section-divider">
+   730→  <h1>2. Assessment Scope & Targets</h1>
+   731→  
+   732→  <p>The following assets and endpoints were included in this security assessment. Each target was analyzed using multiple scanning techniques to ensure comprehensive coverage.</p>
+   733→  
+   734→  <div class="target-grid">
+   735→    ${targets.length > 0 ? targets.map((t: any) => `
+   736→      <div class="target-card no-break">
+   737→        <div class="target-name">${t.asset?.name || t.asset?.address || 'Unknown Target'}</div>
+   738→        <div class="target-url">${t.asset?.address || t.asset?.url || 'N/A'}</div>
+   739→        <div style="margin-top: 6px; font-size: 8pt; color: #64748b;">
+   740→          Type: ${t.asset?.type || 'Unknown'} | Services: ${(t.asset?.services || []).length}
+   741→        </div>
+   742→      </div>
+   743→    `).join('') : '<p>No targets defined for this assessment.</p>'}
+   744→  </div>
+   745→  
+   746→  ${services.length > 0 ? `
+   747→  <h2>Discovered Services</h2>
+   748→  <table>
+   749→    <thead>
+   750→      <tr>
+   751→        <th>Service</th>
+   752→        <th>Port</th>
+   753→        <th>Protocol</th>
+   754→        <th>Status</th>
+   755→        <th>Target</th>
+   756→      </tr>
+   757→    </thead>
+   758→    <tbody>
+   759→      ${services.slice(0, 30).map((s: any) => `
+   760→        <tr>
+   761→          <td><strong>${s.name || s.service || 'Unknown'}</strong></td>
+   762→          <td>${s.port || '-'}</td>
+   763→          <td>${s.protocol || '-'}</td>
+   764→          <td><span class="severity-badge ${s.status === 'open' ? 'severity-critical' : 'severity-info'}">${s.status || 'unknown'}</span></td>
+   765→          <td style="font-size: 8pt;">${s.asset?.address || s.target || '-'}</td>
+   766→        </tr>
+   767→      `).join('')}
+   768→    </tbody>
+   769→  </table>
+   770→  ` : ''}
+   771→</div>
+   772→
+   773→<!-- DETAILED FINDINGS -->
+   774→<div class="page section-divider">
+   775→  <h1>3. Detailed Vulnerability Findings</h1>
+   776→  
+   777→  <p>The following vulnerabilities were discovered during the security assessment. Each finding includes technical details, evidence, and recommended remediation actions.</p>
+   778→  
+   779→  ${vulns.length > 0 ? vulns.map((v: any, index: number) => `
+   780→    <div class="finding-item">
+   781→      <div class="finding-header">
+   782→        <div>
+   783→          <div class="finding-title">#${index + 1} ${v.title || v.name || 'Unnamed Vulnerability'}</div>
+   784→          <div class="finding-meta">
+   785→            CVE: ${v.cveId || 'N/A'} | Category: ${v.category || 'General'} | 
+   786→            Status: ${v.verificationStatus || 'Unverified'}
+   787→          </div>
+   788→        </div>
+   789→        <span class="severity-badge severity-${(v.severity || 'info').toLowerCase()}">${v.severity || 'INFO'}</span>
+   790→      </div>
+   791→      
+   792→      <div class="finding-description">
+   793→        <p>${v.description || 'No description available for this vulnerability.'}</p>
+   794→      </div>
+   795→      
+   796→      ${v.location || v.url || v.target ? `
+   797→      <div>
+   798→        <div class="finding-label">Affected Location</div>
+   799→        <div style="font-size: 9pt; color: #0369a1; word-break: break-all;">
+   800→          ${v.location || v.url || v.target || 'N/A'}
+   801→        </div>
+   802→      </div>
+   803→      ` : ''}
+   804→      
+   805→      ${v.payload || v.evidence || v.poc ? `
+   806→      <div style="margin-top: 12px;">
+   807→        <div class="finding-label">Evidence / Payload</div>
+   808→        <div class="finding-evidence">${escapeHtml(v.payload || v.evidence || v.poc || '')}</div>
+   809→      </div>
+   810→      ` : ''}
+   811→      
+   812→      ${v.recommendation || v.remediation ? `
+   813→      <div class="recommendation-item" style="margin-top: 15px;">
+   814→        <h4>Recommendation</h4>
+   815→        <p>${v.recommendation || v.remediation || ''}</p>
+   816→      </div>
+   817→      ` : ''}
+   818→      
+   819→      ${v.cvssScore ? `
+   820→      <div style="margin-top: 12px; font-size: 8pt; color: #64748b;">
+   821→        <strong>CVSS Score:</strong> ${v.cvssScore} | 
+   822→        <strong>Impact:</strong> ${getImpactLabel(v.cvssScore)}
+   823→      </div>
+   824→      ` : ''}
+   825→    </div>
+   826→  `).join('') : `
+   827→    <div style="text-align: center; padding: 40px; color: #64748b;">
+   828→      <p style="font-size: 14pt;">No Vulnerabilities Detected</p>
+   829→      <p>The assessment did not find any security issues in the scanned targets.</p>
+   830→    </div>
+   831→  `}
+   832→</div>
+   833→
+   834→<!-- RECOMMENDATIONS -->
+   835→<div class="page section-divider">
+   836→  <h1>4. Recommendations & Remediation Plan</h1>
+   837→  
+   838→  <p>Based on the findings of this security assessment, the following prioritized recommendations are provided to improve the overall security posture.</p>
+   839→  
+   840→  <h2>Immediate Actions (Critical & High)</h2>
+   841→  ${vulns.filter((v: any) => ['CRITICAL', 'HIGH'].includes(v.severity)).length > 0 ? `
+   842→    <div>
+   843→      ${vulns.filter((v: any) => ['CRITICAL', 'HIGH'].includes(v.severity)).map((v: any) => `
+   844→        <div class="recommendation-item">
+   845→          <h4>${v.title || v.name || 'Critical Issue'}</h4>
+   846→          <p>${v.recommendation || v.remediation || `Address this ${v.severity.toLowerCase()} priority vulnerability immediately to prevent potential exploitation.`}</p>
+   847→        </div>
+   848→      `).join('')}
+   849→    </div>
+   850→  ` : '<p style="color: #16a34a;">No critical or high-priority issues requiring immediate action.</p>'}
+   851→  
+   852→  <h2>Short-term Improvements (Medium)</h2>
+   853→  ${vulns.filter((v: any) => v.severity === 'MEDIUM').length > 0 ? `
+   854→    <div>
+   855→      ${vulns.filter((v: any) => v.severity === 'MEDIUM').map((v: any) => `
+   856→        <div class="recommendation-item" style="background: #fffbeb; border-left-color: #f59e0b;">
+   857→          <h4 style="color: #92400e;">${v.title || v.name || 'Medium Issue'}</h4>
+   858→          <p style="color: #78350f;">${v.recommendation || v.remediation || `Plan remediation for this medium-severity issue within the next sprint cycle.`}</p>
+   859→        </div>
+   860→      `).join('')}
+   861→    </div>
+   862→  ` : '<p style="color: #16a34a;">No medium-priority issues at this time.</p>'}
+   863→  
+   864→  <h2>General Security Recommendations</h2>
+   865→  <div class="recommendation-item">
+   866→    <h4>Implement Security Headers</h4>
+   867→    <p>Ensure all web applications implement essential security headers including Content-Security-Policy, X-Frame-Options, X-Content-Type-Options, and Strict-Transport-Security.</p>
+   868→  </div>
+   869→  <div class="recommendation-item">
+   870→    <h4>Input Validation</h4>
+   871→    <p>Implement robust input validation and output encoding on all user-supplied data to prevent injection attacks such as XSS, SQLi, and command injection.</p>
+   872→  </div>
+   873→  <div class="recommendation-item">
+   874→    <h4>Regular Security Assessments</h4>
+   875→    <p>Schedule regular security assessments and penetration tests to continuously monitor and improve your security posture. We recommend quarterly assessments for production systems.</p>
+   876→  </div>
+   877→  <div class="recommendation-item">
+   878→    <h4>Keep Systems Updated</h4>
+   879→    <p>Maintain an active patch management program to ensure all systems, frameworks, and dependencies are updated promptly when security patches are released.</p>
+   880→  </div>
+   881→  <div class="recommendation-item">
+   882→    <h4>Monitoring & Logging</h4>
+   883→    <p>Implement comprehensive security monitoring and centralized logging to detect and respond to security incidents in real-time.</p>
+   884→  </div>
+   885→</div>
+   886→
+   887→${data.methodology ? `
+   888→<!-- METHODOLOGY -->
+   889→<div class="page section-divider">
+   890→  <h1>5. Assessment Methodology</h1>
+   891→  <p>${data.methodology}</p>
+   892→</div>
+   893→` : ''}
+   894→
+   895→${data.networkFindings || data.webFindings ? `
+   896→<!-- TECHNICAL DETAILS -->
+   897→<div class="page section-divider">
+   898→  <h1>6. Technical Analysis Details</h1>
+   899→  
+   900→  ${data.networkFindings ? `
+   901→  <h2>Network Findings</h2>
+   902→  <div style="background: #f8fafc; padding: 15px; border-radius: 8px; white-space: pre-wrap; font-size: 9pt;">${data.networkFindings}</div>
+   903→  ` : ''}
+   904→  
+   905→  ${data.webFindings ? `
+   906→  <h2>Web Application Findings</h2>
+   907→  <div style="background: #f8fafc; padding: 15px; border-radius: 8px; white-space: pre-wrap; font-size: 9pt;">${data.webFindings}</div>
+   908→  ` : ''}
+   909→</div>
+   910→` : ''}
+   911→
+   912→${data.attackPaths ? `
+   913→<!-- ATTACK PATHS -->
+   914→<div class="page section-divider">
+   915→  <h1>7. Attack Path Analysis</h1>
+   916→  <div style="background: #fef2f2; padding: 15px; border-radius: 8px; border: 1px solid #fecaca; white-space: pre-wrap; font-size: 9pt;">${data.attackPaths}</div>
+   917→</div>
+   918→` : ''}
+   919→
+   920→<!-- FOOTER -->
+   921→<div class="footer">
+   922→  <p><strong>SECURITI Enterprise Security Audit Platform</strong></p>
+   923→  <p>This report is auto-generated and intended for authorized personnel only.</p>
+   924→  <p>Generated on ${generatedAt} | Report ID: ${Date.now().toString(36).toUpperCase()}</p>
+   925→</div>
+   926→
+   927→</body>
+   928→</html>`;
+   929→}
+   930→
+   931→// ============================================================================
+   932→// Helper Functions
+   933→// ============================================================================
+   934→
+   935→function calculateRiskScore(stats: Record<string, number>): number {
+   936→  return Math.min(100, Math.round(
+   937→    (stats.critical * 25 + 
+   938→     stats.high * 15 + 
+   939→     stats.medium * 8 + 
+   940→     stats.low * 3 +
+   941→     stats.info * 0.5)
+   942→  ));
+   943→}
+   944→
+   945→function getRiskLevel(score: number): string {
+   946→  if (score >= 70) return 'Critical';
+   947→  if (score >= 50) return 'High';
+   948→  if (score >= 30) return 'Medium';
+   949→  if (score > 0) return 'Low';
+   950→  return 'Minimal';
+   951→}
+   952→
+   953→function getRiskAction(level: string): string {
+   954→  switch (level.toLowerCase()) {
+   955→    case 'critical': 'immediate attention and remediation';
+   956→    case 'high': 'priority remediation within 24-72 hours';
+   957→    case 'medium': 'scheduled remediation within 1-2 weeks';
+   958→    case 'low': 'remediation in normal maintenance cycles';
+   959→    default: 'monitoring and awareness';
+   960→  }
+   961→}
+   962→
+   963→function getImpactLabel(cvssScore: number): string {
+   964→  if (cvssScore >= 9) return 'Critical Impact';
+   965→  if (cvssScore >= 7) return 'High Impact';
+   966→  if (cvssScore >= 4) return 'Medium Impact';
+   967→  if (cvssScore > 0) return 'Low Impact';
+   968→  return 'Minimal Impact';
+   969→}
+   970→
+   971→function escapeHtml(text: string): string {
+   972→  return text
+   973→    .replace(/&/g, '&amp;')
+   974→    .replace(/</g, '&lt;')
+   975→    .replace(/>/g, '&gt;')
+   976→    .replace(/"/g, '&quot;')
+   977→    .replace(/'/g, '&#039;');
+   978→}
+   979→

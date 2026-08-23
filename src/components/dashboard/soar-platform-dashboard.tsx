@@ -42,8 +42,8 @@ import {
   Mail,
   MessageSquare,
   Bug,
-  Virus,
-  Phishing,
+  ShieldOff,
+  Fish,
   HardDrive,
   UserX,
   Skull,
@@ -232,8 +232,8 @@ const STATUS_COLORS: Record<string, string> = {
 };
 
 const CATEGORY_ICONS: Record<string, React.ReactNode> = {
-  malware: <Virus className="h-4 w-4" />,
-  phishing: <Phishing className="h-4 w-4" />,
+  malware: <ShieldOff className="h-4 w-4" />,
+  phishing: <Fish className="h-4 w-4" />,
   'data-breach': <HardDrive className="h-4 w-4" />,
   ddos: <Network className="h-4 w-4" />,
   'insider-threat': <UserX className="h-4 w-4" />,

@@ -212,7 +212,7 @@ function analyzeArtifactDeletion(
   filesystemState: {
     deletedFiles: Array<{ path: string; deletionTime: Date; size?: number }>;
     existingFiles: Array<{ path: string; size: number; modified: Date; created: Date }>;
-    eventLogs: Array<{ eventId: string; timestamp: Date; eventType: string; details: Record<string, any> };
+    eventLogs: Array<{ eventId: string; timestamp: Date; eventType: string; details: Record<string, unknown> };
     registrySnapshots?: Array<{ timestamp: Date; keys: string[] }>;
   }
 ): ArtifactDeletionAnalysis {

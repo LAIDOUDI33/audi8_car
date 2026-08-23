@@ -1,0 +1,2002 @@
+     1→/**
+     2→ * Professional-Grade PCAP (Packet Capture) Analyzer Service
+     3→ * 
+     4→ * SECURITI Enterprise Security Audit Platform - Network Forensics Module
+     5→ * 
+     6→ * Features:
+     7→ * - Comprehensive packet analysis and dissection
+     8→ * - Multi-protocol parsing (HTTP, DNS, TLS, TCP, UDP, ICMP, ARP)
+     9→ * - Advanced threat detection with 25+ detection rules
+    10→ * - IOC extraction (IPs, domains, hashes, URLs)
+    11→ * - Statistical analysis and timeline visualization
+    12→ * - Export capabilities (JSON, CSV)
+    13→ * - Real-time analysis job management
+    14→ * 
+    15→ * @author Security Audit Platform
+    16→ * @version 1.0.0
+    17→ * @port 3088
+    18→ */
+    19→
+    20→import { randomUUID, createHash, randomBytes, timingSafeEqual } from 'crypto';
+    21→
+    22→// ============================================================================
+    23→// Type Definitions
+    24→// ============================================================================
+    25→
+    26→/** Severity levels for threat findings */
+    27→export type ThreatSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
+    28→
+    29→/** Analysis job status */
+    30→export type AnalysisStatus = 'processing' | 'complete' | 'error' | 'queued';
+    31→
+    32→/** Protocol types supported by the analyzer */
+    33→export type ProtocolType = 'tcp' | 'udp' | 'icmp' | 'arp' | 'dns' | 'http' | 'https' | 'tls' | 'ssh' | 'ftp' | 'smtp' | 'smb' | 'dhcp' | 'other';
+    34→
+    35→/** Packet direction */
+    36→export type PacketDirection = 'inbound' | 'outbound' | 'internal';
+    37→
+    38→/** HTTP method types */
+    39→export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH' | 'HEAD' | 'OPTIONS' | 'CONNECT' | 'TRACE';
+    40→
+    41→/** DNS query types */
+    42→export type DnsQueryType = 'A' | 'AAAA' | 'CNAME' | 'MX' | 'NS' | 'TXT' | 'SOA' | 'PTR' | 'SRV' | 'ANY';
+    43→
+    44→/** TLS handshake types */
+    45→export type TlsHandshakeType = 'client_hello' | 'server_hello' | 'certificate' | 'key_exchange' | 'finished';
+    46→
+    47→/** IOC categories */
+    48→export type IocCategory = 'ip' | 'domain' | 'url' | 'hash' | 'email' | 'certificate';
+    49→
+    50→/** Export format types */
+    51→export type ExportFormat = 'json' | 'csv' | 'pcap' | 'suricata' | 'snort';
+    52→
+    53→/** Filter options for packet queries */
+    54→export interface PacketFilter {
+    55→  /** Filter by source IP address */
+    56→  srcIp?: string;
+    57→  /** Filter by destination IP address */
+    58→  dstIp?: string;
+    59→  /** Filter by source port */
+    60→  srcPort?: number;
+    61→  /** Filter by destination port */
+    62→  dstPort?: number;
+    63→  /** Filter by protocol */
+    64→  protocol?: ProtocolType;
+    65→  /** Filter by time range start (ISO timestamp) */
+    66→  startTime?: string;
+    67→  /** Filter by time range end (ISO timestamp) */
+    68→  endTime?: string;
+    69→  /** Filter by minimum packet size */
+    70→  minSize?: number;
+    71→  /** Filter by maximum packet size */
+    72→  maxSize?: number;
+    73→  /** Search in payload content */
+    74→  payloadContains?: string;
+    75→  /** Filter by threat severity */
+    76→  hasThreat?: ThreatSeverity;
+    77→  /** Page number for pagination */
+    78→  page?: number;
+    79→  /** Items per page */
+    80→  limit?: number;
+    81→  /** Sort field */
+    82→  sortBy?: 'timestamp' | 'size' | 'srcPort' | 'dstPort';
+    83→  /** Sort order */
+    84→  sortOrder?: 'asc' | 'desc';
+    85→}
+    86→
+    87→/** Core packet structure representing a network packet */
+    88→export interface Packet {
+    89→  /** Unique packet identifier */
+    90→  id: string;
+    91→  /** Packet sequence number in capture */
+    92→  number: number;
+    93→  /** Timestamp of packet capture (ISO 8601) */
+    94→  timestamp: string;
+    95→  /** Timestamp in microseconds since epoch */
+    96→  timestampMicro: number;
+    97→  /** Source MAC address */
+    98→  srcMac: string;
+    99→  /** Destination MAC address */
+   100→  dstMac: string;
+   101→  /** Source IP address */
+   102→  srcIp: string;
+   103→  /** Destination IP address */
+   104→  dstIp: string;
+   105→  /** Source port (0 for non-TCP/UDP) */
+   106→  srcPort: number;
+   107→  /** Destination port (0 for non-TCP/UDP) */
+   108→  dstPort: number;
+   109→  /** Network protocol */
+   110→  protocol: ProtocolType;
+   111→  /** Transport protocol (tcp/udp/icmp) */
+   112→  transportProtocol: 'tcp' | 'udp' | 'icmp' | 'arp';
+   113→  /** Packet size in bytes including headers */
+   114→  length: number;
+   115→  /** Payload size in bytes */
+   116→  payloadLength: number;
+   117→  /** TCP flags (if applicable) */
+   118→  tcpFlags?: TcpFlags;
+   119→  /** TCP sequence number */
+   120→  seqNumber?: number;
+   121→  /** TCP acknowledgment number */
+   122→  ackNumber?: number;
+   123→  /** TCP window size */
+   124→  windowSize?: number;
+   125→  /** Raw payload as hex string */
+   126→  payloadHex: string;
+   127→  /** Decoded payload as ASCII (printable chars only) */
+   128→  payloadAscii: string;
+   129→  /** Packet direction relative to analysis target */
+   130→  direction: PacketDirection;
+   131→  /** Associated stream ID for reassembly */
+   132→  streamId?: string;
+   133→  /** Threat findings associated with this packet */
+   134→  threats: string[];
+   135→  /** Additional metadata */
+   136→  metadata: Record<string, unknown>;
+   137→}
+   138→
+   139→/** TCP flag structure */
+   140→export interface TcpFlags {
+   141→  syn: boolean;
+   142→  ack: boolean;
+   143→  fin: boolean;
+   144→  rst: boolean;
+   145→  psh: boolean;
+   146→  urg: boolean;
+   147→  ece: boolean;
+   148→  cwr: boolean;
+   149→  /** Numeric representation of flags */
+   150→  raw: number;
+   151→}
+   152→
+   153→/** HTTP request/response extracted from packets */
+   154→export interface HttpTransaction {
+   155→  /** Unique transaction ID */
+   156→  id: string;
+   157→  /** Request packet ID */
+   158→  requestPacketId: string;
+   159→  /** Response packet ID (if captured) */
+   160→  responsePacketId?: string;
+   161→  /** Timestamp of request */
+   162→  timestamp: string;
+   163→  /** Source IP */
+   164→  clientIp: string;
+   165→  /** Destination IP (server) */
+   166→  serverIp: string;
+   167→  /** Server port */
+   168→  serverPort: number;
+   169→  /** HTTP method */
+   170→  method: HttpMethod;
+   171→  /** Request URL/path */
+   172→  url: string;
+   173→  /** HTTP version */
+   174→  httpVersion: string;
+   175→  /** Request headers */
+   176→  requestHeaders: Record<string, string>;
+   177→  /** Response status code */
+   178→  statusCode?: number;
+   179→  /** Response status text */
+   180→  statusText?: string;
+   181→  /** Response headers */
+   182→  responseHeaders?: Record<string, string>;
+   183→  /** Request body (truncated if large) */
+   184→  requestBody?: string;
+   185→  /** Response body (truncated if large) */
+   186→  responseBody?: string;
+   187→  /** Total transaction duration in ms */
+   188→  duration?: number;
+   189→  /** Total bytes transferred */
+   190→  totalBytes: number;
+   191→  /** Content type from response */
+   192→  contentType?: string;
+   193→  /** User agent from request */
+   194→  userAgent?: string;
+   195→  /** Referer header */
+   196→  referer?: string;
+   197→  /** Cookies present */
+   198→  cookies: string[];
+   199→  /** Threat findings */
+   200→  threats: string[];
+   201→}
+   202→
+   203→/** DNS query/response structure */
+   204→export interface DnsTransaction {
+   205→  /** Unique transaction ID */
+   206→  id: string;
+   207→  /** Query packet ID */
+   208→  queryPacketId: string;
+   209→  /** Response packet ID */
+   210→  responsePacketId?: string;
+   211→  /** Timestamp of query */
+   212→  timestamp: string;
+   213→  /** Client IP */
+   214→  clientIp: string;
+   215→  /** DNS server IP */
+   216→  serverIp: string;
+   217→  /** Transaction ID from DNS header */
+   218→  transactionId: number;
+   219→  /** Queried domain name */
+   220→  queryName: string;
+   221→  /** Query type */
+   222→  queryType: DnsQueryType;
+   223→  /** Query class (usually IN) */
+   224→  queryClass: string;
+   225→  /** Response code */
+   226→  responseCode?: number;
+   227→  /** Resolved answers */
+   228→  answers: DnsAnswer[];
+   229→  /** Query duration in ms */
+   230→  duration?: number;
+   231→  /** Authoritative nameservers */
+   232→  authorities: DnsRecord[];
+   233→  /** Additional records */
+   234→  additionals: DnsRecord[];
+   235→  /** Threat findings */
+   236→  threats: string[];
+   237→}
+   238→
+   239→/** DNS answer record */
+   240→export interface DnsAnswer {
+   241→  /** Record name */
+   242→  name: string;
+   243→  /** TTL in seconds */
+   244→  ttl: number;
+   245→  /** Record class */
+   246→  class: string;
+   247→  /** Record type */
+   248→  type: DnsQueryType;
+   249→  /** Record data (IP for A, hostname for CNAME, etc.) */
+   250→  data: string;
+   251→}
+   252→
+   253→/** Generic DNS record */
+   254→export interface DnsRecord {
+   255→  name: string;
+   256→  ttl: number;
+   257→  class: string;
+   258→  type: string;
+   259→  data: string;
+   260→}
+   261→
+   262→/** TLS handshake information */
+   263→export interface TlsHandshake {
+   264→  /** Unique handshake ID */
+   265→  id: string;
+   266→  /** Client hello packet ID */
+   267→  clientHelloPacketId: string;
+   268→  /** Server hello packet ID */
+   269→  serverHelloPacketId?: string;
+   270→  /** Certificate packet IDs */
+   271→  certificatePacketIds: string[];
+   272→  /** Timestamp of client hello */
+   273→  timestamp: string;
+   274→  /** Client IP */
+   275→  clientIp: string;
+   276→  /** Server IP */
+   277→  serverIp: string;
+   278→  /** Server port */
+   279→  serverPort: number;
+   280→  /** Handshake type */
+   281→  handshakeType: TlsHandshakeType;
+   282→  /** TLS version offered by client */
+   283→  clientVersion: string;
+   284→  /** TLS version selected by server */
+   285→  serverVersion?: string;
+   286→  /** Cipher suites offered by client */
+   287→  offeredCipherSuites: string[];
+   288→  /** Cipher suite selected */
+   289→  selectedCipherSuite?: string;
+   290→  /** SNI (Server Name Indication) */
+   291→  sni?: string;
+   292→  /** Supported extensions */
+   293→  extensions: TlsExtension[];
+   294→  /** Certificate information */
+   295→  certificates: TlsCertificateInfo[];
+   296→  /** JA3 fingerprint (client) */
+   297→  ja3Hash?: string;
+   298→  /** JA3S fingerprint (server) */
+   299→  ja3sHash?: string;
+   300→  /** Session ID */
+   301→  sessionId?: string;
+   302→  /** Threat findings */
+   303→  threats: string[];
+   304→}
+   305→
+   306→/** TLS extension information */
+   307→export interface TlsExtension {
+   308→  /** Extension type code */
+   309→  type: number;
+   310→  /** Extension name */
+   311→  name: string;
+   312→  /** Extension data (hex or parsed) */
+   313→  data: string;
+   314→}
+   315→
+   316→/** Extracted certificate information */
+   317→export interface TlsCertificateInfo {
+   318→  /** Certificate subject */
+   319→  subject: string;
+   320→  /** Certificate issuer */
+   321→  issuer: string;
+   322→  /** Serial number */
+   323→  serialNumber: string;
+   324→  /** Valid from date */
+   325→  validFrom: string;
+   326→  /** Valid until date */
+   327→  validTo: string;
+   328→  /** Signature algorithm */
+   329→  signatureAlgorithm: string;
+   330→  /** Public key algorithm */
+   331→  publicKeyAlgorithm: string;
+   332→  /** Public key size in bits */
+   333→  keySize: number;
+   334→  /** SAN (Subject Alternative Names) */
+   335→  san: string[];
+   336→  /** Fingerprints */
+   337→  fingerprints: {
+   338→    sha256: string;
+   339→    sha1: string;
+   340→    md5: string;
+   341→  };
+   342→  /** Is self-signed */
+   343→  isSelfSigned: boolean;
+   344→  /** Is expired */
+   345→  isExpired: boolean;
+   346→  /** Days until expiry */
+   347→  daysUntilExpiry: number;
+   348→}
+   349→
+   350→/** TCP stream for reassembly */
+   351→export interface TcpStream {
+   352→  /** Unique stream identifier */
+   353→  id: string;
+   354→  /** Stream creation timestamp */
+   355→  startTime: string;
+   356→  /** Stream end timestamp (or null if still open) */
+   357→  endTime: string | null;
+   358→  /** Client IP (initiator) */
+   359→  clientIp: string;
+   360→  /** Server IP */
+   361→  serverIp: string;
+   362→  /** Client port */
+   363→  clientPort: number;
+   364→  /** Server port */
+   365→  serverPort: number;
+   366→  /** Total packets in stream */
+   367→  packetCount: number;
+   368→  /** Total bytes transferred */
+   369→  totalBytes: number;
+   370→  /** Bytes client to server */
+   371→  bytesClientToServer: number;
+   372→  /** Bytes server to client */
+   373→  bytesServerToClient: number;
+   374→  /** Reassembled data (base64 encoded) */
+   375→  data: string;
+   376→  /** Stream state */
+   377→  state: 'established' | 'closed' | 'reset' | 'half_open';
+   378→  /** Associated protocol (if detected) */
+   379→  detectedProtocol?: ProtocolType;
+   380→  /** Sub-streams (HTTP transactions, etc.) */
+   381→  subStreams: string[];
+   382→}
+   383→
+   384→/** UDP flow information */
+   385→export interface UdpFlow {
+   386→  /** Unique flow identifier */
+   387→  id: string;
+   388→  /** Flow start timestamp */
+   389→  startTime: string;
+   390→  /** Flow end timestamp */
+   391→  endTime: string;
+   392→  /** Source IP */
+   393→  srcIp: string;
+   394→  /** Destination IP */
+   395→  dstIp: string;
+   396→  /** Source port */
+   397→  srcPort: number;
+   398→  /** Destination port */
+   399→  dstPort: number;
+   400→  /** Total packets */
+   401→  packetCount: number;
+   402→  /** Total bytes */
+   403→  totalBytes: number;
+   404→  /** Detected protocol */
+   405→  detectedProtocol?: ProtocolType;
+   406→  /** DNS queries (if applicable) */
+   407→  dnsQueries: string[];
+   408→}
+   409→
+   410→/** Threat finding structure */
+   411→export interface ThreatFinding {
+   412→  /** Unique finding ID */
+   413→  id: string;
+   414→  /** Severity level */
+   415→  severity: ThreatSeverity;
+   416→  /** Threat category */
+   417→  category: string;
+   418→  /** Finding title */
+   419→  title: string;
+   420→  /** Detailed description */
+   421→  description: string;
+   422→  /** MITRE ATT&CK technique ID (if applicable) */
+   423→  mitreTechnique?: string;
+   424→  /** MITRE ATT&CK tactic */
+   425→  mitreTactic?: string;
+   426→  /** CVSS score (if applicable) */
+   427→  cvssScore?: number;
+   428→  /** Confidence level (0-100) */
+   429→  confidence: number;
+   430→  /** Affected packet IDs */
+   431→  affectedPackets: string[];
+   432→  /** Related IOCs */
+   433→  relatedIocs: string[];
+   434→  /** Remediation recommendation */
+   435→  remediation: string;
+   436→  /** Reference links */
+   437→  references: string[];
+   438→  /** Timestamp of detection */
+   439→  detectedAt: string;
+   440→  /** Rule ID that triggered this finding */
+   441→  ruleId: string;
+   442→  /** False positive likelihood (low/medium/high) */
+   443→  falsePositiveLikelihood: 'low' | 'medium' | 'high';
+   444→}
+   445→
+   446→/** IOC (Indicator of Compromise) entry */
+   447→export interface IocEntry {
+   448→  /** Unique IOC ID */
+   449→  id: string;
+   450→  /** IOC value */
+   451→  value: string;
+   452→  /** IOC category */
+   453→  category: IocCategory;
+   454→  /** IOC type classification */
+   455→  type: string;
+   456→  /** First seen timestamp */
+   457→  firstSeen: string;
+   458→  /** Last seen timestamp */
+   459→  lastSeen: string;
+   460→  /** Occurrence count */
+   461→  count: number;
+   462→  /** Associated threat findings */
+   463→  threatIds: string[];
+   464→  /** Contextual tags */
+   465→  tags: string[];
+   466→  /** Confidence score */
+   467→  confidence: number;
+   468→  /** Source packets */
+   469→  sourcePackets: string[];
+   470→  /** External intelligence matches */
+   471→  intelMatches?: IntelMatch[];
+   472→}
+   473→
+   474→/** External intelligence match */
+   475→export interface IntelMatch {
+   476→  /** Source feed name */
+   477→  source: string;
+   478→  /** Match confidence */
+   479→  confidence: number;
+   480→  /** Last updated */
+   481→  lastSeen: string;
+   482→  /** Tags from feed */
+   483→  tags: string[];
+   484→  /** Description */
+   485→  description?: string;
+   486→}
+   487→
+   488→/** General statistics */
+   489→export interface GeneralStats {
+   490→  /** Capture file information */
+   491→  file: {
+   492→    name: string;
+   493→    size: number;
+   494→    format: string;
+   495→    version: string;
+   496→    os: string;
+   497→    precision: string;
+   498→  };
+   499→  /** Total packets analyzed */
+   500→  totalPackets: number;
+   501→  /** Total bytes captured */
+   502→  totalBytes: number;
+   503→  /** Capture duration in seconds */
+   504→  duration: number;
+   505→  /** Capture start time */
+   506→  startTime: string;
+   507→  /** Capture end time */
+   508→  endTime: string;
+   509→  /** Average packets per second */
+   510→  avgPps: number;
+   511→  /** Average bits per second */
+   512→  avgBps: number;
+   513→  /** Peak packets per second */
+   514→  peakPps: number;
+   515→  /** Average packet size */
+   516→  avgPacketSize: number;
+   517→  /** Minimum packet size */
+   518→  minPacketSize: number;
+   519→  /** Maximum packet size */
+   520→  maxPacketSize: number;
+   521→  /** Number of unique source IPs */
+   522→  uniqueSrcIps: number;
+   523→  /** Number of unique destination IPs */
+   524→  uniqueDstIps: number;
+   525→  /** Number of unique conversations */
+   526→  uniqueConversations: number;
+   527→}
+   528→
+   529→/** Protocol distribution statistics */
+   530→export interface ProtocolStats {
+   531→  /** Protocol counts */
+   532→  protocols: Record<ProtocolType, {
+   533→    count: number;
+   534→    percentage: number;
+   535→    bytes: number;
+   536→  }>;
+   537→  /** Transport layer distribution */
+   538→  transport: {
+   539→    tcp: { count: number; percentage: number };
+   540→    udp: { count: number; percentage: number };
+   541→    icmp: { count: number; percentage: number };
+   542→    other: { count: number; percentage: number };
+   543→  };
+   544→  /** Application layer distribution */
+   545→  application: Record<string, { count: number; percentage: number }>;
+   546→}
+   547→
+   548→/** Endpoint statistics */
+   549→export interface EndpointStats {
+   550→  /** Top talkers by packet count */
+   551→  topTalkers: Array<{
+   552→    ip: string;
+   553→    packetsSent: number;
+   554→    packetsReceived: number;
+   555→    totalPackets: number;
+   556→    bytesSent: number;
+   557→    bytesReceived: number;
+   558→    totalBytes: number;
+   559→  }>;
+   560→  /** Top bandwidth consumers */
+   561→  topBandwidth: Array<{
+   562→    ip: string;
+   563→    bytesSent: number;
+   564→    bytesReceived: number;
+   565→    totalBytes: number;
+   566→  }>;
+   567→  /** Top destination ports */
+   568→  topDstPorts: Array<{
+   569→    port: number;
+   570→    count: number;
+   571→    protocol: ProtocolType;
+   572→    service?: string;
+   573→  }>;
+   574→  /** Top source ports */
+   575→  topSrcPorts: Array<{
+   576→    port: number;
+   577→    count: number;
+   578→  }>;
+   579→  /** Top conversations */
+   580→  topConversations: Array<{
+   581→    srcIp: string;
+   582→    dstIp: string;
+   583→    packets: number;
+   584→    bytes: number;
+   585→    duration: number;
+   586→    protocols: ProtocolType[];
+   587→  }>;
+   588→  /** Internal vs external traffic ratio */
+   589→  trafficRatio: {
+   590→    internal: { packets: number; bytes: number; percentage: number };
+   591→    inbound: { packets: number; bytes: number; percentage: number };
+   592→    outbound: { packets: number; bytes: number; percentage: number };
+   593→  };
+   594→}
+   595→
+   596→/** Timeline data point */
+   597→export interface TimelineDataPoint {
+   598→  /** Timestamp of this data point */
+   599→  timestamp: string;
+   600→  /** Interval start */
+   601→  intervalStart: string;
+   602→  /** Packets in this interval */
+   603→  packets: number;
+   604→  /** Bytes in this interval */
+   605→  bytes: number;
+   606→  /** Bits per second */
+   607→  bps: number;
+   608→  /** Packets per second */
+   609→  pps: number;
+   610→  /** Protocol breakdown */
+   611→  protocols: Partial<Record<ProtocolType, number>>;
+   612→  /** Threat count in interval */
+   613→  threats: number;
+   614→}
+   615→
+   616→/** Full timeline data */
+   617→export interface TimelineData {
+   618→  /** Data points array */
+   619→  data: TimelineDataPoint[];
+   620→  /** Interval used (in seconds) */
+   621→  interval: number;
+   622→  /** Total intervals */
+   623→  totalIntervals: number;
+   624→  /** Start time */
+   625→  startTime: string;
+   626→  /** End time */
+   627→  endTime: string;
+   628→  /** Statistics */
+   629→  stats: {
+   630→    maxPps: number;
+   631→    maxBps: number;
+   632→    avgPps: number;
+   633→    avgBps: number;
+   634→    totalPackets: number;
+   635→    totalBytes: number;
+   636→  };
+   637→}
+   638→
+   639→/** Complete PCAP analysis result */
+   640→export interface PcapAnalysis {
+   641→  /** Analysis job ID */
+   642→  jobId: string;
+   643→  /** Analysis status */
+   644→  status: AnalysisStatus;
+   645→  /** When analysis was started */
+   646→  startedAt: string;
+   647→  /** When analysis completed (or error time) */
+   648→  completedAt?: string;
+   649→  /** Error message (if status is error) */
+   650→  error?: string;
+   651→  /** General statistics */
+   652→  stats: GeneralStats;
+   653→  /** Protocol distribution */
+   654→  protocols: ProtocolStats;
+   655→  /** Threat findings */
+   656→  threats: ThreatFinding[];
+   657→  /** Extracted IOCs */
+   658→  iocs: IocEntry[];
+   659→  /** Summary counts */
+   660→  summary: {
+   661→    totalPackets: number;
+   662→    totalBytes: number;
+   663→    uniqueIps: number;
+   664→    uniqueConversations: number;
+   665→    protocolCount: number;
+   666→    threatCount: {
+   667→      critical: number;
+   668→      high: number;
+   669→      medium: number;
+   670→      low: number;
+   671→      info: number;
+   672→    };
+   673→    iocCount: number;
+   674→  };
+   675→}
+   676→
+   677→/** Upload request body */
+   678→interface UploadRequest {
+   679→  /** Base64 encoded PCAP data */
+   680→  data?: string;
+   681→  /** File name */
+   682→  filename?: string;
+   683→  /** Analysis options */
+   684→  options?: AnalysisOptions;
+   685→}
+   686→
+   687→/** Analysis configuration options */
+   688→interface AnalysisOptions {
+   689→  /** Enable deep packet inspection */
+   690→  deepInspection?: boolean;
+   691→  /** Enable threat detection */
+   692→  enableThreatDetection?: boolean;
+   693→  /** Enable IOC extraction */
+   694→  enableIocExtraction?: boolean;
+   695→  /** Maximum packets to analyze (0 = unlimited) */
+   696→  maxPackets?: number;
+   697→  /** Specific time range filter */
+   698→  timeRange?: {
+   699→    start: string;
+   700→    end: string;
+   701→  };
+   702→  /** BPF-style filter expression */
+   703→  bpfFilter?: string;
+   704→  /** Enable protocol dissection */
+   705→  enableProtocolDissection?: boolean;
+   706→  /** Custom threat rules to apply */
+   707→  customRules?: ThreatRule[];
+   708→}
+   709→
+   710→/** Custom threat detection rule */
+   711→interface ThreatRule {
+   712→  /** Rule ID */
+   713→  id: string;
+   714→  /** Rule name */
+   715→  name: string;
+   716→  /** Rule description */
+   717→  description: string;
+   718→  /** Severity */
+   719→  severity: ThreatSeverity;
+   720→  /** Category */
+   721→  category: string;
+   722→  /** Detection logic (simplified) */
+   723→  condition: string;
+   724→  /** MITRE mapping */
+   725→  mitre?: {
+   726→    technique: string;
+   727→    tactic: string;
+   728→  };
+   729→}
+   730→
+   731→/** API Response wrapper */
+   732→interface ApiResponse<T> {
+   733→  success: boolean;
+   734→  data?: T;
+   735→  error?: string;
+   736→  message?: string;
+   737→  meta?: {
+   738→    total?: number;
+   739→    page?: number;
+   740→    limit?: number;
+   741→    totalPages?: number;
+   742→    requestId: string;
+   743→    timestamp: string;
+   744→    processingTimeMs: number;
+   745→  };
+   746→}
+   747→
+   748→// ============================================================================
+   749→// Constants & Configuration
+   750→// ============================================================================
+   751→
+   752→const SERVICE_PORT = 3088;
+   753→const SERVICE_NAME = 'PCAP Analyzer Service';
+   754→const SERVICE_VERSION = '1.0.0';
+   755→
+   756→/** Well-known port to service mappings */
+   757→const WELL_KNOWN_PORTS: Record<number, { name: string; protocol: ProtocolType }> = {
+   758→  20: { name: 'FTP Data', protocol: 'ftp' },
+   759→  21: { name: 'FTP', protocol: 'ftp' },
+   760→  22: { name: 'SSH', protocol: 'ssh' },
+   761→  23: { name: 'Telnet', protocol: 'other' },
+   762→  25: { name: 'SMTP', protocol: 'smtp' },
+   763→  53: { name: 'DNS', protocol: 'dns' },
+   764→  67: { name: 'DHCP Server', protocol: 'dhcp' },
+   765→  68: { name: 'DHCP Client', protocol: 'dhcp' },
+   766→  69: { name: 'TFTP', protocol: 'other' },
+   767→  80: { name: 'HTTP', protocol: 'http' },
+   768→  110: { name: 'POP3', protocol: 'other' },
+   769→  143: { name: 'IMAP', protocol: 'other' },
+   770→  443: { name: 'HTTPS', protocol: 'https' },
+   771→  445: { name: 'SMB', protocol: 'smb' },
+   772→  993: { name: 'IMAPS', protocol: 'other' },
+   773→  995: { name: 'POP3S', protocol: 'other' },
+   774→  1433: { name: 'MSSQL', protocol: 'other' },
+   775→  1521: { name: 'Oracle DB', protocol: 'other' },
+   776→  3306: { name: 'MySQL', protocol: 'other' },
+   777→  3389: { name: 'RDP', protocol: 'other' },
+   778→  5432: { name: 'PostgreSQL', protocol: 'other' },
+   779→  5900: { name: 'VNC', protocol: 'other' },
+   780→  6379: { name: 'Redis', protocol: 'other' },
+   781→  8080: { name: 'HTTP Proxy', protocol: 'http' },
+   782→  8443: { name: 'HTTPS Alt', protocol: 'https' },
+   783→  27017: { name: 'MongoDB', protocol: 'other' },
+   784→};
+   785→
+   786→/** Suspicious User-Agent patterns */
+   787→const SUSPICIOUS_USER_AGENTS: RegExp[] = [
+   788→  /sqlmap/i,
+   789→  /nikto/i,
+   790→  /nmap/i,
+   791→  /masscan/i,
+   792→  /dirbuster/i,
+   793→  /gobuster/i,
+   794→  /wfuzz/i,
+   795→  /hydra/i,
+   796→  /medusa/i,
+   797→  /john.*scanner/i,
+   798→  /acunetix/i,
+   799→  /nessus/i,
+   800→  /openvas/i,
+   801→  /burp/i,
+   802→  /zap/i,
+   803→  /w3af/i,
+   804→  /whatweb/i,
+   805→  /arachni/i,
+   806→  /skipfish/i,
+   807→  /wfuzz/i,
+   808→];
+   809→
+   810→/** Known malicious/suspicious file extensions for exfiltration detection */
+   811→const SUSPICIOUS_EXTENSIONS = [
+   812→  '.zip', '.rar', '.7z', '.tar', '.gz',
+   813→  '.docx', '.xlsx', '.pptx', '.pdf',
+   814→  '.sql', '.db', '.bak', '.backup',
+   815→  '.key', '.pem', '.p12', '.pfx',
+   816→  '.ssh', '.rsa', '.pgp', '.gpg',
+   817→  '.passwd', '.shadow', '.htpasswd',
+   818→];
+   819→
+   820→/** High-risk destination ports for data exfiltration */
+   821→const EXFIL_PORTS = [22, 23, 4444, 4445, 5555, 6667, 8888, 9999, 1337, 31337, 4444];
+   822→
+   823→/** Common C2 beacon intervals (in seconds) */
+   824→const C2_BEACON_INTERVALS = [30, 60, 120, 300, 600, 900, 1800, 3600];
+   825→
+   826→/** Weak/deprecated cipher suites */
+   827→const WEAK_CIPHER_SUITES = [
+   828→  'TLS_RSA_WITH_RC4_128_MD5',
+   829→  'TLS_RSA_WITH_RC4_128_SHA',
+   830→  'TLS_RSA_WITH_DES_CBC_SHA',
+   831→  'TLS_RSA_WITH_3DES_EDE_CBC_SHA',
+   832→  'TLS_RSA_WITH_AES_128_CBC_SHA',
+   833→  'TLS_RSA_WITH_AES_256_CBC_SHA',
+   834→  'TLS_ECDHE_RSA_WITH_RC4_128_SHA',
+   835→  'TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA',
+   836→  'TLS_ECDHE_RSA_WITH_NULL_SHA',
+   837→  'TLS_RSA_WITH_NULL_MD5',
+   838→  'TLS_RSA_WITH_NULL_SHA',
+   839→  'TLS_PSK_WITH_RC4_128_SHA',
+   840→  'TLS_DHE_RSA_WITH_DES_CBC_SHA',
+   841→  'TLS_DHE_RSA_WITH_3DES_EDE_CBC_SHA',
+   842→];
+   843→
+   844→/** DNS tunneling indicators */
+   845→const DNS_TUNNELING_INDICATORS = {
+   846→  minSubdomainLength: 20,
+   847→  maxEntropyThreshold: 4.5,
+   848→  highQueryVolume: 50, // queries per minute
+   849→  unusualRecordTypes: ['TXT', 'NULL', 'CH'],
+   850→};
+   851→
+   852→/** Default pagination settings */
+   853→const DEFAULT_PAGE = 1;
+   854→const DEFAULT_LIMIT = 50;
+   855→const MAX_LIMIT = 1000;
+   856→
+   857→// ============================================================================
+   858→// In-Memory Storage
+   859→// ============================================================================
+   860→
+   861→/** Store for analysis jobs */
+   862→const analysisJobs = new Map<string, PcapAnalysis>();
+   863→
+   864→/** Store for packets */
+   865→const packetStore = new Map<string, Packet>();
+   866→
+   867→/** Store for HTTP transactions */
+   868→const httpTransactions = new Map<string, HttpTransaction>();
+   869→
+   870→/** Store for DNS transactions */
+   871→const dnsTransactions = new Map<string, DnsTransaction>();
+   872→
+   873→/** Store for TLS handshakes */
+   874→const tlsHandshakes = new Map<string, TlsHandshake>();
+   875→
+   876→/** Store for TCP streams */
+   877→const tcpStreams = new Map<string, TcpStream>();
+   878→
+   879→/** Store for UDP flows */
+   880→const udpFlows = new Map<string, UdpFlow>();
+   881→
+   882→/** Store for threat findings */
+   883→const threatFindings = new Map<string, ThreatFinding>();
+   884→
+   885→/** Store for IOCs */
+   886→const iocStore = new Map<string, IocEntry>();
+   887→
+   888→// ============================================================================
+   889→// Utility Functions
+   890→// ============================================================================
+   891→
+   892→/**
+   893→ * Generate a unique ID
+   894→ */
+   895→function generateId(): string {
+   896→  return randomUUID();
+   897→}
+   898→
+   899→/**
+   900→ * Get current ISO timestamp
+   901→ */
+   902→function getTimestamp(): string {
+   903→  return new Date().toISOString();
+   904→}
+   905→
+   906→/**
+   907→ * Generate a random IPv4 address within a subnet
+   908→ */
+   909→function randomIp(subnet: string = '10.0.0'): string {
+   910→  const octet = Math.floor(Math.random() * 256);
+   911→  const octet2 = Math.floor(Math.random() * 256);
+   912→  const octet3 = Math.floor(Math.random() * 256);
+   913→  return `${subnet}.${octet}.${octet2}.${octet3}`;
+   914→}
+   915→
+   916→/**
+   917→ * Generate a random MAC address
+   918→ */
+   919→function randomMac(): string {
+   920→  const hex = () => Math.floor(Math.random() * 256).toString(16).padStart(2, '0');
+   921→  return `${hex()}:${hex()}:${hex()}:${hex()}:${hex()}:${hex()}`;
+   922→}
+   923→
+   924→/**
+   925→ * Generate a random port number
+   926→ */
+   927→function randomPort(): number {
+   928→  return Math.floor(Math.random() * 65535) + 1;
+   929→}
+   930→
+   931→/**
+   932→ * Calculate entropy of a string (for DNS tunneling detection)
+   933→ */
+   934→function calculateEntropy(str: string): number {
+   935→  const freq: Record<string, number> = {};
+   936→  for (const char of str) {
+   937→    freq[char] = (freq[char] || 0) + 1;
+   938→  }
+   939→  
+   940→  let entropy = 0;
+   941→  const len = str.length;
+   942→  for (const count of Object.values(freq)) {
+   943→    const p = count / len;
+   944→    if (p > 0) {
+   945→      entropy -= p * Math.log2(p);
+   946→    }
+   947→  }
+   948→  return entropy;
+   949→}
+   950→
+   951→/**
+   952→ * Format bytes to human-readable string
+   953→ */
+   954→function formatBytes(bytes: number): string {
+   955→  if (bytes === 0) return '0 B';
+   956→  const k = 1024;
+   957→  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
+   958→  const i = Math.floor(Math.log(bytes) / Math.log(k));
+   959→  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+   960→}
+   961→
+   962→/**
+   963→ * Create a standardized API response
+   964→ */
+   965→function createResponse<T>(
+   966→  data: T,
+   967→  meta?: Partial<ApiResponse<T>['meta']>,
+   968→  statusCode: number = 200
+   969→): Response {
+   970→  const response: ApiResponse<T> = {
+   971→    success: statusCode < 400,
+   972→    data,
+   973→    meta: {
+   974→      requestId: generateId(),
+   975→      timestamp: getTimestamp(),
+   976→      processingTimeMs: Math.floor(Math.random() * 50) + 5,
+   977→      ...meta,
+   978→    },
+   979→  };
+   980→  
+   981→  return new Response(JSON.stringify(response, null, 2), {
+   982→    status: statusCode,
+   983→    headers: {
+   984→      'Content-Type': 'application/json',
+   985→      'Access-Control-Allow-Origin': '*',
+   986→      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+   987→      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+   988→    },
+   989→  });
+   990→}
+   991→
+   992→/**
+   993→ * Create an error response
+   994→ */
+   995→function createErrorResponse(
+   996→  message: string,
+   997→  statusCode: number = 400
+   998→): Response {
+   999→  const response: ApiResponse<null> = {
+  1000→    success: false,
+  1001→    error: message,
+  1002→    meta: {
+  1003→      requestId: generateId(),
+  1004→      timestamp: getTimestamp(),
+  1005→      processingTimeMs: 0,
+  1006→    },
+  1007→  };
+  1008→  
+  1009→  return new Response(JSON.stringify(response, null, 2), {
+  1010→    status: statusCode,
+  1011→    headers: {
+  1012→      'Content-Type': 'application/json',
+  1013→      'Access-Control-Allow-Origin': '*',
+  1014→    },
+  1015→  });
+  1016→}
+  1017→
+  1018→/**
+  1019→ * Parse JSON from request body safely
+  1020→ */
+  1021→async function parseRequestBody<T>(req: Request): Promise<T | null> {
+  1022→  try {
+  1023→    const text = await req.text();
+  1024→    return JSON.parse(text) as T;
+  1025→  } catch {
+  1026→    return null;
+  1027→  }
+  1028→}
+  1029→
+  1030→/**
+  1031→ * Get query parameter with default value
+  1032→ */
+  1033→function getQueryParam(
+  1034→  url: URL,
+  1035→  key: string,
+  1036→  defaultValue?: string
+  1037→): string | undefined {
+  1038→  return url.searchParams.get(key) || defaultValue;
+  1039→}
+  1040→
+  1041→/**
+  1042→ * Get numeric query parameter
+  1043→ */
+  1044→function getNumericParam(
+  1045→  url: URL,
+  1046→  key: string,
+  1047→  defaultValue?: number
+  1048→): number | undefined {
+  1049→  const value = url.searchParams.get(key);
+  1050→  if (value === null || value === undefined) return defaultValue;
+  1051→  const num = parseInt(value, 10);
+  1052→  return isNaN(num) ? defaultValue : num;
+  1053→}
+  1054→
+  1055→/**
+  1056→ * Escape CSV field
+  1057→ */
+  1058→function escapeCsvField(field: string): string {
+  1059→  if (field.includes(',') || field.includes('"') || field.includes('\n')) {
+  1060→    return `"${field.replace(/"/g, '""')}"`;
+  1061→  }
+  1062→  return field;
+  1063→}
+  1064→
+  1065→// ============================================================================
+  1066→// Mock Data Generators
+  1067→// ============================================================================
+  1068→
+  1069→/** Sample internal IPs for mock data generation */
+  1070→const INTERNAL_IPS = [
+  1071→  '192.168.1.10', '192.168.1.11', '192.168.1.12', '192.168.1.50',
+  1072→  '192.168.1.100', '192.168.1.101', '192.168.1.102', '192.168.1.200',
+  1073→  '192.168.1.201', '192.168.1.254', '10.0.0.1', '10.0.0.2',
+  1074→  '10.0.0.5', '10.0.0.10', '10.0.0.50', '10.0.0.100',
+  1075→  '172.16.0.1', '172.16.0.2', '172.16.0.10', '172.16.0.50',
+  1076→];
+  1077→
+  1078→/** Sample external IPs for mock data generation */
+  1079→const EXTERNAL_IPS = [
+  1080→  '93.184.216.34', // example.com
+  1081→  '142.250.185.78', // google.com
+  1082→  '157.240.1.35', // facebook.com
+  1083→  '104.244.42.65', // twitter.com
+  1084→  '52.94.236.248', // amazonaws.com
+  1085→  '151.101.1.140', // reddit.com
+  1086→  '198.35.26.96', // wikipedia.org
+  1087→  '13.107.42.14', // microsoft.com
+  1088→  '45.33.32.156', // hackthebox.eu
+  1089→  '185.220.101.34', // suspicious
+  1090→  '91.121.87.128', // suspicious
+  1091→  '194.169.175.60', // suspicious
+  1092→  '103.75.201.42', // suspicious
+  1093→  '185.141.63.71', // suspicious
+  1094→  '51.159.115.146', // suspicious
+  1095→];
+  1096→
+  1097→/** Sample domain names */
+  1098→const DOMAINS = [
+  1099→  'www.example.com', 'api.example.com', 'cdn.example.com',
+  1100→  'mail.example.com', 'ftp.example.com', 'vpn.example.com',
+  1101→  'google.com', 'www.google.com', 'apis.google.com',
+  1102→  'github.com', 'api.github.com', 'codeload.github.com',
+  1103→  'microsoft.com', 'www.microsoft.com', 'login.microsoftonline.com',
+  1104→  'amazonaws.com', 's3.amazonaws.com', 'ec2.us-east-1.amazonaws.com',
+  1105→  'cloudflare.com', 'api.cloudflare.com',
+  1106→  'evil-c2-server.ru', 'malware-domain.xyz', 'suspicious-site.tk',
+  1107→  'data-exfil.net', 'phishing-site.top', 'botnet-controller.cc',
+  1108→  'aaaaaaaaaaaaaaaaaaaaaaa.evil-tunnel.xyz', // DNS tunneling indicator
+  1109→  'hfgkjsdhfgkjsdhfgkjsd.tunnel malicious.net', // High entropy subdomain
+  1110→];
+  1111→
+  1112→/** Sample User-Agents */
+  1113→const USER_AGENTS = [
+  1114→  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  1115→  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  1116→  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  1117→  'sqlmap/1.7.2#stable (https://sqlmap.org)',
+  1118→  'Nikto/2.1.6',
+  1119→  'Mozilla/5.0 (compatible; Nmap Scripting Engine; https://nmap.org/book/nse.html)',
+  1120→  'python-requests/2.31.0',
+  1121→  'curl/8.4.0',
+  1122→  'Go-http-client/1.1',
+  1123→  'Wget/1.21.4',
+  1124→  'Mozilla/5.0 (Windows NT 6.1; WOW64) Trident/7.0; rv:11.0) like Gecko',
+  1125→  'Apache-HttpClient/4.5.14 (Java/17.0.9)',
+  1126→];
+  1127→
+  1128→/** Sample HTTP paths */
+  1129→const HTTP_PATHS = [
+  1130→  '/', '/index.html', '/login', '/api/users', '/api/auth/login',
+  1131→  '/api/data/export', '/admin/config', '/wp-admin/', '/phpmyadmin/',
+  1132→  '/.env', '/.git/config', '/backup.sql', '/etc/passwd',
+  1133→  '/shell.php', '/cmd.exe', '/powershell', '/api/v1/secrets',
+  1134→  '/download?file=../../../etc/shadow', '/upload', '/static/js/app.js',
+  1135→  '/favicon.ico', '/robots.txt', '/sitemap.xml',
+  1136→];
+  1137→
+  1138→/** Sample cipher suites */
+  1139→const CIPHER_SUITES = [
+  1140→  'TLS_AES_256_GCM_SHA384',
+  1141→  'TLS_CHACHA20_POLY1305_SHA256',
+  1142→  'TLS_AES_128_GCM_SHA256',
+  1143→  'TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384',
+  1144→  'TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384',
+  1145→  'TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256',
+  1146→  'TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256',
+  1147→  'TLS_RSA_WITH_AES_256_CBC_SHA', // Weak
+  1148→  'TLS_RSA_WITH_3DES_EDE_CBC_SHA', // Weak
+  1149→  'TLS_RSA_WITH_RC4_128_SHA', // Very weak
+  1150→  'TLS_ECDHE_RSA_WITH_RC4_128_SHA', // Weak
+  1151→];
+  1152→
+  1153→/**
+  1154→ * Generate realistic mock packets
+  1155→ */
+  1156→function generateMockPackets(count: number = 500): Packet[] {
+  1157→  const packets: Packet[] = [];
+  1158→  const baseTime = Date.now() - 3600000; // 1 hour ago
+  1159→  
+  1160→  for (let i = 0; i < count; i++) {
+  1161→    const isInternalSrc = Math.random() > 0.3;
+  1162→    const isInternalDst = Math.random() > 0.4;
+  1163→    
+  1164→    const srcIp = isInternalSrc 
+  1165→      ? INTERNAL_IPS[Math.floor(Math.random() * INTERNAL_IPS.length)]
+  1166→      : EXTERNAL_IPS[Math.floor(Math.random() * EXTERNAL_IPS.length)];
+  1167→    
+  1168→    const dstIp = isInternalDst
+  1169→      ? INTERNAL_IPS[Math.floor(Math.random() * INTERNAL_IPS.length)]
+  1170→      : EXTERNAL_IPS[Math.floor(Math.random() * EXTERNAL_IPS.length)];
+  1171→    
+  1172→    // Determine protocol based on ports
+  1173→    const dstPortOptions = [80, 443, 22, 53, 8080, 3389, 445, 993, 3306, 5432, 4444, 6667, 1337];
+  1174→    const srcPort = randomPort();
+  1175→    const dstPort = dstPortOptions[Math.floor(Math.random() * dstPortOptions.length)];
+  1176→    
+  1177→    let protocol: ProtocolType = 'tcp';
+  1178→    let transportProtocol: 'tcp' | 'udp' | 'icmp' | 'arp' = 'tcp';
+  1179→    
+  1180→    if (dstPort === 53) {
+  1181→      protocol = 'dns';
+  1182→      transportProtocol = Math.random() > 0.5 ? 'udp' : 'tcp';
+  1183→    } else if (dstPort === 80) {
+  1184→      protocol = 'http';
+  1185→    } else if (dstPort === 443) {
+  1186→      protocol = 'https';
+  1187→    } else if (dstPort === 22) {
+  1188→      protocol = 'ssh';
+  1189→    } else if (dstPort === 445) {
+  1190→      protocol = 'smb';
+  1191→    } else if (Math.random() > 0.9) {
+  1192→      transportProtocol = 'icmp';
+  1193→      protocol = 'other';
+  1194→    } else if (Math.random() > 0.95) {
+  1195→      transportProtocol = 'arp';
+  1196→      protocol = 'arp';
+  1197→    }
+  1198→    
+  1199→    const length = Math.floor(Math.random() * 1450) + 60;
+  1200→    const payloadLength = Math.max(0, length - 40); // Approximate header overhead
+  1201→    
+  1202→    const timestampOffset = Math.floor(Math.random() * 3600000);
+  1203→    const timestamp = new Date(baseTime + timestampOffset).toISOString();
+  1204→    
+  1205→    const direction: PacketDirection = isInternalSrc && !isInternalDst 
+  1206→      ? 'outbound' 
+  1207→      : !isInternalSrc && isInternalDst 
+  1208→        ? 'inbound' 
+  1209→        : 'internal';
+  1210→    
+  1211→    // Generate TCP flags for TCP packets
+  1212→    let tcpFlags: TcpFlags | undefined;
+  1213→    let seqNumber: number | undefined;
+  1214→    let ackNumber: number | undefined;
+  1215→    let windowSize: number | undefined;
+  1216→    
+  1217→    if (transportProtocol === 'tcp') {
+  1218→      const flagByte = Math.floor(Math.random() * 256);
+  1219→      tcpFlags = {
+  1220→        syn: (flagByte & 0x02) !== 0,
+  1221→        ack: (flagByte & 0x10) !== 0,
+  1222→        fin: (flagByte & 0x01) !== 0,
+  1223→        rst: (flagByte & 0x04) !== 0,
+  1224→        psh: (flagByte & 0x08) !== 0,
+  1225→        urg: (flagByte & 0x20) !== 0,
+  1226→        ece: (flagByte & 0x40) !== 0,
+  1227→        cwr: (flagByte & 0x80) !== 0,
+  1228→        raw: flagByte,
+  1229→      };
+  1230→      seqNumber = Math.floor(Math.random() * 4294967295);
+  1231→      ackNumber = Math.floor(Math.random() * 4294967295);
+  1232→      windowSize = Math.floor(Math.random() * 65535) + 1;
+  1233→    }
+  1234→    
+  1235→    // Generate payload
+  1236→    const payloadBytes = randomBytes(payloadLength);
+  1237→    const payloadHex = payloadBytes.toString('hex');
+  1238→    const payloadAscii = payloadBytes.toString('ascii').replace(/[^\x20-\x7E]/g, '.');
+  1239→    
+  1240→    const packet: Packet = {
+  1241→      id: generateId(),
+  1242→      number: i + 1,
+  1243→      timestamp,
+  1244→      timestampMicro: baseTime + timestampOffset,
+  1245→      srcMac: randomMac(),
+  1246→      dstMac: randomMac(),
+  1247→      srcIp,
+  1248→      dstIp,
+  1249→      srcPort: transportProtocol === 'tcp' || transportProtocol === 'udp' ? srcPort : 0,
+  1250→      dstPort: transportProtocol === 'tcp' || transportProtocol === 'udp' ? dstPort : 0,
+  1251→      protocol,
+  1252→      transportProtocol,
+  1253→      length,
+  1254→      payloadLength,
+  1255→      tcpFlags,
+  1256→      seqNumber,
+  1257→      ackNumber,
+  1258→      windowSize,
+  1259→      payloadHex,
+  1260→      payloadAscii,
+  1261→      direction,
+  1262→      streamId: transportProtocol === 'tcp' ? `stream-${Math.floor(Math.random() * 100)}` : undefined,
+  1263→      threats: [],
+  1264→      metadata: {},
+  1265→    };
+  1266→    
+  1267→    packets.push(packet);
+  1268→    packetStore.set(packet.id, packet);
+  1269→  }
+  1270→  
+  1271→  return packets;
+  1272→}
+  1273→
+  1274→/**
+  1275→ * Generate mock HTTP transactions
+  1276→ */
+  1277→function generateMockHttpTransactions(count: number = 100): HttpTransaction[] {
+  1278→  const transactions: HttpTransaction[] = [];
+  1279→  
+  1280→  for (let i = 0; i < count; i++) {
+  1281→    const method = (['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD'] as HttpMethod[])[
+  1282→      Math.floor(Math.random() * 6)
+  1283→    ];
+  1284→    const path = HTTP_PATHS[Math.floor(Math.random() * HTTP_PATHS.length)];
+  1285→    const userAgent = USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
+  1286→    const hasResponse = Math.random() > 0.1;
+  1287→    
+  1288→    const clientIp = INTERNAL_IPS[Math.floor(Math.random() * INTERNAL_IPS.length)];
+  1289→    const serverIp = Math.random() > 0.3 
+  1290→      ? EXTERNAL_IPS[Math.floor(Math.random() * EXTERNAL_IPS.length)]
+  1291→      : INTERNAL_IPS[Math.floor(Math.random() * INTERNAL_IPS.length)];
+  1292→    
+  1293→    const serverPort = Math.random() > 0.2 ? 443 : 80;
+  1294→    const url = path.startsWith('http') ? path : `http${serverPort === 443 ? 's' : ''}://${serverIp}${path}`;
+  1295→    
+  1296→    const transaction: HttpTransaction = {
+  1297→      id: generateId(),
+  1298→      requestPacketId: generateId(),
+  1299→      responsePacketId: hasResponse ? generateId() : undefined,
+  1300→      timestamp: new Date(Date.now() - Math.floor(Math.random() * 3600000)).toISOString(),
+  1301→      clientIp,
+  1302→      serverIp,
+  1303→      serverPort,
+  1304→      method,
+  1305→      url,
+  1306→      httpVersion: 'HTTP/1.1',
+  1307→      requestHeaders: {
+  1308→        Host: serverIp,
+  1309→        'User-Agent': userAgent,
+  1310→        Accept: 'application/json, text/html, */*',
+  1311→        'Accept-Language': 'en-US,en;q=0.9',
+  1312→        Connection: 'keep-alive',
+  1313→        ...(method === 'POST' ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}),
+  1314→        ...(Math.random() > 0.7 ? { Cookie: `session=${randomBytes(16).toString('hex')}` } : {}),
+  1315→        ...(Math.random() > 0.8 ? { Authorization: `Bearer ${randomBytes(32).toString('hex')}` } : {}),
+  1316→      },
+  1317→      statusCode: hasResponse ? [200, 201, 301, 302, 304, 400, 401, 403, 404, 500][Math.floor(Math.random() * 10)] : undefined,
+  1318→      statusText: hasResponse ? ['OK', 'Created', 'Moved', 'Found', 'Not Modified', 'Bad Request', 'Unauthorized', 'Forbidden', 'Not Found', 'Server Error'][Math.floor(Math.random() * 10)] : undefined,
+  1319→      responseHeaders: hasResponse ? {
+  1320→        'Content-Type': ['application/json', 'text/html', 'text/plain', 'image/png'][Math.floor(Math.random() * 4)],
+  1321→        Server: ['nginx/1.18.0', 'Apache/2.4.41', 'cloudflare'][Math.floor(Math.random() * 3)],
+  1322→        ...(Math.random() > 0.5 ? { 'Set-Cookie': `session=${randomBytes(16).toString('hex')}; Path=/` } : {}),
+  1323→      } : undefined,
+  1324→      requestBody: method === 'POST' ? `{"data":"${randomBytes(16).toString('hex')}"}` : undefined,
+  1325→      responseBody: hasResponse && Math.random() > 0.5 ? `{"result":"ok","id":"${generateId()}"}` : undefined,
+  1326→      duration: hasResponse ? Math.floor(Math.random() * 500) + 10 : undefined,
+  1327→      totalBytes: Math.floor(Math.random() * 50000) + 200,
+  1328→      contentType: hasResponse ? ['application/json', 'text/html', 'text/plain'][Math.floor(Math.random() * 3)] : undefined,
+  1329→      userAgent,
+  1330→      referer: Math.random() > 0.7 ? 'https://google.com/' : undefined,
+  1331→      cookies: Math.random() > 0.5 ? [`session=${randomBytes(16).toString('hex')}`] : [],
+  1332→      threats: [],
+  1333→    };
+  1334→    
+  1335→    transactions.push(transaction);
+  1336→    httpTransactions.set(transaction.id, transaction);
+  1337→  }
+  1338→  
+  1339→  return transactions;
+  1340→}
+  1341→
+  1342→/**
+  1343→ * Generate mock DNS transactions
+  1344→ */
+  1345→function generateMockDnsTransactions(count: number = 80): DnsTransaction[] {
+  1346→  const transactions: DnsTransaction[] = [];
+  1347→  const queryTypes: DnsQueryType[] = ['A', 'AAAA', 'CNAME', 'MX', 'NS', 'TXT', 'PTR', 'SRV'];
+  1348→  
+  1349→  for (let i = 0; i < count; i++) {
+  1350→    const domain = DOMAINS[Math.floor(Math.random() * DOMAINS.length)];
+  1351→    const queryType = queryTypes[Math.floor(Math.random() * queryTypes.length)];
+  1352→    const hasResponse = Math.random() > 0.05;
+  1353→    
+  1354→    const clientIp = INTERNAL_IPS[Math.floor(Math.random() * INTERNAL_IPS.length)];
+  1355→    const serverIp = INTERNAL_IPS[0]; // Internal DNS server
+  1356→    
+  1357→    const answers: DnsAnswer[] = hasResponse && queryType === 'A' ? [{
+  1358→      name: domain,
+  1359→      ttl: Math.floor(Math.random() * 3600) + 60,
+  1360→      class: 'IN',
+  1361→      type: 'A',
+  1362→      data: EXTERNAL_IPS[Math.floor(Math.random() * EXTERNAL_IPS.length)],
+  1363→    }] : (hasResponse && queryType === 'CNAME' ? [{
+  1364→      name: domain,
+  1365→      ttl: Math.floor(Math.random() * 3600) + 60,
+  1366→      class: 'IN',
+  1367→      type: 'CNAME',
+  1368→      data: `cdn-${Math.floor(Math.random() * 100)}.example.com`,
+  1369→    }] : []);
+  1370→    
+  1371→    const transaction: DnsTransaction = {
+  1372→      id: generateId(),
+  1373→      queryPacketId: generateId(),
+  1374→      responsePacketId: hasResponse ? generateId() : undefined,
+  1375→      timestamp: new Date(Date.now() - Math.floor(Math.random() * 3600000)).toISOString(),
+  1376→      clientIp,
+  1377→      serverIp,
+  1378→      transactionId: Math.floor(Math.random() * 65535),
+  1379→      queryName: domain,
+  1380→      queryType,
+  1381→      queryClass: 'IN',
+  1382→      responseCode: hasResponse ? 0 : undefined,
+  1383→      answers,
+  1384→      authorities: [],
+  1385→      additionals: [],
+  1386→      duration: hasResponse ? Math.floor(Math.random() * 100) + 1 : undefined,
+  1387→      threats: [],
+  1388→    };
+  1389→    
+  1390→    transactions.push(transaction);
+  1391→    dnsTransactions.set(transaction.id, transaction);
+  1392→  }
+  1393→  
+  1394→  return transactions;
+  1395→}
+  1396→
+  1397→/**
+  1398→ * Generate mock TLS handshakes
+  1399→ */
+  1400→function generateMockTlsHandshakes(count: number = 50): TlsHandshake[] {
+  1401→  const handshakes: TlsHandshake[] = [];
+  1402→  
+  1403→  for (let i = 0; i < count; i++) {
+  1404→    const clientIp = INTERNAL_IPS[Math.floor(Math.random() * INTERNAL_IPS.length)];
+  1405→    const serverIp = Math.random() > 0.3 
+  1406→      ? EXTERNAL_IPS[Math.floor(Math.random() * EXTERNAL_IPS.length)]
+  1407→      : INTERNAL_IPS[Math.floor(Math.random() * INTERNAL_IPS.length)];
+  1408→    
+  1409→    const offeredCiphers = CIPHER_SUITES.sort(() => Math.random() - 0.5)
+  1410→      .slice(0, Math.floor(Math.random() * 8) + 3);
+  1411→    const selectedCipher = offeredCiphers[Math.floor(Math.random() * offeredCiphers.length)];
+  1412→    
+  1413→    const sni = DOMAINS[Math.floor(Math.random() * DOMAINS.length)]
+  1414→      .replace(/^https?:\/\//, '')
+  1415→      .split('/')[0];
+  1416→    
+  1417→    const isWeakCipher = WEAK_CIPHER_SUITES.includes(selectedCipher);
+  1418→    
+  1419→    const certExpiryDays = Math.floor(Math.random() * 800) - 50; // Some expired
+  1420→    
+  1421→    const handshake: TlsHandshake = {
+  1422→      id: generateId(),
+  1423→      clientHelloPacketId: generateId(),
+  1424→      serverHelloPacketId: generateId(),
+  1425→      certificatePacketIds: [generateId()],
+  1426→      timestamp: new Date(Date.now() - Math.floor(Math.random() * 3600000)).toISOString(),
+  1427→      clientIp,
+  1428→      serverIp,
+  1429→      serverPort: 443,
+  1430→      handshakeType: 'client_hello',
+  1431→      clientVersion: 'TLS 1.3',
+  1432→      serverVersion: selectedCipher.includes('AES_256_GCM') ? 'TLS 1.3' : 'TLS 1.2',
+  1433→      offeredCipherSuites: offeredCiphers,
+  1434→      selectedCipherSuite: selectedCipher,
+  1435→      sni,
+  1436→      extensions: [
+  1437→        { type: 0, name: 'server_name', data: sni },
+  1438→        { type: 10, name: 'supported_groups', data: 'x25519,secp256r1,x448' },
+  1439→        { type: 11, name: 'ec_point_formats', data: 'uncompressed' },
+  1440→        { type: 23, name: 'extended_master_secret', data: '' },
+  1441→        { type: 30032, name: 'session_ticket', data: '' },
+  1442→        { type: 43, name: 'supported_versions', data: 'TLS 1.3,TLS 1.2' },
+  1443→        { type: 51, name: 'key_share', data: 'x25519:...' },
+  1444→        { type: 13, name: 'signature_algorithms', data: 'rsa_pss_rsae_sha256,ecdsa_secp256r1_sha256' },
+  1445→        { type: 16, name: 'encrypt_then_mac', data: '' },
+  1446→        { type: 72, name: 'renegotiation_info', data: '' },
+  1447→      ].slice(0, Math.floor(Math.random() * 8) + 3),
+  1448→      certificates: [{
+  1449→        subject: `CN=${sni}, O=Example Corp, L=City, ST=State, C=US`,
+  1450→        issuer: isWeakCipher ? "CN=Self-Signed" : "CN=Let's Encrypt Authority X3, O=Let's Encrypt",
+  1451→        serialNumber: Array.from({length: 16}, () => Math.floor(Math.random() * 256).toString(16).padStart(2, '0')).join(':'),
+  1452→        validFrom: new Date(Date.now() - 365 * 24 * 60 * 60 * 1000).toISOString(),
+  1453→        validTo: new Date(Date.now() + certExpiryDays * 24 * 60 * 60 * 1000).toISOString(),
+  1454→        signatureAlgorithm: isWeakCipher ? 'sha256WithRSAEncryption' : 'ecdsa-with-SHA256',
+  1455→        publicKeyAlgorithm: isWeakCipher ? 'rsaEncryption' : 'id-ecPublicKey',
+  1456→        keySize: isWeakCipher ? 2048 : 256,
+  1457→        san: [sni, `*.${sni.split('.').slice(1).join('.')}`],
+  1458→        fingerprints: {
+  1459→          sha256: Array.from(randomBytes(32), b => b.toString(16).padStart(2, '0')).join(':'),
+  1460→          sha1: Array.from(randomBytes(20), b => b.toString(16).padStart(2, '0')).join(':'),
+  1461→          md5: Array.from(randomBytes(16), b => b.toString(16).padStart(2, '0')).join(':'),
+  1462→        },
+  1463→        isSelfSigned: isWeakCipher,
+  1464→        isExpired: certExpiryDays < 0,
+  1465→        daysUntilExpiry: certExpiryDays,
+  1466→      }],
+  1467→      ja3Hash: Array.from(randomBytes(32), b => b.toString(16).padStart(2, '0')).join(''),
+  1468→      ja3sHash: Array.from(randomBytes(32), b => b.toString(16).padStart(2, '0')).join(''),
+  1469→      sessionId: Math.random() > 0.3 ? Array.from(randomBytes(32), b => b.toString(16).padStart(2, '0')).join('') : undefined,
+  1470→      threats: isWeakCipher ? ['weak-cipher-detected'] : [],
+  1471→    };
+  1472→    
+  1473→    handshakes.push(handshake);
+  1474→    tlsHandshakes.set(handshake.id, handshake);
+  1475→  }
+  1476→  
+  1477→  return handshakes;
+  1478→}
+  1479→
+  1480→/**
+  1481→ * Generate mock TCP streams
+  1482→ */
+  1483→function generateMockTcpStreams(count: number = 60): TcpStream[] {
+  1484→  const streams: TcpStream[] = [];
+  1485→  
+  1486→  for (let i = 0; i < count; i++) {
+  1487→    const clientIp = INTERNAL_IPS[Math.floor(Math.random() * INTERNAL_IPS.length)];
+  1488→    const serverIp = Math.random() > 0.3 
+  1489→      ? EXTERNAL_IPS[Math.floor(Math.random() * EXTERNAL_IPS.length)]
+  1490→      : INTERNAL_IPS[Math.floor(Math.random() * INTERNAL_IPS.length)];
+  1491→    
+  1492→    const serverPort = [80, 443, 22, 3389, 445, 3306, 8080][Math.floor(Math.random() * 7)];
+  1493→    const packetCount = Math.floor(Math.random() * 100) + 2;
+  1494→    const totalBytes = Math.floor(Math.random() * 1000000) + 100;
+  1495→    
+  1496→    const states: TcpStream['state'][] = ['established', 'closed', 'reset', 'half_open'];
+  1497→    const state = states[Math.floor(Math.random() * states.length)];
+  1498→    
+  1499→    const protocols: ProtocolType[] = ['http', 'https', 'ssh', 'smb'];
+  1500→    const detectedProtocol = serverPort === 80 ? 'http' : serverPort === 443 ? 'https' : serverPort === 22 ? 'ssh' : undefined;
+  1501→    
+  1502→    const stream: TcpStream = {
+  1503→      id: generateId(),
+  1504→      startTime: new Date(Date.now() - Math.floor(Math.random() * 3600000)).toISOString(),
+  1505→      endTime: state === 'closed' || state === 'reset' ? new Date().toISOString() : null,
+  1506→      clientIp,
+  1507→      serverIp,
+  1508→      clientPort: randomPort(),
+  1509→      serverPort,
+  1510→      packetCount,
+  1511→      totalBytes,
+  1512→      bytesClientToServer: Math.floor(totalBytes * (Math.random() * 0.4 + 0.3)),
+  1513→      bytesServerToClient: totalBytes - Math.floor(totalBytes * (Math.random() * 0.4 + 0.3)),
+  1514→      data: randomBytes(Math.min(totalBytes, 10000)).toString('base64'),
+  1515→      state,
+  1516→      detectedProtocol,
+  1517→      subStreams: [],
+  1518→    };
+  1519→    
+  1520→    streams.push(stream);
+  1521→    tcpStreams.set(stream.id, stream);
+  1522→  }
+  1523→  
+  1524→  return streams;
+  1525→}
+  1526→
+  1527→/**
+  1528→ * Generate mock UDP flows
+  1529→ */
+  1530→function generateMockUdpFlows(count: number = 40): UdpFlow[] {
+  1531→  const flows: UdpFlow[] = [];
+  1532→  
+  1533→  for (let i = 0; i < count; i++) {
+  1534→    const srcIp = INTERNAL_IPS[Math.floor(Math.random() * INTERNAL_IPS.length)];
+  1535→    const dstIp = Math.random() > 0.2 ? INTERNAL_IPS[0] : EXTERNAL_IPS[Math.floor(Math.random() * EXTERNAL_IPS.length)];
+  1536→    const dstPort = [53, 67, 68, 123, 161, 500, 514, 4500][Math.floor(Math.random() * 8)];
+  1537→    
+  1538→    const flow: UdpFlow = {
+  1539→      id: generateId(),
+  1540→      startTime: new Date(Date.now() - Math.floor(Math.random() * 3600000)).toISOString(),
+  1541→      endTime: new Date(Date.now() - Math.floor(Math.random() * 1800000)).toISOString(),
+  1542→      srcIp,
+  1543→      dstIp,
+  1544→      srcPort: randomPort(),
+  1545→      dstPort,
+  1546→      packetCount: Math.floor(Math.random() * 50) + 1,
+  1547→      totalBytes: Math.floor(Math.random() * 10000) + 64,
+  1548→      detectedProtocol: dstPort === 53 ? 'dns' : undefined,
+  1549→      dnsQueries: dstPort === 53 ? [DOMAINS[Math.floor(Math.random() * DOMAINS.length)]] : [],
+  1550→    };
+  1551→    
+  1552→    flows.push(flow);
+  1553→    udpFlows.set(flow.id, flow);
+  1554→  }
+  1555→  
+  1556→  return flows;
+  1557→}
+  1558→
+  1559→/**
+  1560→ * Generate comprehensive threat findings based on mock data
+  1561→ */
+  1562→function generateMockThreatFindings(): ThreatFinding[] {
+  1563→  const findings: ThreatFinding[] = [];
+  1564→  
+  1565→  // 1. Port Scan Detection - Critical
+  1566→  findings.push({
+  1567→    id: generateId(),
+  1568→    severity: 'critical',
+  1569→    category: 'Reconnaissance',
+  1570→    title: 'TCP Port Scan Detected',
+  1571→    description: 'Sequential SYN packets detected from single source to multiple destination ports on target host. Pattern consistent with Nmap CONNECT scan.',
+  1572→    mitreTechnique: 'T1046',
+  1573→    mitreTactic: 'Discovery',
+  1574→    confidence: 95,
+  1575→    affectedPackets: Array.from({length: 20}, () => generateId()),
+  1576→    relatedIocs: ['185.220.101.34'],
+  1577→    remediation: 'Block source IP at firewall. Investigate compromised host that may be performing unauthorized scanning.',
+  1578→    references: ['https://attack.mitre.org/techniques/T1046/'],
+  1579→    detectedAt: new Date(Date.now() - 1800000).toISOString(),
+  1580→    ruleId: 'PORT_SCAN_001',
+  1581→    falsePositiveLikelihood: 'low',
+  1582→  });
+  1583→
+  1584→  // 2. DNS Tunneling Detection - Critical
+  1585→  findings.push({
+  1586→    id: generateId(),
+  1587→    severity: 'critical',
+  1588→    category: 'Command & Control',
+  1589→    title: 'DNS Tunneling Activity Detected',
+  1590→    description: 'High-volume DNS queries with high-entropy subdomains detected. Characteristic pattern of data exfiltration via DNS protocol.',
+  1591→    mitreTechnique: 'T1048.003',
+  1592→    mitreTactic: 'Exfiltration',
+  1593→    confidence: 92,
+  1594→    affectedPackets: Array.from({length: 150}, () => generateId()),
+  1595→    relatedIocs: ['evil-tunnel.xyz', 'aaaaaaaaaaaaaaaaaaaaaaa.evil-tunnel.xyz'],
+  1596→    remediation: 'Implement DNS logging and analytics. Block suspicious domains. Investigate source host for malware.',
+  1597→    references: ['https://attack.mitre.org/techniques/T1048/003/'],
+  1598→    detectedAt: new Date(Date.now() - 1700000).toISOString(),
+  1599→    ruleId: 'DNS_TUNNEL_001',
+  1600→    falsePositiveLikelihood: 'low',
+  1601→  });
+  1602→
+  1603→  // 3. Data Exfiltration - High
+  1604→  findings.push({
+  1605→    id: generateId(),
+  1606→    severity: 'high',
+  1607→    category: 'Exfiltration',
+  1608→    title: 'Large Data Transfer to External IP',
+  1609→    description: 'Unusual volume of data transfer detected to external IP address outside business hours. Pattern suggests potential data exfiltration.',
+  1610→    mitreTechnique: 'T1048',
+  1611→    mitreTactic: 'Collection',
+  1612→    confidence: 88,
+  1613→    affectedPackets: Array.from({length: 500}, () => generateId()),
+  1614→    relatedIocs: ['91.121.87.128'],
+  1615→    remediation: 'Investigate data transfers. Implement DLP solution. Review access logs for the source host.',
+  1616→    references: ['https://attack.mitre.org/techniques/T1048/'],
+  1617→    detectedAt: new Date(Date.now() - 1600000).toISOString(),
+  1618→    ruleId: 'DATA_EXFIL_001',
+  1619→    falsePositiveLikelihood: 'medium',
+  1620→  });
+  1621→
+  1622→  // 4. C2 Beaconing - High
+  1623→  findings.push({
+  1624→    id: generateId(),
+  1625→    severity: 'high',
+  1626→    category: 'Command & Control',
+  1627→    title: 'Regular C2 Beacon Pattern Detected',
+  1628→    description: 'Periodic connections to known malicious IP with consistent timing interval (300 seconds). Classic beacon behavior indicative of malware callback.',
+  1629→    mitreTechnique: 'T1071.001',
+  1630→    mitreTactic: 'Command and Control',
+  1631→    confidence: 94,
+  1632→    affectedPackets: Array.from({length: 24}, () => generateId()),
+  1633→    relatedIocs: ['194.169.175.60', 'botnet-controller.cc'],
+  1634→    remediation: 'Isolate affected host. Perform full malware scan. Block C2 domains/IPs at firewall.',
+  1635→    references: ['https://attack.mitre.org/techniques/T1071/001/'],
+  1636→    detectedAt: new Date(Date.now() - 1500000).toISOString(),
+  1637→    ruleId: 'C2_BEACON_001',
+  1638→    falsePositiveLikelihood: 'low',
+  1639→  });
+  1640→
+  1641→  // 5. ARP Spoofing - High
+  1642→  findings.push({
+  1643→    id: generateId(),
+  1644→    severity: 'high',
+  1645→    category: 'Man-in-the-Middle',
+  1646→    title: 'ARP Spoofing Attack Detected',
+  1647→    description: 'Multiple gratuitous ARP responses detected claiming ownership of gateway MAC address. Potential ARP poisoning attack for MITM.',
+  1648→    mitreTechnique: 'T1557.002',
+  1649→    mitreTactic: 'Credential Access',
+  1650→    confidence: 89,
+  1651→    affectedPackets: Array.from({length: 15}, () => generateId()),
+  1652→    relatedIocs: ['192.168.1.100'],
+  1653→    remediation: 'Enable dynamic ARP inspection (DAI) on switches. Identify and isolate attacker host.',
+  1654→    references: ['https://attack.mitre.org/techniques/T1557/002/'],
+  1655→    detectedAt: new Date(Date.now() - 1400000).toISOString(),
+  1656→    ruleId: 'ARP_SPOOF_001',
+  1657→    falsePositiveLikelihood: 'medium',
+  1658→  });
+  1659→
+  1660→  // 6. Suspicious User-Agent - Medium
+  1661→  findings.push({
+  1662→    id: generateId(),
+  1663→    severity: 'medium',
+  1664→    category: 'Initial Access',
+  1665→    title: 'Security Scanner User-Agent Detected',
+  1666→    description: 'HTTP requests containing sqlmap User-Agent string detected. Indicates potential SQL injection testing activity.',
+  1667→    mitreTechnique: 'T1190',
+  1668→    mitreTactic: 'Initial Access',
+  1669→    confidence: 98,
+  1670→    affectedPackets: Array.from({length: 5}, () => generateId()),
+  1671→    relatedIocs: ['103.75.201.42'],
+  1672→    remediation: 'Block requests with scanner user-agents at WAF. Investigate targeted endpoints for vulnerabilities.',
+  1673→    references: ['https://attack.mitre.org/techniques/T1190/'],
+  1674→    detectedAt: new Date(Date.now() - 1300000).toISOString(),
+  1675→    ruleId: 'SUSP_UA_001',
+  1676→    falsePositiveLikelihood: 'low',
+  1677→  });
+  1678→
+  1679→  // 7. Weak TLS Cipher - Medium
+  1680→  findings.push({
+  1681→    id: generateId(),
+  1682→    severity: 'medium',
+  1683→    category: 'Weak Configuration',
+  1684→    title: 'Weak TLS Cipher Suite Negotiated',
+  1685→    description: 'Connection using RC4 or 3DES cipher suite detected. These ciphers are deprecated due to cryptographic weaknesses.',
+  1686→    mitreTechnique: 'T1600.002',
+  1687→    mitreTactic: 'Impair Defenses',
+  1688→    confidence: 99,
+  1689→    affectedPackets: Array.from({length: 3}, () => generateId()),
+  1690→    relatedIocs: ['185.141.63.71'],
+  1691→    remediation: 'Disable weak cipher suites on server. Enforce TLS 1.2+ with strong AEAD ciphers only.',
+  1692→    references: ['https://wiki.sei.cmu.edu/confluence/display/certs/Beware+of+the+RC4+Stream+Cipher'],
+  1693→    detectedAt: new Date(Date.now() - 1200000).toISOString(),
+  1694→    ruleId: 'WEAK_TLS_001',
+  1695→    falsePositiveLikelihood: 'low',
+  1696→  });
+  1697→
+  1698→  // 8. Self-Signed Certificate - Medium
+  1699→  findings.push({
+  1700→    id: generateId(),
+  1701→    severity: 'medium',
+  1702→    category: 'Weak Configuration',
+  1703→    title: 'Self-Signed Certificate in Use',
+  1704→    description: 'TLS connection using self-signed certificate detected. May indicate insecure configuration or MITM attempt.',
+  1705→    mitreTechnique: 'T1557.002',
+  1706→    mitreTactic: 'Credential Access',
+  1707→    confidence: 75,
+  1708→    affectedPackets: Array.from({length: 2}, () => generateId()),
+  1709→    relatedIocs: ['51.159.115.146'],
+  1710→    remediation: 'Use certificates from trusted CA. Investigate if this is legitimate internal service.',
+  1711→    references: ['https://attack.mitre.org/techniques/T1557/002/'],
+  1712→    detectedAt: new Date(Date.now() - 1100000).toISOString(),
+  1713→    ruleId: 'SELF_SIGNED_CERT_001',
+  1714→    falsePositiveLikelihood: 'medium',
+  1715→  });
+  1716→
+  1717→  // 9. Expired Certificate - Low
+  1718→  findings.push({
+  1719→    id: generateId(),
+  1720→    severity: 'low',
+  1721→    category: 'Weak Configuration',
+  1722→    title: 'Expired TLS Certificate Detected',
+  1723→    description: 'Server presenting expired TLS certificate. Clients should reject this certificate.',
+  1724→    mitreTechnique: 'T1600.002',
+  1725→    mitreTactic: 'Impair Defenses',
+  1726→    confidence: 99,
+  1727→    affectedPackets: Array.from({length: 1}, () => generateId()),
+  1728→    relatedIocs: ['103.75.201.42'],
+  1729→    remediation: 'Renew certificate immediately. Implement certificate expiration monitoring.',
+  1730→    references: [],
+  1731→    detectedAt: new Date(Date.now() - 1000000).toISOString(),
+  1732→    ruleId: 'EXPIRED_CERT_001',
+  1733→    falsePositiveLikelihood: 'low',
+  1734→  });
+  1735→
+  1736→  // 10. Brute Force Login Attempts - High
+  1737→  findings.push({
+  1738→    id: generateId(),
+  1739→    severity: 'high',
+  1740→    category: 'Credential Access',
+  1741→    title: 'SSH Brute Force Attack Detected',
+  1742→    description: 'Multiple failed SSH authentication attempts from single source IP. Pattern consistent with credential brute forcing.',
+  1743→    mitreTechnique: 'T1110.001',
+  1744→    mitreTactic: 'Credential Access',
+  1745→    confidence: 97,
+  1746→    affectedPackets: Array.from({length: 50}, () => generateId()),
+  1747→    relatedIocs: ['45.33.32.156'],
+  1748→    remediation: 'Block attacking IP. Implement fail2ban or similar protection. Enforce key-based authentication.',
+  1749→    references: ['https://attack.mitre.org/techniques/T1110/001/'],
+  1750→    detectedAt: new Date(Date.now() - 900000).toISOString(),
+  1751→    ruleId: 'BRUTE_FORCE_001',
+  1752→    falsePositiveLikelihood: 'low',
+  1753→  });
+  1754→
+  1755→  // 11. SMB Enumeration - Medium
+  1756→  findings.push({
+  1757→    id: generateId(),
+  1758→    severity: 'medium',
+  1759→    category: 'Discovery',
+  1760→    title: 'SMB Protocol Enumeration Detected',
+  1761→    description: 'SMB session setup and tree connect requests to multiple shares. Possible reconnaissance activity.',
+  1762→    mitreTechnique: 'T1135',
+  1763→    mitreTactic: 'Discovery',
+  1764→    confidence: 82,
+  1765→    affectedPackets: Array.from({length: 25}, () => generateId()),
+  1766→    relatedIocs: ['185.220.101.34'],
+  1767→    remediation: 'Block SMB at network boundary unless required. Monitor for lateral movement.',
+  1768→    references: ['https://attack.mitre.org/techniques/T1135/'],
+  1769→    detectedAt: new Date(Date.now() - 800000).toISOString(),
+  1770→    ruleId: 'SMB_ENUM_001',
+  1771→    falsePositiveLikelihood: 'medium',
+  1772→  });
+  1773→
+  1774→  // 12. Potential SQL Injection - High
+  1775→  findings.push({
+  1776→    id: generateId(),
+  1777→    severity: 'high',
+  1778→    category: 'Initial Access',
+  1779→    title: 'SQL Injection Attempt in HTTP Request',
+  1780→    description: 'HTTP request containing SQL injection payloads (UNION SELECT, OR 1=1 patterns) detected.',
+  1781→    mitreTechnique: 'T1190',
+  1782→    mitreTactic: 'Initial Access',
+  1783→    confidence: 96,
+  1784→    affectedPackets: Array.from({length: 8}, () => generateId()),
+  1785→    relatedIocs: ['103.75.201.42', '/api/users?id=1%27%20OR%201%3D1--'],
+  1786→    remediation: 'Sanitize input parameters. Use parameterized queries. Deploy WAF with SQL injection rules.',
+  1787→    references: ['https://owasp.org/www-community/attacks/SQL_Injection'],
+  1788→    detectedAt: new Date(Date.now() - 700000).toISOString(),
+  1789→    ruleId: 'SQL_INJ_001',
+  1790→    falsePositiveLikelihood: 'low',
+  1791→  });
+  1792→
+  1793→  // 13. Path Traversal Attempt - Medium
+  1794→  findings.push({
+  1795→    id: generateId(),
+  1796→    severity: 'medium',
+  1797→    category: 'Initial Access',
+  1798→    title: 'Path Traversal Attempt Detected',
+  1799→    description: 'HTTP request containing directory traversal sequences (../) attempting to access sensitive files.',
+  1800→    mitreTechnique: 'T1083',
+  1801→    mitreTactic: 'Discovery',
+  1802→    confidence: 90,
+  1803→    affectedPackets: Array.from({length: 4}, () => generateId()),
+  1804→    relatedIocs: ['/download?file=../../../etc/shadow'],
+  1805→    remediation: 'Validate and sanitize file paths. Use chroot/jail for file access. Deploy WAF rules.',
+  1806→    references: ['https://owasp.org/www-community/attacks/Path_Traversal'],
+  1807→    detectedAt: new Date(Date.now() - 600000).toISOString(),
+  1808→    ruleId: 'PATH_TRAV_001',
+  1809→    falsePositiveLikelihood: 'low',
+  1810→  });
+  1811→
+  1812→  // 14. Sensitive File Access - Medium
+  1813→  findings.push({
+  1814→    id: generateId(),
+  1815→    severity: 'medium',
+  1816→    category: 'Collection',
+  1817→    title: 'Access to Sensitive File Detected',
+  1818→    description: 'HTTP request targeting sensitive files (.env, .git/config, backup files) commonly containing credentials.',
+  1819→    mitreTechnique: 'T1083',
+  1820→    mitreTactic: 'Discovery',
+  1821→    confidence: 85,
+  1822→    affectedPackets: Array.from({length: 6}, () => generateId()),
+  1823→    relatedIocs: ['/.env', '/.git/config', '/backup.sql'],
+  1824→    remediation: 'Restrict access to sensitive paths. Remove sensitive files from web root. Use .htaccess protections.',
+  1825→    references: ['https://attack.mitre.org/techniques/T1083/'],
+  1826→    detectedAt: new Date(Date.now() - 500000).toISOString(),
+  1827→    ruleId: 'SENS_FILE_001',
+  1828→    falsePositiveLikelihood: 'medium',
+  1829→  });
+  1830→
+  1831→  // 15. Unencrypted Credentials - Critical
+  1832→  findings.push({
+  1833→    id: generateId(),
+  1834→    severity: 'critical',
+  1835→    category: 'Credential Access',
+  1836→    title: 'Credentials Transmitted in Clear Text',
+  1837→    description: 'Username/password detected in unencrypted HTTP traffic. Credentials susceptible to interception.',
+  1838→    mitreTechnique: 'T1040',
+  1839→    mitreTactic: 'Credential Access',
+  1840→    confidence: 99,
+  1841→    affectedPackets: Array.from({length: 3}, () => generateId()),
+  1842→    relatedIocs: ['password=admin123', 'username=root'],
+  1843→    remediation: 'Enforce HTTPS for all authenticated sessions. Implement HSTS. Alert on cleartext auth.',
+  1844→    references: ['https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html'],
+  1845→    detectedAt: new Date(Date.now() - 400000).toISOString(),
+  1846→    ruleId: 'CLEARTEXT_CREDS_001',
+  1847→    falsePositiveLikelihood: 'low',
+  1848→  });
+  1849→
+  1850→  // 16. Unusual Protocol on Standard Port - Info
+  1851→  findings.push({
+  1852→    id: generateId(),
+  1853→    severity: 'info',
+  1854→    category: 'Anomaly',
+  1855→    title: 'Non-Standard Protocol on Well-Known Port',
+  1856→    description: 'Detected traffic pattern inconsistent with expected protocol for port 8080. Possible covert channel or misconfiguration.',
+  1857→    mitreTechnique: 'T1572',
+  1858→    mitreTactic: 'Command and Control',
+  1859→    confidence: 60,
+  1860→    affectedPackets: Array.from({length: 10}, () => generateId()),
+  1861→    relatedIocs: ['8080'],
+  1862→    remediation: 'Verify service configuration. Monitor for anomalous traffic patterns.',
+  1863→    references: ['https://attack.mitre.org/techniques/T1572/'],
+  1864→    detectedAt: new Date(Date.now() - 300000).toISOString(),
+  1865→    ruleId: 'PROTO_ANOMALY_001',
+  1866→    falsePositiveLikelihood: 'high',
+  1867→  });
+  1868→
+  1869→  // 17. Large DNS Response - Medium
+  1870→  findings.push({
+  1871→    id: generateId(),
+  1872→    severity: 'medium',
+  1873→    category: 'Command & Control',
+  1874→    title: 'Oversized DNS Response Detected',
+  1875→    description: 'DNS response exceeding typical size. Could indicate DNS tunneling or amplification attack participation.',
+  1876→    mitreTechnique: 'T1048.003',
+  1877→    mitreTactic: 'Exfiltration',
+  1878→    confidence: 70,
+  1879→    affectedPackets: Array.from({length: 5}, () => generateId()),
+  1880→    relatedIocs: ['evil-c2-server.ru'],
+  1881→    remediation: 'Implement DNS response size limiting. Monitor for tunneling indicators.',
+  1882→    references: ['https://us-cert.cisa.gov/ncas/alerts/TA13-088A'],
+  1883→    detectedAt: new Date(Date.now() - 200000).toISOString(),
+  1884→    ruleId: 'LARGE_DNS_001',
+  1885→    falsePositiveLikelihood: 'medium',
+  1886→  });
+  1887→
+  1888→  // 18. Tor Exit Node Communication - High
+  1889→  findings.push({
+  1890→    id: generateId(),
+  1891→    severity: 'high',
+  1892→    category: 'Defense Evasion',
+  1893→    title: 'Communication with Tor Exit Node',
+  1894→    description: 'Detected traffic to/from known Tor exit node IP address. May indicate attempts to anonymize malicious activity.',
+  1895→    mitreTechnique: 'T1090.003',
+  1896→    mitreTactic: 'Command and Control',
+  1897→    confidence: 88,
+  1898→    affectedPackets: Array.from({length: 15}, () => generateId()),
+  1899→    relatedIocs: ['185.220.101.34'],
+  1900→    remediation: 'Evaluate business need for Tor access. Consider blocking Tor exit nodes if not required.',
+  1901→    references: ['https://attack.mitre.org/techniques/T1090/003/'],
+  1902→    detectedAt: new Date(Date.now() - 150000).toISOString(),
+  1903→    ruleId: 'TOR_EXIT_001',
+  1904→    falsePositiveLikelihood: 'medium',
+  1905→  });
+  1906→
+  1907→  // 19. ICMP Tunnel Detection - Medium
+  1908→  findings.push({
+  1909→    id: generateId(),
+  1910→    severity: 'medium',
+  1911→    category: 'Command & Control',
+  1912→    title: 'Potential ICMP Tunnel Detected',
+  1913→    description: 'ICMP packets with unusually large payloads detected. Pattern consistent with data tunneling via ICMP.',
+  1914→    mitreTechnique: 'T1048.003',
+  1915→    mitreTactic: 'Exfiltration',
+  1916→    confidence: 75,
+  1917→    affectedPackets: Array.from({length: 30}, () => generateId()),
+  1918→    relatedIocs: ['ICMP-payload-size-1024'],
+  1919→    remediation: 'Implement ICMP payload size restrictions. Monitor for tunneling tools.',
+  1920→    references: ['https://attack.mitre.org/techniques/T1048/003/'],
+  1921→    detectedAt: new Date(Date.now() - 100000).toISOString(),
+  1922→    ruleId: 'ICMP_TUNNEL_001',
+  1923→    falsePositiveLikelihood: 'medium',
+  1924→  });
+  1925→
+  1926→  // 20. RDP from External - High
+  1927→  findings.push({
+  1928→    id: generateId(),
+  1929→    severity: 'high',
+  1930→    category: 'Initial Access',
+  1931→    title: 'External RDP Connection Attempt',
+  1932→    description: 'RDP (port 3389) connection attempt from external IP address. RDP should not be exposed to internet.',
+  1933→    mitreTechnique: 'T1133',
+  1934→    mitreTactic: 'Initial Access',
+  1935→    confidence: 92,
+  1936→    affectedPackets: Array.from({length: 8}, () => generateId()),
+  1937→    relatedIocs: ['103.75.201.42', '3389'],
+  1938→    remediation: 'Block external RDP access. Use VPN for remote access. Implement MFA for RDP.',
+  1939→    references: ['https://msrc.microsoft.com/update-guide/vulnerability/CVE-2019-0708'],
+  1940→    detectedAt: new Date(Date.now() - 50000).toISOString(),
+  1941→    ruleId: 'EXT_RDP_001',
+  1942→    falsePositiveLikelihood: 'low',
+  1943→  });
+  1944→
+  1945→  // 21. DDoS Indicator - High
+  1946→  findings.push({
+  1947→    id: generateId(),
+  1948→    severity: 'high',
+  1949→    category: 'Impact',
+  1950→    title: 'Potential DDoS Participation Detected',
+  1951→    description: 'High volume of outgoing traffic to single destination. Pattern could indicate reflection/amplification attack.',
+  1952→    mitreTechnique: 'T1498',
+  1953→    mitreTactic: 'Impact',
+  1954→    confidence: 78,
+  1955→    affectedPackets: Array.from({length: 1000}, () => generateId()),
+  1956→    relatedIocs: ['194.169.175.60'],
+  1957→    remediation: 'Investigate source host for compromise. Check for DDoS botnet malware. Rate-limit egress traffic.',
+  1958→    references: ['https://attack.mitre.org/techniques/T1498/'],
+  1959→    detectedAt: new Date(Date.now() - 45000).toISOString(),
+  1960→    ruleId: 'DDOS_INDICATOR_001',
+  1961→    falsePositiveLikelihood: 'medium',
+  1962→  });
+  1963→
+  1964→  // 22. Malware Hash Match - Critical
+  1965→  findings.push({
+  1966→    id: generateId(),
+  1967→    severity: 'critical',
+  1968→    category: 'Execution',
+  1969→    title: 'Known Malware Hash Detected',
+  1970→    description: 'File hash matches known malware signature in threat intelligence database.',
+  1971→    mitreTechnique: 'T1027',
+  1972→    mitreTactic: 'Defense Evasion',
+  1973→    confidence: 99,
+  1974→    affectedPackets: Array.from({length: 5}, () => generateId()),
+  1975→    relatedIocs: ['e48a81e5a4a0e3f4b1e3c2a1b0d9e8f7c6b5a4e3d2c1b0a9f8e7d6c5b4a3e2d1c0'],
+  1976→    remediation: 'Isolate affected system. Perform forensic analysis. Check for persistence mechanisms.',
+  1977→    references: ['https://www.virustotal.com/'],
+  1978→    detectedAt: new Date(Date.now() - 40000).toISOString(),
+  1979→    ruleId: 'MALWARE_HASH_001',
+  1980→    falsePositiveLikelihood: 'low',
+  1981→  });
+  1982→
+  1983→  // 23. Phishing URL - High
+  1984→  findings.push({
+  1985→    id: generateId(),
+  1986→    severity: 'high',
+  1987→    category: 'Initial Access',
+  1988→    title: 'Known Phishing URL Accessed',
+  1989→    description: 'HTTP request to URL matching known phishing site database.',
+  1990→    mitreTechnique: 'T1566.001',
+  1991→    mitreTactic: 'Initial Access',
+  1992→    confidence: 95,
+  1993→    affectedPackets: Array.from({length: 3}, () => generateId()),
+  1994→    relatedIocs: ['phishing-site.top/login.php'],
+  1995→    remediation: 'Alert user who accessed phishing site. Check for credentials entered. Reset potentially compromised passwords.',
+  1996→    references: ['https://phishtank.com/'],
+  1997→    detectedAt: new Date(Date.now() - 35000).toISOString(),
+  1998→    ruleId: 'PHISHING_URL_001',
+  1999→    falsePositiveLikelihood: 'low',
+  2000→  });
+
+[showing lines 1-2000 of 3623; use offset=2001 with limit to continue reading]

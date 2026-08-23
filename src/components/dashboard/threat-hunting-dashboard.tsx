@@ -7,7 +7,7 @@ import {
   GitBranch, Eye, Tag, Play, Pause, Plus, ChevronDown, ChevronRight, X,
   RefreshCw, Download, Upload, Share2, MessageSquare, Calendar, TrendingUp,
   Shield, Activity, Zap, Lock, Globe, Terminal, Fingerprint, Cpu, HardDrive,
-  Wifi, Cloud, Server, Key, UserCheck, Bug, Virus, Network, FileSearch
+  Wifi, Cloud, Server, Key, UserCheck, Bug, ShieldOff, Network, FileSearch
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -214,7 +214,7 @@ function IndicatorTypeIcon({ type }: { type: string }) {
     yara: <Bug className="w-4 h-4" />
   };
   
-  return <>{icons[type] || <Tag className="w-4 h-4" /></>;
+  return <>{icons[type] || <Tag className="w-4 h-4" />}</>;
 }
 
 // Data source type icon
@@ -229,7 +229,7 @@ function DataSourceIcon({ type }: { type: string }) {
     cloud: <Cloud className="w-5 h-5" />
   };
   
-  return <>{icons[type] || <Database className="w-5 h-5" /></>;
+  return <>{icons[type] || <Database className="w-5 h-5" />}</>;
 }
 
 // Main Component

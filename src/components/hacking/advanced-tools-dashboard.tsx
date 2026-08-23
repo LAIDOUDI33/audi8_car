@@ -69,7 +69,7 @@ import {
   Sword,
   Crosshair,
   Bomb,
-  Virus,
+  ShieldOff,
   Webhook,
   Server,
   CloudCog,

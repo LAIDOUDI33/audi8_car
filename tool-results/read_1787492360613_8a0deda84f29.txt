@@ -1,0 +1,502 @@
+     1→import { Hono } from 'hono';
+     2→import { serve } from '@hono/node-server';
+     3→import { v4 as uuidv4 } from 'uuid';
+     4→import cron from 'node-cron';
+     5→
+     6→const app = new Hono();
+     7→const PORT = 3180;
+     8→
+     9→// ============================================================================
+    10→// TYPES & INTERFACES
+    11→// ============================================================================
+    12→
+    13→interface WorkflowNode {
+    14→  id: string;
+    15→  type: 'tool' | 'condition' | 'loop' | 'parallel' | 'delay' | 'variable' | 'notification';
+    16→  name: string;
+    17→  toolId?: string;
+    18→  config: Record<string, any>;
+    19→  position?: { x: number; y: number };
+    20→  nextNodes?: string[];
+    21→  conditionConfig?: {
+    22→    variable: string;
+    23→    operator: 'equals' | 'not_equals' | 'contains' | 'greater_than' | 'less_than' | 'exists';
+    24→    value: any;
+    25→    truePath?: string;
+    26→    falsePath?: string;
+    27→  };
+    28→  loopConfig?: {
+    29→    maxIterations: number;
+    30→    breakCondition?: {
+    31→      variable: string;
+    32→      operator: string;
+    33→      value: any;
+    34→    };
+    35→  };
+    36→  parallelNodes?: string[];
+    37→  retryConfig?: {
+    38→    maxRetries: number;
+    39→    retryDelay: number;
+    40→    backoffMultiplier: number;
+    41→  };
+    42→}
+    43→
+    44→interface WorkflowConnection {
+    45→  id: string;
+    46→  sourceNodeId: string;
+    47→  targetNodeId: string;
+    48→  sourceHandle?: string;
+    49→  targetHandle?: string;
+    50→  label?: string;
+    51→}
+    52→
+    53→interface WorkflowVariable {
+    54→  name: string;
+    55→  value: any;
+    56→  type: 'string' | 'number' | 'boolean' | 'array' | 'object';
+    57→  scope: 'global' | 'local' | 'output';
+    58→  sourceTool?: string;
+    59→  expression?: string;
+    60→}
+    61→
+    62→interface WorkflowTrigger {
+    63→  type: 'manual' | 'schedule' | 'webhook' | 'api' | 'event';
+    64→  schedule?: string; // cron expression
+    65→  webhookSecret?: string;
+    66→  eventType?: string;
+    67→  enabled: boolean;
+    68→}
+    69→
+    70→interface WorkflowDefinition {
+    71→  nodes: WorkflowNode[];
+    72→  connections: WorkflowConnection[];
+    73→  variables: WorkflowVariable[];
+    74→  globalVariables: Record<string, any>;
+    75→}
+    76→
+    77→interface Workflow {
+    78→  id: string;
+    79→  name: string;
+    80→  description: string;
+    81→  definition: WorkflowDefinition;
+    82→  trigger: WorkflowTrigger;
+    83→  status: 'draft' | 'active' | 'paused' | 'archived';
+    84→  createdAt: string;
+    85→  updatedAt: string;
+    86→  lastExecutedAt?: string;
+    87→  executionCount: number;
+    88→  tags: string[];
+    89→  icon?: string;
+    90→  category: string;
+    91→}
+    92→
+    93→interface ExecutionStepResult {
+    94→  nodeId: string;
+    95→  nodeName: string;
+    96→  status: 'pending' | 'running' | 'success' | 'failed' | 'skipped' | 'retrying';
+    97→  startTime: string;
+    98→  endTime?: string;
+    99→  duration?: number;
+   100→  output?: Record<string, any>;
+   101→  error?: string;
+   102→  retryCount?: number;
+   103→  logs: string[];
+   104→}
+   105→
+   106→interface ExecutionLog {
+   107→  id: string;
+   108→  workflowId: string;
+   109→  workflowName: string;
+   110→  status: 'running' | 'completed' | 'failed' | 'cancelled' | 'timeout';
+   111→  startTime: string;
+   112→  endTime?: string;
+   113→  duration?: number;
+   114→  triggerType: string;
+   115→  triggeredBy?: string;
+   116→  steps: ExecutionStepResult[];
+   117→  finalOutput?: Record<string, any>;
+   118→  error?: string;
+   119→  variables: Record<string, any>;
+   120→}
+   121→
+   122→interface ScheduledRun {
+   123→  id: string;
+   124→  workflowId: string;
+   125→  cronExpression: string;
+   126→  nextRun: string;
+   127→  lastRun?: string;
+   128→  enabled: boolean;
+   129→  createdAt: string;
+   130→  runHistory: string[]; // execution log IDs
+   131→}
+   132→
+   133→// ============================================================================
+   134→// IN-MEMORY STORAGE
+   135→// ============================================================================
+   136→
+   137→const workflows = new Map<string, Workflow>();
+   138→const executionLogs = new Map<string, ExecutionLog>();
+   139→const scheduledRuns = new Map<string, ScheduledRun>();
+   140→const activeExecutions = new Map<string, boolean>();
+   141→const webhookListeners = new Map<string, string[]>(); // secret -> workflowIds
+   142→
+   143→// ============================================================================
+   144→// BUILT-IN TEMPLATES
+   145→// ============================================================================
+   146→
+   147→const BUILTIN_TEMPLATES = [
+   148→  {
+   149→    id: 'quick-scan',
+   150→    name: 'Quick Scan',
+   151→    description: 'Basic vulnerability assessment for rapid security checks',
+   152→    icon: '🔍',
+   153→    category: 'assessment',
+   154→    definition: {
+   155→      nodes: [
+   156→        { id: 'n1', type: 'tool', name: 'Port Scanner', toolId: 'port-scanner', config: { target: '${target}', ports: '1-1000' }, position: { x: 100, y: 100 }, nextNodes: ['n2'] },
+   157→        { id: 'n2', type: 'tool', name: 'Service Detection', toolId: 'service-fingerprinter', config: { target: '${target}' }, position: { x: 300, y: 100 }, nextNodes: ['n3'] },
+   158→        { id: 'n3', type: 'tool', name: 'Vulnerability Scan', toolId: 'web-scanner', config: { url: '${target}', scanType: 'quick' }, position: { x: 500, y: 100 } }
+   159→      ],
+   160→      connections: [
+   161→        { id: 'c1', sourceNodeId: 'n1', targetNodeId: 'n2' },
+   162→        { id: 'c2', sourceNodeId: 'n2', targetNodeId: 'n3' }
+   163→      ],
+   164→      variables: [],
+   165→      globalVariables: { target: '', ports: '1-1000' }
+   166→    },
+   167→    trigger: { type: 'manual', enabled: true },
+   168→    tags: ['quick', 'scan', 'basic']
+   169→  },
+   170→  {
+   171→    id: 'full-pentest',
+   172→    name: 'Full Pentest',
+   173→    description: 'Complete penetration test sequence from recon to exploitation',
+   174→    icon: '🎯',
+   175→    category: 'pentest',
+   176→    definition: {
+   177→      nodes: [
+   178→        { id: 'n1', type: 'tool', name: 'DNS Enumeration', toolId: 'dns-enumerator', config: { domain: '${domain}' }, position: { x: 50, y: 50 }, nextNodes: ['n2'] },
+   179→        { id: 'n2', type: 'tool', name: 'Subdomain Discovery', toolId: 'subdomain-scanner', config: { domain: '${domain}' }, position: { x: 250, y: 50 }, nextNodes: ['n3'] },
+   180→        { id: 'n3', type: 'tool', name: 'Port Scanning', toolId: 'port-scanner', config: { targets: '${n2.output.subdomains}' }, position: { x: 450, y: 50 }, nextNodes: ['n4'] },
+   181→        { id: 'n4', type: 'tool', name: 'Service Fingerprinting', toolId: 'service-fingerprinter', config: { target: '${target}' }, position: { x: 650, y: 50 }, nextNodes: ['n5'] },
+   182→        { id: 'n5', type: 'tool', name: 'Web Vulnerability Scan', toolId: 'web-scanner', config: { url: '${target}' }, position: { x: 850, y: 50 }, nextNodes: ['n6'] },
+   183→        { id: 'n6', type: 'condition', name: 'Vulns Found?', conditionConfig: { variable: '${n5.output.vulnerabilities.length}', operator: 'greater_than', value: 0, truePath: 'n7', falsePath: 'n9' }, position: { x: 1050, y: 50 } },
+   184→        { id: 'n7', type: 'tool', name: 'Exploit Verification', toolId: 'exploit-verifier', config: { vulns: '${n5.output.vulnerabilities}' }, position: { x: 1250, y: 0 }, nextNodes: ['n8'] },
+   185→        { id: 'n8', type: 'tool', name: 'Post-Exploitation', toolId: 'post-exploit', config: { target: '${target}' }, position: { x: 1450, y: 0 } },
+   186→        { id: 'n9', type: 'tool', name: 'Generate Report', toolId: 'report-generator', config: { format: 'pdf' }, position: { x: 1250, y: 150 } }
+   187→      ],
+   188→      connections: [
+   189→        { id: 'c1', sourceNodeId: 'n1', targetNodeId: 'n2' },
+   190→        { id: 'c2', sourceNodeId: 'n2', targetNodeId: 'n3' },
+   191→        { id: 'c3', sourceNodeId: 'n3', targetNodeId: 'n4' },
+   192→        { id: 'c4', sourceNodeId: 'n4', targetNodeId: 'n5' },
+   193→        { id: 'c5', sourceNodeId: 'n5', targetNodeId: 'n6' },
+   194→        { id: 'c6', sourceNodeId: 'n6', targetNodeId: 'n7', label: 'Yes' },
+   195→        { id: 'c7', sourceNodeId: 'n6', targetNodeId: 'n9', label: 'No' },
+   196→        { id: 'c8', sourceNodeId: 'n7', targetNodeId: 'n8' }
+   197→      ],
+   198→      variables: [],
+   199→      globalVariables: { domain: '', target: '' }
+   200→    },
+   201→    trigger: { type: 'manual', enabled: true },
+   202→    tags: ['pentest', 'full', 'comprehensive']
+   203→  },
+   204→  {
+   205→    id: 'web-app-assessment',
+   206→    name: 'Web App Assessment',
+   207→    description: 'OWASP-focused web application security testing',
+   208→    icon: '🌐',
+   209→    category: 'web',
+   210→    definition: {
+   211→      nodes: [
+   212→        { id: 'n1', type: 'tool', name: 'Technology Detection', toolId: 'tech-detector', config: { url: '${url}' }, position: { x: 50, y: 80 }, nextNodes: ['n2'] },
+   213→        { id: 'n2', type: 'tool', name: 'WAF Detection', toolId: 'waf-detector', config: { url: '${url}' }, position: { x: 250, y: 80 }, nextNodes: ['n3'] },
+   214→        { id: 'n3', type: 'parallel', name: 'OWASP Checks', parallelNodes: ['n4', 'n5', 'n6', 'n7'], position: { x: 450, y: 80 } },
+   215→        { id: 'n4', type: 'tool', name: 'SQL Injection Test', toolId: 'sqli-scanner', config: { url: '${url}' }, position: { x: 650, y: 0 } },
+   216→        { id: 'n5', type: 'tool', name: 'XSS Scanner', toolId: 'xss-scanner', config: { url: '${url}' }, position: { x: 650, y: 80 } },
+   217→        { id: 'n6', type: 'tool', name: 'CSRF Testing', toolId: 'csrf-scanner', config: { url: '${url}' }, position: { x: 650, y: 160 } },
+   218→        { id: 'n7', type: 'tool', name: 'SSRF Scanner', toolId: 'ssrf-scanner', config: { url: '${url}' }, position: { x: 650, y: 240 } },
+   219→        { id: 'n8', type: 'tool', name: 'API Security', toolId: 'api-scanner', config: { targetUrl: '${url}' }, position: { x: 850, y: 80 }, nextNodes: ['n9'] },
+   220→        { id: 'n9', type: 'tool', name: 'Directory Bruteforce', toolId: 'directory-buster', config: { url: '${url}' }, position: { x: 1050, y: 80 } }
+   221→      ],
+   222→      connections: [
+   223→        { id: 'c1', sourceNodeId: 'n1', targetNodeId: 'n2' },
+   224→        { id: 'c2', sourceNodeId: 'n2', targetNodeId: 'n3' },
+   225→        { id: 'c3', sourceNodeId: 'n3', targetNodeId: 'n4' },
+   226→        { id: 'c4', sourceNodeId: 'n3', targetNodeId: 'n5' },
+   227→        { id: 'c5', sourceNodeId: 'n3', targetNodeId: 'n6' },
+   228→        { id: 'c6', sourceNodeId: 'n3', targetNodeId: 'n7' },
+   229→        { id: 'c7', sourceNodeId: 'n4', targetNodeId: 'n8' },
+   230→        { id: 'c8', sourceNodeId: 'n5', targetNodeId: 'n8' },
+   231→        { id: 'c9', sourceNodeId: 'n6', targetNodeId: 'n8' },
+   232→        { id: 'c10', sourceNodeId: 'n7', targetNodeId: 'n8' },
+   233→        { id: 'c11', sourceNodeId: 'n8', targetNodeId: 'n9' }
+   234→      ],
+   235→      variables: [],
+   236→      globalVariables: { url: '' }
+   237→    },
+   238→    trigger: { type: 'manual', enabled: true },
+   239→    tags: ['owasp', 'web', 'application']
+   240→  },
+   241→  {
+   242→    id: 'cloud-security',
+   243→    name: 'Cloud Security',
+   244→    description: 'Multi-cloud security assessment for AWS, Azure, GCP',
+   245→    icon: '☁️',
+   246→    category: 'cloud',
+   247→    definition: {
+   248→      nodes: [
+   249→        { id: 'n1', type: 'tool', name: 'Cloud Asset Discovery', toolId: 'cloud-scanner', config: { provider: '${provider}', region: '${region}' }, position: { x: 50, y: 100 }, nextNodes: ['n2', 'n3'] },
+   250→        { id: 'n2', type: 'tool', name: 'IAM Policy Analysis', toolId: 'cloud-pentest-suite', config: { module: 'iam-audit' }, position: { x: 300, y: 50 } },
+   251→        { id: 'n3', type: 'tool', name: 'Storage Security Check', toolId: 'cloud-pentest-suite', config: { module: 'storage-scan' }, position: { x: 300, y: 200 } },
+   252→        { id: 'n4', type: 'tool', name: 'Container Security', toolId: 'container-scanner', config: { image: '*' }, position: { x: 550, y: 125 }, nextNodes: ['n5'] },
+   253→        { id: 'n5', type: 'tool', name: 'Compliance Check', toolId: 'compliance-checker', config: { framework: 'CIS', cloud: true }, position: { x: 750, y: 125 } }
+   254→      ],
+   255→      connections: [
+   256→        { id: 'c1', sourceNodeId: 'n1', targetNodeId: 'n2' },
+   257→        { id: 'c2', sourceNodeId: 'n1', targetNodeId: 'n3' },
+   258→        { id: 'c3', sourceNodeId: 'n2', targetNodeId: 'n4' },
+   259→        { id: 'c4', sourceNodeId: 'n3', targetNodeId: 'n4' },
+   260→        { id: 'c5', sourceNodeId: 'n4', targetNodeId: 'n5' }
+   261→      ],
+   262→      variables: [],
+   263→      globalVariables: { provider: 'aws', region: 'us-east-1' }
+   264→    },
+   265→    trigger: { type: 'schedule', schedule: '0 2 * * *', enabled: true },
+   266→    tags: ['cloud', 'aws', 'azure', 'gcp']
+   267→  },
+   268→  {
+   269→    id: 'red-team-ops',
+   270→    name: 'Red Team Ops',
+   271→    description: 'Adversary simulation and red team operations workflow',
+   272→    icon: '🔴',
+   273→    category: 'offensive',
+   274→    definition: {
+   275→      nodes: [
+   276→        { id: 'n1', type: 'tool', name: 'OSINT Gathering', toolId: 'osint-module', config: { target: '${target}' }, position: { x: 50, y: 100 }, nextNodes: ['n2'] },
+   277→        { id: 'n2', type: 'tool', name: 'Phishing Portal Setup', toolId: 'phishing-portal-generator', config: { target: '${target}', template: 'corporate' }, position: { x: 250, y: 100 }, nextNodes: ['n3'] },
+   278→        { id: 'n3', type: 'condition', name: 'Credentials Captured?', conditionConfig: { variable: '${n2.output.captured}', operator: 'greater_than', value: 0, truePath: 'n4', falsePath: 'n3' }, position: { x: 450, y: 100 } },
+   279→        { id: 'n4', type: 'tool', name: 'Credential Analysis', toolId: 'credential-harvester', config: { analyze: true }, position: { x: 650, y: 50 }, nextNodes: ['n5'] },
+   280→        { id: 'n5', type: 'tool', name: 'Initial Access', toolId: 'brute-forcer', config: { target: '${target}', credentials: '${n4.output.valid_creds}' }, position: { x: 850, y: 50 }, nextNodes: ['n6'] },
+   281→        { id: 'n6', type: 'tool', name: 'Lateral Movement', toolId: 'lateral-movement', config: { technique: 'pass-the-hash' }, position: { x: 1050, y: 50 }, nextNodes: ['n7'] },
+   282→        { id: 'n7', type: 'tool', name: 'Persistence', toolId: 'persistence-toolkit', config: { method: 'registry-key' }, position: { x: 1250, y: 50 }, nextNodes: ['n8'] },
+   283→        { id: 'n8', type: 'tool', name: 'Exfiltration Simulation', toolId: 'exfiltration-toolkit', config: { method: 'dns-tunneling' }, position: { x: 1450, y: 50 } }
+   284→      ],
+   285→      connections: [
+   286→        { id: 'c1', sourceNodeId: 'n1', targetNodeId: 'n2' },
+   287→        { id: 'c2', sourceNodeId: 'n2', targetNodeId: 'n3' },
+   288→        { id: 'c3', sourceNodeId: 'n3', targetNodeId: 'n4', label: 'Yes' },
+   289→        { id: 'c4', sourceNodeId: 'n3', targetNodeId: 'n2', label: 'No (Retry)' },
+   290→        { id: 'c5', sourceNodeId: 'n4', targetNodeId: 'n5' },
+   291→        { id: 'c6', sourceNodeId: 'n5', targetNodeId: 'n6' },
+   292→        { id: 'c7', sourceNodeId: 'n6', targetNodeId: 'n7' },
+   293→        { id: 'c8', sourceNodeId: 'n7', targetNodeId: 'n8' }
+   294→      ],
+   295→      variables: [],
+   296→      globalVariables: { target: '' }
+   297→    },
+   298→    trigger: { type: 'manual', enabled: true },
+   299→    tags: ['red-team', 'adversary', 'simulation']
+   300→  },
+   301→  {
+   302→    id: 'compliance-audit',
+   303→    name: 'Compliance Audit',
+   304→    description: 'CIS/NIST/PCI-DSS/HIPAA compliance checking workflow',
+   305→    icon: '📋',
+   306→    category: 'compliance',
+   307→    definition: {
+   308→      nodes: [
+   309→        { id: 'n1', type: 'tool', name: 'Asset Inventory', toolId: 'cloud-scanner', config: { provider: 'all' }, position: { x: 50, y: 150 }, nextNodes: ['n2', 'n3', 'n4'] },
+   310→        { id: 'n2', type: 'tool', name: 'CIS Benchmark', toolId: 'compliance-checker', config: { framework: 'CIS' }, position: { x: 300, y: 50 } },
+   311→        { id: 'n3', type: 'tool', name: 'NIST Assessment', toolId: 'compliance-checker', config: { framework: 'NIST' }, position: { x: 300, y: 150 } },
+   312→        { id: 'n4', type: 'tool', name: 'PCI-DSS Check', toolId: 'compliance-checker', config: { framework: 'PCI-DSS' }, position: { x: 300, y: 250 } },
+   313→        { id: 'n5', type: 'tool', name: 'HIPAA Validation', toolId: 'compliance-checker', config: { framework: 'HIPAA' }, position: { x: 300, y: 350 } },
+   314→        { id: 'n6', type: 'tool', name: 'Aggregate Results', toolId: 'compliance-checker', config: { action: 'aggregate' }, position: { x: 550, y: 200 }, nextNodes: ['n7'] },
+   315→        { id: 'n7', type: 'tool', name: 'Generate Report', toolId: 'report-generator', config: { format: 'pdf', includeRemediation: true }, position: { x: 750, y: 200 } }
+   316→      ],
+   317→      connections: [
+   318→        { id: 'c1', sourceNodeId: 'n1', targetNodeId: 'n2' },
+   319→        { id: 'c2', sourceNodeId: 'n1', targetNodeId: 'n3' },
+   320→        { id: 'c3', sourceNodeId: 'n1', targetNodeId: 'n4' },
+   321→        { id: 'c4', sourceNodeId: 'n1', targetNodeId: 'n5' },
+   322→        { id: 'c5', sourceNodeId: 'n2', targetNodeId: 'n6' },
+   323→        { id: 'c6', sourceNodeId: 'n3', targetNodeId: 'n6' },
+   324→        { id: 'c7', sourceNodeId: 'n4', targetNodeId: 'n6' },
+   325→        { id: 'c8', sourceNodeId: 'n5', targetNodeId: 'n6' },
+   326→        { id: 'c9', sourceNodeId: 'n6', targetNodeId: 'n7' }
+   327→      ],
+   328→      variables: [],
+   329→      globalVariables: {}
+   330→    },
+   331→    trigger: { type: 'schedule', schedule: '0 0 * * 0', enabled: true },
+   332→    tags: ['compliance', 'cis', 'nist', 'pci-dss', 'hipaa']
+   333→  },
+   334→  {
+   335→    id: 'iot-assessment',
+   336→    name: 'IoT Assessment',
+   337→    description: 'Device discovery to exploitation for IoT environments',
+   338→    icon: '📡',
+   339→    category: 'iot',
+   340→    definition: {
+   341→      nodes: [
+   342→        { id: 'n1', type: 'tool', name: 'Network Discovery', toolId: 'host-discovery', config: { subnet: '${subnet}', scanType: 'arp' }, position: { x: 50, y: 100 }, nextNodes: ['n2'] },
+   343→        { id: 'n2', type: 'tool', name: 'IoT Device Detection', toolId: 'iot-hacking-lab', config: { action: 'discover', range: '${subnet}' }, position: { x: 250, y: 100 }, nextNodes: ['n3'] },
+   344→        { id: 'n3', type: 'tool', name: 'Service Enumeration', toolId: 'service-fingerprinter', config: { target: '${n2.output.devices}' }, position: { x: 450, y: 100 }, nextNodes: ['n4'] },
+   345→        { id: 'n4', type: 'tool', name: 'Firmware Analysis', toolId: 'iot-hacking-lab', config: { action: 'analyze-firmware' }, position: { x: 650, y: 100 }, nextNodes: ['n5'] },
+   346→        { id: 'n5', type: 'tool', name: 'Protocol Fuzzing', toolId: 'fuzzer', config: { target: '${target}', protocol: 'mqtt' }, position: { x: 850, y: 100 }, nextNodes: ['n6'] },
+   347→        { id: 'n6', type: 'tool', name: 'CAN Bus Analysis', toolId: 'can-bus-tool', config: { interface: 'can0' }, position: { x: 1050, y: 100 } }
+   348→      ],
+   349→      connections: [
+   350→        { id: 'c1', sourceNodeId: 'n1', targetNodeId: 'n2' },
+   351→        { id: 'c2', sourceNodeId: 'n2', targetNodeId: 'n3' },
+   352→        { id: 'c3', sourceNodeId: 'n3', targetNodeId: 'n4' },
+   353→        { id: 'c4', sourceNodeId: 'n4', targetNodeId: 'n5' },
+   354→        { id: 'c5', sourceNodeId: 'n5', targetNodeId: 'n6' }
+   355→      ],
+   356→      variables: [],
+   357→      globalVariables: { subnet: '192.168.1.0/24', target: '' }
+   358→    },
+   359→    trigger: { type: 'manual', enabled: true },
+   360→    tags: ['iot', 'devices', 'firmware']
+   361→  },
+   362→  {
+   363→    id: 'incident-response',
+   364→    name: 'Incident Response',
+   365→    description: 'Forensics and analysis workflow for security incidents',
+   366→    icon: '🚨',
+   367→    category: 'response',
+   368→    definition: {
+   369→      nodes: [
+   370→        { id: 'n1', type: 'tool', name: 'Alert Triage', toolId: 'ai-analysis', config: { mode: 'triage', input: '${alert_data}' }, position: { x: 50, y: 150 }, nextNodes: ['n2'] },
+   371→        { id: 'n2', type: 'condition', name: 'Critical?', conditionConfig: { variable: '${n1.output.severity}', operator: 'equals', value: 'critical', truePath: 'n3', falsePath: 'n4' }, position: { x: 250, y: 150 } },
+   372→        { id: 'n3', type: 'tool', name: 'Immediate Containment', toolId: 'network-attacks', config: { action: 'block-ip', ip: '${n1.output.source_ip}' }, position: { x: 450, y: 50 }, nextNodes: ['n5'] },
+   373→        { id: 'n4', type: 'tool', name: 'Standard Response', toolId: 'ai-analysis', config: { mode: 'investigate' }, position: { x: 450, y: 250 }, nextNodes: ['n5'] },
+   374→        { id: 'n5', type: 'tool', name: 'Memory Forensics', toolId: 'memory-forensics', config: { capture: true }, position: { x: 650, y: 150 }, nextNodes: ['n6'] },
+   375→        { id: 'n6', type: 'tool', name: 'Disk Forensics', toolId: 'anti-forensics-kit', config: { mode: 'analyze' }, position: { x: 850, y: 150 }, nextNodes: ['n7'] },
+   376→        { id: 'n7', type: 'tool', name: 'Timeline Analysis', toolId: 'attack-mapper', config: { generateTimeline: true }, position: { x: 1050, y: 150 }, nextNodes: ['n8'] },
+   377→        { id: 'n8', type: 'tool', name: 'Report & Remediation', toolId: 'report-generator', config: { format: 'json', includeIOC: true }, position: { x: 1250, y: 150 } }
+   378→      ],
+   379→      connections: [
+   380→        { id: 'c1', sourceNodeId: 'n1', targetNodeId: 'n2' },
+   381→        { id: 'c2', sourceNodeId: 'n2', targetNodeId: 'n3', label: 'Critical' },
+   382→        { id: 'c3', sourceNodeId: 'n2', targetNodeId: 'n4', label: 'Non-Critical' },
+   383→        { id: 'c4', sourceNodeId: 'n3', targetNodeId: 'n5' },
+   384→        { id: 'c5', sourceNodeId: 'n4', targetNodeId: 'n5' },
+   385→        { id: 'c6', sourceNodeId: 'n5', targetNodeId: 'n6' },
+   386→        { id: 'c7', sourceNodeId: 'n6', targetNodeId: 'n7' },
+   387→        { id: 'c8', sourceNodeId: 'n7', targetNodeId: 'n8' }
+   388→      ],
+   389→      variables: [],
+   390→      globalVariables: { alert_data: '' }
+   391→    },
+   392→    trigger: { type: 'event', eventType: 'security.alert', enabled: true },
+   393→    tags: ['incident', 'response', 'forensics']
+   394→  }
+   395→];
+   396→
+   397→// AVAILABLE TOOLS/ACTIONS
+   398→const AVAILABLE_TOOLS = [
+   399→  { id: 'port-scanner', name: 'Port Scanner', category: 'reconnaissance', description: 'Scan ports on target hosts', inputs: [{ name: 'target', type: 'string', required: true }, { name: 'ports', type: 'string', required: false }] },
+   400→  { id: 'dns-enumerator', name: 'DNS Enumerator', category: 'reconnaissance', description: 'Enumerate DNS records', inputs: [{ name: 'domain', type: 'string', required: true }] },
+   401→  { id: 'subdomain-scanner', name: 'Subdomain Scanner', category: 'reconnaissance', description: 'Discover subdomains', inputs: [{ name: 'domain', type: 'string', required: true }] },
+   402→  { id: 'service-fingerprinter', name: 'Service Fingerprinter', category: 'reconnaissance', description: 'Identify running services', inputs: [{ name: 'target', type: 'string', required: true }] },
+   403→  { id: 'tech-detector', name: 'Technology Detector', category: 'reconnaissance', description: 'Detect web technologies', inputs: [{ name: 'url', type: 'string', required: true }] },
+   404→  { id: 'waf-detector', name: 'WAF Detector', category: 'reconnaissance', description: 'Detect WAF/CDN presence', inputs: [{ name: 'url', type: 'string', required: true }] },
+   405→  { id: 'host-discovery', name: 'Host Discovery', category: 'reconnaissance', description: 'Discover hosts on network', inputs: [{ name: 'subnet', type: 'string', required: true }, { name: 'scanType', type: 'string', required: false }] },
+   406→  { id: 'directory-buster', name: 'Directory Buster', category: 'reconnaissance', description: 'Brute force directories', inputs: [{ name: 'url', type: 'string', required: true }] },
+   407→  { id: 'osint-module', name: 'OSINT Module', category: 'reconnaissance', description: 'Open source intelligence gathering', inputs: [{ name: 'target', type: 'string', required: true }] },
+   408→  { id: 'web-scanner', name: 'Web Vulnerability Scanner', category: 'scanning', description: 'Scan web applications', inputs: [{ name: 'url', type: 'string', required: true }, { name: 'scanType', type: 'string', required: false }] },
+   409→  { id: 'sqli-scanner', name: 'SQL Injection Scanner', category: 'scanning', description: 'Test for SQL injection', inputs: [{ name: 'url', type: 'string', required: true }] },
+   410→  { id: 'xss-scanner', name: 'XSS Scanner', category: 'scanning', description: 'Test for XSS vulnerabilities', inputs: [{ name: 'url', type: 'string', required: true }] },
+   411→  { id: 'csrf-scanner', name: 'CSRF Scanner', category: 'scanning', description: 'Test CSRF protection', inputs: [{ name: 'url', type: 'string', required: true }] },
+   412→  { id: 'ssrf-scanner', name: 'SSRF Scanner', category: 'scanning', description: 'Test SSRF vulnerabilities', inputs: [{ name: 'url', type: 'string', required: true }] },
+   413→  { id: 'cmdi-scanner', name: 'Command Injection Scanner', category: 'scanning', description: 'Test command injection', inputs: [{ name: 'url', type: 'string', required: true }] },
+   414→  { id: 'xxe-scanner', name: 'XXE Scanner', category: 'scanning', description: 'Test XXE vulnerabilities', inputs: [{ name: 'url', type: 'string', required: true }] },
+   415→  { id: 'api-scanner', name: 'API Security Scanner', category: 'scanning', description: 'Scan API endpoints', inputs: [{ name: 'targetUrl', type: 'string', required: true }] },
+   416→  { id: 'auth-scanner', name: 'Authentication Scanner', category: 'scanning', description: 'Test authentication mechanisms', inputs: [{ name: 'url', type: 'string', required: true }] },
+   417→  { id: 'fuzzer', name: 'Fuzzer', category: 'scanning', description: 'Fuzz testing', inputs: [{ name: 'target', type: 'string', required: true }, { name: 'protocol', type: 'string', required: false }] },
+   418→  { id: 'container-scanner', name: 'Container Scanner', category: 'scanning', description: 'Scan containers for issues', inputs: [{ name: 'image', type: 'string', required: true }] },
+   419→  { id: 'cloud-scanner', name: 'Cloud Scanner', category: 'cloud', description: 'Scan cloud infrastructure', inputs: [{ name: 'provider', type: 'string', required: true }, { name: 'region', type: 'string', required: false }] },
+   420→  { id: 'cloud-pentest-suite', name: 'Cloud Pentest Suite', category: 'cloud', description: 'Cloud penetration testing tools', inputs: [{ name: 'module', type: 'string', required: true }] },
+   421→  { id: 'compliance-checker', name: 'Compliance Checker', category: 'compliance', description: 'Check compliance frameworks', inputs: [{ name: 'framework', type: 'string', required: true }] },
+   422→  { id: 'tls-analyzer', name: 'TLS Analyzer', category: 'scanning', description: 'Analyze TLS configuration', inputs: [{ name: 'host', type: 'string', required: true }] },
+   423→  { id: 'exploit-verifier', name: 'Exploit Verifier', category: 'exploitation', description: 'Verify exploitability', inputs: [{ name: 'vulns', type: 'array', required: true }] },
+   424→  { id: 'rce-exploit-library', name: 'RCE Exploit Library', category: 'exploitation', description: 'Remote code execution exploits', inputs: [{ name: 'target', type: 'string', required: true }] },
+   425→  { id: 'post-exploit', name: 'Post Exploitation', category: 'exploitation', description: 'Post-exploitation toolkit', inputs: [{ name: 'target', type: 'string', required: true }] },
+   426→  { id: 'brute-forcer', name: 'Brute Forcer', category: 'exploitation', description: 'Brute force attacks', inputs: [{ name: 'target', type: 'string', required: true }] },
+   427→  { id: 'credential-harvester', name: 'Credential Harvester', category: 'offensive', description: 'Harvest credentials', inputs: [{ name: 'analyze', type: 'boolean', required: false }] },
+   428→  { id: 'phishing-portal-generator', name: 'Phishing Portal Generator', category: 'offensive', description: 'Generate phishing portals', inputs: [{ name: 'target', type: 'string', required: true }] },
+   429→  { id: 'lateral-movement', name: 'Lateral Movement', category: 'offensive', description: 'Lateral movement techniques', inputs: [{ name: 'technique', type: 'string', required: true }] },
+   430→  { id: 'persistence-toolkit', name: 'Persistence Toolkit', category: 'offensive', description: 'Persistence mechanisms', inputs: [{ name: 'method', type: 'string', required: true }] },
+   431→  { id: 'exfiltration-toolkit', name: 'Exfiltration Toolkit', category: 'offensive', description: 'Data exfiltration simulation', inputs: [{ name: 'method', type: 'string', required: true }] },
+   432→  { id: 'iot-hacking-lab', name: 'IoT Hacking Lab', category: 'iot', description: 'IoT security testing', inputs: [{ name: 'action', type: 'string', required: true }] },
+   433→  { id: 'can-bus-tool', name: 'CAN Bus Tool', category: 'iot', description: 'CAN bus analysis', inputs: [{ name: 'interface', type: 'string', required: true }] },
+   434→  { id: 'memory-forensics', name: 'Memory Forensics', category: 'forensics', description: 'Memory forensics analysis', inputs: [{ name: 'capture', type: 'boolean', required: false }] },
+   435→  { id: 'anti-forensics-kit', name: 'Anti-Forensics Kit', category: 'forensics', description: 'Anti-forensics detection', inputs: [{ name: 'mode', type: 'string', required: true }] },
+   436→  { id: 'attack-mapper', name: 'Attack Mapper', category: 'analysis', description: 'Map attack paths', inputs: [{ name: 'generateTimeline', type: 'boolean', required: false }] },
+   437→  { id: 'ai-analysis', name: 'AI Security Analysis', category: 'analysis', description: 'AI-powered security analysis', inputs: [{ name: 'mode', type: 'string', required: true }] },
+   438→  { id: 'red-team-ops', name: 'Red Team Operations', category: 'offensive', description: 'Full red team operations', inputs: [] },
+   439→  { id: 'hash-cracker', name: 'Hash Cracker', category: 'cracking', description: 'Crack password hashes', inputs: [{ name: 'hash', type: 'string', required: true }] },
+   440→  { id: 'wireless-scanner', name: 'Wireless Scanner', category: 'wireless', description: 'Scan wireless networks', inputs: [{ name: 'interface', type: 'string', required: true }] },
+   441→  { id: 'wifi-pineapple-sim', name: 'WiFi Pineapple Sim', category: 'wireless', description: 'WiFi Pineapple simulator', inputs: [] },
+   442→  { id: 'bluetooth-exploiter', name: 'Bluetooth Exploiter', category: 'wireless', description: 'Bluetooth security testing', inputs: [] },
+   443→  { id: 'rfid-nfc-cloner', name: 'RFID/NFC Cloner', category: 'hardware', description: 'RFID/NFC cloning simulation', inputs: [] },
+   444→  { id: 'usb-dropper', name: 'USB Dropper', category: 'hardware', description: 'USB attack simulation', inputs: [] },
+   445→  { id: 'steganography-suite', name: 'Steganography Suite', category: 'covert', description: 'Steganography tools', inputs: [] },
+   446→  { id: 'obfuscation-engine', name: 'Obfuscation Engine', category: 'evasion', description: 'Code obfuscation', inputs: [] },
+   447→  { id: 'av-evasion-suite', name: 'AV Evasion Suite', category: 'evasion', description: 'Antivirus evasion', inputs: [] },
+   448→  { id: 'backdoor-factory', name: 'Backdoor Factory', category: 'offensive', description: 'Backdoor generation', inputs: [] },
+   449→  { id: 'ransomware-simulator', name: 'Ransomware Simulator', category: 'simulation', description: 'Ransomware behavior simulation', inputs: [] },
+   450→  { id: 'deepfake-generator', name: 'Deepfake Generator', category: 'social', description: 'Deepfake detection/generation', inputs: [] },
+   451→  { id: 'dark-web-scanner', name: 'Dark Web Scanner', category: 'intelligence', description: 'Dark web monitoring', inputs: [] },
+   452→  { id: 'crypto-wallet-tracker', name: 'Crypto Wallet Tracker', category: 'crypto', description: 'Cryptocurrency tracking', inputs: [] },
+   453→  { id: 'vpn-detector', name: 'VPN/Tunnel Detector', category: 'network', description: 'Detect VPN/tunnel usage', inputs: [] },
+   454→  { id: 'dns-tunnel-detector', name: 'DNS Tunnel Detector', category: 'network', description: 'Detect DNS tunneling', inputs: [] },
+   455→  { id: 'report-generator', name: 'Report Generator', category: 'utility', description: 'Generate security reports', inputs: [{ name: 'format', type: 'string', required: false }] }
+   456→];
+   457→
+   458→// ============================================================================
+   459→// HELPER FUNCTIONS
+   460→// ============================================================================
+   461→
+   462→function substituteVariables(template: string, variables: Record<string, any>): string {
+   463→  if (!template) return template;
+   464→  return template.replace(/\$\{([^}]+)\}/g, (match, path) => {
+   465→    const keys = path.split('.');
+   466→    let value: any = variables;
+   467→    for (const key of keys) {
+   468→      if (value === undefined || value === null) return match;
+   469→      value = value[key];
+   470→    }
+   471→    return typeof value === 'object' ? JSON.stringify(value) : String(value ?? match);
+   472→  });
+   473→}
+   474→
+   475→function evaluateCondition(condition: NonNullable<WorkflowNode['conditionConfig']>, variables: Record<string, any>): boolean {
+   476→  const value = substituteVariables(condition.variable, variables);
+   477→  const compareValue = String(condition.value);
+   478→  
+   479→  switch (condition.operator) {
+   480→    case 'equals': return value === compareValue;
+   481→    case 'not_equals': return value !== compareValue;
+   482→    case 'contains': return value.includes(compareValue);
+   483→    case 'greater_than': return Number(value) > Number(compareValue);
+   484→    case 'less_than': return Number(value) < Number(compareValue);
+   485→    case 'exists': return value !== undefined && value !== null && value !== '';
+   486→    default: return false;
+   487→  }
+   488→}
+   489→
+   490→async function executeNode(node: WorkflowNode, variables: Record<string, any>): Promise<ExecutionStepResult> {
+   491→  const result: ExecutionStepResult = {
+   492→    nodeId: node.id,
+   493→    nodeName: node.name,
+   494→    status: 'running',
+   495→    startTime: new Date().toISOString(),
+   496→    logs: []
+   497→  };
+   498→
+   499→  try {
+   500→    // Substitute variables in config
+
+[showing lines 1-500 of 1343; use offset=501 with limit to continue reading]

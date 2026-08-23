@@ -1,0 +1,1343 @@
+     1→     1→import { Hono } from 'hono';
+     2→     2→import { serve } from '@hono/node-server';
+     3→     3→import { v4 as uuidv4 } from 'uuid';
+     4→     4→import cron from 'node-cron';
+     5→     5→
+     6→     6→const app = new Hono();
+     7→     7→const PORT = 3180;
+     8→     8→
+     9→     9→// ============================================================================
+    10→    10→// TYPES & INTERFACES
+    11→    11→// ============================================================================
+    12→    12→
+    13→    13→interface WorkflowNode {
+    14→    14→  id: string;
+    15→    15→  type: 'tool' | 'condition' | 'loop' | 'parallel' | 'delay' | 'variable' | 'notification';
+    16→    16→  name: string;
+    17→    17→  toolId?: string;
+    18→    18→  config: Record<string, any>;
+    19→    19→  position?: { x: number; y: number };
+    20→    20→  nextNodes?: string[];
+    21→    21→  conditionConfig?: {
+    22→    22→    variable: string;
+    23→    23→    operator: 'equals' | 'not_equals' | 'contains' | 'greater_than' | 'less_than' | 'exists';
+    24→    24→    value: any;
+    25→    25→    truePath?: string;
+    26→    26→    falsePath?: string;
+    27→    27→  };
+    28→    28→  loopConfig?: {
+    29→    29→    maxIterations: number;
+    30→    30→    breakCondition?: {
+    31→    31→      variable: string;
+    32→    32→      operator: string;
+    33→    33→      value: any;
+    34→    34→    };
+    35→    35→  };
+    36→    36→  parallelNodes?: string[];
+    37→    37→  retryConfig?: {
+    38→    38→    maxRetries: number;
+    39→    39→    retryDelay: number;
+    40→    40→    backoffMultiplier: number;
+    41→    41→  };
+    42→    42→}
+    43→    43→
+    44→    44→interface WorkflowConnection {
+    45→    45→  id: string;
+    46→    46→  sourceNodeId: string;
+    47→    47→  targetNodeId: string;
+    48→    48→  sourceHandle?: string;
+    49→    49→  targetHandle?: string;
+    50→    50→  label?: string;
+    51→    51→}
+    52→    52→
+    53→    53→interface WorkflowVariable {
+    54→    54→  name: string;
+    55→    55→  value: any;
+    56→    56→  type: 'string' | 'number' | 'boolean' | 'array' | 'object';
+    57→    57→  scope: 'global' | 'local' | 'output';
+    58→    58→  sourceTool?: string;
+    59→    59→  expression?: string;
+    60→    60→}
+    61→    61→
+    62→    62→interface WorkflowTrigger {
+    63→    63→  type: 'manual' | 'schedule' | 'webhook' | 'api' | 'event';
+    64→    64→  schedule?: string; // cron expression
+    65→    65→  webhookSecret?: string;
+    66→    66→  eventType?: string;
+    67→    67→  enabled: boolean;
+    68→    68→}
+    69→    69→
+    70→    70→interface WorkflowDefinition {
+    71→    71→  nodes: WorkflowNode[];
+    72→    72→  connections: WorkflowConnection[];
+    73→    73→  variables: WorkflowVariable[];
+    74→    74→  globalVariables: Record<string, any>;
+    75→    75→}
+    76→    76→
+    77→    77→interface Workflow {
+    78→    78→  id: string;
+    79→    79→  name: string;
+    80→    80→  description: string;
+    81→    81→  definition: WorkflowDefinition;
+    82→    82→  trigger: WorkflowTrigger;
+    83→    83→  status: 'draft' | 'active' | 'paused' | 'archived';
+    84→    84→  createdAt: string;
+    85→    85→  updatedAt: string;
+    86→    86→  lastExecutedAt?: string;
+    87→    87→  executionCount: number;
+    88→    88→  tags: string[];
+    89→    89→  icon?: string;
+    90→    90→  category: string;
+    91→    91→}
+    92→    92→
+    93→    93→interface ExecutionStepResult {
+    94→    94→  nodeId: string;
+    95→    95→  nodeName: string;
+    96→    96→  status: 'pending' | 'running' | 'success' | 'failed' | 'skipped' | 'retrying';
+    97→    97→  startTime: string;
+    98→    98→  endTime?: string;
+    99→    99→  duration?: number;
+   100→   100→  output?: Record<string, any>;
+   101→   101→  error?: string;
+   102→   102→  retryCount?: number;
+   103→   103→  logs: string[];
+   104→   104→}
+   105→   105→
+   106→   106→interface ExecutionLog {
+   107→   107→  id: string;
+   108→   108→  workflowId: string;
+   109→   109→  workflowName: string;
+   110→   110→  status: 'running' | 'completed' | 'failed' | 'cancelled' | 'timeout';
+   111→   111→  startTime: string;
+   112→   112→  endTime?: string;
+   113→   113→  duration?: number;
+   114→   114→  triggerType: string;
+   115→   115→  triggeredBy?: string;
+   116→   116→  steps: ExecutionStepResult[];
+   117→   117→  finalOutput?: Record<string, any>;
+   118→   118→  error?: string;
+   119→   119→  variables: Record<string, any>;
+   120→   120→}
+   121→   121→
+   122→   122→interface ScheduledRun {
+   123→   123→  id: string;
+   124→   124→  workflowId: string;
+   125→   125→  cronExpression: string;
+   126→   126→  nextRun: string;
+   127→   127→  lastRun?: string;
+   128→   128→  enabled: boolean;
+   129→   129→  createdAt: string;
+   130→   130→  runHistory: string[]; // execution log IDs
+   131→   131→}
+   132→   132→
+   133→   133→// ============================================================================
+   134→   134→// IN-MEMORY STORAGE
+   135→   135→// ============================================================================
+   136→   136→
+   137→   137→const workflows = new Map<string, Workflow>();
+   138→   138→const executionLogs = new Map<string, ExecutionLog>();
+   139→   139→const scheduledRuns = new Map<string, ScheduledRun>();
+   140→   140→const activeExecutions = new Map<string, boolean>();
+   141→   141→const webhookListeners = new Map<string, string[]>(); // secret -> workflowIds
+   142→   142→
+   143→   143→// ============================================================================
+   144→   144→// BUILT-IN TEMPLATES
+   145→   145→// ============================================================================
+   146→   146→
+   147→   147→const BUILTIN_TEMPLATES = [
+   148→   148→  {
+   149→   149→    id: 'quick-scan',
+   150→   150→    name: 'Quick Scan',
+   151→   151→    description: 'Basic vulnerability assessment for rapid security checks',
+   152→   152→    icon: '🔍',
+   153→   153→    category: 'assessment',
+   154→   154→    definition: {
+   155→   155→      nodes: [
+   156→   156→        { id: 'n1', type: 'tool', name: 'Port Scanner', toolId: 'port-scanner', config: { target: '${target}', ports: '1-1000' }, position: { x: 100, y: 100 }, nextNodes: ['n2'] },
+   157→   157→        { id: 'n2', type: 'tool', name: 'Service Detection', toolId: 'service-fingerprinter', config: { target: '${target}' }, position: { x: 300, y: 100 }, nextNodes: ['n3'] },
+   158→   158→        { id: 'n3', type: 'tool', name: 'Vulnerability Scan', toolId: 'web-scanner', config: { url: '${target}', scanType: 'quick' }, position: { x: 500, y: 100 } }
+   159→   159→      ],
+   160→   160→      connections: [
+   161→   161→        { id: 'c1', sourceNodeId: 'n1', targetNodeId: 'n2' },
+   162→   162→        { id: 'c2', sourceNodeId: 'n2', targetNodeId: 'n3' }
+   163→   163→      ],
+   164→   164→      variables: [],
+   165→   165→      globalVariables: { target: '', ports: '1-1000' }
+   166→   166→    },
+   167→   167→    trigger: { type: 'manual', enabled: true },
+   168→   168→    tags: ['quick', 'scan', 'basic']
+   169→   169→  },
+   170→   170→  {
+   171→   171→    id: 'full-pentest',
+   172→   172→    name: 'Full Pentest',
+   173→   173→    description: 'Complete penetration test sequence from recon to exploitation',
+   174→   174→    icon: '🎯',
+   175→   175→    category: 'pentest',
+   176→   176→    definition: {
+   177→   177→      nodes: [
+   178→   178→        { id: 'n1', type: 'tool', name: 'DNS Enumeration', toolId: 'dns-enumerator', config: { domain: '${domain}' }, position: { x: 50, y: 50 }, nextNodes: ['n2'] },
+   179→   179→        { id: 'n2', type: 'tool', name: 'Subdomain Discovery', toolId: 'subdomain-scanner', config: { domain: '${domain}' }, position: { x: 250, y: 50 }, nextNodes: ['n3'] },
+   180→   180→        { id: 'n3', type: 'tool', name: 'Port Scanning', toolId: 'port-scanner', config: { targets: '${n2.output.subdomains}' }, position: { x: 450, y: 50 }, nextNodes: ['n4'] },
+   181→   181→        { id: 'n4', type: 'tool', name: 'Service Fingerprinting', toolId: 'service-fingerprinter', config: { target: '${target}' }, position: { x: 650, y: 50 }, nextNodes: ['n5'] },
+   182→   182→        { id: 'n5', type: 'tool', name: 'Web Vulnerability Scan', toolId: 'web-scanner', config: { url: '${target}' }, position: { x: 850, y: 50 }, nextNodes: ['n6'] },
+   183→   183→        { id: 'n6', type: 'condition', name: 'Vulns Found?', conditionConfig: { variable: '${n5.output.vulnerabilities.length}', operator: 'greater_than', value: 0, truePath: 'n7', falsePath: 'n9' }, position: { x: 1050, y: 50 } },
+   184→   184→        { id: 'n7', type: 'tool', name: 'Exploit Verification', toolId: 'exploit-verifier', config: { vulns: '${n5.output.vulnerabilities}' }, position: { x: 1250, y: 0 }, nextNodes: ['n8'] },
+   185→   185→        { id: 'n8', type: 'tool', name: 'Post-Exploitation', toolId: 'post-exploit', config: { target: '${target}' }, position: { x: 1450, y: 0 } },
+   186→   186→        { id: 'n9', type: 'tool', name: 'Generate Report', toolId: 'report-generator', config: { format: 'pdf' }, position: { x: 1250, y: 150 } }
+   187→   187→      ],
+   188→   188→      connections: [
+   189→   189→        { id: 'c1', sourceNodeId: 'n1', targetNodeId: 'n2' },
+   190→   190→        { id: 'c2', sourceNodeId: 'n2', targetNodeId: 'n3' },
+   191→   191→        { id: 'c3', sourceNodeId: 'n3', targetNodeId: 'n4' },
+   192→   192→        { id: 'c4', sourceNodeId: 'n4', targetNodeId: 'n5' },
+   193→   193→        { id: 'c5', sourceNodeId: 'n5', targetNodeId: 'n6' },
+   194→   194→        { id: 'c6', sourceNodeId: 'n6', targetNodeId: 'n7', label: 'Yes' },
+   195→   195→        { id: 'c7', sourceNodeId: 'n6', targetNodeId: 'n9', label: 'No' },
+   196→   196→        { id: 'c8', sourceNodeId: 'n7', targetNodeId: 'n8' }
+   197→   197→      ],
+   198→   198→      variables: [],
+   199→   199→      globalVariables: { domain: '', target: '' }
+   200→   200→    },
+   201→   201→    trigger: { type: 'manual', enabled: true },
+   202→   202→    tags: ['pentest', 'full', 'comprehensive']
+   203→   203→  },
+   204→   204→  {
+   205→   205→    id: 'web-app-assessment',
+   206→   206→    name: 'Web App Assessment',
+   207→   207→    description: 'OWASP-focused web application security testing',
+   208→   208→    icon: '🌐',
+   209→   209→    category: 'web',
+   210→   210→    definition: {
+   211→   211→      nodes: [
+   212→   212→        { id: 'n1', type: 'tool', name: 'Technology Detection', toolId: 'tech-detector', config: { url: '${url}' }, position: { x: 50, y: 80 }, nextNodes: ['n2'] },
+   213→   213→        { id: 'n2', type: 'tool', name: 'WAF Detection', toolId: 'waf-detector', config: { url: '${url}' }, position: { x: 250, y: 80 }, nextNodes: ['n3'] },
+   214→   214→        { id: 'n3', type: 'parallel', name: 'OWASP Checks', parallelNodes: ['n4', 'n5', 'n6', 'n7'], position: { x: 450, y: 80 } },
+   215→   215→        { id: 'n4', type: 'tool', name: 'SQL Injection Test', toolId: 'sqli-scanner', config: { url: '${url}' }, position: { x: 650, y: 0 } },
+   216→   216→        { id: 'n5', type: 'tool', name: 'XSS Scanner', toolId: 'xss-scanner', config: { url: '${url}' }, position: { x: 650, y: 80 } },
+   217→   217→        { id: 'n6', type: 'tool', name: 'CSRF Testing', toolId: 'csrf-scanner', config: { url: '${url}' }, position: { x: 650, y: 160 } },
+   218→   218→        { id: 'n7', type: 'tool', name: 'SSRF Scanner', toolId: 'ssrf-scanner', config: { url: '${url}' }, position: { x: 650, y: 240 } },
+   219→   219→        { id: 'n8', type: 'tool', name: 'API Security', toolId: 'api-scanner', config: { targetUrl: '${url}' }, position: { x: 850, y: 80 }, nextNodes: ['n9'] },
+   220→   220→        { id: 'n9', type: 'tool', name: 'Directory Bruteforce', toolId: 'directory-buster', config: { url: '${url}' }, position: { x: 1050, y: 80 } }
+   221→   221→      ],
+   222→   222→      connections: [
+   223→   223→        { id: 'c1', sourceNodeId: 'n1', targetNodeId: 'n2' },
+   224→   224→        { id: 'c2', sourceNodeId: 'n2', targetNodeId: 'n3' },
+   225→   225→        { id: 'c3', sourceNodeId: 'n3', targetNodeId: 'n4' },
+   226→   226→        { id: 'c4', sourceNodeId: 'n3', targetNodeId: 'n5' },
+   227→   227→        { id: 'c5', sourceNodeId: 'n3', targetNodeId: 'n6' },
+   228→   228→        { id: 'c6', sourceNodeId: 'n3', targetNodeId: 'n7' },
+   229→   229→        { id: 'c7', sourceNodeId: 'n4', targetNodeId: 'n8' },
+   230→   230→        { id: 'c8', sourceNodeId: 'n5', targetNodeId: 'n8' },
+   231→   231→        { id: 'c9', sourceNodeId: 'n6', targetNodeId: 'n8' },
+   232→   232→        { id: 'c10', sourceNodeId: 'n7', targetNodeId: 'n8' },
+   233→   233→        { id: 'c11', sourceNodeId: 'n8', targetNodeId: 'n9' }
+   234→   234→      ],
+   235→   235→      variables: [],
+   236→   236→      globalVariables: { url: '' }
+   237→   237→    },
+   238→   238→    trigger: { type: 'manual', enabled: true },
+   239→   239→    tags: ['owasp', 'web', 'application']
+   240→   240→  },
+   241→   241→  {
+   242→   242→    id: 'cloud-security',
+   243→   243→    name: 'Cloud Security',
+   244→   244→    description: 'Multi-cloud security assessment for AWS, Azure, GCP',
+   245→   245→    icon: '☁️',
+   246→   246→    category: 'cloud',
+   247→   247→    definition: {
+   248→   248→      nodes: [
+   249→   249→        { id: 'n1', type: 'tool', name: 'Cloud Asset Discovery', toolId: 'cloud-scanner', config: { provider: '${provider}', region: '${region}' }, position: { x: 50, y: 100 }, nextNodes: ['n2', 'n3'] },
+   250→   250→        { id: 'n2', type: 'tool', name: 'IAM Policy Analysis', toolId: 'cloud-pentest-suite', config: { module: 'iam-audit' }, position: { x: 300, y: 50 } },
+   251→   251→        { id: 'n3', type: 'tool', name: 'Storage Security Check', toolId: 'cloud-pentest-suite', config: { module: 'storage-scan' }, position: { x: 300, y: 200 } },
+   252→   252→        { id: 'n4', type: 'tool', name: 'Container Security', toolId: 'container-scanner', config: { image: '*' }, position: { x: 550, y: 125 }, nextNodes: ['n5'] },
+   253→   253→        { id: 'n5', type: 'tool', name: 'Compliance Check', toolId: 'compliance-checker', config: { framework: 'CIS', cloud: true }, position: { x: 750, y: 125 } }
+   254→   254→      ],
+   255→   255→      connections: [
+   256→   256→        { id: 'c1', sourceNodeId: 'n1', targetNodeId: 'n2' },
+   257→   257→        { id: 'c2', sourceNodeId: 'n1', targetNodeId: 'n3' },
+   258→   258→        { id: 'c3', sourceNodeId: 'n2', targetNodeId: 'n4' },
+   259→   259→        { id: 'c4', sourceNodeId: 'n3', targetNodeId: 'n4' },
+   260→   260→        { id: 'c5', sourceNodeId: 'n4', targetNodeId: 'n5' }
+   261→   261→      ],
+   262→   262→      variables: [],
+   263→   263→      globalVariables: { provider: 'aws', region: 'us-east-1' }
+   264→   264→    },
+   265→   265→    trigger: { type: 'schedule', schedule: '0 2 * * *', enabled: true },
+   266→   266→    tags: ['cloud', 'aws', 'azure', 'gcp']
+   267→   267→  },
+   268→   268→  {
+   269→   269→    id: 'red-team-ops',
+   270→   270→    name: 'Red Team Ops',
+   271→   271→    description: 'Adversary simulation and red team operations workflow',
+   272→   272→    icon: '🔴',
+   273→   273→    category: 'offensive',
+   274→   274→    definition: {
+   275→   275→      nodes: [
+   276→   276→        { id: 'n1', type: 'tool', name: 'OSINT Gathering', toolId: 'osint-module', config: { target: '${target}' }, position: { x: 50, y: 100 }, nextNodes: ['n2'] },
+   277→   277→        { id: 'n2', type: 'tool', name: 'Phishing Portal Setup', toolId: 'phishing-portal-generator', config: { target: '${target}', template: 'corporate' }, position: { x: 250, y: 100 }, nextNodes: ['n3'] },
+   278→   278→        { id: 'n3', type: 'condition', name: 'Credentials Captured?', conditionConfig: { variable: '${n2.output.captured}', operator: 'greater_than', value: 0, truePath: 'n4', falsePath: 'n3' }, position: { x: 450, y: 100 } },
+   279→   279→        { id: 'n4', type: 'tool', name: 'Credential Analysis', toolId: 'credential-harvester', config: { analyze: true }, position: { x: 650, y: 50 }, nextNodes: ['n5'] },
+   280→   280→        { id: 'n5', type: 'tool', name: 'Initial Access', toolId: 'brute-forcer', config: { target: '${target}', credentials: '${n4.output.valid_creds}' }, position: { x: 850, y: 50 }, nextNodes: ['n6'] },
+   281→   281→        { id: 'n6', type: 'tool', name: 'Lateral Movement', toolId: 'lateral-movement', config: { technique: 'pass-the-hash' }, position: { x: 1050, y: 50 }, nextNodes: ['n7'] },
+   282→   282→        { id: 'n7', type: 'tool', name: 'Persistence', toolId: 'persistence-toolkit', config: { method: 'registry-key' }, position: { x: 1250, y: 50 }, nextNodes: ['n8'] },
+   283→   283→        { id: 'n8', type: 'tool', name: 'Exfiltration Simulation', toolId: 'exfiltration-toolkit', config: { method: 'dns-tunneling' }, position: { x: 1450, y: 50 } }
+   284→   284→      ],
+   285→   285→      connections: [
+   286→   286→        { id: 'c1', sourceNodeId: 'n1', targetNodeId: 'n2' },
+   287→   287→        { id: 'c2', sourceNodeId: 'n2', targetNodeId: 'n3' },
+   288→   288→        { id: 'c3', sourceNodeId: 'n3', targetNodeId: 'n4', label: 'Yes' },
+   289→   289→        { id: 'c4', sourceNodeId: 'n3', targetNodeId: 'n2', label: 'No (Retry)' },
+   290→   290→        { id: 'c5', sourceNodeId: 'n4', targetNodeId: 'n5' },
+   291→   291→        { id: 'c6', sourceNodeId: 'n5', targetNodeId: 'n6' },
+   292→   292→        { id: 'c7', sourceNodeId: 'n6', targetNodeId: 'n7' },
+   293→   293→        { id: 'c8', sourceNodeId: 'n7', targetNodeId: 'n8' }
+   294→   294→      ],
+   295→   295→      variables: [],
+   296→   296→      globalVariables: { target: '' }
+   297→   297→    },
+   298→   298→    trigger: { type: 'manual', enabled: true },
+   299→   299→    tags: ['red-team', 'adversary', 'simulation']
+   300→   300→  },
+   301→   301→  {
+   302→   302→    id: 'compliance-audit',
+   303→   303→    name: 'Compliance Audit',
+   304→   304→    description: 'CIS/NIST/PCI-DSS/HIPAA compliance checking workflow',
+   305→   305→    icon: '📋',
+   306→   306→    category: 'compliance',
+   307→   307→    definition: {
+   308→   308→      nodes: [
+   309→   309→        { id: 'n1', type: 'tool', name: 'Asset Inventory', toolId: 'cloud-scanner', config: { provider: 'all' }, position: { x: 50, y: 150 }, nextNodes: ['n2', 'n3', 'n4'] },
+   310→   310→        { id: 'n2', type: 'tool', name: 'CIS Benchmark', toolId: 'compliance-checker', config: { framework: 'CIS' }, position: { x: 300, y: 50 } },
+   311→   311→        { id: 'n3', type: 'tool', name: 'NIST Assessment', toolId: 'compliance-checker', config: { framework: 'NIST' }, position: { x: 300, y: 150 } },
+   312→   312→        { id: 'n4', type: 'tool', name: 'PCI-DSS Check', toolId: 'compliance-checker', config: { framework: 'PCI-DSS' }, position: { x: 300, y: 250 } },
+   313→   313→        { id: 'n5', type: 'tool', name: 'HIPAA Validation', toolId: 'compliance-checker', config: { framework: 'HIPAA' }, position: { x: 300, y: 350 } },
+   314→   314→        { id: 'n6', type: 'tool', name: 'Aggregate Results', toolId: 'compliance-checker', config: { action: 'aggregate' }, position: { x: 550, y: 200 }, nextNodes: ['n7'] },
+   315→   315→        { id: 'n7', type: 'tool', name: 'Generate Report', toolId: 'report-generator', config: { format: 'pdf', includeRemediation: true }, position: { x: 750, y: 200 } }
+   316→   316→      ],
+   317→   317→      connections: [
+   318→   318→        { id: 'c1', sourceNodeId: 'n1', targetNodeId: 'n2' },
+   319→   319→        { id: 'c2', sourceNodeId: 'n1', targetNodeId: 'n3' },
+   320→   320→        { id: 'c3', sourceNodeId: 'n1', targetNodeId: 'n4' },
+   321→   321→        { id: 'c4', sourceNodeId: 'n1', targetNodeId: 'n5' },
+   322→   322→        { id: 'c5', sourceNodeId: 'n2', targetNodeId: 'n6' },
+   323→   323→        { id: 'c6', sourceNodeId: 'n3', targetNodeId: 'n6' },
+   324→   324→        { id: 'c7', sourceNodeId: 'n4', targetNodeId: 'n6' },
+   325→   325→        { id: 'c8', sourceNodeId: 'n5', targetNodeId: 'n6' },
+   326→   326→        { id: 'c9', sourceNodeId: 'n6', targetNodeId: 'n7' }
+   327→   327→      ],
+   328→   328→      variables: [],
+   329→   329→      globalVariables: {}
+   330→   330→    },
+   331→   331→    trigger: { type: 'schedule', schedule: '0 0 * * 0', enabled: true },
+   332→   332→    tags: ['compliance', 'cis', 'nist', 'pci-dss', 'hipaa']
+   333→   333→  },
+   334→   334→  {
+   335→   335→    id: 'iot-assessment',
+   336→   336→    name: 'IoT Assessment',
+   337→   337→    description: 'Device discovery to exploitation for IoT environments',
+   338→   338→    icon: '📡',
+   339→   339→    category: 'iot',
+   340→   340→    definition: {
+   341→   341→      nodes: [
+   342→   342→        { id: 'n1', type: 'tool', name: 'Network Discovery', toolId: 'host-discovery', config: { subnet: '${subnet}', scanType: 'arp' }, position: { x: 50, y: 100 }, nextNodes: ['n2'] },
+   343→   343→        { id: 'n2', type: 'tool', name: 'IoT Device Detection', toolId: 'iot-hacking-lab', config: { action: 'discover', range: '${subnet}' }, position: { x: 250, y: 100 }, nextNodes: ['n3'] },
+   344→   344→        { id: 'n3', type: 'tool', name: 'Service Enumeration', toolId: 'service-fingerprinter', config: { target: '${n2.output.devices}' }, position: { x: 450, y: 100 }, nextNodes: ['n4'] },
+   345→   345→        { id: 'n4', type: 'tool', name: 'Firmware Analysis', toolId: 'iot-hacking-lab', config: { action: 'analyze-firmware' }, position: { x: 650, y: 100 }, nextNodes: ['n5'] },
+   346→   346→        { id: 'n5', type: 'tool', name: 'Protocol Fuzzing', toolId: 'fuzzer', config: { target: '${target}', protocol: 'mqtt' }, position: { x: 850, y: 100 }, nextNodes: ['n6'] },
+   347→   347→        { id: 'n6', type: 'tool', name: 'CAN Bus Analysis', toolId: 'can-bus-tool', config: { interface: 'can0' }, position: { x: 1050, y: 100 } }
+   348→   348→      ],
+   349→   349→      connections: [
+   350→   350→        { id: 'c1', sourceNodeId: 'n1', targetNodeId: 'n2' },
+   351→   351→        { id: 'c2', sourceNodeId: 'n2', targetNodeId: 'n3' },
+   352→   352→        { id: 'c3', sourceNodeId: 'n3', targetNodeId: 'n4' },
+   353→   353→        { id: 'c4', sourceNodeId: 'n4', targetNodeId: 'n5' },
+   354→   354→        { id: 'c5', sourceNodeId: 'n5', targetNodeId: 'n6' }
+   355→   355→      ],
+   356→   356→      variables: [],
+   357→   357→      globalVariables: { subnet: '192.168.1.0/24', target: '' }
+   358→   358→    },
+   359→   359→    trigger: { type: 'manual', enabled: true },
+   360→   360→    tags: ['iot', 'devices', 'firmware']
+   361→   361→  },
+   362→   362→  {
+   363→   363→    id: 'incident-response',
+   364→   364→    name: 'Incident Response',
+   365→   365→    description: 'Forensics and analysis workflow for security incidents',
+   366→   366→    icon: '🚨',
+   367→   367→    category: 'response',
+   368→   368→    definition: {
+   369→   369→      nodes: [
+   370→   370→        { id: 'n1', type: 'tool', name: 'Alert Triage', toolId: 'ai-analysis', config: { mode: 'triage', input: '${alert_data}' }, position: { x: 50, y: 150 }, nextNodes: ['n2'] },
+   371→   371→        { id: 'n2', type: 'condition', name: 'Critical?', conditionConfig: { variable: '${n1.output.severity}', operator: 'equals', value: 'critical', truePath: 'n3', falsePath: 'n4' }, position: { x: 250, y: 150 } },
+   372→   372→        { id: 'n3', type: 'tool', name: 'Immediate Containment', toolId: 'network-attacks', config: { action: 'block-ip', ip: '${n1.output.source_ip}' }, position: { x: 450, y: 50 }, nextNodes: ['n5'] },
+   373→   373→        { id: 'n4', type: 'tool', name: 'Standard Response', toolId: 'ai-analysis', config: { mode: 'investigate' }, position: { x: 450, y: 250 }, nextNodes: ['n5'] },
+   374→   374→        { id: 'n5', type: 'tool', name: 'Memory Forensics', toolId: 'memory-forensics', config: { capture: true }, position: { x: 650, y: 150 }, nextNodes: ['n6'] },
+   375→   375→        { id: 'n6', type: 'tool', name: 'Disk Forensics', toolId: 'anti-forensics-kit', config: { mode: 'analyze' }, position: { x: 850, y: 150 }, nextNodes: ['n7'] },
+   376→   376→        { id: 'n7', type: 'tool', name: 'Timeline Analysis', toolId: 'attack-mapper', config: { generateTimeline: true }, position: { x: 1050, y: 150 }, nextNodes: ['n8'] },
+   377→   377→        { id: 'n8', type: 'tool', name: 'Report & Remediation', toolId: 'report-generator', config: { format: 'json', includeIOC: true }, position: { x: 1250, y: 150 } }
+   378→   378→      ],
+   379→   379→      connections: [
+   380→   380→        { id: 'c1', sourceNodeId: 'n1', targetNodeId: 'n2' },
+   381→   381→        { id: 'c2', sourceNodeId: 'n2', targetNodeId: 'n3', label: 'Critical' },
+   382→   382→        { id: 'c3', sourceNodeId: 'n2', targetNodeId: 'n4', label: 'Non-Critical' },
+   383→   383→        { id: 'c4', sourceNodeId: 'n3', targetNodeId: 'n5' },
+   384→   384→        { id: 'c5', sourceNodeId: 'n4', targetNodeId: 'n5' },
+   385→   385→        { id: 'c6', sourceNodeId: 'n5', targetNodeId: 'n6' },
+   386→   386→        { id: 'c7', sourceNodeId: 'n6', targetNodeId: 'n7' },
+   387→   387→        { id: 'c8', sourceNodeId: 'n7', targetNodeId: 'n8' }
+   388→   388→      ],
+   389→   389→      variables: [],
+   390→   390→      globalVariables: { alert_data: '' }
+   391→   391→    },
+   392→   392→    trigger: { type: 'event', eventType: 'security.alert', enabled: true },
+   393→   393→    tags: ['incident', 'response', 'forensics']
+   394→   394→  }
+   395→   395→];
+   396→   396→
+   397→   397→// AVAILABLE TOOLS/ACTIONS
+   398→   398→const AVAILABLE_TOOLS = [
+   399→   399→  { id: 'port-scanner', name: 'Port Scanner', category: 'reconnaissance', description: 'Scan ports on target hosts', inputs: [{ name: 'target', type: 'string', required: true }, { name: 'ports', type: 'string', required: false }] },
+   400→   400→  { id: 'dns-enumerator', name: 'DNS Enumerator', category: 'reconnaissance', description: 'Enumerate DNS records', inputs: [{ name: 'domain', type: 'string', required: true }] },
+   401→   401→  { id: 'subdomain-scanner', name: 'Subdomain Scanner', category: 'reconnaissance', description: 'Discover subdomains', inputs: [{ name: 'domain', type: 'string', required: true }] },
+   402→   402→  { id: 'service-fingerprinter', name: 'Service Fingerprinter', category: 'reconnaissance', description: 'Identify running services', inputs: [{ name: 'target', type: 'string', required: true }] },
+   403→   403→  { id: 'tech-detector', name: 'Technology Detector', category: 'reconnaissance', description: 'Detect web technologies', inputs: [{ name: 'url', type: 'string', required: true }] },
+   404→   404→  { id: 'waf-detector', name: 'WAF Detector', category: 'reconnaissance', description: 'Detect WAF/CDN presence', inputs: [{ name: 'url', type: 'string', required: true }] },
+   405→   405→  { id: 'host-discovery', name: 'Host Discovery', category: 'reconnaissance', description: 'Discover hosts on network', inputs: [{ name: 'subnet', type: 'string', required: true }, { name: 'scanType', type: 'string', required: false }] },
+   406→   406→  { id: 'directory-buster', name: 'Directory Buster', category: 'reconnaissance', description: 'Brute force directories', inputs: [{ name: 'url', type: 'string', required: true }] },
+   407→   407→  { id: 'osint-module', name: 'OSINT Module', category: 'reconnaissance', description: 'Open source intelligence gathering', inputs: [{ name: 'target', type: 'string', required: true }] },
+   408→   408→  { id: 'web-scanner', name: 'Web Vulnerability Scanner', category: 'scanning', description: 'Scan web applications', inputs: [{ name: 'url', type: 'string', required: true }, { name: 'scanType', type: 'string', required: false }] },
+   409→   409→  { id: 'sqli-scanner', name: 'SQL Injection Scanner', category: 'scanning', description: 'Test for SQL injection', inputs: [{ name: 'url', type: 'string', required: true }] },
+   410→   410→  { id: 'xss-scanner', name: 'XSS Scanner', category: 'scanning', description: 'Test for XSS vulnerabilities', inputs: [{ name: 'url', type: 'string', required: true }] },
+   411→   411→  { id: 'csrf-scanner', name: 'CSRF Scanner', category: 'scanning', description: 'Test CSRF protection', inputs: [{ name: 'url', type: 'string', required: true }] },
+   412→   412→  { id: 'ssrf-scanner', name: 'SSRF Scanner', category: 'scanning', description: 'Test SSRF vulnerabilities', inputs: [{ name: 'url', type: 'string', required: true }] },
+   413→   413→  { id: 'cmdi-scanner', name: 'Command Injection Scanner', category: 'scanning', description: 'Test command injection', inputs: [{ name: 'url', type: 'string', required: true }] },
+   414→   414→  { id: 'xxe-scanner', name: 'XXE Scanner', category: 'scanning', description: 'Test XXE vulnerabilities', inputs: [{ name: 'url', type: 'string', required: true }] },
+   415→   415→  { id: 'api-scanner', name: 'API Security Scanner', category: 'scanning', description: 'Scan API endpoints', inputs: [{ name: 'targetUrl', type: 'string', required: true }] },
+   416→   416→  { id: 'auth-scanner', name: 'Authentication Scanner', category: 'scanning', description: 'Test authentication mechanisms', inputs: [{ name: 'url', type: 'string', required: true }] },
+   417→   417→  { id: 'fuzzer', name: 'Fuzzer', category: 'scanning', description: 'Fuzz testing', inputs: [{ name: 'target', type: 'string', required: true }, { name: 'protocol', type: 'string', required: false }] },
+   418→   418→  { id: 'container-scanner', name: 'Container Scanner', category: 'scanning', description: 'Scan containers for issues', inputs: [{ name: 'image', type: 'string', required: true }] },
+   419→   419→  { id: 'cloud-scanner', name: 'Cloud Scanner', category: 'cloud', description: 'Scan cloud infrastructure', inputs: [{ name: 'provider', type: 'string', required: true }, { name: 'region', type: 'string', required: false }] },
+   420→   420→  { id: 'cloud-pentest-suite', name: 'Cloud Pentest Suite', category: 'cloud', description: 'Cloud penetration testing tools', inputs: [{ name: 'module', type: 'string', required: true }] },
+   421→   421→  { id: 'compliance-checker', name: 'Compliance Checker', category: 'compliance', description: 'Check compliance frameworks', inputs: [{ name: 'framework', type: 'string', required: true }] },
+   422→   422→  { id: 'tls-analyzer', name: 'TLS Analyzer', category: 'scanning', description: 'Analyze TLS configuration', inputs: [{ name: 'host', type: 'string', required: true }] },
+   423→   423→  { id: 'exploit-verifier', name: 'Exploit Verifier', category: 'exploitation', description: 'Verify exploitability', inputs: [{ name: 'vulns', type: 'array', required: true }] },
+   424→   424→  { id: 'rce-exploit-library', name: 'RCE Exploit Library', category: 'exploitation', description: 'Remote code execution exploits', inputs: [{ name: 'target', type: 'string', required: true }] },
+   425→   425→  { id: 'post-exploit', name: 'Post Exploitation', category: 'exploitation', description: 'Post-exploitation toolkit', inputs: [{ name: 'target', type: 'string', required: true }] },
+   426→   426→  { id: 'brute-forcer', name: 'Brute Forcer', category: 'exploitation', description: 'Brute force attacks', inputs: [{ name: 'target', type: 'string', required: true }] },
+   427→   427→  { id: 'credential-harvester', name: 'Credential Harvester', category: 'offensive', description: 'Harvest credentials', inputs: [{ name: 'analyze', type: 'boolean', required: false }] },
+   428→   428→  { id: 'phishing-portal-generator', name: 'Phishing Portal Generator', category: 'offensive', description: 'Generate phishing portals', inputs: [{ name: 'target', type: 'string', required: true }] },
+   429→   429→  { id: 'lateral-movement', name: 'Lateral Movement', category: 'offensive', description: 'Lateral movement techniques', inputs: [{ name: 'technique', type: 'string', required: true }] },
+   430→   430→  { id: 'persistence-toolkit', name: 'Persistence Toolkit', category: 'offensive', description: 'Persistence mechanisms', inputs: [{ name: 'method', type: 'string', required: true }] },
+   431→   431→  { id: 'exfiltration-toolkit', name: 'Exfiltration Toolkit', category: 'offensive', description: 'Data exfiltration simulation', inputs: [{ name: 'method', type: 'string', required: true }] },
+   432→   432→  { id: 'iot-hacking-lab', name: 'IoT Hacking Lab', category: 'iot', description: 'IoT security testing', inputs: [{ name: 'action', type: 'string', required: true }] },
+   433→   433→  { id: 'can-bus-tool', name: 'CAN Bus Tool', category: 'iot', description: 'CAN bus analysis', inputs: [{ name: 'interface', type: 'string', required: true }] },
+   434→   434→  { id: 'memory-forensics', name: 'Memory Forensics', category: 'forensics', description: 'Memory forensics analysis', inputs: [{ name: 'capture', type: 'boolean', required: false }] },
+   435→   435→  { id: 'anti-forensics-kit', name: 'Anti-Forensics Kit', category: 'forensics', description: 'Anti-forensics detection', inputs: [{ name: 'mode', type: 'string', required: true }] },
+   436→   436→  { id: 'attack-mapper', name: 'Attack Mapper', category: 'analysis', description: 'Map attack paths', inputs: [{ name: 'generateTimeline', type: 'boolean', required: false }] },
+   437→   437→  { id: 'ai-analysis', name: 'AI Security Analysis', category: 'analysis', description: 'AI-powered security analysis', inputs: [{ name: 'mode', type: 'string', required: true }] },
+   438→   438→  { id: 'red-team-ops', name: 'Red Team Operations', category: 'offensive', description: 'Full red team operations', inputs: [] },
+   439→   439→  { id: 'hash-cracker', name: 'Hash Cracker', category: 'cracking', description: 'Crack password hashes', inputs: [{ name: 'hash', type: 'string', required: true }] },
+   440→   440→  { id: 'wireless-scanner', name: 'Wireless Scanner', category: 'wireless', description: 'Scan wireless networks', inputs: [{ name: 'interface', type: 'string', required: true }] },
+   441→   441→  { id: 'wifi-pineapple-sim', name: 'WiFi Pineapple Sim', category: 'wireless', description: 'WiFi Pineapple simulator', inputs: [] },
+   442→   442→  { id: 'bluetooth-exploiter', name: 'Bluetooth Exploiter', category: 'wireless', description: 'Bluetooth security testing', inputs: [] },
+   443→   443→  { id: 'rfid-nfc-cloner', name: 'RFID/NFC Cloner', category: 'hardware', description: 'RFID/NFC cloning simulation', inputs: [] },
+   444→   444→  { id: 'usb-dropper', name: 'USB Dropper', category: 'hardware', description: 'USB attack simulation', inputs: [] },
+   445→   445→  { id: 'steganography-suite', name: 'Steganography Suite', category: 'covert', description: 'Steganography tools', inputs: [] },
+   446→   446→  { id: 'obfuscation-engine', name: 'Obfuscation Engine', category: 'evasion', description: 'Code obfuscation', inputs: [] },
+   447→   447→  { id: 'av-evasion-suite', name: 'AV Evasion Suite', category: 'evasion', description: 'Antivirus evasion', inputs: [] },
+   448→   448→  { id: 'backdoor-factory', name: 'Backdoor Factory', category: 'offensive', description: 'Backdoor generation', inputs: [] },
+   449→   449→  { id: 'ransomware-simulator', name: 'Ransomware Simulator', category: 'simulation', description: 'Ransomware behavior simulation', inputs: [] },
+   450→   450→  { id: 'deepfake-generator', name: 'Deepfake Generator', category: 'social', description: 'Deepfake detection/generation', inputs: [] },
+   451→   451→  { id: 'dark-web-scanner', name: 'Dark Web Scanner', category: 'intelligence', description: 'Dark web monitoring', inputs: [] },
+   452→   452→  { id: 'crypto-wallet-tracker', name: 'Crypto Wallet Tracker', category: 'crypto', description: 'Cryptocurrency tracking', inputs: [] },
+   453→   453→  { id: 'vpn-detector', name: 'VPN/Tunnel Detector', category: 'network', description: 'Detect VPN/tunnel usage', inputs: [] },
+   454→   454→  { id: 'dns-tunnel-detector', name: 'DNS Tunnel Detector', category: 'network', description: 'Detect DNS tunneling', inputs: [] },
+   455→   455→  { id: 'report-generator', name: 'Report Generator', category: 'utility', description: 'Generate security reports', inputs: [{ name: 'format', type: 'string', required: false }] }
+   456→   456→];
+   457→   457→
+   458→   458→// ============================================================================
+   459→   459→// HELPER FUNCTIONS
+   460→   460→// ============================================================================
+   461→   461→
+   462→   462→function substituteVariables(template: string, variables: Record<string, any>): string {
+   463→   463→  if (!template) return template;
+   464→   464→  return template.replace(/\$\{([^}]+)\}/g, (match, path) => {
+   465→   465→    const keys = path.split('.');
+   466→   466→    let value: any = variables;
+   467→   467→    for (const key of keys) {
+   468→   468→      if (value === undefined || value === null) return match;
+   469→   469→      value = value[key];
+   470→   470→    }
+   471→   471→    return typeof value === 'object' ? JSON.stringify(value) : String(value ?? match);
+   472→   472→  });
+   473→   473→}
+   474→   474→
+   475→   475→function evaluateCondition(condition: NonNullable<WorkflowNode['conditionConfig']>, variables: Record<string, any>): boolean {
+   476→   476→  const value = substituteVariables(condition.variable, variables);
+   477→   477→  const compareValue = String(condition.value);
+   478→   478→  
+   479→   479→  switch (condition.operator) {
+   480→   480→    case 'equals': return value === compareValue;
+   481→   481→    case 'not_equals': return value !== compareValue;
+   482→   482→    case 'contains': return value.includes(compareValue);
+   483→   483→    case 'greater_than': return Number(value) > Number(compareValue);
+   484→   484→    case 'less_than': return Number(value) < Number(compareValue);
+   485→   485→    case 'exists': return value !== undefined && value !== null && value !== '';
+   486→   486→    default: return false;
+   487→   487→  }
+   488→   488→}
+   489→   489→
+   490→   490→async function executeNode(node: WorkflowNode, variables: Record<string, any>): Promise<ExecutionStepResult> {
+   491→   491→  const result: ExecutionStepResult = {
+   492→   492→    nodeId: node.id,
+   493→   493→    nodeName: node.name,
+   494→   494→    status: 'running',
+   495→   495→    startTime: new Date().toISOString(),
+   496→   496→    logs: []
+   497→   497→  };
+   498→   498→
+   499→   499→  try {
+   500→   500→    // Substitute variables in config
+   501→   501→    const resolvedConfig: Record<string, any> = {};
+   502→   502→    for (const [key, value] of Object.entries(node.config)) {
+   503→   503→      resolvedConfig[key] = typeof value === 'string' 
+   504→   504→        ? substituteVariables(value, variables)
+   505→   505→        : JSON.parse(substituteVariables(JSON.stringify(value), variables));
+   506→   506→    }
+   507→   507→
+   508→   508→    result.logs.push(`[${new Date().toISOString()}] Executing ${node.name} with config: ${JSON.stringify(resolvedConfig).substring(0, 200)}`);
+   509→   509→
+   510→   510→    // Simulate execution based on node type
+   511→   511→    await simulateExecution(node, resolvedConfig);
+   512→   512→
+   513→   513→    // Generate mock output based on tool type
+   514→   514→    result.output = generateMockOutput(node);
+   515→   515→    
+   516→   516→    // Store output in variables for next nodes
+   517→   517→    variables[`${node.id}.output`] = result.output;
+   518→   518→
+   519→   519→    result.status = 'success';
+   520→   520→    result.endTime = new Date().toISOString();
+   521→   521→    result.duration = Date.now() - new Date(result.startTime).getTime();
+   522→   522→    result.logs.push(`[${new Date().toISOString()}] Completed ${node.name} successfully`);
+   523→   523→
+   524→   524→  } catch (error: any) {
+   525→   525→    result.status = 'failed';
+   526→   526→    result.error = error.message || 'Unknown error occurred';
+   527→   527→    result.endTime = new Date().toISOString();
+   528→   528→    result.duration = Date.now() - new Date(result.startTime).getTime();
+   529→   529→    result.logs.push(`[${new Date().toISOString()}] Failed: ${result.error}`);
+   530→   530→  }
+   531→   531→
+   532→   532→  return result;
+   533→   533→}
+   534→   534→
+   535→   535→async function simulateExecution(node: WorkflowNode, config: Record<string, any>): Promise<void> {
+   536→   536→  // Simulate processing time
+   537→   537→  const delay = Math.random() * 1000 + 500;
+   538→   538→  await new Promise(resolve => setTimeout(resolve, delay));
+   539→   539→}
+   540→   540→
+   541→   541→function generateMockOutput(node: WorkflowNode): Record<string, any> {
+   542→   542→  switch (node.type) {
+   543→   543→    case 'tool':
+   544→   544→      switch (node.toolId) {
+   545→   545→        case 'port-scanner':
+   546→   546→          return { openPorts: [22, 80, 443, 3306], totalPorts: 1000, scannedAt: new Date().toISOString() };
+   547→   547→        case 'dns-enumerator':
+   548→   548→          return { records: { A: ['192.168.1.1'], MX: ['mail.example.com'], NS: ['ns1.example.com'] } };
+   549→   549→        case 'subdomain-scanner':
+   550→   550→          return { subdomains: ['api.example.com', 'admin.example.com', 'staging.example.com'], count: 3 };
+   551→   551→        case 'web-scanner':
+   552→   552→          return { 
+   553→   553→            vulnerabilities: [
+   554→   554→              { id: 'VULN-001', severity: 'high', title: 'SQL Injection in login form', cvss: 8.1 },
+   555→   555→              { id: 'VULN-002', severity: 'medium', title: 'Missing security headers', cvss: 5.3 }
+   556→   556→            ], 
+   557→   557→            count: 2 
+   558→   558→          };
+   559→   559→        case 'sqli-scanner':
+   560→   560→          return { vulnerable: true, endpoints: ['/login', '/search'], payload: "' OR 1=1--" };
+   561→   561→        case 'xss-scanner':
+   562→   562→          return { vulnerable: true, vectors: ['reflected', 'stored'], endpoints: ['/comment', '/search'] };
+   563→   563→        default:
+   564→   564→          return { status: 'completed', timestamp: new Date().toISOString(), message: `${node.name} executed successfully` };
+   565→   565→      }
+   566→   566→    case 'condition':
+   567→   567→      return { evaluated: true, result: true };
+   568→   568→    default:
+   569→   569→      return { status: 'completed', timestamp: new Date().toISOString() };
+   570→   570→  }
+   571→   571→}
+   572→   572→
+   573→   573→async function executeWorkflow(workflow: Workflow, triggerType: string, triggeredBy?: string): Promise<ExecutionLog> {
+   574→   574→  const executionId = uuidv4();
+   575→   575→  const execution: ExecutionLog = {
+   576→   576→    id: executionId,
+   577→   577→    workflowId: workflow.id,
+   578→   578→    workflowName: workflow.name,
+   579→   579→    status: 'running',
+   580→   580→    startTime: new Date().toISOString(),
+   581→   581→    triggerType,
+   582→   582→    triggeredBy,
+   583→   583→    steps: [],
+   584→   584→    variables: { ...workflow.definition.globalVariables }
+   585→   585→  };
+   586→   586→
+   587→   587→  activeExecutions.set(executionId, true);
+   588→   588→  executionLogs.set(executionId, execution);
+   589→   589→
+   590→   590→  try {
+   591→   591→    const { nodes, connections } = workflow.definition;
+   592→   592→    const visited = new Set<string>();
+   593→   593→    const nodeMap = new Map(nodes.map(n => [n.id, n]));
+   594→   594→
+   595→   595→    // Find starting nodes (nodes with no incoming connections)
+   596→   596→    const incomingCounts = new Map<string, number>();
+   597→   597→    for (const conn of connections) {
+   598→   598→      incomingCounts.set(conn.targetNodeId, (incomingCounts.get(conn.targetNodeId) || 0) + 1);
+   599→   599→    }
+   600→   600→
+   601→   601→    const startNodes = nodes.filter(n => !incomingCounts.has(n.id));
+   602→   602→
+   603→   603→    // Execute workflow using topological-like approach
+   604→   604→    for (const startNode of startNodes) {
+   605→   605→      await executeWorkflowRecursive(startNode, nodeMap, connections, execution, visited, execution.variables);
+   606→   606→    }
+   607→   607→
+   608→   608→    execution.status = 'completed';
+   609→   609→    execution.finalOutput = { 
+   610→   610→      summary: `Completed ${execution.steps.length} steps`,
+   611→   611→      successfulSteps: execution.steps.filter(s => s.status === 'success').length,
+   612→   612→      failedSteps: execution.steps.filter(s => s.status === 'failed').length
+   613→   613→    };
+   614→   614→
+   615→   615→  } catch (error: any) {
+   616→   616→    execution.status = 'failed';
+   617→   617→    execution.error = error.message || 'Workflow execution failed';
+   618→   618→  }
+   619→   619→
+   620→   620→  execution.endTime = new Date().toISOString();
+   621→   621→  execution.duration = Date.now() - new Date(execution.startTime).getTime();
+   622→   622→
+   623→   623→  // Update workflow stats
+   624→   624→  workflow.lastExecutedAt = execution.endTime;
+   625→   625→  workflow.executionCount++;
+   626→   626→  workflows.set(workflow.id, workflow);
+   627→   627→
+   628→   628→  activeExecutions.delete(executionId);
+   629→   629→  executionLogs.set(executionId, execution);
+   630→   630→
+   631→   631→  return execution;
+   632→   632→}
+   633→   633→
+   634→   634→async function executeWorkflowRecursive(
+   635→   635→  node: WorkflowNode,
+   636→   636→  nodeMap: Map<string, WorkflowNode>,
+   637→   637→  connections: WorkflowConnection[],
+   638→   638→  execution: ExecutionLog,
+   639→   639→  visited: Set<string>,
+   640→   640→  variables: Record<string, any>
+   641→   641→): Promise<void> {
+   642→   642→  if (visited.has(node.id)) return;
+   643→   643→  visited.add(node.id);
+   644→   644→
+   645→   645→  // Handle different node types
+   646→   646→  if (node.type === 'condition') {
+   647→   647→    const stepResult: ExecutionStepResult = {
+   648→   648→      nodeId: node.id,
+   649→   649→      nodeName: node.name,
+   650→   650→      status: 'running',
+   651→   651→      startTime: new Date().toISOString(),
+   652→   652→      logs: []
+   653→   653→    };
+   654→   654→
+   655→   655→    try {
+   656→   656→      const shouldTakeTruePath = evaluateCondition(node.conditionConfig!, variables);
+   657→   657→      stepResult.output = { result: shouldTakeTruePath, branch: shouldTakeTruePath ? 'true' : 'false' };
+   658→   658→      stepResult.status = 'success';
+   659→   659→      stepResult.endTime = new Date().toISOString();
+   660→   660→      
+   661→   661→      // Follow the appropriate path
+   662→   662→      const nextNodeId = shouldTakeTruePath ? node.conditionConfig?.truePath : node.conditionConfig?.falsePath;
+   663→   663→      if (nextNodeId && nodeMap.has(nextNodeId)) {
+   664→   664→        await executeWorkflowRecursive(nodeMap.get(nextNodeId)!, nodeMap, connections, execution, visited, variables);
+   665→   665→      }
+   666→   666→    } catch (error: any) {
+   667→   667→      stepResult.status = 'failed';
+   668→   668→      stepResult.error = error.message;
+   669→   669→      stepResult.endTime = new Date().toISOString();
+   670→   670→    }
+   671→   671→
+   672→   672→    execution.steps.push(stepResult);
+   673→   673→    return;
+   674→   674→  }
+   675→   675→
+   676→   676→  if (node.type === 'parallel') {
+   677→   677→    // Execute all parallel nodes concurrently
+   678→   678→    if (node.parallelNodes) {
+   679→   679→      const parallelPromises = node.parallelNodes
+   680→   680→        .filter(id => nodeMap.has(id))
+   681→   681→        .map(id => executeWorkflowRecursive(nodeMap.get(id)!, nodeMap, connections, execution, visited, variables));
+   682→   682→      await Promise.all(parallelPromises);
+   683→   683→    }
+   684→   684→    return;
+   685→   685→  }
+   686→   686→
+   687→   687→  // Regular tool execution
+   688→   688→  const stepResult = await executeNode(node, variables);
+   689→   689→  execution.steps.push(stepResult);
+   690→   690→
+   691→   691→  if (stepResult.status !== 'success') {
+   692→   692→    // Handle retry logic
+   693→   693→    if (node.retryConfig && stepResult.retryCount === undefined) {
+   694→   694→      for (let i = 0; i < node.retryConfig.maxRetries; i++) {
+   695→   695→        stepResult.status = 'retrying';
+   696→   696→        stepResult.retryCount = i + 1;
+   697→   697→        const retryDelay = node.retryConfig.retryDelay * Math.pow(node.retryConfig.backoffMultiplier, i);
+   698→   698→        await new Promise(resolve => setTimeout(resolve, retryDelay));
+   699→   699→        
+   700→   700→        const retryResult = await executeNode(node, variables);
+   701→   701→        Object.assign(stepResult, retryResult);
+   702→   702→        
+   703→   703→        if (retryResult.status === 'success') break;
+   704→   704→      }
+   705→   705→    }
+   706→   706→
+   707→   707→    if (stepResult.status === 'failed') {
+   708→   708→      throw new Error(`Node ${node.name} failed: ${stepResult.error}`);
+   709→   709→    }
+   710→   710→  }
+   711→   711→
+   712→   712→  // Find and execute next nodes
+   713→   713→  const outgoingConnections = connections.filter(c => c.sourceNodeId === node.id);
+   714→   714→  for (const conn of outgoingConnections) {
+   715→   715→    const nextNode = nodeMap.get(conn.targetNodeId);
+   716→   716→    if (nextNode && !visited.has(nextNode.id)) {
+   717→   717→      await executeWorkflowRecursive(nextNode, nodeMap, connections, execution, visited, variables);
+   718→   718→    }
+   719→   719→  }
+   720→   720→}
+   721→   721→
+   722→   722→// Initialize some sample workflows
+   723→   723→function initializeSampleWorkflows(): void {
+   724→   724→  BUILTIN_TEMPLATES.forEach((template, index) => {
+   725→   725→    const workflow: Workflow = {
+   726→   726→      id: uuidv4(),
+   727→   727→      name: template.name,
+   728→   728→      description: template.description,
+   729→   729→      definition: template.definition as WorkflowDefinition,
+   730→   730→      trigger: template.trigger,
+   731→   731→      status: index < 3 ? 'active' : 'draft',
+   732→   732→      createdAt: new Date(Date.now() - index * 86400000).toISOString(),
+   733→   733→      updatedAt: new Date().toISOString(),
+   734→   734→      executionCount: Math.floor(Math.random() * 20),
+   735→   735→      tags: template.tags,
+   736→   736→      icon: template.icon,
+   737→   737→      category: template.category
+   738→   738→    };
+   739→   739→    workflows.set(workflow.id, workflow);
+   740→   740→  });
+   741→   741→}
+   742→   742→
+   743→   743→// Initialize sample workflows on startup
+   744→   744→initializeSampleWorkflows();
+   745→   745→
+   746→   746→// Schedule cron jobs for workflows with schedule triggers
+   747→   747→function initializeScheduledRuns(): void {
+   748→   748→  workflows.forEach((workflow, id) => {
+   749→   749→    if (workflow.trigger.type === 'schedule' && workflow.trigger.schedule) {
+   750→   750→      const scheduledRun: ScheduledRun = {
+   751→   751→        id: uuidv4(),
+   752→   752→        workflowId: id,
+   753→   753→        cronExpression: workflow.trigger.schedule,
+   754→   754→        nextRun: getNextRunTime(workflow.trigger.schedule),
+   755→   755→        enabled: workflow.trigger.enabled,
+   756→   756→        createdAt: new Date().toISOString(),
+   757→   757→        runHistory: []
+   758→   758→      };
+   759→   759→      scheduledRuns.set(scheduledRun.id, scheduledRun);
+   760→   760→
+   761→   761→      // Register cron job
+   762→   762→      if (workflow.trigger.enabled && cron.validate(workflow.trigger.schedule)) {
+   763→   763→        cron.schedule(workflow.trigger.schedule, async () => {
+   764→   764→          console.log(`[Scheduler] Executing scheduled workflow: ${workflow.name}`);
+   765→   765→          await executeWorkflow(workflow, 'schedule');
+   766→   766→          scheduledRun.lastRun = new Date().toISOString();
+   767→   767→          scheduledRun.nextRun = getNextRunTime(workflow.trigger.schedule);
+   768→   768→        });
+   769→   769→      }
+   770→   770→    }
+   771→   771→  });
+   772→   772→}
+   773→   773→
+   774→   774→function getNextRunTime(cronExpression: string): string {
+   775→   775→  // Simple approximation - in production use a proper cron parser
+   776→   776→  return new Date(Date.now() + 3600000).toISOString();
+   777→   777→}
+   778→   778→
+   779→   779→initializeScheduledRuns();
+   780→   780→
+   781→   781→// ============================================================================
+   782→   782→// API ROUTES
+   783→   783→// ============================================================================
+   784→   784→
+   785→   785→// Health check
+   786→   786→app.get('/api/health', (c) => c.json({
+   787→   787→  status: 'healthy',
+   788→   788→  service: 'SECURITI Workflow Engine',
+   789→   789→  version: '1.0.0',
+   790→   790→  port: PORT,
+   791→   791→  uptime: process.uptime(),
+   792→   792→  workflows: workflows.size,
+   793→   793→  activeExecutions: activeExecutions.size,
+   794→   794→  scheduledJobs: scheduledRuns.size
+   795→   795→}));
+   796→   796→
+   797→   797→// Get available tools/actions
+   798→   798→app.get('/api/actions/tools', (c) => c.json({
+   799→   799→  success: true,
+   800→   800→  data: AVAILABLE_TOOLS,
+   801→   801→  categories: [...new Set(AVAILABLE_TOOLS.map(t => t.category))]
+   802→   802→}));
+   803→   803→
+   804→   804→// List templates
+   805→   805→app.get('/api/templates/list', (c) => c.json({
+   806→   806→  success: true,
+   807→   807→  data: BUILTIN_TEMPLATES.map(t => ({
+   808→   808→    id: t.id,
+   809→   809→    name: t.name,
+   810→   810→    description: t.description,
+   811→   811→    icon: t.icon,
+   812→   812→    category: t.category,
+   813→   813→    tags: t.tags,
+   814→   814→    nodeCount: t.definition.nodes.length
+   815→   815→  }))
+   816→   816→}));
+   817→   817→
+   818→   818→// Import template as workflow
+   819→   819→app.post('/api/templates/import', async (c) => {
+   820→   820→  const body = await c.req.json();
+   821→   821→  const { templateId, customName, customConfig } = body;
+   822→   822→
+   823→   823→  const template = BUILTIN_TEMPLATES.find(t => t.id === templateId);
+   824→   824→  if (!template) {
+   825→   825→    return c.json({ success: false, error: 'Template not found' }, 404);
+   826→   826→  }
+   827→   827→
+   828→   828→  const workflow: Workflow = {
+   829→   829→    id: uuidv4(),
+   830→   830→    name: customName || template.name,
+   831→   831→    description: template.description,
+   832→   832→    definition: {
+   833→   833→      ...template.definition,
+   834→   834→      globalVariables: { ...template.definition.globalVariables, ...customConfig }
+   835→   835→    } as WorkflowDefinition,
+   836→   836→    trigger: { ...template.trigger },
+   837→   837→    status: 'draft',
+   838→   838→    createdAt: new Date().toISOString(),
+   839→   839→    updatedAt: new Date().toISOString(),
+   840→   840→    executionCount: 0,
+   841→   841→    tags: [...template.tags],
+   842→   842→    icon: template.icon,
+   843→   843→    category: template.category
+   844→   844→  };
+   845→   845→
+   846→   846→  workflows.set(workflow.id, workflow);
+   847→   847→  return c.json({ success: true, data: workflow });
+   848→   848→});
+   849→   849→
+   850→   850→// Create workflow
+   851→   851→app.post('/api/workflows/create', async (c) => {
+   852→   852→  const body = await c.req.json();
+   853→   853→  const { name, description, definition, trigger, tags, icon, category } = body;
+   854→   854→
+   855→   855→  const workflow: Workflow = {
+   856→   856→    id: uuidv4(),
+   857→   857→    name,
+   858→   858→    description: description || '',
+   859→   859→    definition: definition || { nodes: [], connections: [], variables: [], globalVariables: {} },
+   860→   860→    trigger: trigger || { type: 'manual', enabled: true },
+   861→   861→    status: 'draft',
+   862→   862→    createdAt: new Date().toISOString(),
+   863→   863→    updatedAt: new Date().toISOString(),
+   864→   864→    executionCount: 0,
+   865→   865→    tags: tags || [],
+   866→   866→    icon,
+   867→   867→    category: category || 'custom'
+   868→   868→  };
+   869→   869→
+   870→   870→  workflows.set(workflow.id, workflow);
+   871→   871→  return c.json({ success: true, data: workflow });
+   872→   872→});
+   873→   873→
+   874→   874→// List workflows
+   875→   875→app.get('/api/workflows/list', (c) => {
+   876→   876→  const { status, category, search } = c.req.query();
+   877→   877→  
+   878→   878→  let result = Array.from(workflows.values());
+   879→   879→
+   880→   880→  if (status) {
+   881→   881→    result = result.filter(w => w.status === status);
+   882→   882→  }
+   883→   883→  if (category) {
+   884→   884→    result = result.filter(w => w.category === category);
+   885→   885→  }
+   886→   886→  if (search) {
+   887→   887→    const searchLower = search.toLowerCase();
+   888→   888→    result = result.filter(w => 
+   889→   889→      w.name.toLowerCase().includes(searchLower) ||
+   890→   890→      w.description.toLowerCase().includes(searchLower) ||
+   891→   891→      w.tags.some(t => t.toLowerCase().includes(searchLower))
+   892→   892→    );
+   893→   893→  }
+   894→   894→
+   895→   895→  return c.json({
+   896→   896→    success: true,
+   897→   897→    data: result.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()),
+   898→   898→    total: result.length
+   899→   899→  });
+   900→   900→});
+   901→   901→
+   902→   902→// Get single workflow
+   903→   903→app.get('/api/workflows/:id', (c) => {
+   904→   904→  const { id } = c.req.param();
+   905→   905→  const workflow = workflows.get(id);
+   906→   906→  
+   907→   907→  if (!workflow) {
+   908→   908→    return c.json({ success: false, error: 'Workflow not found' }, 404);
+   909→   909→  }
+   910→   910→
+   911→   911→  return c.json({ success: true, data: workflow });
+   912→   912→});
+   913→   913→
+   914→   914→// Update workflow
+   915→   915→app.put('/api/workflows/:id', async (c) => {
+   916→   916→  const { id } = c.req.param();
+   917→   917→  const body = await c.req.json();
+   918→   918→  
+   919→   919→  const workflow = workflows.get(id);
+   920→   920→  if (!workflow) {
+   921→   921→    return c.json({ success: false, error: 'Workflow not found' }, 404);
+   922→   922→  }
+   923→   923→
+   924→   924→  const updated: Workflow = {
+   925→   925→    ...workflow,
+   926→   926→    ...body,
+   927→   927→    id: workflow.id, // Prevent ID change
+   928→   928→    updatedAt: new Date().toISOString()
+   929→   929→  };
+   930→   930→
+   931→   931→  workflows.set(id, updated);
+   932→   932→  return c.json({ success: true, data: updated });
+   933→   933→});
+   934→   934→
+   935→   935→// Delete workflow
+   936→   936→app.delete('/api/workflows/:id', (c) => {
+   937→   937→  const { id } = c.req.param();
+   938→   938→  
+   939→   939→  if (!workflows.has(id)) {
+   940→   940→    return c.json({ success: false, error: 'Workflow not found' }, 404);
+   941→   941→  }
+   942→   942→
+   943→   943→  workflows.delete(id);
+   944→   944→  return c.json({ success: true, message: 'Workflow deleted successfully' });
+   945→   945→});
+   946→   946→
+   947→   947→// Execute workflow
+   948→   948→app.post('/api/workflows/:id/execute', async (c) => {
+   949→   949→  const { id } = c.req.param();
+   950→   950→  const body = await c.req.json().catch(() => ({}));
+   951→   951→  const { variables, triggeredBy } = body;
+   952→   952→
+   953→   953→  const workflow = workflows.get(id);
+   954→   954→  if (!workflow) {
+   955→   955→    return c.json({ success: false, error: 'Workflow not found' }, 404);
+   956→   956→  }
+   957→   957→
+   958→   958→  // Merge provided variables with global variables
+   959→   959→  const mergedVariables = {
+   960→   960→    ...workflow.definition.globalVariables,
+   961→   961→    ...variables
+   962→   962→  };
+   963→   963→
+   964→   964→  // Temporarily update variables for this execution
+   965→   965→  const originalVars = { ...workflow.definition.globalVariables };
+   966→   966→  workflow.definition.globalVariables = mergedVariables;
+   967→   967→
+   968→   968→  try {
+   969→   969→    const execution = await executeWorkflow(workflow, 'manual', triggeredBy);
+   970→   970→    
+   971→   971→    // Restore original variables
+   972→   972→    workflow.definition.globalVariables = originalVars;
+   973→   973→    
+   974→   974→    return c.json({ success: true, data: execution });
+   975→   975→  } catch (error: any) {
+   976→   976→    workflow.definition.globalVariables = originalVars;
+   977→   977→    return c.json({ success: false, error: error.message }, 500);
+   978→   978→  }
+   979→   979→});
+   980→   980→
+   981→   981→// Schedule workflow
+   982→   982→app.post('/api/workflows/:id/schedule', async (c) => {
+   983→   983→  const { id } = c.req.param();
+   984→   984→  const body = await c.req.json();
+   985→   985→  const { schedule, enabled } = body;
+   986→   986→
+   987→   987→  const workflow = workflows.get(id);
+   988→   988→  if (!workflow) {
+   989→   989→    return c.json({ success: false, error: 'Workflow not found' }, 404);
+   990→   990→  }
+   991→   991→
+   992→   992→  workflow.trigger = {
+   993→   993→    type: 'schedule',
+   994→   994→    schedule: schedule || workflow.trigger.schedule || '0 0 * * *',
+   995→   995→    enabled: enabled !== undefined ? enabled : true
+   996→   996→  };
+   997→   997→  workflow.updatedAt = new Date().toISOString();
+   998→   998→  workflows.set(id, workflow);
+   999→   999→
+  1000→  1000→  // Create or update scheduled run
+  1001→  1001→  const existingSchedule = Array.from(scheduledRuns.values()).find(s => s.workflowId === id);
+  1002→  1002→  if (existingSchedule) {
+  1003→  1003→    existingSchedule.cronExpression = workflow.trigger.schedule!;
+  1004→  1004→    existingSchedule.enabled = workflow.trigger.enabled;
+  1005→  1005→    existingSchedule.nextRun = getNextRunTime(workflow.trigger.schedule!);
+  1006→  1006→  } else {
+  1007→  1007→    const scheduledRun: ScheduledRun = {
+  1008→  1008→      id: uuidv4(),
+  1009→  1009→      workflowId: id,
+  1010→  1010→      cronExpression: workflow.trigger.schedule!,
+  1011→  1011→      nextRun: getNextRunTime(workflow.trigger.schedule!),
+  1012→  1012→      enabled: workflow.trigger.enabled,
+  1013→  1013→      createdAt: new Date().toISOString(),
+  1014→  1014→      runHistory: []
+  1015→  1015→    };
+  1016→  1016→    scheduledRuns.set(scheduledRun.id, scheduledRun);
+  1017→  1017→  }
+  1018→  1018→
+  1019→  1019→  return c.json({ success: true, data: workflow });
+  1020→  1020→});
+  1021→  1021→
+  1022→  1022→// Get execution history
+  1023→  1023→app.get('/api/workflows/:id/history', (c) => {
+  1024→  1024→  const { id } = c.req.param();
+  1025→  1025→  const { limit = '20', offset = '0' } = c.req.query();
+  1026→  1026→
+  1027→  1027→  const history = Array.from(executionLogs.values())
+  1028→  1028→    .filter(log => log.workflowId === id)
+  1029→  1029→    .sort((a, b) => new Date(b.startTime).getTime() - new Date(a.startTime).getTime())
+  1030→  1030→    .slice(Number(offset), Number(offset) + Number(limit));
+  1031→  1031→
+  1032→  1032→  return c.json({
+  1033→  1033→    success: true,
+  1034→  1034→    data: history,
+  1035→  1035→    total: history.length
+  1036→  1036→  });
+  1037→  1037→});
+  1038→  1038→
+  1039→  1039→// Get all execution history
+  1040→  1040→app.get('/api/executions/list', (c) => {
+  1041→  1041→  const { limit = '50', offset = '0', status } = c.req.query();
+  1042→  1042→
+  1043→  1043→  let history = Array.from(executionLogs.values())
+  1044→  1044→    .sort((a, b) => new Date(b.startTime).getTime() - new Date(a.startTime).getTime());
+  1045→  1045→
+  1046→  1046→  if (status) {
+  1047→  1047→    history = history.filter(h => h.status === status);
+  1048→  1048→  }
+  1049→  1049→
+  1050→  1050→  const paginated = history.slice(Number(offset), Number(offset) + Number(limit));
+  1051→  1051→
+  1052→  1052→  return c.json({
+  1053→  1053→    success: true,
+  1054→  1054→    data: paginated,
+  1055→  1055→    total: history.length
+  1056→  1056→  });
+  1057→  1057→});
+  1058→  1058→
+  1059→  1059→// Get single execution details
+  1060→  1060→app.get('/api/executions/:id', (c) => {
+  1061→  1061→  const { id } = c.req.param();
+  1062→  1062→  const execution = executionLogs.get(id);
+  1063→  1063→
+  1064→  1064→  if (!execution) {
+  1065→  1065→    return c.json({ success: false, error: 'Execution not found' }, 404);
+  1066→  1066→  }
+  1067→  1067→
+  1068→  1068→  return c.json({ success: true, data: execution });
+  1069→  1069→});
+  1070→  1070→
+  1071→  1071→// Cancel running execution
+  1072→  1072→app.post('/api/executions/:id/cancel', (c) => {
+  1073→  1073→  const { id } = c.req.param();
+  1074→  1074→
+  1075→  1075→  if (!activeExecutions.has(id)) {
+  1076→  1076→    return c.json({ success: false, error: 'Execution not running or not found' }, 404);
+  1077→  1077→  }
+  1078→  1078→
+  1079→  1079→  activeExecutions.delete(id);
+  1080→  1080→  const execution = executionLogs.get(id);
+  1081→  1081→  if (execution) {
+  1082→  1082→    execution.status = 'cancelled';
+  1083→  1083→    execution.endTime = new Date().toISOString();
+  1084→  1084→    executionLogs.set(id, execution);
+  1085→  1085→  }
+  1086→  1086→
+  1087→  1087→  return c.json({ success: true, message: 'Execution cancelled' });
+  1088→  1088→});
+  1089→  1089→
+  1090→  1090→// Re-run execution
+  1091→  1091→app.post('/api/executions/:id/rerun', async (c) => {
+  1092→  1092→  const { id } = c.req.param();
+  1093→  1093→  const execution = executionLogs.get(id);
+  1094→  1094→
+  1095→  1095→  if (!execution) {
+  1096→  1096→    return c.json({ success: false, error: 'Execution not found' }, 404);
+  1097→  1097→  }
+  1098→  1098→
+  1099→  1099→  const workflow = workflows.get(execution.workflowId);
+  1100→  1100→  if (!workflow) {
+  1101→  1101→    return c.json({ success: false, error: 'Associated workflow not found' }, 404);
+  1102→  1102→  }
+  1103→  1103→
+  1104→  1104→  const newExecution = await executeWorkflow(workflow, 'rerun', `Re-run of ${id}`);
+  1105→  1105→  return c.json({ success: true, data: newExecution });
+  1106→  1106→});
+  1107→  1107→
+  1108→  1108→// Webhook trigger
+  1109→  1109→app.post('/api/webhook/:secret', async (c) => {
+  1110→  1110→  const { secret } = c.req.param();
+  1111→  1111→  const body = await c.req.json().catch(() => ({}));
+  1112→  1112→
+  1113→  1113→  const workflowIds = webhookListeners.get(secret) || [];
+  1114→  1114→  const results = [];
+  1115→  1115→
+  1116→  1116→  for (const workflowId of workflowIds) {
+  1117→  1117→    const workflow = workflows.get(workflowId);
+  1118→  1118→    if (workflow && workflow.trigger.enabled) {
+  1119→  1119→      const execution = await executeWorkflow(workflow, 'webhook', JSON.stringify(body));
+  1120→  1120→      results.push(execution);
+  1121→  1121→    }
+  1122→  1122→  }
+  1123→  1123→
+  1124→  1124→  return c.json({ success: true, data: results, triggered: results.length });
+  1125→  1125→});
+  1126→  1126→
+  1127→  1127→// Register webhook listener
+  1128→  1128→app.post('/api/webhook/register', async (c) => {
+  1129→  1129→  const body = await c.req.json();
+  1130→  1130→  const { workflowId, secret } = body;
+  1131→  1131→
+  1132→  1132→  const webhookSecret = secret || uuidv4();
+  1133→  1133→  
+  1134→  1134→  if (!webhookListeners.has(webhookSecret)) {
+  1135→  1135→    webhookListeners.set(webhookSecret, []);
+  1136→  1136→  }
+  1137→  1137→  webhookListeners.get(webhookSecret)!.push(workflowId);
+  1138→  1138→
+  1139→  1139→  return c.json({ 
+  1140→  1140→    success: true, 
+  1141→  1141→    data: { 
+  1142→  1142→      webhookUrl: `/api/webhook/${webhookSecret}`,
+  1143→  1143→      secret: webhookSecret 
+  1144→  1144→    } 
+  1145→  1145→  });
+  1146→  1146→});
+  1147→  1147→
+  1148→  1148→// Get scheduled runs
+  1149→  1149→app.get('/api/schedules/list', (c) => {
+  1150→  1150→  const schedules = Array.from(scheduledRuns.values());
+  1151→  1151→  return c.json({ success: true, data: schedules, total: schedules.length });
+  1152→  1152→});
+  1153→  1153→
+  1154→  1154→// Update schedule
+  1155→  1155→app.put('/api/schedules/:id', async (c) => {
+  1156→  1156→  const { id } = c.req.param();
+  1157→  1157→  const body = await c.req.json();
+  1158→  1158→
+  1159→  1159→  const schedule = scheduledRuns.get(id);
+  1160→  1160→  if (!schedule) {
+  1161→  1161→    return c.json({ success: false, error: 'Schedule not found' }, 404);
+  1162→  1162→  }
+  1163→  1163→
+  1164→  1164→  const updated = { ...schedule, ...body, id };
+  1165→  1165→  scheduledRuns.set(id, updated);
+  1166→  1166→  return c.json({ success: true, data: updated });
+  1167→  1167→});
+  1168→  1168→
+  1169→  1169→// Delete schedule
+  1170→  1170→app.delete('/api/schedules/:id', (c) => {
+  1171→  1171→  const { id } = c.req.param();
+  1172→  1172→  
+  1173→  1173→  if (!scheduledRuns.has(id)) {
+  1174→  1174→    return c.json({ success: false, error: 'Schedule not found' }, 404);
+  1175→  1175→  }
+  1176→  1176→
+  1177→  1177→  scheduledRuns.delete(id);
+  1178→  1178→  return c.json({ success: true, message: 'Schedule deleted' });
+  1179→  1179→});
+  1180→  1180→
+  1181→  1181→// Get workflow statistics
+  1182→  1182→app.get('/api/stats', (c) => {
+  1183→  1183→  const allWorkflows = Array.from(workflows.values());
+  1184→  1184→  const allExecutions = Array.from(executionLogs.values());
+  1185→  1185→
+  1186→  1186→  const stats = {
+  1187→  1187→    totalWorkflows: allWorkflows.length,
+  1188→  1188→    activeWorkflows: allWorkflows.filter(w => w.status === 'active').length,
+  1189→  1189→    draftWorkflows: allWorkflows.filter(w => w.status === 'draft').length,
+  1190→  1190→    totalExecutions: allExecutions.length,
+  1191→  1191→    successfulExecutions: allExecutions.filter(e => e.status === 'completed').length,
+  1192→  1192→    failedExecutions: allExecutions.filter(e => e.status === 'failed').length,
+  1193→  1193→    averageExecutionTime: allExecutions.length > 0 
+  1194→  1194→      ? allExecutions.reduce((sum, e) => sum + (e.duration || 0), 0) / allExecutions.length 
+  1195→  1195→      : 0,
+  1196→  1196→    executionsByCategory: {} as Record<string, number>,
+  1197→  1197→    executionsByStatus: {
+  1198→  1198→      completed: allExecutions.filter(e => e.status === 'completed').length,
+  1199→  1199→      failed: allExecutions.filter(e => e.status === 'failed').length,
+  1200→  1200→      running: allExecutions.filter(e => e.status === 'running').length,
+  1201→  1201→      cancelled: allExecutions.filter(e => e.status === 'cancelled').length
+  1202→  1202→    },
+  1203→  1203→    popularTools: {} as Record<string, number>
+  1204→  1204→  };
+  1205→  1205→
+  1206→  1206→  // Calculate category breakdown
+  1207→  1207→  allWorkflows.forEach(w => {
+  1208→  1208→    stats.executionsByCategory[w.category] = (stats.executionsByCategory[w.category] || 0) + w.executionCount;
+  1209→  1209→  });
+  1210→  1210→
+  1211→  1211→  // Calculate popular tools
+  1212→  1212→  allWorkflows.forEach(w => {
+  1213→  1213→    w.definition.nodes.forEach(n => {
+  1214→  1214→      if (n.toolId) {
+  1215→  1215→        stats.popularTools[n.toolId] = (stats.popularTools[n.toolId] || 0) + 1;
+  1216→  1216→      }
+  1217→  1217→    });
+  1218→  1218→  });
+  1219→  1219→
+  1220→  1220→  return c.json({ success: true, data: stats });
+  1221→  1221→});
+  1222→  1222→
+  1223→  1223→// Duplicate workflow
+  1224→  1224→app.post('/api/workflows/:id/duplicate', (c) => {
+  1225→  1225→  const { id } = c.req.param();
+  1226→  1226→  const workflow = workflows.get(id);
+  1227→  1227→
+  1228→  1228→  if (!workflow) {
+  1229→  1229→    return c.json({ success: false, error: 'Workflow not found' }, 404);
+  1230→  1230→  }
+  1231→  1231→
+  1232→  1232→  const duplicated: Workflow = {
+  1233→  1233→    ...JSON.parse(JSON.stringify(workflow)),
+  1234→  1234→    id: uuidv4(),
+  1235→  1235→    name: `${workflow.name} (Copy)`,
+  1236→  1236→    status: 'draft',
+  1237→  1237→    createdAt: new Date().toISOString(),
+  1238→  1238→    updatedAt: new Date().toISOString(),
+  1239→  1239→    lastExecutedAt: undefined,
+  1240→  1240→    executionCount: 0
+  1241→  1241→  };
+  1242→  1242→
+  1243→  1243→  workflows.set(duplicated.id, duplicated);
+  1244→  1244→  return c.json({ success: true, data: duplicated });
+  1245→  1245→});
+  1246→  1246→
+  1247→  1247→// Export workflow
+  1248→  1248→app.get('/api/workflows/:id/export', (c) => {
+  1249→  1249→  const { id } = c.req.param();
+  1250→  1250→  const workflow = workflows.get(id);
+  1251→  1251→
+  1252→  1252→  if (!workflow) {
+  1253→  1253→    return c.json({ success: false, error: 'Workflow not found' }, 404);
+  1254→  1254→  }
+  1255→  1255→
+  1256→  1256→  return c.json({
+  1257→  1257→    success: true,
+  1258→  1258→    data: {
+  1259→  1259→      exportedAt: new Date().toISOString(),
+  1260→  1260→      version: '1.0.0',
+  1261→  1261→      workflow
+  1262→  1262→    }
+  1263→  1263→  });
+  1264→  1264→});
+  1265→  1265→
+  1266→  1266→// Import workflow
+  1267→  1267→app.post('/api/workflows/import', async (c) => {
+  1268→  1268→  const body = await c.req.json();
+  1269→  1269→  const { workflow: importedWorkflow } = body;
+  1270→  1270→
+  1271→  1271→  if (!importedWorkflow) {
+  1272→  1272→    return c.json({ success: false, error: 'No workflow data provided' }, 400);
+  1273→  1273→  }
+  1274→  1274→
+  1275→  1275→  const workflow: Workflow = {
+  1276→  1276→    ...importedWorkflow,
+  1277→  1277→    id: uuidv4(), // Generate new ID
+  1278→  1278→    name: importedWorkflow.name || 'Imported Workflow',
+  1279→  1279→    status: 'draft',
+  1280→  1280→    createdAt: new Date().toISOString(),
+  1281→  1281→    updatedAt: new Date().toISOString(),
+  1282→  1282→    executionCount: 0
+  1283→  1283→  };
+  1284→  1284→
+  1285→  1285→  workflows.set(workflow.id, workflow);
+  1286→  1286→  return c.json({ success: true, data: workflow });
+  1287→  1287→});
+  1288→  1288→
+  1289→  1289→// Bulk operations
+  1290→  1290→app.post('/api/workflows/bulk/delete', async (c) => {
+  1291→  1291→  const body = await c.req.json();
+  1292→  1292→  const { ids } = body;
+  1293→  1293→
+  1294→  1294→  if (!Array.isArray(ids)) {
+  1295→  1295→    return c.json({ success: false, error: 'IDs must be an array' }, 400);
+  1296→  1296→  }
+  1297→  1297→
+  1298→  1298→  ids.forEach((id: string) => workflows.delete(id));
+  1299→  1299→  return c.json({ success: true, deleted: ids.length });
+  1300→  1300→});
+  1301→  1301→
+  1302→  1302→app.post('/api/workflows/bulk/status', async (c) => {
+  1303→  1303→  const body = await c.req.json();
+  1304→  1304→  const { ids, status } = body;
+  1305→  1305→
+  1306→  1306→  if (!Array.isArray(ids) || !status) {
+  1307→  1307→    return c.json({ success: false, error: 'Invalid parameters' }, 400);
+  1308→  1308→  }
+  1309→  1309→
+  1310→  1310→  ids.forEach((id: string) => {
+  1311→  1311→    const workflow = workflows.get(id);
+  1312→  1312→    if (workflow) {
+  1313→  1313→      workflow.status = status;
+  1314→  1314→      workflow.updatedAt = new Date().toISOString();
+  1315→  1315→      workflows.set(id, workflow);
+  1316→  1316→    }
+  1317→  1317→  });
+  1318→  1318→
+  1319→  1319→  return c.json({ success: true, updated: ids.length });
+  1320→  1320→});
+  1321→  1321→
+  1322→  1322→// ============================================================================
+  1323→  1323→// START SERVER
+  1324→  1324→// ============================================================================
+  1325→  1325→
+  1326→  1326→console.log(`
+  1327→  1327→╔═══════════════════════════════════════════════════════════════╗
+  1328→  1328→║                                                               ║
+  1329→  1329→║   🔧 SECURITI WORKFLOW AUTOMATION ENGINE                      ║
+  1330→  1330→║   ─────────────────────────────────────────                   ║
+  1331→  1331→║   Port: ${PORT}                                                  ║
+  1332→  1332→║   Status: Ready                                               ║
+  1333→  1333→║   Workflows: ${workflows.size} loaded                                    ║
+  1334→  1334→║   Templates: ${BUILTIN_TEMPLATES.length} available                                ║
+  1335→  1335→║   Tools: ${AVAILABLE_TOOLS.length} integrated                                   ║
+  1336→  1336→║                                                               ║
+  1337→  1337→╚═══════════════════════════════════════════════════════════════╝
+  1338→  1338→`);
+  1339→  1339→
+  1340→  1340→serve({ fetch: app.fetch, port: PORT }, (info) => {
+  1341→  1341→  console.log(`🚀 Workflow Engine running at http://localhost:${info.port}`);
+  1342→  1342→});
+  1343→  1343→

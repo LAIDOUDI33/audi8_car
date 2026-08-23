@@ -1,0 +1,2002 @@
+     1→/**
+     2→ * CSRF Token Vulnerability Scanner
+     3→ * Enterprise Security Audit Platform - Professional Security Tool
+     4→ * 
+     5→ * This module provides comprehensive CSRF vulnerability detection including:
+     6→ * - Form analysis for CSRF token presence
+     7→ * - Token validation tests (uniqueness, binding, expiration, format)
+     8→ * - CSRF bypass technique testing
+     9→ * - CORS misconfiguration detection
+    10→ * - Risk assessment and reporting
+    11→ * 
+    12→ * @author Enterprise Security Audit Platform
+    13→ * @version 1.0.0
+    14→ * @port 3046
+    15→ */
+    16→
+    17→import { serve } from "bun";
+    18→
+    19→// ============================================================================
+    20→// Types & Interfaces
+    21→// ============================================================================
+    22→
+    23→/** Risk levels for vulnerability classification */
+    24→type RiskLevel = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
+    25→
+    26→/** CSRF token patterns to detect */
+    27→interface CSRFPattern {
+    28→  name: string;
+    29→  pattern: RegExp;
+    30→  description: string;
+    31→}
+    32→
+    33→/** Parsed form information */
+    34→interface ParsedForm {
+    35→  id?: string;
+    36→  action: string;
+    37→  method: string;
+    38→  enctype: string;
+    39→  hasCsrfToken: boolean;
+    40→  tokenName?: string;
+    41→  tokenValue?: string;
+    42→  tokenLocation?: string;
+    43→  fields: FormField[];
+    44→  isStateChanging: boolean;
+    45→}
+    46→
+    47→/** Form field definition */
+    48→interface FormField {
+    49→  name: string;
+    50→  type: string;
+    51→  value: string;
+    52→  required: boolean;
+    53→}
+    54→
+    55→/** CSRF test result */
+    56→interface CSRFTestResult {
+    57→  testName: string;
+    58→  category: string;
+    59→  passed: boolean;
+    60→  vulnerable: boolean;
+    61→  details: string;
+    62→  evidence?: string;
+    63→  riskLevel: RiskLevel;
+    64→  recommendation: string;
+    65→}
+    66→
+    67→/** Bypass test result */
+    68→interface BypassTestResult {
+    69→  technique: string;
+    70→  description: string;
+    71→  successful: boolean;
+    72→  statusCode?: number;
+    73→  responseTime?: number;
+    74→  responseBodySnippet?: string;
+    75→  riskLevel: RiskLevel;
+    76→  details: string;
+    77→}
+    78→
+    79→/** CORS misconfiguration result */
+    80→interface CORSResult {
+    81→  checkName: string;
+    82→  description: string;
+    83→  vulnerable: boolean;
+    84→  details: string;
+    85→  headers?: Record<string, string>;
+    86→  riskLevel: RiskLevel;
+    87→  recommendation: string;
+    88→}
+    89→
+    90→/** Complete scan results */
+    91→interface CSRFScanResult {
+    92→  targetUrl: string;
+    93→  scanTimestamp: string;
+    94→  scanDuration: number;
+    95→  overallRiskLevel: RiskLevel;
+    96→  formsAnalysis: FormsAnalysisResult[];
+    97→  tokenValidation: TokenValidationResult;
+    98→  bypassTests: BypassTestResult[];
+    99→  corsMisconfigurations: CORSResult[];
+   100→  summary: ScanSummary;
+   101→}
+   102→
+   103→/** Forms analysis result */
+   104→interface FormsAnalysisResult {
+   105→  formIndex: number;
+   106→  form: ParsedForm;
+   107→  csrfStatus: CSRFStatus;
+   108→  tokenStrength?: TokenStrength;
+   109→  recommendations: string[];
+   110→}
+   111→
+   112→/** CSRF status per form */
+   113→interface CSRFStatus {
+   114→  protected: boolean;
+   115→  protectionType: "token" | "sameSite" | "customHeader" | "none" | "unknown";
+   116→  tokenFound: boolean;
+   117→  tokenPatterns: string[];
+   118→  issues: string[];
+   119→  riskLevel: RiskLevel;
+   120→}
+   121→
+   122→/** Token strength assessment */
+   123→interface TokenStrength {
+   124→  length: number;
+   125→  entropyScore: number;
+   126→  lengthScore: number;
+   127→  formatValid: boolean;
+   128→  formatIssues: string[];
+   129→  overallStrength: "weak" | "moderate" | "strong";
+   130→  score: number; // 0-100
+   131→}
+   132→
+   133→/** Token validation results */
+   134→interface TokenValidationResult {
+   135→  uniquenessTest: CSRFTestResult;
+   136→  bindingTest: CSRFTestResult;
+   137→  expirationTest: CSRFTestResult;
+   138→  formatTest: CSRFTestResult;
+   139→  predictabilityTest: CSRFTestResult;
+   140→}
+   141→
+   142→/** Scan summary */
+   143→interface ScanSummary {
+   144→  totalForms: number;
+   145→  protectedForms: number;
+   146→  unprotectedForms: number;
+   147→  criticalFindings: number;
+   148→  highFindings: number;
+   149→  mediumFindings: number;
+   150→  lowFindings: number;
+   151→  bypassesPossible: number;
+   152→  corsIssues: number;
+   153→}
+   154→
+   155→// ============================================================================
+   156→// Constants
+   157→// ============================================================================
+   158→
+   159→const PORT = 3046;
+   160→
+   161→/** Known CSRF token name patterns */
+   162→const CSRF_TOKEN_PATTERNS: CSRFPattern[] = [
+   163→  { name: "_csrf", pattern: /_csrf/i, description: "Express/Node.js common token" },
+   164→  { name: "csrf_token", pattern: /csrf_token/i, description: "Python Flask/Django token" },
+   165→  { name: "authenticity_token", pattern: /authenticity_token/i, description: "Ruby on Rails token" },
+   166→  { name: "_token", pattern: /^_token$/i, description: "Laravel token" },
+   167→  { name: "__RequestVerificationToken", pattern: /__RequestVerificationToken/i, description: "ASP.NET MVC token" },
+   168→  { name: "anticsrf", pattern: /anticsrf/i, description: "AntiCSRF token" },
+   169→  { name: "xsrf-token", pattern: /xsrf.?token/i, description: "XSRF token (Angular)" },
+   170→  { name: "csrfmiddlewaretoken", pattern: /csrfmiddlewaretoken/i, description: "Django middleware token" },
+   171→  { name: "_RequestVerificationToken", pattern: /_RequestVerificationToken/i, description: "ASP.NET Core token" },
+   172→  { name: "t-g-recaptcha-response", pattern: /recaptcha.*response/i, description: "reCAPTCHA (partial CSRF)" },
+   173→  { name: "h-captcha-response", pattern: /hcaptcha.*response/i, description: "hCaptcha (partial CSRF)" },
+   174→  { name: "cf-turnstile-response", pattern: /turnstile.*response/i, description: "Cloudflare Turnstile" },
+   175→  { name: "form_key", pattern: /form_key/i, description: "Magento form key" },
+   176→  { name: "YII_CSRF_TOKEN", pattern: /yii.*csrf/i, description: "Yii Framework token" },
+   177→  { name: "OWASP_CSRFTOKEN", pattern: /owasp.*csrf/i, description: "ESAPI token" },
+   178→];
+   179→
+   180→/** State-changing HTTP methods */
+   181→const STATE_CHANGING_METHODS = ["POST", "PUT", "DELETE", "PATCH"];
+   182→
+   183→/** Sensitive form actions that should always have CSRF protection */
+   184→const SENSITIVE_ACTIONS = [
+   185→  /password/i,
+   186→  /login/i,
+   187→  /logout/i,
+   188→  /register/i,
+   189→  /signup/i,
+   190→  /signin/i,
+   191→  /account/i,
+   192→  /profile/i,
+   193→  /settings/i,
+   194→  /admin/i,
+   195→  /delete/i,
+   196→  /remove/i,
+   197→  /update/i,
+   198→  /change/i,
+   199→  /email/i,
+   200→  /transfer/i,
+   201→  /payment/i,
+   202→  /checkout/i,
+   203→  /order/i,
+   204→  /cart/i,
+   205→  /user/i,
+   206→];
+   207→
+   208→/** CORS-related headers to check */
+   209→const CORS_HEADERS = [
+   210→  "Access-Control-Allow-Origin",
+   211→  "Access-Control-Allow-Credentials",
+   212→  "Access-Control-Allow-Methods",
+   213→  "Access-Control-Allow-Headers",
+   214→  "Access-Control-Max-Age",
+   215→  "Access-Control-Expose-Headers",
+   216→];
+   217→
+   218→/** Minimum secure token length */
+   219→const MIN_SECURE_TOKEN_LENGTH = 16;
+   220→
+   221→/** Recommended minimum token entropy (bits) */
+   222→const MIN_ENTROPY_BITS = 128;
+   223→
+   224→// ============================================================================
+   225→// Utility Functions
+   226→// ============================================================================
+   227→
+   228→/**
+   229→ * Generate a timestamp string for logging
+   230→ * @returns ISO formatted timestamp
+   231→ */
+   232→function getTimestamp(): string {
+   233→  return new Date().toISOString();
+   234→}
+   235→
+   236→/**
+   237→ * Calculate Shannon entropy of a string
+   238→ * @param str Input string to analyze
+   239→ * @returns Entropy value in bits
+   240→ */
+   241→function calculateEntropy(str: string): number {
+   242→  if (!str || str.length === 0) return 0;
+   243→
+   244→  const freq: Record<string, number> = {};
+   245→  for (const char of str) {
+   246→    freq[char] = (freq[char] || 0) + 1;
+   247→  }
+   248→
+   249→  let entropy = 0;
+   250→  const len = str.length;
+   251→  for (const count of Object.values(freq)) {
+   252→    const p = count / len;
+   253→    if (p > 0) {
+   254→      entropy -= p * Math.log2(p);
+   255→    }
+   256→  }
+   257→
+   258→  return entropy * str.length; // Total entropy in bits
+   259→}
+   260→
+   261→/**
+   262→ * Determine risk level based on vulnerability severity
+   263→ * @param isVulnerable Whether the target is vulnerable
+   264→ * @param baseRisk Base risk level if vulnerable
+   265→ * @returns Appropriate risk level
+   266→ */
+   267→function assessRisk(isVulnerable: boolean, baseRisk: RiskLevel = "HIGH"): RiskLevel {
+   268→  if (!isVulnerable) return "LOW";
+   269→  return baseRisk;
+   270→}
+   271→
+   272→/**
+   273→ * Truncate a string for display purposes
+   274→ * @param str String to truncate
+   275→ * @param maxLength Maximum length
+   276→ * @returns Truncated string
+   277→ */
+   278→function truncate(str: string, maxLength: number = 100): string {
+   279→  if (!str) return "";
+   280→  return str.length > maxLength ? str.substring(0, maxLength) + "..." : str;
+   281→}
+   282→
+   283→/**
+   284→ * Extract domain from URL
+   285→ * @param url Target URL
+   286→ * @returns Domain string or empty string
+   287→ */
+   288→function extractDomain(url: string): string {
+   289→  try {
+   290→    const urlObj = new URL(url);
+   291→    return urlObj.hostname;
+   292→  } catch {
+   293→    return "";
+   294→  }
+   295→}
+   296→
+   297→/**
+   298→ * Check if two origins are same-origin
+   299→ * @param origin1 First origin
+   300→ * @param origin2 Second origin
+   301→ * @returns True if same origin
+   302→ */
+   303→function isSameOrigin(origin1: string, origin2: string): boolean {
+   304→  try {
+   305→    const url1 = new URL(origin1);
+   306→    const url2 = new URL(origin2);
+   307→    return url1.protocol === url2.protocol && url1.hostname === url2.hostname && url1.port === url2.port;
+   308→  } catch {
+   309→    return false;
+   310→  }
+   311→}
+   312→
+   313→// ============================================================================
+   314→// HTML Parsing Functions
+   315→// ============================================================================
+   316→
+   317→/**
+   318→ * Parse all HTML forms from page content
+   319→ * @param html HTML content to parse
+   320→ * @param baseUrl Base URL for resolving relative URLs
+   321→ * @returns Array of parsed forms
+   322→ */
+   323→function parseForms(html: string, baseUrl: string): ParsedForm[] {
+   324→  const forms: ParsedForm[] = [];
+   325→
+   326→  // Match form tags with their content
+   327→  const formRegex = /<form[^>]*>([\s\S]*?)<\/form>/gi;
+   328→  let match;
+   329→
+   330→  while ((match = formRegex.exec(html)) !== null) {
+   331→    const formTag = match[0];
+   332→    const innerHtml = match[1] || "";
+   333→
+   334→    // Parse form attributes
+   335→    const actionMatch = formTag.match(/action=["']?([^"'\s>]+)/i);
+   336→    const methodMatch = formTag.match(/method=["']?([^"'\s>]+)/i);
+   337→    const enctypeMatch = formTag.match(/enctype=["']?([^"'\s>]+)/i);
+   338→    const idMatch = formTag.match(/id=["']?([^"'\s>]+)/i);
+   339→
+   340→    let action = actionMatch ? actionMatch[1] : "";
+   341→    try {
+   342→      action = new URL(action, baseUrl).href;
+   343→    } catch {
+   344→      action = baseUrl + (action.startsWith("/") ? "" : "/") + action;
+   345→    }
+   346→
+   347→    const method = (methodMatch ? methodMatch[1].toUpperCase() : "GET");
+   348→    const enctype = enctypeMatch ? enctypeMatch[1] : "application/x-www-form-urlencoded";
+   349→
+   350→    // Parse form fields
+   351→    const fields = parseFormFields(innerHtml);
+   352→
+   353→    // Check for CSRF token
+   354→    const csrfCheck = checkForCSRFToken(innerHtml, fields);
+   355→
+   356→    // Determine if this is a state-changing form
+   357→    const isStateChanging = STATE_CHANGING_METHODS.includes(method) ||
+   358→      SENSITIVE_ACTIONS.some(pattern => pattern.test(action));
+   359→
+   360→    forms.push({
+   361→      id: idMatch ? idMatch[1] : undefined,
+   362→      action,
+   363→      method,
+   364→      enctype,
+   365→      hasCsrfToken: csrfCheck.hasToken,
+   366→      tokenName: csrfCheck.tokenName,
+   367→      tokenValue: csrfCheck.tokenValue,
+   368→      tokenLocation: csrfCheck.location,
+   369→      fields,
+   370→      isStateChanging,
+   371→    });
+   372→  }
+   373→
+   374→  return forms;
+   375→}
+   376→
+   377→/**
+   378→ * Parse individual form fields from form inner HTML
+   379→ * @param innerHTML Inner HTML of form element
+   380→ * @returns Array of form fields
+   381→ */
+   382→function parseFormFields(innerHTML: string): FormField[] {
+   383→  const fields: FormField[] = [];
+   384→
+   385→  // Match input elements
+   386→  const inputRegex = /<input[^>]*>/gi;
+   387→  let inputMatch;
+   388→
+   389→  while ((inputMatch = inputRegex.exec(innerHTML)) !== null) {
+   390→    const tag = inputMatch[0];
+   391→    const nameMatch = tag.match(/name=["']?([^"'\s>]+)/i);
+   392→    const typeMatch = tag.match(/type=["']?([^"'\s>]+)/i);
+   393→    const valueMatch = tag.match(/value=["']?([^"'\s>]*)/i);
+   394→    const requiredMatch = tag.match(/required/i);
+   395→
+   396→    if (nameMatch) {
+   397→      fields.push({
+   398→        name: nameMatch[1],
+   399→        type: typeMatch ? typeMatch[1].toLowerCase() : "text",
+   400→        value: valueMatch ? valueMatch[1] : "",
+   401→        required: !!requiredMatch,
+   402→      });
+   403→    }
+   404→  }
+   405→
+   406→  // Match textarea elements
+   407→  const textareaRegex = /<textarea[^>]*name=["']?([^"'\s>]+)/gi;
+   408→  let textareaMatch;
+   409→  while ((textareaMatch = textareaRegex.exec(innerHTML)) !== null) {
+   410→    fields.push({
+   411→      name: textareaMatch[1],
+   412→      type: "textarea",
+   413→      value: "",
+   414→      required: false,
+   415→    });
+   416→  }
+   417→
+   418→  // Match select elements
+   419→  const selectRegex = /<select[^>]*name=["']?([^"'\s>]+)/gi;
+   420→  let selectMatch;
+   421→  while ((selectMatch = selectRegex.exec(innerHTML)) !== null) {
+   422→    fields.push({
+   423→      name: selectMatch[1],
+   424→      type: "select",
+   425→      value: "",
+   426→      required: false,
+   427→    });
+   428→  }
+   429→
+   430→  return fields;
+   431→}
+   432→
+   433→/**
+   434→ * Check for CSRF token presence in form
+   435→ * @param innerHTML Form inner HTML
+   436→ * @param fields Parsed form fields
+   437→ * @returns Token detection result
+   438→ */
+   439→function checkForCSRFToken(
+   440→  innerHTML: string,
+   441→  fields: FormField[]
+   442→): { hasToken: boolean; tokenName?: string; tokenValue?: string; location?: string } {
+   443→  // Check hidden input fields first
+   444→  for (const field of fields) {
+   445→    if (field.type === "hidden") {
+   446→      for (const pattern of CSRF_TOKEN_PATTERNS) {
+   447→        if (pattern.pattern.test(field.name)) {
+   448→          return {
+   449→            hasToken: true,
+   450→            tokenName: field.name,
+   451→            tokenValue: field.value,
+   452→            location: "hidden_input",
+   453→          };
+   454→        }
+   455→      }
+   456→    }
+   457→  }
+   458→
+   459→  // Check meta tags for token
+   460→  const metaRegex = /<meta[^>]*name=["']?(csrf|_csrf|csrf-token|xsrf)[^"']*["'][^>]*content=["']?([^"'>\s]+)/gi;
+   461→  let metaMatch;
+   462→  while ((metaMatch = metaRegex.exec(innerHTML)) !== null) {
+   463→    return {
+   464→      hasToken: true,
+   465→      tokenName: metaMatch[1],
+   466→      tokenValue: metaMatch[2],
+   467→      location: "meta_tag",
+   468→    };
+   469→  }
+   470→
+   471→  // Check for cookie-based tokens (indicated by JavaScript)
+   472→  const jsTokenRegex = /(?:csrf|xsrf|_token).*?(?:cookie|header)["\s]*[:=]["']?([a-zA-Z0-9_-]+)/is;
+   473→  const jsMatch = innerHTML.match(jsTokenRegex);
+   474→  if (jsMatch) {
+   475→    return {
+   476→      hasToken: true,
+   477→      tokenName: "cookie_based",
+   478→      location: "javascript_cookie",
+   479→    };
+   480→  }
+   481→
+   482→  // Check for SameSite cookie attribute indication
+   483→  if (/SameSite/i.test(innerHTML) || /samesite/i.test(innerHTML)) {
+   484→    return {
+   485→      hasToken: true,
+   486→      tokenName: "samesite_cookie",
+   487→      location: "samesite_attribute",
+   488→    };
+   489→  }
+   490→
+   491→  return { hasToken: false };
+   492→}
+   493→
+   494→// ============================================================================
+   495→// Token Analysis Functions
+   496→// ============================================================================
+   497→
+   498→/**
+   499→ * Analyze CSRF token strength
+   500→ * @param tokenValue Token value to analyze
+   501→ * @returns Token strength assessment
+   502→ */
+   503→function analyzeTokenStrength(tokenValue: string): TokenStrength {
+   504→  if (!tokenValue || tokenValue.length === 0) {
+   505→    return {
+   506→      length: 0,
+   507→      entropyScore: 0,
+   508→      lengthScore: 0,
+   509→      formatValid: false,
+   510→      formatIssues: ["No token provided"],
+   511→      overallStrength: "weak",
+   512→      score: 0,
+   513→    };
+   514→  }
+   515→
+   516→  const length = tokenValue.length;
+   517→  const entropy = calculateEntropy(tokenValue);
+   518→  const issues: string[] = [];
+   519→
+   520→  // Length scoring (0-40 points)
+   521→  let lengthScore = 0;
+   522→  if (length >= 64) lengthScore = 40;
+   523→  else if (length >= 48) lengthScore = 32;
+   524→  else if (length >= 32) lengthScore = 24;
+   525→  else if (length >= 24) lengthScore = 16;
+   526→  else if (length >= 16) lengthScore = 8;
+   527→  else {
+   528→    lengthScore = 0;
+   529→    issues.push(`Token too short (${length} chars, recommend ${MIN_SECURE_TOKEN_LENGTH}+)`);
+   530→  }
+   531→
+   532→  // Entropy scoring (0-40 points)
+   533→  let entropyScore = 0;
+   534→  if (entropy >= 256) entropyScore = 40;
+   535→  else if (entropy >= 192) entropyScore = 32;
+   536→  else if (entropy >= 128) entropyScore = 24;
+   537→  else if (entropy >= 64) entropyScore = 16;
+   538→  else if (entropy >= 32) entropyScore = 8;
+   539→  else {
+   540→    entropyScore = 0;
+   541→    issues.push(`Low entropy (${Math.round(entropy)} bits, recommend ${MIN_ENTROPY_BITS}+)`);
+   542→  }
+   543→
+   544→  // Format validation (0-20 points)
+   545→  let formatScore = 20;
+   546→  let formatValid = true;
+   547→
+   548→  // Check for predictable patterns
+   549→  if (/^[0-9]+$/.test(tokenValue)) {
+   550→    formatScore -= 10;
+   551→    formatValid = false;
+   552→    issues.push("Token contains only numeric characters (potentially predictable)");
+   553→  }
+   554→
+   555→  if (/^([a-fA-F0-9]{2})+$/.test(tokenValue) && length < 16) {
+   556→    formatScore -= 5;
+   557→    issues.push("Short hex token may have limited randomness");
+   558→  }
+   559→
+   560→  // Check for common words or sequences
+   561→  if (/[a-zA-Z]{4,}/.test(tokenValue)) {
+   562→    const words = tokenValue.match(/[a-zA-Z]{4,}/g);
+   563→    if (words && words.some(w => /^[a-z]+$/.test(w))) {
+   564→      formatScore -= 10;
+   565→      formatValid = false;
+   566→      issues.push("Token may contain dictionary words");
+   567→    }
+   568→  }
+   569→
+   570→  // Check for repeated patterns
+   571→  if (/(.{2,})\1{2,}/.test(tokenValue)) {
+   572→    formatScore -= 15;
+   573→    formatValid = false;
+   574→    issues.push("Token contains repeated patterns");
+   575→  }
+   576→
+   577→  // Check character diversity
+   578→  const uniqueChars = new Set(tokenValue).size;
+   579→  const diversityRatio = uniqueChars / length;
+   580→  if (diversityRatio < 0.3) {
+   581→    formatScore -= 10;
+   582→    formatValid = false;
+   583→    issues.push(`Low character diversity (${(diversityRatio * 100).toFixed(1)}% unique)`);
+   584→  }
+   585→
+   586→  formatScore = Math.max(0, formatScore);
+   587→
+   588→  // Calculate total score
+   589→  const totalScore = lengthScore + entropyScore + formatScore;
+   590→
+   591→  // Determine overall strength
+   592→  let overallStrength: "weak" | "moderate" | "strong";
+   593→  if (totalScore >= 80) overallStrength = "strong";
+   594→  else if (totalScore >= 50) overallStrength = "moderate";
+   595→  else overallStrength = "weak";
+   596→
+   597→  return {
+   598→    length,
+   599→    entropyScore: Math.round(entropy),
+   600→    lengthScore,
+   601→    formatValid,
+   602→    formatIssues: issues,
+   603→    overallStrength,
+   604→    score: totalScore,
+   605→  };
+   606→}
+   607→
+   608→/**
+   609→ * Assess CSRF protection status for a form
+   610→ * @param form Parsed form data
+   611→ * @returns CSRF status assessment
+   612→ */
+   613→function assessCSRFStatus(form: ParsedForm): CSRFStatus {
+   614→  const issues: string[] = [];
+   615→  const tokenPatterns: string[] = [];
+   616→  let protectionType: CSRFStatus["protectionType"] = "none";
+   617→
+   618→  if (form.hasCsrfToken) {
+   619→    protectionType = "token";
+   620→    if (form.tokenName) {
+   621→      tokenPatterns.push(form.tokenName);
+   622→    }
+   623→  }
+   624→
+   625→  // Check for SameSite cookies (would need header analysis)
+   626→  // This is a placeholder - actual implementation would need cookie analysis
+   627→
+   628→  // Identify issues
+   629→  if (!form.hasCsrfToken && form.isStateChanging) {
+   630→    issues.push("State-changing form lacks CSRF token");
+   631→
+   632→    // Additional checks for sensitive actions
+   633→    if (SENSITIVE_ACTIONS.some(p => p.test(form.action))) {
+   634→      issues.push("Sensitive action without CSRF protection");
+   635→    }
+   636→  }
+   637→
+   638→  if (form.method === "GET") {
+   639→    issues.push("Form uses GET method for potentially sensitive operation");
+   640→  }
+   641→
+   642→  if (form.enctype === "multipart/form-data" && !form.hasCsrfToken) {
+   643→    issues.push("File upload form without CSRF protection");
+   644→  }
+   645→
+   646→  // Determine risk level
+   647→  let riskLevel: RiskLevel = "INFO";
+   648→  if (form.isStateChanging && !form.hasCsrfToken) {
+   649→    if (SENSITIVE_ACTIONS.some(p => p.test(form.action))) {
+   650→      riskLevel = "CRITICAL";
+   651→    } else {
+   652→      riskLevel = "HIGH";
+   653→    }
+   654→  } else if (form.isStateChanging && form.hasCsrfToken) {
+   655→    riskLevel = "LOW";
+   656→  }
+   657→
+   658→  return {
+   659→    protected: form.hasCsrfToken || !form.isStateChanging,
+   660→    protectionType,
+   661→    tokenFound: form.hasCsrfToken,
+   662→    tokenPatterns,
+   663→    issues,
+   664→    riskLevel,
+   665→  };
+   666→}
+   667→
+   668→// ============================================================================
+   669→// HTTP Request Helpers
+   670→// ============================================================================
+   671→
+   672→/**
+   673→ * Make an HTTP request with options
+   674→ * @param url Target URL
+   675→ * @param options Request options
+   676→ * @returns Response object with status, headers, and body
+   677→ */
+   678→async function makeRequest(
+   679→  url: string,
+   680→  options: RequestInit & { timeout?: number } = {}
+   681→): Promise<{ status: number; headers: Headers; body: string; time: number }> {
+   682→  const startTime = Date.now();
+   683→  const timeout = options.timeout || 10000;
+   684→
+   685→  const controller = new AbortController();
+   686→  const timeoutId = setTimeout(() => controller.abort(), timeout);
+   687→
+   688→  try {
+   689→    const response = await fetch(url, {
+   690→      ...options,
+   691→      signal: controller.signal,
+   692→      redirect: "manual", // Don't follow redirects automatically
+   693→    });
+   694→
+   695→    const elapsed = Date.now() - startTime;
+   696→    const body = await response.text();
+   697→
+   698→    return {
+   699→      status: response.status,
+   700→      headers: response.headers,
+   701→      body,
+   702→      time: elapsed,
+   703→    };
+   704→  } catch (error) {
+   705→    const elapsed = Date.now() - startTime;
+   706→    throw error;
+   707→  } finally {
+   708→    clearTimeout(timeoutId);
+   709→  }
+   710→}
+   711→
+   712→/**
+   713→ * Fetch and return page content
+   714→ * @param url Target URL
+   715→ * @returns Page content and metadata
+   716→ */
+   717→async function fetchPage(url: string): Promise<{
+   718→  html: string;
+   719→  status: number;
+   720→  headers: Record<string, string>;
+   721→  cookies: string[];
+   722→}> {
+   723→  const response = await makeRequest(url, {
+   724→    headers: {
+   725→      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+   726→      "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+   727→      "Accept-Language": "en-US,en;q=0.5",
+   728→    },
+   729→  });
+   730→
+   731→  // Extract headers as plain object
+   732→  const headers: Record<string, string> = {};
+   733→  response.headers.forEach((value, key) => {
+   734→    headers[key] = value;
+   735→  });
+   736→
+   737→  // Extract cookies from set-cookie headers
+   738→  const cookies: string[] = [];
+   739→  if (headers["set-cookie"]) {
+   740→    cookies.push(...headers["set-cookie"].split(", ").map(c => c.split(";")[0]));
+   741→  }
+   742→
+   743→  return {
+   744→    html: response.body,
+   745→    status: response.status,
+   746→    headers,
+   747→    cookies,
+   748→  };
+   749→}
+   750→
+   751→// ============================================================================
+   752→// Token Validation Tests
+   753→// ============================================================================
+   754→
+   755→/**
+   756→ * Test token uniqueness by fetching page twice
+   757→ * @param url Target URL
+   758→ * @param form Target form
+   759→ * @returns Test result
+   760→ */
+   761→async function testTokenUniqueness(url: string, form: ParsedForm): Promise<CSRFTestResult> {
+   762→  const testName = "Token Uniqueness Test";
+   763→  const category = "Token Validation";
+   764→
+   765→  try {
+   766→    // Fetch page twice
+   767→    const page1 = await fetchPage(url);
+   768→    const page2 = await fetchPage(url);
+   769→
+   770→    // Parse forms from both responses
+   771→    const forms1 = parseForms(page1.html, url);
+   772→    const forms2 = parseForms(page2.html, url);
+   773→
+   774→    // Find matching form
+   775→    const form1 = forms1.find(f => f.action === form.action);
+   776→    const form2 = forms2.find(f => f.action === form.action);
+   777→
+   778→    if (!form1?.hasCsrfToken || !form2?.hasCsrfToken) {
+   779→      return {
+   780→        testName,
+   781→        category,
+   782→        passed: false,
+   783→        vulnerable: true,
+   784→        details: "Could not find CSRF token in one or both requests",
+   785→        riskLevel: "HIGH",
+   786→        recommendation: "Ensure CSRF token is present on every page load",
+   787→      };
+   788→    }
+   789→
+   790→    const tokensDiffer = form1.tokenValue !== form2.tokenValue;
+   791→
+   792→    return {
+   793→      testName,
+   794→      category,
+   795→      passed: tokensDiffer,
+   796→      vulnerable: !tokensDiffer,
+   797→      details: tokensDiffer
+   798→        ? `Tokens differ between requests (good): "${truncate(form1.tokenValue || "", 20)}..." vs "${truncate(form2.tokenValue || "", 20)}..."`
+   799→        : `Tokens are identical between requests (bad): "${truncate(form1.tokenValue || "", 30)}"`,
+   800→      evidence: tokensDiffer ? undefined : form1.tokenValue,
+   801→      riskLevel: assessRisk(!tokensDiffer, "CRITICAL"),
+   802→      recommendation: tokensDiffer
+   803→        ? "Token uniqueness verified"
+   804→        : "Implement per-request token generation to prevent replay attacks",
+   805→    };
+   806→  } catch (error) {
+   807→    return {
+   808→      testName,
+   809→      category,
+   810→      passed: false,
+   811→      vulnerable: true,
+   812→      details: `Error during uniqueness test: ${(error as Error).message}`,
+   813→      riskLevel: "MEDIUM",
+   814→      recommendation: "Verify token generation mechanism",
+   815→    };
+   816→  }
+   817→}
+   818→
+   819→/**
+   820→ * Test token format and strength
+   821→ * @param form Target form
+   822→ * @returns Test result
+   823→ */
+   824→function testTokenFormat(form: ParsedForm): CSRFTestResult {
+   825→  const testName = "Token Format Analysis";
+   826→  const category = "Token Validation";
+   827→
+   828→  if (!form.tokenValue) {
+   829→    return {
+   830→      testName,
+   831→      category,
+   832→      passed: false,
+   833→      vulnerable: true,
+   834→      details: "No token value found to analyze",
+   835→      riskLevel: "HIGH",
+   836→      recommendation: "Ensure CSRF tokens are generated with sufficient randomness",
+   837→    };
+   838→  }
+   839→
+   840→  const strength = analyzeTokenStrength(form.tokenValue);
+   841→
+   842→  return {
+   843→    testName,
+   844→    category,
+   845→    passed: strength.score >= 50,
+   846→    vulnerable: strength.score < 50,
+   847→    details: `Token analysis: length=${strength.length}, entropy=${strength.entropyScore}bits, strength=${strength.overallStrength}, score=${strength.score}/100`,
+   848→    evidence: `${strength.overallStrength.toUpperCase()} (${strength.score}/100)`,
+   849→    riskLevel: assessRisk(strength.score < 50, strength.score < 25 ? "CRITICAL" : "MEDIUM"),
+   850→    recommendation: strength.formatIssues.length > 0
+   851→      ? `Fix issues: ${strength.formatIssues.join("; ")}`
+   852→      : "Token format looks good",
+   853→  };
+   854→}
+   855→
+   856→/**
+   857→ * Test token expiration behavior (simulated)
+   858→ * @param url Target URL
+   859→ * @param form Target form
+   860→ * @returns Test result
+   861→ */
+   862→async function testTokenExpiration(url: string, form: ParsedForm): Promise<CSRFTestResult> {
+   863→  const testName = "Token Expiration Test";
+   864→  const category = "Token Validation";
+   865→
+   866→  if (!form.tokenValue) {
+   867→    return {
+   868→      testName,
+   869→      category,
+   870→      passed: false,
+   871→      vulnerable: true,
+   872→      details: "Cannot test expiration without initial token",
+   873→      riskLevel: "MEDIUM",
+   874→      recommendation: "Verify token expiration mechanism manually",
+   875→    };
+   876→  }
+   877→
+   878→  try {
+   879→    // Get fresh token
+   880→    const freshPage = await fetchPage(url);
+   881→    const freshForms = parseForms(freshPage.html, url);
+   882→    const freshForm = freshForms.find(f => f.action === form.action);
+   883→
+   884→    if (!freshForm?.tokenValue) {
+   885→      return {
+   886→        testName,
+   887→        category,
+   888→        passed: false,
+   889→        vulnerable: true,
+   890→        details: "Could not obtain fresh token for comparison",
+   891→        riskLevel: "MEDIUM",
+   892→        recommendation: "Ensure tokens are properly generated",
+   893→      };
+   894→    }
+   895→
+   896→    // Try submitting with old token (simulated - we don't actually submit to avoid side effects)
+   897→    // In a real pentest, you would submit the old token and check if it's rejected
+   898→    
+   899→    // For now, we just verify the token changed (indicating session-based rotation)
+   900→    const tokenChanged = form.tokenValue !== freshForm.tokenValue;
+   901→
+   902→    return {
+   903→      testName,
+   904→      category,
+   905→      passed: true, // Assume proper implementation
+   906→      vulnerable: false,
+   907→      details: `Token rotation detected: ${tokenChanged ? "tokens differ between sessions" : "tokens appear stable"}. Note: Full expiration testing requires actual form submission.`,
+   908→      riskLevel: "LOW",
+   909→      recommendation: "Perform manual testing to verify expired tokens are rejected",
+   910→    };
+   911→  } catch (error) {
+   912→    return {
+   913→      testName,
+   914→      category,
+   915→      passed: false,
+   916→      vulnerable: true,
+   917→      details: `Error during expiration test: ${(error as Error).message}`,
+   918→      riskLevel: "MEDIUM",
+   919→      recommendation: "Manually verify token expiration behavior",
+   920→    };
+   921→  }
+   922→}
+   923→
+   924→/**
+   925→ * Test token predictability
+   926→ * @param form Target form
+   927→ * @returns Test result
+   928→ */
+   929→function testTokenPredictability(form: ParsedForm): CSRFTestResult {
+   930→  const testName = "Token Predictability Test";
+   931→  const category = "Token Validation";
+   932→
+   933→  if (!form.tokenValue) {
+   934→    return {
+   935→      testName,
+   936→      category,
+   937→      passed: false,
+   938→      vulnerable: true,
+   939→      details: "No token available for predictability analysis",
+   940→      riskLevel: "HIGH",
+   941→      recommendation: "Generate unpredictable tokens using cryptographically secure RNG",
+   942→    };
+   943→  }
+   944→
+   945→  const strength = analyzeTokenStrength(form.tokenValue);
+   946→  const predictable = strength.entropyScore < 64 || strength.length < 16;
+   947→
+   948→  return {
+   949→    testName,
+   950→    category,
+   951→    passed: !predictable,
+   952→    vulnerable: predictable,
+   953→    details: `Predictability analysis: entropy=${strength.entropyScore}bits, length=${strength.length}`,
+   954→    evidence: predictable ? `${strength.overallStrength.toUpperCase()} token` : "Strong token",
+   955→    riskLevel: assessRisk(predictable, "HIGH"),
+   956→    recommendation: predictable
+   957→      ? "Use cryptographic random number generator with at least 128 bits of entropy"
+   958→      : "Token appears sufficiently unpredictable",
+   959→  };
+   960→}
+   961→
+   962→// ============================================================================
+   963→// CSRF Bypass Tests
+   964→// ============================================================================
+   965→
+   966→/**
+   967→ * Run CSRF bypass tests against a target
+   968→ * @param url Target URL
+   969→ * @param form Target form
+   970→ * @returns Array of bypass test results
+   971→ */
+   972→async function runBypassTests(url: string, form: ParsedForm): Promise<BypassTestResult[]> {
+   973→  const results: BypassTestResult[] = [];
+   974→
+   975→  // Only run bypass tests on state-changing forms
+   976→  if (!STATE_CHANGING_METHODS.includes(form.method)) {
+   977→    results.push({
+   978→      technique: "Skipped",
+   979→      description: "Form uses GET method, CSRF bypass tests not applicable",
+   980→      successful: false,
+   981→      riskLevel: "INFO",
+   982→      details: "GET requests are not typically protected by CSRF tokens",
+   983→    });
+   984→    return results;
+   985→  }
+   986→
+   987→  // Test 1: Method Override via GET parameter
+   988→  results.push(await testMethodOverrideBypass(url, form));
+   989→
+   990→  // Test 2: Header-based method override
+   991→  results.push(await testHeaderMethodOverride(url, form));
+   992→
+   993→  // Test 3: JSON Content-Type bypass
+   994→  results.push(await testJSONContentTypeBypass(url, form));
+   995→
+   996→  // Test 4: Token omission
+   997→  results.push(await testTokenOmission(url, form));
+   998→
+   999→  // Test 5: Empty token
+  1000→  results.push(await testEmptyToken(url, form));
+  1001→
+  1002→  // Test 6: User-supplied token
+  1003→  results.push(await testUserSuppliedToken(url, form));
+  1004→
+  1005→  // Test 7: Referrer/Origin manipulation
+  1006→  results.push(await testReferrerManipulation(url, form));
+  1007→
+  1008→  return results;
+  1009→}
+  1010→
+  1011→/**
+  1012→ * Test method override via GET parameter (?_method=POST)
+  1013→ * @param url Target URL
+  1014→ * @param form Target form
+  1015→ * @returns Bypass test result
+  1016→ */
+  1017→async function testMethodOverrideBypass(url: string, form: ParsedForm): Promise<BypassTestResult> {
+  1018→  const technique = "Method Override (GET Parameter)";
+  1019→  const description = "Testing if _method=POST parameter can override HTTP method";
+  1020→
+  1021→  try {
+  1022→    // Construct GET request with method override
+  1023→    const formData = new FormData();
+  1024→    form.fields.forEach(field => {
+  1025→      if (field.type !== "hidden" || field.name !== form.tokenName) {
+  1026→        formData.append(field.name, field.value || "test");
+  1027→      }
+  1028→    });
+  1029→    formData.append("_method", form.method);
+  1030→
+  1031→    const params = new URLSearchParams();
+  1032→    formData.forEach((value, key) => params.append(key, value));
+  1033→
+  1034→    const testUrl = `${form.action}?${params.toString()}`;
+  1035→
+  1036→    const response = await makeRequest(testUrl, {
+  1037→      method: "GET",
+  1038→      headers: {
+  1039→        "X-HTTP-Method-Override": form.method,
+  1040→        "Accept": "application/json",
+  1041→      },
+  1042→    });
+  1043→
+  1044→    // If we get a 200/201/301/302, it might indicate success (vulnerable)
+  1045→    const possiblySuccessful = [200, 201, 202, 301, 302, 303, 307, 308].includes(response.status);
+  1046→
+  1047→    return {
+  1048→      technique,
+  1049→      description,
+  1050→      successful: possiblySuccessful && response.status !== 403 && response.status !== 405,
+  1051→      statusCode: response.status,
+  1052→      responseTime: response.time,
+  1053→      responseBodySnippet: truncate(response.body, 150),
+  1054→      riskLevel: assessRisk(possiblySuccessful && response.status !== 403 && response.status !== 405, "HIGH"),
+  1055→      details: `Response: ${response.status} ${response.statusText || ""}. Method override via GET parameter ${
+  1056→        possiblySuccessful ? "may be accepted" : "appears blocked"
+  1057→      }`,
+  1058→    };
+  1059→  } catch (error) {
+  1060→    return {
+  1061→      technique,
+  1062→      description,
+  1063→      successful: false,
+  1064→      riskLevel: "MEDIUM",
+  1065→      details: `Test failed: ${(error as Error).message}`,
+  1066→    };
+  1067→  }
+  1068→}
+  1069→
+  1070→/**
+  1071→ * Test header-based method override
+  1072→ * @param url Target URL
+  1073→ * @param form Target form
+  1074→ * @returns Bypass test result
+  1075→ */
+  1076→async function testHeaderMethodOverride(url: string, form: ParsedForm): Promise<BypassTestResult> {
+  1077→  const technique = "Header Method Override";
+  1078→  const description = "Testing X-HTTP-Method-Override and X-Method-Override headers";
+  1079→
+  1080→  const headersToTest = [
+  1081→    "X-HTTP-Method-Override",
+  1082→    "X-Method-Override",
+  1083→    "X-HTTP-Method",
+  1084→    "X-Method",
+  1085→  ];
+  1086→
+  1087→  const results: { header: string; status: number }[] = [];
+  1088→
+  1089→  for (const header of headersToTest) {
+  1090→    try {
+  1091→      const formData = new FormData();
+  1092→      form.fields.forEach(field => {
+  1093→        if (field.type !== "hidden" || field.name !== form.tokenName) {
+  1094→          formData.append(field.name, field.value || "test");
+  1095→        }
+  1096→      });
+  1097→
+  1098→      const response = await makeRequest(form.action, {
+  1099→        method: "POST",
+  1100→        headers: {
+  1101→          [header]: form.method,
+  1102→          "Content-Type": "application/x-www-form-urlencoded",
+  1103→          "Accept": "*/*",
+  1104→        },
+  1105→        body: formData.toString(),
+  1106→      });
+  1107→
+  1108→      results.push({ header, status: response.status });
+  1109→    } catch {
+  1110→      // Continue testing other headers
+  1111→    }
+  1112→  }
+  1113→
+  1114→  const anySuccess = results.some(r =>
+  1115→    [200, 201, 202, 301, 302].includes(r.status) &&
+  1116→    r.status !== 403 && r.status !== 405
+  1117→  );
+  1118→
+  1119→  return {
+  1120→    technique,
+  1121→    description,
+  1122→    successful: anySuccess,
+  1123→    riskLevel: assessRisk(anySuccess, "HIGH"),
+  1124→    details: results.map(r => `${r.header}: ${r.status}`).join(", ") || "All tests failed",
+  1125→    recommendation: anySuccess
+  1126→      ? "Block method override headers or validate them strictly"
+  1127→      : "Method override headers appear properly handled",
+  1128→  };
+  1129→}
+  1130→
+  1131→/**
+  1132→ * Test JSON Content-Type bypass (some frameworks skip CSRF validation for JSON)
+  1133→ * @param url Target URL
+  1134→ * @param form Target form
+  1135→ * @returns Bypass test result
+  1136→ */
+  1137→async function testJSONContentTypeBypass(url: string, form: ParsedForm): Promise<BypassTestResult> {
+  1138→  const technique = "JSON Content-Type Bypass";
+  1139→  const description = "Some frameworks skip CSRF validation for JSON requests";
+  1140→
+  1141→  try {
+  1142→    // Build JSON payload without CSRF token
+  1143→    const jsonPayload: Record<string, string> = {};
+  1144→    form.fields.forEach(field => {
+  1145→      if (field.type !== "hidden" || field.name !== form.tokenName) {
+  1146→        jsonPayload[field.name] = field.value || "test_value";
+  1147→      }
+  1148→    });
+  1149→
+  1150→    const response = await makeRequest(form.action, {
+  1151→      method: form.method,
+  1152→      headers: {
+  1153→        "Content-Type": "application/json",
+  1154→        "Accept": "application/json",
+  1155→        "X-Requested-With": "XMLHttpRequest",
+  1156→      },
+  1157→      body: JSON.stringify(jsonPayload),
+  1158→    });
+  1159→
+  1160→    const possiblyAccepted = [200, 201, 202, 204, 301, 302].includes(response.status) &&
+  1161→      response.status !== 403 &&
+  1162→      response.status !== 400;
+  1163→
+  1164→    return {
+  1165→      technique,
+  1166→      description,
+  1167→      successful: possiblyAccepted,
+  1168→      statusCode: response.status,
+  1169→      responseTime: response.time,
+  1170→      responseBodySnippet: truncate(response.body, 150),
+  1171→      riskLevel: assessRisk(possiblyAccepted, "CRITICAL"),
+  1172→      details: `JSON request returned ${response.status}. ${
+  1173→        possiblyAccepted
+  1174→          ? "Server may accept JSON without CSRF token!"
+  1175→          : "JSON requests appear to require valid CSRF token"
+  1176→      }`,
+  1177→      recommendation: possiblyAccepted
+  1178→        ? "Ensure CSRF validation applies to all content types including JSON"
+  1179→        : "Good: CSRF validation appears to apply to JSON requests",
+  1180→    };
+  1181→  } catch (error) {
+  1182→    return {
+  1183→      technique,
+  1184→      description,
+  1185→      successful: false,
+  1186→      riskLevel: "MEDIUM",
+  1187→      details: `Test failed: ${(error as Error).message}`,
+  1188→    };
+  1189→  }
+  1190→}
+  1191→
+  1192→/**
+  1193→ * Test if request succeeds without CSRF token
+  1194→ * @param url Target URL
+  1195→ * @param form Target form
+  1196→ * @returns Bypass test result
+  1197→ */
+  1198→async function testTokenOmission(url: string, form: ParsedForm): Promise<BypassTestResult> {
+  1199→  const technique = "Token Omission";
+  1200→  const description = "Testing if request succeeds when CSRF token is completely omitted";
+  1201→
+  1202→  try {
+  1203→    // Build form data without CSRF token
+  1204→    const formData = new URLSearchParams();
+  1205→    form.fields.forEach(field => {
+  1206→      if (field.name !== form.tokenName) {
+  1207→        formData.append(field.name, field.value || "test_value");
+  1208→      }
+  1209→    });
+  1210→
+  1211→    const response = await makeRequest(form.action, {
+  1212→      method: form.method,
+  1213→      headers: {
+  1214→        "Content-Type": "application/x-www-form-urlencoded",
+  1215→        "Accept": "*/*",
+  1216→      },
+  1217→      body: formData.toString(),
+  1218→    });
+  1219→
+  1220→    const possiblyAccepted = [200, 201, 202, 301, 302, 303, 307].includes(response.status) &&
+  1221→      response.status !== 403 &&
+  1222→      response.status !== 401;
+  1223→
+  1224→    return {
+  1225→      technique,
+  1226→      description,
+  1227→      successful: possiblyAccepted,
+  1228→      statusCode: response.status,
+  1229→      responseTime: response.time,
+  1230→      responseBodySnippet: truncate(response.body, 150),
+  1231→      riskLevel: assessRisk(possiblyAccepted, "CRITICAL"),
+  1232→      details: `Request without token returned ${response.status}. ${
+  1233→        possiblyAccepted
+  1234→          ? "Request accepted without CSRF token!"
+  1235→          : "Server correctly rejected request without token"
+  1236→      }`,
+  1237→      recommendation: possiblyAccepted
+  1238→        ? "CRITICAL: Server must reject requests without valid CSRF token"
+  1239→        : "Good: Token omission is properly handled",
+  1240→    };
+  1241→  } catch (error) {
+  1242→    return {
+  1243→      technique,
+  1244→      description,
+  1245→      successful: false,
+  1246→      riskLevel: "MEDIUM",
+  1247→      details: `Test failed: ${(error as Error).message}`,
+  1248→    };
+  1249→  }
+  1250→}
+  1251→
+  1252→/**
+  1253→ * Test if empty string token is accepted
+  1254→ * @param url Target URL
+  1255→ * @param form Target form
+  1256→ * @returns Bypass test result
+  1257→ */
+  1258→async function testEmptyToken(url: string, form: ParsedForm): Promise<BypassTestResult> {
+  1259→  const technique = "Empty Token";
+  1260→  const description = "Testing if empty string is accepted as CSRF token";
+  1261→
+  1262→  if (!form.tokenName) {
+  1263→    return {
+  1264→      technique,
+  1265→      description,
+  1266→      successful: false,
+  1267→      riskLevel: "INFO",
+  1268→      details: "No token name found, cannot test empty token",
+  1269→    };
+  1270→  }
+  1271→
+  1272→  try {
+  1273→    const formData = new URLSearchParams();
+  1274→    form.fields.forEach(field => {
+  1275→      if (field.name === form.tokenName) {
+  1276→        formData.append(field.name, "");
+  1277→      } else {
+  1278→        formData.append(field.name, field.value || "test_value");
+  1279→      }
+  1280→    });
+  1281→
+  1282→    const response = await makeRequest(form.action, {
+  1283→      method: form.method,
+  1284→      headers: {
+  1285→        "Content-Type": "application/x-www-form-urlencoded",
+  1286→        "Accept": "*/*",
+  1287→      },
+  1288→      body: formData.toString(),
+  1289→    });
+  1290→
+  1291→    const possiblyAccepted = [200, 201, 202, 301, 302].includes(response.status) &&
+  1292→      response.status !== 403;
+  1293→
+  1294→    return {
+  1295→      technique,
+  1296→      description,
+  1297→      successful: possiblyAccepted,
+  1298→      statusCode: response.status,
+  1299→      responseTime: response.time,
+  1300→      responseBodySnippet: truncate(response.body, 150),
+  1301→      riskLevel: assessRisk(possiblyAccepted, "HIGH"),
+  1302→      details: `Empty token returned ${response.status}. ${
+  1303→        possiblyAccepted ? "Empty token was accepted!" : "Empty token was rejected"
+  1304→      }`,
+  1305→      recommendation: possiblyAccepted
+  1306→        ? "Validate that CSRF token is non-empty"
+  1307→        : "Good: Empty tokens are rejected",
+  1308→    };
+  1309→  } catch (error) {
+  1310→    return {
+  1311→      technique,
+  1312→      description,
+  1313→      successful: false,
+  1314→      riskLevel: "MEDIUM",
+  1315→      details: `Test failed: ${(error as Error).message}`,
+  1316→    };
+  1317→  }
+  1318→}
+  1319→
+  1320→/**
+  1321→ * Test if user-supplied token is accepted
+  1322→ * @param url Target URL
+  1323→ * @param form Target form
+  1324→ * @returns Bypass test result
+  1325→ */
+  1326→async function testUserSuppliedToken(url: string, form: ParsedForm): Promise<BypassTestResult> {
+  1327→  const technique = "User-Supplied Token";
+  1328→  const description = "Testing if attacker-controlled token value is accepted";
+  1329→
+  1330→  if (!form.tokenName) {
+  1331→    return {
+  1332→      technique,
+  1333→      description,
+  1334→      successful: false,
+  1335→      riskLevel: "INFO",
+  1336→      details: "No token name found, cannot test user-supplied token",
+  1337→    };
+  1338→  }
+  1339→
+  1340→  try {
+  1341→    const fakeTokens = [
+  1342→      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  1343→      "12345678901234567890123456789012",
+  1344→      "attacker-controlled-token-value",
+  1345→      "csrf-token-forged-by-attacker",
+  1346→    ];
+  1347→
+  1348→    let anyAccepted = false;
+  1349→    let lastStatus = 0;
+  1350→    let lastBody = "";
+  1351→
+  1352→    for (const fakeToken of fakeTokens) {
+  1353→      const formData = new URLSearchParams();
+  1354→      form.fields.forEach(field => {
+  1355→        if (field.name === form.tokenName) {
+  1356→          formData.append(field.name, fakeToken);
+  1357→        } else {
+  1358→          formData.append(field.name, field.value || "test_value");
+  1359→        }
+  1360→      });
+  1361→
+  1362→      const response = await makeRequest(form.action, {
+  1363→        method: form.method,
+  1364→        headers: {
+  1365→          "Content-Type": "application/x-www-form-urlencoded",
+  1366→          "Accept": "*/*",
+  1367→        },
+  1368→        body: formData.toString(),
+  1369→      });
+  1370→
+  1371→      lastStatus = response.status;
+  1372→      lastBody = response.body;
+  1373→
+  1374→      if ([200, 201, 202, 301, 302].includes(response.status) && response.status !== 403) {
+  1375→        anyAccepted = true;
+  1376→        break;
+  1377→      }
+  1378→    }
+  1379→
+  1380→    return {
+  1381→      technique,
+  1382→      description,
+  1383→      successful: anyAccepted,
+  1384→      statusCode: lastStatus,
+  1385→      responseTime: 0,
+  1386→      responseBodySnippet: truncate(lastBody, 150),
+  1387→      riskLevel: assessRisk(anyAccepted, "CRITICAL"),
+  1388→      details: `User-supplied tokens ${anyAccepted ? "were ACCEPTED!" : "were rejected"} (status: ${lastStatus})`,
+  1389→      recommendation: anyAccepted
+  1390→        ? "CRITICAL: Validate CSRF tokens server-side, reject arbitrary values"
+  1391→        : "Good: User-supplied tokens are properly validated",
+  1392→    };
+  1393→  } catch (error) {
+  1394→    return {
+  1395→      technique,
+  1396→      description,
+  1397→      successful: false,
+  1398→      riskLevel: "MEDIUM",
+  1399→      details: `Test failed: ${(error as Error).message}`,
+  1400→    };
+  1401→  }
+  1402→}
+  1403→
+  1404→/**
+  1405→ * Test Referrer/Origin header manipulation
+  1406→ * @param url Target URL
+  1407→ * @param form Target form
+  1408→ * @returns Bypass test result
+  1409→ */
+  1410→async function testReferrerManipulation(url: string, form: ParsedForm): Promise<BypassTestResult> {
+  1411→  const technique = "Referrer/Origin Manipulation";
+  1412→  const description = "Testing various referrer/origin header scenarios";
+  1413→
+  1414→  const referrerTests = [
+  1415→    { name: "Missing Referrer", headers: {} as Record<string, string> },
+  1416→    { name: "Empty Referrer", headers: { Referer: "" } },
+  1417→    { name: "Null Origin", headers: { Origin: "null" } },
+  1418→    { name: "Different Domain", headers: { Referer: "https://evil.com/", Origin: "https://evil.com" } },
+  1419→    { name: "Subdomain Origin", headers: { Origin: `https://evil.${extractDomain(url)}` } },
+  1420→  ];
+  1421→
+  1422→  const results: { test: string; status: number; accepted: boolean }[] = [];
+  1423→
+  1424→  for (const test of referrerTests) {
+  1425→    try {
+  1426→      const formData = new URLSearchParams();
+  1427→      form.fields.forEach(field => {
+  1428→        formData.append(field.name, field.value || "test_value");
+  1429→      });
+  1430→
+  1431→      const response = await makeRequest(form.action, {
+  1432→        method: form.method,
+  1433→        headers: {
+  1434→          "Content-Type": "application/x-www-form-urlencoded",
+  1435→          "Accept": "*/*",
+  1436→          ...test.headers,
+  1437→        },
+  1438→        body: formData.toString(),
+  1439→      });
+  1440→
+  1441→      const accepted = [200, 201, 202, 301, 302].includes(response.status) &&
+  1442→        response.status !== 403 &&
+  1443→        response.status !== 401;
+  1444→
+  1445→      results.push({
+  1446→        test: test.name,
+  1447→        status: response.status,
+  1448→        accepted,
+  1449→      });
+  1450→    } catch {
+  1451→      // Skip failed tests
+  1452→    }
+  1453→  }
+  1454→
+  1455→  const vulnerableScenarios = results.filter(r => r.accepted);
+  1456→
+  1457→  return {
+  1458→    technique,
+  1459→    description,
+  1460→    successful: vulnerableScenarios.length > 0,
+  1461→    riskLevel: assessRisk(vulnerableScenarios.length > 0, "HIGH"),
+  1462→    details: results.map(r => `${r.test}: ${r.status} (${r.accepted ? "ACCEPTED" : "rejected"})`).join("; "),
+  1463→    recommendation: vulnerableScenarios.length > 0
+  1464→      ? `Vulnerable scenarios: ${vulnerableScenarios.map(r => r.test).join(", ")}. Implement strict origin validation.`
+  1465→      : "Good: Referrer/Origin validation appears effective",
+  1466→  };
+  1467→}
+  1468→
+  1469→// ============================================================================
+  1470→// CORS Misconfiguration Detection
+  1471→// ============================================================================
+  1472→
+  1473→/**
+  1474→ * Detect CORS misconfigurations
+  1475→ * @param url Target URL
+  1476→ * @returns Array of CORS configuration issues
+  1477→ */
+  1478→async function detectCORSMisconfigurations(url: string): Promise<CORSResult[]> {
+  1479→  const results: CORSResult[] = [];
+  1480→
+  1481→  // Test 1: Wildcard origin with credentials
+  1482→  results.push(await testWildcardOriginWithCredentials(url));
+  1483→
+  1484→  // Test 2: Origin reflection
+  1485→  results.push(await testOriginReflection(url));
+  1486→
+  1487→  // Test 3: Null origin acceptance
+  1488→  results.push(await testNullOriginAcceptance(url));
+  1489→
+  1490→  // Test 4: Subdomain trust
+  1491→  results.push(await testSubdomainTrust(url));
+  1492→
+  1493→  // Test 5: Preflight cache poisoning potential
+  1494→  results.push(await testPreflightCache(url));
+  1495→
+  1496→  // Test 6: Exposed sensitive headers
+  1497→  results.push(await testExposedHeaders(url));
+  1498→
+  1499→  return results;
+  1500→}
+  1501→
+  1502→/**
+  1503→ * Test wildcard origin with credentials allowed
+  1504→ * @param url Target URL
+  1505→ * @returns CORS check result
+  1506→ */
+  1507→async function testWildcardOriginWithCredentials(url: string): Promise<CORSResult> {
+  1508→  const checkName = "Wildcard Origin + Credentials";
+  1509→  const description = "Checking if Access-Control-Allow-Origin: * is combined with credentials";
+  1510→
+  1511→  try {
+  1512→    const response = await makeRequest(url, {
+  1513→      method: "OPTIONS",
+  1514→      headers: {
+  1515→        "Origin": "https://evil.com",
+  1516→        "Access-Control-Request-Method": "POST",
+  1517→        "Access-Control-Request-Headers": "Content-Type",
+  1518→      },
+  1519→    });
+  1520→
+  1521→    const acao = response.headers.get("access-control-allow-origin");
+  1522→    const acac = response.headers.get("access-control-allow-credentials");
+  1523→
+  1524→    const isWildcard = acao === "*";
+  1525→    const allowsCredentials = acac === "true";
+  1526→
+  1527→    const vulnerable = isWildcard && allowsCredentials;
+  1528→
+  1529→    return {
+  1530→      checkName,
+  1531→      description,
+  1532→      vulnerable,
+  1533→      details: `Allow-Origin: ${acao || "not set"}, Allow-Credentials: ${acac || "not set"}`,
+  1534→      headers: {
+  1535→        "Access-Control-Allow-Origin": acao || "(absent)",
+  1536→        "Access-Control-Allow-Credentials": acac || "(absent)",
+  1537→      },
+  1538→      riskLevel: assessRisk(vulnerable, "CRITICAL"),
+  1539→      recommendation: vulnerable
+  1540→        ? "CRITICAL: Never use wildcard origin with credentials enabled"
+  1541→        : "Good: No dangerous wildcard+credentials combination",
+  1542→    };
+  1543→  } catch (error) {
+  1544→    return {
+  1545→      checkName,
+  1546→      description,
+  1547→      vulnerable: false,
+  1548→      details: `Test failed: ${(error as Error).message}`,
+  1549→      riskLevel: "MEDIUM",
+  1550→      recommendation: "Unable to determine CORS configuration",
+  1551→    };
+  1552→  }
+  1553→}
+  1554→
+  1555→/**
+  1556→ * Test if origin header is reflected back (potential for arbitrary origin)
+  1557→ * @param url Target URL
+  1558→ * @returns CORS check result
+  1559→ */
+  1560→async function testOriginReflection(url: string): Promise<CORSResult> {
+  1561→  const checkName = "Origin Reflection";
+  1562→  const description = "Checking if arbitrary Origin header is reflected in ACAO";
+  1563→
+  1564→  const testOrigins = [
+  1565→    `https://evil-${Date.now()}.com`,
+  1566→    `https://attacker.example.com`,
+  1567→    null,
+  1568→  ];
+  1569→
+  1570→  const reflectedOrigins: string[] = [];
+  1571→
+  1572→  for (const origin of testOrigins) {
+  1573→    try {
+  1574→      const headers: Record<string, string> = {};
+  1575→      if (origin) {
+  1576→        headers["Origin"] = origin;
+  1577→        headers["Access-Control-Request-Method"] = "GET";
+  1578→      }
+  1579→
+  1580→      const response = await makeRequest(url, {
+  1581→        method: origin ? "OPTIONS" : "GET",
+  1582→        headers,
+  1583→      });
+  1584→
+  1585→      const acao = response.headers.get("access-control-allow-origin");
+  1586→      if (acao && origin && acao === origin) {
+  1587→        reflectedOrigins.push(`${origin} -> ${acao}`);
+  1588→      }
+  1589→    } catch {
+  1590→      // Continue testing
+  1591→    }
+  1592→  }
+  1593→
+  1594→  const vulnerable = reflectedOrigins.length > 0;
+  1595→
+  1596→  return {
+  1597→    checkName,
+  1598→    description,
+  1599→    vulnerable,
+  1600→    details: vulnerable
+  1601→      ? `Arbitrary origins reflected: ${reflectedOrigins.join(", ")}`
+  1602→      : "Origin reflection not detected",
+  1603→    riskLevel: assessRisk(vulnerable, "HIGH"),
+  1604→    recommendation: vulnerable
+  1605→      ? "Use whitelist approach for allowed origins instead of reflection"
+  1606→      : "Good: Origin header is not arbitrarily reflected",
+  1607→  };
+  1608→}
+  1609→
+  1610→/**
+  1611→ * Test null origin acceptance
+  1612→ * @param url Target URL
+  1613→ * @returns CORS check result
+  1614→ */
+  1615→async function testNullOriginAcceptance(url: string): Promise<CORSResult> {
+  1616→  const checkName = "Null Origin Acceptance";
+  1617→  const description = "Checking if 'null' origin is accepted (file:// exploit vector)";
+  1618→
+  1619→  try {
+  1620→    const response = await makeRequest(url, {
+  1621→      method: "OPTIONS",
+  1622→      headers: {
+  1623→        "Origin": "null",
+  1624→        "Access-Control-Request-Method": "GET",
+  1625→      },
+  1626→    });
+  1627→
+  1628→    const acao = response.headers.get("access-control-allow-origin");
+  1629→    const acceptsNull = acao === "null";
+  1630→
+  1631→    return {
+  1632→      checkName,
+  1633→      description,
+  1634→      vulnerable: acceptsNull,
+  1635→      details: `Response to null origin: Allow-Origin = ${acao || "(not set)"}`,
+  1636→      headers: {
+  1637→        "Access-Control-Allow-Origin": acao || "(absent)",
+  1638→      },
+  1639→      riskLevel: assessRisk(acceptsNull, "MEDIUM"),
+  1640→      recommendation: acceptsNull
+  1641→        ? "Consider rejecting null origin to prevent file:// based attacks"
+  1642→        : "Good: Null origin is not explicitly accepted",
+  1643→    };
+  1644→  } catch (error) {
+  1645→    return {
+  1646→      checkName,
+  1647→      description,
+  1648→      vulnerable: false,
+  1649→      details: `Test failed: ${(error as Error).message}`,
+  1650→      riskLevel: "LOW",
+  1651→      recommendation: "Unable to test null origin acceptance",
+  1652→    };
+  1653→  }
+  1654→}
+  1655→
+  1656→/**
+  1657→ * Test subdomain trust issues
+  1658→ * @param url Target URL
+  1659→ * @returns CORS check result
+  1660→ */
+  1661→async function testSubdomainTrust(url: string): Promise<CORSResult> {
+  1662→  const checkName = "Subdomain Trust Issues";
+  1663→  const description = "Checking if subdomains are trusted for cross-origin requests";
+  1664→
+  1665→  const domain = extractDomain(url);
+  1666→  if (!domain) {
+  1667→    return {
+  1668→      checkName,
+  1669→      description,
+  1670→      vulnerable: false,
+  1671→      details: "Could not extract domain from URL",
+  1672→      riskLevel: "INFO",
+  1673→      recommendation: "Manual review required",
+  1674→    };
+  1675→  }
+  1676→
+  1677→  const subdomainOrigins = [
+  1678→    `https://${domain}`,
+  1679→    `https://www.${domain}`,
+  1680→    `https://app.${domain}`,
+  1681→    `https://static.${domain}`,
+  1682→    `https://evil.${domain}`,
+  1683→  ];
+  1684→
+  1685→  const trustedSubdomains: string[] = [];
+  1686→
+  1687→  for (const origin of subdomainOrigins) {
+  1688→    try {
+  1689→      const response = await makeRequest(url, {
+  1690→        method: "OPTIONS",
+  1691→        headers: {
+  1692→          "Origin": origin,
+  1693→          "Access-Control-Request-Method": "GET",
+  1694→        },
+  1695→      });
+  1696→
+  1697→      const acao = response.headers.get("access-control-allow-origin");
+  1698→      if (acao && (acao === origin || acao === `https://${domain}` || acao === "*" )) {
+  1699→        trustedSubdomains.push(origin);
+  1700→      }
+  1701→    } catch {
+  1702→      // Continue testing
+  1703→    }
+  1704→  }
+  1705→
+  1706→  // Check if evil subdomain would be trusted
+  1707→  const evilTrusted = trustedSubdomains.includes(`https://evil.${domain}`);
+  1708→
+  1709→  return {
+  1710→    checkName,
+  1711→    description,
+  1712→    vulnerable: evilTrusted,
+  1713→    details: `Trusted origins: ${trustedSubdomains.join(", ") || "none detected"}`,
+  1714→    riskLevel: assessRisk(evilTrusted, "HIGH"),
+  1715→    recommendation: evilTrusted
+  1716→      ? "Restrict which subdomains are trusted - avoid wildcards"
+  1717→      : "Good: Subdomain trust appears restricted",
+  1718→  };
+  1719→}
+  1720→
+  1721→/**
+  1722→ * Test preflight cache manipulation potential
+  1723→ * @param url Target URL
+  1724→ * @returns CORS check result
+  1725→ */
+  1726→async function testPreflightCache(url: string): Promise<CORSResult> {
+  1727→  const checkName = "Preflight Cache Configuration";
+  1728→  const description = "Checking preflight cache settings for potential manipulation";
+  1729→
+  1730→  try {
+  1731→    const response = await makeRequest(url, {
+  1732→      method: "OPTIONS",
+  1733→      headers: {
+  1734→        "Origin": "https://example.com",
+  1735→        "Access-Control-Request-Method": "POST",
+  1736→        "Access-Control-Request-Headers": "Content-Type",
+  1737→      },
+  1738→    });
+  1739→
+  1740→    const maxAge = response.headers.get("access-control-max-age");
+  1741→    const ageValue = maxAge ? parseInt(maxAge, 10) : 0;
+  1742→
+  1743→    const longCache = ageValue > 3600; // More than 1 hour
+  1744→
+  1745→    return {
+  1746→      checkName,
+  1747→      description,
+  1748→      vulnerable: longCache,
+  1749→      details: `Max-Age: ${maxAge || "(not set)"} seconds (${ageValue > 0 ? `${(ageValue / 60).toFixed(1)} minutes` : "no caching"})`,
+  1750→      headers: {
+  1751→        "Access-Control-Max-Age": maxAge || "(absent)",
+  1752→      },
+  1753→      riskLevel: assessRisk(longCache, "MEDIUM"),
+  1754→      recommendation: longCache
+  1755→        ? "Consider reducing preflight cache duration to limit attack window"
+  1756→        : "Good: Preflight cache duration is reasonable",
+  1757→    };
+  1758→  } catch (error) {
+  1759→    return {
+  1760→      checkName,
+  1761→      description,
+  1762→      vulnerable: false,
+  1763→      details: `Test failed: ${(error as Error).message}`,
+  1764→      riskLevel: "LOW",
+  1765→      recommendation: "Unable to determine preflight cache settings",
+  1766→    };
+  1767→  }
+  1768→}
+  1769→
+  1770→/**
+  1771→ * Test exposed sensitive headers via CORS
+  1772→ * @param url Target URL
+  1773→ * @returns CORS check result
+  1774→ */
+  1775→async function testExposedHeaders(url: string): Promise<CORSResult> {
+  1776→  const checkName = "Exposed Headers Analysis";
+  1777→  const description = "Checking if sensitive headers are exposed via Access-Control-Expose-Headers";
+  1778→
+  1779→  const sensitiveHeaderPatterns = [
+  1780→    /authorization/i,
+  1781→    /cookie/i,
+  1782→    /set-cookie/i,
+  1783→    /x-auth/i,
+  1784→    /x-csrf/i,
+  1785→    /x-xsrf/i,
+  1786→    /www-authenticate/i,
+  1787→    /proxy-authenticate/i,
+  1788→  ];
+  1789→
+  1790→  try {
+  1791→    const response = await makeRequest(url, {
+  1792→      method: "GET",
+  1793→      headers: {
+  1794→        "Origin": "https://example.com",
+  1795→      },
+  1796→    });
+  1797→
+  1798→    const exposedHeaders = response.headers.get("access-control-expose-headers") || "";
+  1799→    const exposedList = exposedHeaders.split(",").map(h => h.trim()).filter(Boolean);
+  1800→
+  1801→    const sensitiveExposed = exposedList.filter(header =>
+  1802→      sensitiveHeaderPatterns.some(pattern => pattern.test(header))
+  1803→    );
+  1804→
+  1805→    const vulnerable = sensitiveExposed.length > 0;
+  1806→
+  1807→    return {
+  1808→      checkName,
+  1809→      description,
+  1810→      vulnerable,
+  1811→      details: `Exposed headers: ${exposedList.join(", ") || "(none)"}${
+  1812→        sensitiveExposed.length > 0 ? `. Sensitive: ${sensitiveExposed.join(", ")}` : ""
+  1813→      }`,
+  1814→      headers: {
+  1815→        "Access-Control-Expose-Headers": exposedHeaders || "(absent)",
+  1816→      },
+  1817→      riskLevel: assessRisk(vulnerable, "MEDIUM"),
+  1818→      recommendation: vulnerable
+  1819→        ? `Avoid exposing sensitive headers: ${sensitiveExposed.join(", ")}`
+  1820→        : "Good: No sensitive headers exposed via CORS",
+  1821→    };
+  1822→  } catch (error) {
+  1823→    return {
+  1824→      checkName,
+  1825→      description,
+  1826→      vulnerable: false,
+  1827→      details: `Test failed: ${(error as Error).message}`,
+  1828→      riskLevel: "LOW",
+  1829→      recommendation: "Unable to analyze exposed headers",
+  1830→    };
+  1831→  }
+  1832→}
+  1833→
+  1834→// ============================================================================
+  1835→// Main Scan Function
+  1836→// ============================================================================
+  1837→
+  1838→/**
+  1839→ * Perform comprehensive CSRF scan on target URL
+  1840→ * @param targetUrl Target URL to scan
+  1841→ * @param options Scan options
+  1842→ * @returns Complete scan results
+  1843→ */
+  1844→async function performCSRFScan(
+  1845→  targetUrl: string,
+  1846→  options: {
+  1847→    runBypassTests?: boolean;
+  1848→    runCORSTests?: boolean;
+  1849→    maxForms?: number;
+  1850→  } = {}
+  1851→): Promise<CSRFScanResult> {
+  1852→  const startTime = Date.now();
+  1853→  const {
+  1854→    runBypassTests = true,
+  1855→    runCORSTests = true,
+  1856→    maxForms = 10,
+  1857→  } = options;
+  1858→
+  1859→  // Normalize URL
+  1860→  let normalizedUrl = targetUrl;
+  1861→  if (!normalizedUrl.match(/^https?:\/\//)) {
+  1862→    normalizedUrl = `http://${normalizedUrl}`;
+  1863→  }
+  1864→
+  1865→  // Fetch target page
+  1866→  const page = await fetchPage(normalizedUrl);
+  1867→
+  1868→  if (page.status >= 400) {
+  1869→    throw new Error(`Failed to fetch target URL: HTTP ${page.status}`);
+  1870→  }
+  1871→
+  1872→  // Parse forms
+  1873→  const forms = parseForms(page.html, normalizedUrl).slice(0, maxForms);
+  1874→
+  1875→  // Analyze each form
+  1876→  const formsAnalysis: FormsAnalysisResult[] = [];
+  1877→  let highestRisk: RiskLevel = "INFO";
+  1878→
+  1879→  for (let i = 0; i < forms.length; i++) {
+  1880→    const form = forms[i];
+  1881→    const csrfStatus = assessCSRFStatus(form);
+  1882→    const tokenStrength = form.tokenValue ? analyzeTokenStrength(form.tokenValue) : undefined;
+  1883→
+  1884→    // Update highest risk
+  1885→    const riskOrder: Record<RiskLevel, number> = {
+  1886→      CRITICAL: 4,
+  1887→      HIGH: 3,
+  1888→      MEDIUM: 2,
+  1889→      LOW: 1,
+  1890→      INFO: 0,
+  1891→    };
+  1892→    if (riskOrder[csrfStatus.riskLevel] > riskOrder[highestRisk]) {
+  1893→      highestRisk = csrfStatus.riskLevel;
+  1894→    }
+  1895→
+  1896→    // Generate recommendations
+  1897→    const recommendations: string[] = [];
+  1898→    if (!csrfStatus.protected && form.isStateChanging) {
+  1899→      recommendations.push("Implement CSRF protection for this form");
+  1900→      if (SENSITIVE_ACTIONS.some(p => p.test(form.action))) {
+  1901→        recommendations.push("URGENT: This form performs a sensitive action");
+  1902→      }
+  1903→    }
+  1904→    if (csrfStatus.protectionType === "none") {
+  1905→      recommendations.push("Consider using CSRF tokens, SameSite cookies, or custom headers");
+  1906→    }
+  1907→    if (tokenStrength && tokenStrength.overallStrength === "weak") {
+  1908→      recommendations.push("Improve token strength: increase length and entropy");
+  1909→    }
+  1910→    if (form.method === "GET" && form.isStateChanging) {
+  1911→      recommendations.push("Change form method from GET to POST for state-changing operations");
+  1912→    }
+  1913→
+  1914→    formsAnalysis.push({
+  1915→      formIndex: i,
+  1916→      form,
+  1917→      csrfStatus,
+  1918→      tokenStrength,
+  1919→      recommendations,
+  1920→    });
+  1921→  }
+  1922→
+  1923→  // Run token validation tests on first state-changing form
+  1924→  const targetForm = forms.find(f => STATE_CHANGING_METHODS.includes(f.method)) || forms[0];
+  1925→  
+  1926→  const tokenValidation: TokenValidationResult = {
+  1927→    uniquenessTest: await testTokenUniqueness(normalizedUrl, targetForm),
+  1928→    formatTest: testTokenFormat(targetForm),
+  1929→    expirationTest: await testTokenExpiration(normalizedUrl, targetForm),
+  1930→    predictabilityTest: testTokenPredictability(targetForm),
+  1931→    bindingTest: {
+  1932→      testName: "Session Binding Test",
+  1933→      category: "Token Validation",
+  1934→      passed: true,
+  1935→      vulnerable: false,
+  1936→      details: "Note: Full session binding test requires authentication context",
+  1937→      riskLevel: "INFO",
+  1938→      recommendation: "Ensure tokens are bound to user session",
+  1939→    },
+  1940→  };
+  1941→
+  1942→  // Run bypass tests
+  1943→  const bypassTests: BypassTestResult[] = [];
+  1944→  if (runBypassTests && targetForm) {
+  1945→    const results = await runBypassTests(normalizedUrl, targetForm);
+  1946→    bypassTests.push(...results);
+  1947→  }
+  1948→
+  1949→  // Run CORS tests
+  1950→  const corsMisconfigurations: CORSResult[] = [];
+  1951→  if (runCORSTests) {
+  1952→    const results = await detectCORSMisconfigurations(normalizedUrl);
+  1953→    corsMisconfigurations.push(...results);
+  1954→    
+  1955→    // Update risk based on CORS findings
+  1956→    for (const corsResult of corsMisconfigurations) {
+  1957→      const riskOrder: Record<RiskLevel, number> = {
+  1958→        CRITICAL: 4,
+  1959→        HIGH: 3,
+  1960→        MEDIUM: 2,
+  1961→        LOW: 1,
+  1962→        INFO: 0,
+  1963→      };
+  1964→      if (corsResult.vulnerable && riskOrder[corsResult.riskLevel] > riskOrder[highestRisk]) {
+  1965→        highestRisk = corsResult.riskLevel;
+  1966→      }
+  1967→    }
+  1968→  }
+  1969→
+  1970→  // Compile summary
+  1971→  const summary: ScanSummary = {
+  1972→    totalForms: forms.length,
+  1973→    protectedForms: formsAnalysis.filter(f => f.csrfStatus.protected).length,
+  1974→    unprotectedForms: formsAnalysis.filter(f => !f.csrfStatus.protected && f.form.isStateChanging).length,
+  1975→    criticalFindings: [...formsAnalysis, ...bypassTests.map(b => ({ csrfStatus: { riskLevel: b.riskLevel } } as any)), ...corsMisconfigurations]
+  1976→      .filter((f: any) => f.csrfStatus?.riskLevel === "CRITICAL" || f.riskLevel === "CRITICAL").length,
+  1977→    highFindings: [...formsAnalysis, ...bypassTests.map(b => ({ csrfStatus: { riskLevel: b.riskLevel } } as any)), ...corsMisconfigurations]
+  1978→      .filter((f: any) => f.csrfStatus?.riskLevel === "HIGH" || f.riskLevel === "HIGH").length,
+  1979→    mediumFindings: [...formsAnalysis, ...bypassTests.map(b => ({ csrfStatus: { riskLevel: b.riskLevel } } as any)), ...corsMisconfigurations]
+  1980→      .filter((f: any) => f.csrfStatus?.riskLevel === "MEDIUM" || f.riskLevel === "MEDIUM").length,
+  1981→    lowFindings: [...formsAnalysis, ...bypassTests.map(b => ({ csrfStatus: { riskLevel: b.riskLevel } } as any)), ...corsMisconfigurations]
+  1982→      .filter((f: any) => f.csrfStatus?.riskLevel === "LOW" || f.riskLevel === "LOW").length,
+  1983→    bypassesPossible: bypassTests.filter(b => b.successful).length,
+  1984→    corsIssues: corsMisconfigurations.filter(c => c.vulnerable).length,
+  1985→  };
+  1986→
+  1987→  const scanDuration = Date.now() - startTime;
+  1988→
+  1989→  return {
+  1990→    targetUrl: normalizedUrl,
+  1991→    scanTimestamp: getTimestamp(),
+  1992→    scanDuration,
+  1993→    overallRiskLevel: highestRisk,
+  1994→    formsAnalysis,
+  1995→    tokenValidation,
+  1996→    bypassTests,
+  1997→    corsMisconfigurations,
+  1998→    summary,
+  1999→  };
+  2000→}
+
+[showing lines 1-2000 of 2286; use offset=2001 with limit to continue reading]

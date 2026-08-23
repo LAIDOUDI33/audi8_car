@@ -1,0 +1,2002 @@
+     1→     1→/**
+     2→     2→ * Authentication & Session Security Scanner
+     3→     3→ * Enterprise Security Audit Platform - Security Tool
+     4→     4→ * 
+     5→     5→ * This module provides comprehensive authentication and session security testing capabilities including:
+     6→     6→ * - Default credential testing (100+ credential pairs)
+     7→     7→ * - Username enumeration detection
+     8→     8→ * - Account lockout policy detection
+     9→     9→ * - Password complexity analysis
+    10→    10→ * - MFA implementation check
+    11→    11→ * - Session cookie security analysis
+    12→    12→ * - JWT configuration analysis
+    13→    13→ * - Password reset flaw detection
+    14→    14→ * - Remember-me functionality security
+    15→    15→ * - Logout/cleanup verification
+    16→    16→ * 
+    17→    17→ * @module auth-scanner
+    18→    18→ * @version 1.0.0
+    19→    19→ * @port 3048
+    20→    20→ */
+    21→    21→
+    22→    22→import { serve } from "bun";
+    23→    23→
+    24→    24→// ============================================================================
+    25→    25→// Types & Interfaces
+    26→    26→// ============================================================================
+    27→    27→
+    28→    28→/**
+    29→    29→ * Represents a default credential pair for testing
+    30→    30→ */
+    31→    31→interface CredentialPair {
+    32→    32→  username: string;
+    33→    33→  password: string;
+    34→    34→  description?: string;
+    35→    35→  category?: string;
+    36→    36→}
+    37→    37→
+    38→    38→/**
+    39→    39→ * Result of a default credential test
+    40→    40→ */
+    41→    41→interface CredentialTestResult {
+    42→    42→  credential: CredentialPair;
+    43→    43→  tested: boolean;
+    44→    44→  success: boolean;
+    45→    45→  responseCode?: number;
+    46→    46→  responseTime?: number;
+    47→    47→  error?: string;
+    48→    48→  evidence?: string;
+    49→    49→}
+    50→    50→
+    51→    51→/**
+    52→    52→ * Session cookie analysis result
+    53→    53→ */
+    54→    54→interface CookieAnalysisResult {
+    55→    55→  name: string;
+    56→    56→  value?: string;
+    57→    57→  secure: boolean;
+    58→    58→  httpOnly: boolean;
+    59→    59→  sameSite: 'Strict' | 'Lax' | 'None' | 'Not Set';
+    60→    60→  domain?: string;
+    61→    61→  path?: string;
+    62→    62→  maxAge?: number | null;
+    63→    63→  expires?: Date | null;
+    64→    64→  issues: string[];
+    65→    65→  severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
+    66→    66→}
+    67→    67→
+    68→    68→/**
+    69→    69→ * JWT configuration analysis result
+    70→    70→ */
+    71→    71→interface JwtAnalysisResult {
+    72→    72→  algorithm: string;
+    73→    73→  hasNoneAlgorithm: boolean;
+    74→    74→  expiryTime: number | null;
+    75→    75→  issuer?: string;
+    76→    76→  audience?: string;
+    77→    77→  secretStrength: 'strong' | 'weak' | 'unknown';
+    78→    78→  issues: string[];
+    79→    79→  severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
+    80→    80→}
+    81→    81→
+    82→    82→/**
+    83→    83→ * Username enumeration detection result
+    84→    84→ */
+    85→    85→interface UsernameEnumerationResult {
+    86→    86→  detected: boolean;
+    87→    87→  method: 'timing' | 'error_message' | 'response_code' | 'content_length' | null;
+    88→    88→  confidence: number;
+    89→    89→  details: string[];
+    90→    90→  evidence?: Record<string, unknown>;
+    91→    91→}
+    92→    92→
+    93→    93→/**
+    94→    94→ * Account lockout policy detection result
+    95→    95→ */
+    96→    96→interface LockoutPolicyResult {
+    97→    97→  detected: boolean;
+    98→    98→  lockoutThreshold?: number;
+    99→    99→  lockoutDuration?: number;
+   100→   100→  permanentLockout?: boolean;
+   101→   101→  evidence: string[];
+   102→   102→}
+   103→   103→
+   104→   104→/**
+   105→   105→ * Password reset analysis result
+   106→   106→ */
+   107→   107→interface PasswordResetResult {
+   108→   108→  tokenPredictionRisk: 'high' | 'medium' | 'low' | 'unknown';
+   109→   109→  hostHeaderInjection: boolean;
+   110→   110→  emailEnumeration: boolean;
+   111→   111→  issues: string[];
+   112→   112→  severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
+   113→   113→}
+   114→   114→
+   115→   115→/**
+   116→   116→ * Complete authentication scan results
+   117→   117→ */
+   118→   118→interface AuthScanResults {
+   119→   119→  timestamp: string;
+   120→   120→  target: string;
+   121→   121→  scanDuration: number;
+   122→   122→  summary: {
+   123→   123→    totalIssues: number;
+   124→   124→    criticalIssues: number;
+   125→   125→    highIssues: number;
+   126→   126→    mediumIssues: number;
+   127→   127→    lowIssues: number;
+   128→   128→    infoIssues: number;
+   129→   129→    securityScore: number;
+   130→   130→  };
+   131→   131→  defaultCredentials: {
+   132→   132→    tested: number;
+   133→   133→    vulnerable: CredentialTestResult[];
+   134→   134→    results: CredentialTestResult[];
+   135→   135→  };
+   136→   136→  usernameEnumeration: UsernameEnumerationResult;
+   137→   137→  accountLockout: LockoutPolicyResult;
+   138→   138→  mfaStatus: {
+   139→   139→    implemented: boolean;
+   140→   140→    method?: string;
+   141→   141→    enforced: boolean;
+   142→   142→    issues: string[];
+   143→   143→  };
+   144→   144→  sessionCookies: CookieAnalysisResult[];
+   145→   145→  jwtConfig: JwtAnalysisResult | null;
+   146→   146→  passwordReset: PasswordResetResult;
+   147→   147→  rememberMe: {
+   148→   148→    present: boolean;
+   149→   149→    secure: boolean;
+   150→   150→    issues: string[];
+   151→   151→  };
+   152→   152→  logoutVerification: {
+   153→   153→    sessionInvalidated: boolean;
+   154→   154→    cookiesCleared: boolean;
+   155→   155→    redirectLocation?: string;
+   156→   156→    issues: string[];
+   157→   157→  };
+   158→   158→  recommendations: string[];
+   159→   159→}
+   160→   160→
+   161→   161→// ============================================================================
+   162→   162→// Default Credentials Database (100+ pairs)
+   163→   163→// ============================================================================
+   164→   164→
+   165→   165→/**
+   166→   166→ * Comprehensive list of default credentials organized by category
+   167→   167→ * Covers common services, devices, and applications
+   168→   168→ */
+   169→   169→const DEFAULT_CREDENTIALS: CredentialPair[] = [
+   170→   170→  // === Most Common / Top Tier ===
+   171→   171→  { username: 'admin', password: 'admin', category: 'common', description: 'Most common default' },
+   172→   172→  { username: 'admin', password: 'password', category: 'common', description: 'Simple password' },
+   173→   173→  { username: 'admin', password: '123456', category: 'common', description: 'Numeric password' },
+   174→   174→  { username: 'admin', password: 'admin123', category: 'common', description: 'Admin with numbers' },
+   175→   175→  { username: 'admin', password: 'letmein', category: 'common', description: 'Phrase password' },
+   176→   176→  { username: 'admin', password: 'welcome', category: 'common', description: 'Welcome password' },
+   177→   177→  { username: 'admin', password: 'welcome1', category: 'common', description: 'Welcome variant' },
+   178→   178→  { username: 'root', password: 'root', category: 'common', description: 'Root default' },
+   179→   179→  { username: 'root', password: 'toor', category: 'common', description: 'Root reversed' },
+   180→   180→  { username: 'root', password: 'password', category: 'common', description: 'Root simple' },
+   181→   181→  
+   182→   182→  // === Administrator Variants ===
+   183→   183→  { username: 'administrator', password: 'administrator', category: 'admin', description: 'Full admin name' },
+   184→   184→  { username: 'administrator', password: 'password', category: 'admin', description: 'Admin simple pass' },
+   185→   185→  { username: 'administrator', password: 'admin', category: 'admin', description: 'Admin short pass' },
+   186→   186→  { username: 'administrator', password: '123456', category: 'admin', description: 'Admin numeric' },
+   187→   187→  { username: 'admin', password: '', category: 'admin', description: 'Empty password' },
+   188→   188→  { username: 'Administrator', password: 'Admin', category: 'admin', description: 'Case variant' },
+   189→   189→  
+   190→   190→  // === Test/Guest Accounts ===
+   191→   191→  { username: 'test', password: 'test', category: 'test', description: 'Test account' },
+   192→   192→  { username: 'test', password: 'test123', category: 'test', description: 'Test numeric' },
+   193→   193→  { username: 'test', password: 'password', category: 'test', description: 'Test common' },
+   194→   194→  { username: 'guest', password: 'guest', category: 'guest', description: 'Guest account' },
+   195→   195→  { username: 'guest', password: 'password', category: 'guest', description: 'Guest common' },
+   196→   196→  { username: 'user', password: 'user', category: 'guest', description: 'User account' },
+   197→   197→  { username: 'user', password: 'password', category: 'guest', description: 'User common' },
+   198→   198→  { username: 'demo', password: 'demo', category: 'test', description: 'Demo account' },
+   199→   199→  { username: 'demo', password: 'password', category: 'test', description: 'Demo common' },
+   200→   200→  
+   201→   201→  // === WordPress Defaults ===
+   202→   202→  { username: 'admin', password: 'wp_admin', category: 'wordpress', description: 'WordPress admin' },
+   203→   203→  { username: 'admin', password: 'wordpress', category: 'wordpress', description: 'WordPress named' },
+   204→   204→  { username: 'wpadmin', password: 'wpadmin', category: 'wordpress', description: 'WP admin user' },
+   205→   205→  { username: 'wordpress', password: 'wordpress', category: 'wordpress', description: 'WordPress full' },
+   206→   206→  { username: 'admin', password: 'Passw0rd!', category: 'wordpress', description: 'Complex WP pass' },
+   207→   207→  { username: 'editor', password: 'editor', category: 'wordpress', description: 'WP editor role' },
+   208→   208→  
+   209→   209→  // === Joomla Defaults ===
+   210→   210→  { username: 'admin', password: 'joomla', category: 'joomla', description: 'Joomla admin' },
+   211→   211→  { username: 'admin', password: 'secret', category: 'joomla', description: 'Joomla secret' },
+   212→   212→  { username: 'administrator', password: 'joomla', category: 'joomla', description: 'Joomla full admin' },
+   213→   213→  
+   214→   214→  // === Drupal Defaults ===
+   215→   215→  { username: 'admin', password: 'drupal', category: 'drupal', description: 'Drupal admin' },
+   216→   216→  { username: 'admin', password: 'drupal123', category: 'drupal', description: 'Drupal numeric' },
+   217→   217→  { username: 'root', password: 'drupal', category: 'drupal', description: 'Drupal root' },
+   218→   218→  
+   219→   219→  // === Tomcat / Java Application Servers ===
+   220→   220→  { username: 'admin', password: 'tomcat', category: 'tomcat', description: 'Tomcat admin' },
+   221→   221→  { username: 'tomcat', password: 'tomcat', category: 'tomcat', description: 'Tomcat user' },
+   222→   222→  { username: 'admin', password: 's3cr3t', category: 'tomcat', description: 'Tomcat secret' },
+   223→   223→  { username: 'admin', password: 'admin', category: 'tomcat', description: 'Tomcat default' },
+   224→   224→  { username: 'manager', password: 'manager', category: 'tomcat', description: 'Tomcat manager' },
+   225→   225→  { username: 'role1', password: 'role1', category: 'tomcat', description: 'Tomcat role1' },
+   226→   226→  { username: 'both', password: 'tomcat', category: 'tomcat', description: 'Tomcat both' },
+   227→   227→  { username: 'jmxadmin', password: 'jmxadmin', category: 'tomcat', description: 'JMX admin' },
+   228→   228→  { username: 'jmx', password: 'jmx', category: 'tomcat', description: 'JMX user' },
+   229→   229→  
+   230→   230→  // === Router / Network Device Defaults ===
+   231→   231→  { username: 'admin', password: 'admin', category: 'router', description: 'Generic router' },
+   232→   232→  { username: 'admin', password: 'password', category: 'router', description: 'Router common' },
+   233→   233→  { username: 'admin', password: '1234', category: 'router', description: 'Router PIN' },
+   234→   234→  { username: 'admin', password: '12345', category: 'router', description: 'Router 5-digit' },
+   235→   235→  { username: 'admin', password: '123456789', category: 'router', description: 'Router long' },
+   236→   236→  { username: 'admin', password: 'pass', category: 'router', description: 'Router short' },
+   237→   237→  { username: 'admin', password: 'admin1234', category: 'router', description: 'Router admin num' },
+   238→   238→  { username: 'root', password: 'admin', category: 'router', description: 'Router root admin' },
+   239→   239→  { username: 'support', password: 'support', category: 'router', description: 'Support account' },
+   240→   240→  { username: 'supervisor', password: 'supervisor', category: 'router', description: 'Supervisor acct' },
+   241→   241→  { username: 'superuser', password: 'superuser', category: 'router', description: 'Superuser' },
+   242→   242→  { username: 'sysadmin', password: 'sysadmin', category: 'router', description: 'Sysadmin' },
+   243→   243→  
+   244→   244→  // Cisco Specific
+   245→   245→  { username: 'cisco', password: 'cisco', category: 'cisco', description: 'Cisco default' },
+   246→   246→  { username: 'cisco', password: 'Cisco', category: 'cisco', description: 'Cisco case' },
+   247→   247→  { username: 'cisco', password: 'cisco123', category: 'cisco', description: 'Cisco numeric' },
+   248→   248→  { username: 'admin', password: 'cisco', category: 'cisco', description: 'Cisco admin' },
+   249→   249→  { username: 'enable', password: '', category: 'cisco', description: 'Cisco enable' },
+   250→   250→  
+   251→   251→  // HP/Aruba/Procurve
+   252→   252→  { username: 'admin', password: 'hp', category: 'network', description: 'HP default' },
+   253→   253→  { username: 'admin', password: 'hpinvent', category: 'network', description: 'HP invent' },
+   254→   254→  { username: 'admin', password: 'admin123', category: 'network', description: 'HP admin' },
+   255→   255→  
+   256→   256→  // Ubiquiti
+   257→   257→  { username: 'ubnt', password: 'ubnt', category: 'ubiquiti', description: 'Ubiquiti default' },
+   258→   258→  
+   259→   259→  // Mikrotik
+   260→   260→  { username: 'admin', password: '', category: 'mikrotik', description: 'MikroTik empty' },
+   261→   261→  
+   262→   262→  // === Database Defaults ===
+   263→   263→  { username: 'root', password: '', category: 'database', description: 'MySQL empty root' },
+   264→   264→  { username: 'root', password: 'mysql', category: 'database', description: 'MySQL root' },
+   265→   265→  { username: 'root', password: 'rootpass', category: 'database', description: 'MySQL rootpass' },
+   266→   266→  { username: 'root', password: 'password123', category: 'database', description: 'MySQL complex' },
+   267→   267→  { username: 'postgres', password: 'postgres', category: 'database', description: 'PostgreSQL' },
+   268→   268→  { username: 'postgres', password: 'password', category: 'database', description: 'PostgreSQL common' },
+   269→   269→  { username: 'postgres', password: 'postgres123', category: 'database', description: 'PostgreSQL numeric' },
+   270→   270→  { username: 'sa', password: '', category: 'database', description: 'SQL Server SA empty' },
+   271→   271→  { username: 'sa', password: 'sa', category: 'database', description: 'SQL Server SA' },
+   272→   272→  { username: 'sa', password: 'password', category: 'database', description: 'SQL Server common' },
+   273→   273→  { username: 'admin', password: 'admin', category: 'database', description: 'MongoDB' },
+   274→   274→  { username: 'admin', password: 'mongo', category: 'database', description: 'MongoDB alt' },
+   275→   275→  { username: 'redis', password: 'redis', category: 'database', description: 'Redis' },
+   276→   276→  { username: 'oracle', password: 'oracle', category: 'database', description: 'Oracle' },
+   277→   277→  { username: 'system', password: 'manager', category: 'database', description: 'Oracle system' },
+   278→   278→  { username: 'sys', password: 'change_on_install', category: 'database', description: 'Oracle sys' },
+   279→   279→  { username: 'dba', password: 'sql', category: 'database', description: 'Oracle DBA' },
+   280→   280→  
+   281→   281→  // === FTP / SSH Defaults ===
+   282→   282→  { username: 'ftp', password: 'ftp', category: 'ftp', description: 'FTP default' },
+   283→   283→  { username: 'anonymous', password: '', category: 'ftp', description: 'Anonymous FTP' },
+   284→   284→  { username: 'anonymous', password: 'anonymous', category: 'ftp', description: 'Anonymous email' },
+   285→   285→  { username: 'admin', password: 'ftp', category: 'ftp', description: 'FTP admin' },
+   286→   286→  { username: 'ssh', password: 'ssh', category: 'ssh', description: 'SSH default' },
+   287→   287→  
+   288→   288→  // === Email Server Defaults ===
+   289→   289→  { username: 'admin', password: 'mail', category: 'email', description: 'Mail admin' },
+   290→   290→  { username: 'postmaster', password: 'postmaster', category: 'email', description: 'Postmaster' },
+   291→   291→  { username: 'webmaster', password: 'webmaster', category: 'email', description: 'Webmaster' },
+   292→   292→  { username: 'admin', password: 'exim', category: 'email', description: 'Exim admin' },
+   293→   293→  { username: 'admin', password: 'sendmail', category: 'email', description: 'Sendmail admin' },
+   294→   294→  
+   295→   295→  // === CCTV / IoT Defaults ===
+   296→   296→  { username: 'admin', password: 'admin', category: 'iot', description: 'IoT generic' },
+   297→   297→  { username: 'admin', password: '9999', category: 'iot', description: 'CCTV numeric' },
+   298→   298→  { username: 'admin', password: '8888', category: 'iot', description: 'CCTV lucky' },
+   299→   299→  { username: 'service', password: 'service', category: 'iot', description: 'Service account' },
+   300→   300→  { username: 'view', password: 'view', category: 'iot', description: 'View only' },
+   301→   301→  { username: 'operator', password: 'operator', category: 'iot', description: 'Operator' },
+   302→   302→  
+   303→   303→  // === Common Service Accounts ===
+   304→   304→  { username: 'backup', password: 'backup', category: 'service', description: 'Backup service' },
+   305→   305→  { username: 'monitor', password: 'monitor', category: 'service', description: 'Monitor service' },
+   306→   306→  { username: 'deploy', password: 'deploy', category: 'service', description: 'Deploy service' },
+   307→   307→  { username: 'api', password: 'api', category: 'service', description: 'API service' },
+   308→   308→  { username: 'service', password: 'service', category: 'service', description: 'Generic service' },
+   309→   309→  { username: 'nagios', password: 'nagios', category: 'service', description: 'Nagios monitoring' },
+   310→   310→  { username: 'zabbix', password: 'zabbix', category: 'service', description: 'Zabbix monitoring' },
+   311→   311→  { username: 'grafana', password: 'admin', category: 'service', description: 'Grafana default' },
+   312→   312→  { username: 'admin', password: 'prometheus', category: 'service', description: 'Prometheus admin' },
+   313→   313→  
+   314→   314→  // === Additional Common Credentials ===
+   315→   315→  { username: 'admin', password: 'changeme', category: 'common', description: 'Change me prompt' },
+   316→   316→  { username: 'admin', password: 'default', category: 'common', description: 'Default literal' },
+   317→   317→  { username: 'admin', password: 'passw0rd', category: 'common', description: 'Leet speak' },
+   318→   318→  { username: 'admin', password: 'P@ssw0rd', category: 'common', description: 'Complex leet' },
+   319→   319→  { username: 'admin', password: 'p@ssword', category: 'common', description: 'Partial leet' },
+   320→   320→  { username: 'admin', password: 'qwerty', category: 'common', description: 'Keyboard pattern' },
+   321→   321→  { username: 'admin', password: 'abc123', category: 'common', description: 'Sequential' },
+   322→   322→  { username: 'admin', password: '111111', category: 'common', description: 'Repeated' },
+   323→   323→  { username: 'admin', password: 'master', category: 'common', description: 'Master password' },
+   324→   324→  { username: 'admin', password: 'login', category: 'common', description: 'Login password' },
+   325→   325→  { username: 'admin', password: 'access', category: 'common', description: 'Access password' },
+   326→   326→  { username: 'admin', password: 'private', category: 'common', description: 'Private password' },
+   327→   327→];
+   328→   328→
+   329→   329→// ============================================================================
+   330→   330→// HTTP Client Utility
+   331→   331→// ============================================================================
+   332→   332→
+   333→   333→/**
+   334→   334→ * Custom HTTP client for making requests to target systems
+   335→   335→ * Handles cookies, headers, redirects, and timing
+   336→   336→ */
+   337→   337→class AuthHttpClient {
+   338→   338→  private timeout: number;
+   339→   339→  private maxRedirects: number;
+   340→   340→  private cookieJar: Map<string, string>;
+   341→   341→
+   342→   342→  constructor(timeout: number = 10000, maxRedirects: number = 5) {
+   343→   343→    this.timeout = timeout;
+   344→   344→    this.maxRedirects = maxRedirects;
+   345→   345→    this.cookieJar = new Map();
+   346→   346→  }
+   347→   347→
+   348→   348→  /**
+   349→   349→   * Parse Set-Cookie header value into structured object
+   350→   350→   */
+   351→   351→  parseSetCookie(setCookieHeader: string): CookieAnalysisResult | null {
+   352→   352→    if (!setCookieHeader) return null;
+   353→   353→
+   354→   354→    try {
+   355→   355→      const parts = setCookieHeader.split(';').map(p => p.trim());
+   356→   356→      const [nameValue, ...attributes] = parts;
+   357→   357→      const [name, ...valueParts] = nameValue.split('=');
+   358→   358→      
+   359→   359→      const cookie: CookieAnalysisResult = {
+   360→   360→        name: name?.trim() || '',
+   361→   361→        value: valueParts.join('='),
+   362→   362→        secure: false,
+   363→   363→        httpOnly: false,
+   364→   364→        sameSite: 'Not Set',
+   365→   365→        issues: [],
+   366→   366→        severity: 'info'
+   367→   367→      };
+   368→   368→
+   369→   369→      for (const attr of attributes) {
+   370→   370→        const lowerAttr = attr.toLowerCase();
+   371→   371→        
+   372→   372→        if (lowerAttr === 'secure') {
+   373→   373→          cookie.secure = true;
+   374→   374→        } else if (lowerAttr === 'httponly') {
+   375→   375→          cookie.httpOnly = true;
+   376→   376→        } else if (lowerAttr.startsWith('samesite=')) {
+   377→   377→          const sameSiteValue = attr.split('=')[1]?.trim() as 'Strict' | 'Lax' | 'None';
+   378→   378→          cookie.sameSite = sameSiteValue || 'Not Set';
+   379→   379→        } else if (lowerAttr.startsWith('domain=')) {
+   380→   380→          cookie.domain = attr.split('=')[1]?.trim();
+   381→   381→        } else if (lowerAttr.startsWith('path=')) {
+   382→   382→          cookie.path = attr.split('=')[1]?.trim();
+   383→   383→        } else if (lowerAttr.startsWith('max-age=')) {
+   384→   384→          const maxAge = parseInt(attr.split('=')[1] || '0', 10);
+   385→   385→          cookie.maxAge = isNaN(maxAge) ? undefined : maxAge;
+   386→   386→        } else if (lowerAttr.startsWith('expires=')) {
+   387→   387→          const expiresStr = attr.split('=')[1];
+   388→   388→          if (expiresStr) {
+   389→   389→            const expiresDate = new Date(expiresStr);
+   390→   390→            cookie.expires = isNaN(expiresDate.getTime()) ? undefined : expiresDate;
+   391→   391→          }
+   392→   392→        }
+   393→   393→      }
+   394→   394→
+   395→   395→      // Analyze for security issues
+   396→   396→      this.analyzeCookieSecurity(cookie);
+   397→   397→      
+   398→   398→      return cookie;
+   399→   399→    } catch (error) {
+   400→   400→      return null;
+   401→   401→    }
+   402→   402→  }
+   403→   403→
+   404→   404→  /**
+   405→   405→   * Analyze cookie for security issues
+   406→   406→   */
+   407→   407→  private analyzeCookieSecurity(cookie: CookieAnalysisResult): void {
+   408→   408→    // Check Secure flag
+   409→   409→    if (!cookie.secure && !cookie.name.toLowerCase().includes('session')) {
+   410→   410→      cookie.issues.push('Missing Secure flag - cookie transmitted over unencrypted connections');
+   411→   411→      cookie.severity = this.getHigherSeverity(cookie.severity, 'medium');
+   412→   412→    }
+   413→   413→
+   414→   414→    // Check HttpOnly flag
+   415→   415→    if (!cookie.httpOnly) {
+   416→   416→      cookie.issues.push('Missing HttpOnly flag - cookie accessible via JavaScript (XSS risk)');
+   417→   417→      cookie.severity = this.getHigherSeverity(cookie.severity, 'high');
+   418→   418→    }
+   419→   419→
+   420→   420→    // Check SameSite attribute
+   421→   421→    if (cookie.sameSite === 'Not Set') {
+   422→   422→      cookie.issues.push('Missing SameSite attribute - vulnerable to CSRF attacks');
+   423→   423→      cookie.severity = this.getHigherSeverity(cookie.severity, 'medium');
+   424→   424→    } else if (cookie.sameSite === 'None' && !cookie.secure) {
+   425→   425→      cookie.issues.push('SameSite=None without Secure flag - browser will reject this cookie');
+   426→   426→      cookie.severity = this.getHigherSeverity(cookie.severity, 'high');
+   427→   427→    }
+   428→   428→
+   429→   429→    // Check for session-related cookies without proper security
+   430→   430→    const sessionPatterns = ['session', 'sessid', 'phpsessid', 'jsessionid', 'aspsessionid', 'token'];
+   431→   431→    const isSessionCookie = sessionPatterns.some(p => cookie.name.toLowerCase().includes(p));
+   432→   432→    
+   433→   433→    if (isSessionCookie) {
+   434→   434→      if (!cookie.secure) {
+   435→   435→        cookie.issues.push('Session cookie missing Secure flag - session hijacking risk over HTTP');
+   436→   436→        cookie.severity = this.getHigherSeverity(cookie.severity, 'critical');
+   437→   437→      }
+   438→   438→      if (!cookie.httpOnly) {
+   439→   439→        cookie.issues.push('Session cookie missing HttpOnly flag - session theft via XSS');
+   440→   440→        cookie.severity = this.getHigherSeverity(cookie.severity, 'critical');
+   441→   441→      }
+   442→   442→      if (cookie.sameSite === 'Not Set') {
+   443→   443→        cookie.issues.push('Session cookie missing SameSite - CSRF vulnerability');
+   444→   444→        cookie.severity = this.getHigherSeverity(cookie.severity, 'high');
+   445→   445→      }
+   446→   446→    }
+   447→   447→
+   448→   448→    // Check domain scope
+   449→   449→    if (cookie.domain && cookie.domain.startsWith('.')) {
+   450→   450→      cookie.issues.push(`Wildcard domain (${cookie.domain}) - cookie shared across subdomains`);
+   451→   451→      cookie.severity = this.getHigherSeverity(cookie.severity, 'medium');
+   452→   452→    }
+   453→   453→  }
+   454→   454→
+   455→   455→  /**
+   456→   456→   * Get higher severity between two severity levels
+   457→   457→   */
+   458→   458→  private getHigherSeverity(current: string, newSeverity: string): 'critical' | 'high' | 'medium' | 'low' | 'info' {
+   459→   459→    const levels = ['info', 'low', 'medium', 'high', 'critical'];
+   460→   460→    const currentIndex = levels.indexOf(current);
+   461→   461→    const newIndex = levels.indexOf(newSeverity);
+   462→   462→    return (newIndex > currentIndex ? levels[newIndex] : levels[currentIndex]) as any;
+   463→   463→  }
+   464→   464→
+   465→   465→  /**
+   466→   466→   * Make an HTTP request with timing information
+   467→   467→   */
+   468→   468→  async makeRequest(
+   469→   469→    url: string,
+   470→   470→    options: {
+   471→   471→      method?: string;
+   472→   472→      headers?: Record<string, string>;
+   473→   473→      body?: string;
+   474→   474→      followRedirects?: boolean;
+   475→   475→      validateCert?: boolean;
+   476→   476→    } = {}
+   477→   477→  ): Promise<{
+   478→   478→    status: number;
+   479→   479→    statusText: string;
+   480→   480→    headers: Record<string, string>;
+   481→   481→    body: string;
+   482→   482→    responseTime: number;
+   483→   483→    cookies: CookieAnalysisResult[];
+   484→   484→    redirectUrl?: string;
+   485→   485→  }> {
+   486→   486→    const startTime = Date.now();
+   487→   487→    
+   488→   488→    try {
+   489→   489→      const response = await fetch(url, {
+   490→   490→        method: options.method || 'GET',
+   491→   491→        headers: options.headers || {},
+   492→   492→        body: options.body,
+   493→   493→        redirect: options.followRedirects !== false ? 'follow' : 'manual',
+   494→   494→        signal: AbortSignal.timeout(this.timeout),
+   495→   495→      });
+   496→   496→
+   497→   497→      const responseTime = Date.now() - startTime;
+   498→   498→      const headers: Record<string, string> = {};
+   499→   499→      response.headers.forEach((value, key) => {
+   500→   500→        headers[key.toLowerCase()] = value;
+   501→   501→      });
+   502→   502→
+   503→   503→      // Parse cookies from response
+   504→   504→      const cookies: CookieAnalysisResult[] = [];
+   505→   505→      const setCookies = response.headers.getSetCookie?.() || [];
+   506→   506→      for (const setCookie of setCookies) {
+   507→   507→        const parsed = this.parseSetCookie(setCookie);
+   508→   508→        if (parsed) {
+   509→   509→          cookies.push(parsed);
+   510→   510→        }
+   511→   511→      }
+   512→   512→
+   513→   513→      // Also handle raw set-cookie header fallback
+   514→   514→      if (cookies.length === 0 && headers['set-cookie']) {
+   515→   515→        const rawCookies = Array.isArray(headers['set-cookie']) 
+   516→   516→          ? headers['set-cookie'] 
+   517→   517→          : [headers['set-cookie']];
+   518→   518→        for (const raw of rawCookies) {
+   519→   519→          const parsed = this.parseSetCookie(raw as string);
+   520→   520→          if (parsed) {
+   521→   521→            cookies.push(parsed);
+   522→   522→          }
+   523→   523→        }
+   524→   524→      }
+   525→   525→
+   526→   526→      const body = await response.text();
+   527→   527→
+   528→   528→      return {
+   529→   529→        status: response.status,
+   530→   530→        statusText: response.statusText,
+   531→   531→        headers,
+   532→   532→        body,
+   533→   533→        responseTime,
+   534→   534→        cookies,
+   535→   535→        redirectUrl: headers['location']
+   536→   536→      };
+   537→   537→    } catch (error: any) {
+   538→   538→      const responseTime = Date.now() - startTime;
+   539→   539→      throw {
+   540→   540→        error: error.message || 'Request failed',
+   541→   541→        responseTime,
+   542→   542→        status: 0,
+   543→   543→        statusText: 'Error',
+   544→   544→        headers: {},
+   545→   545→        body: '',
+   546→   546→        cookies: []
+   547→   547→      };
+   548→   548→    }
+   549→   549→  }
+   550→   550→}
+   551→   551→
+   552→   552→// ============================================================================
+   553→   553→// Authentication Scanner Engine
+   554→   554→// ============================================================================
+   555→   555→
+   556→   556→/**
+   557→   557→ * Main authentication and session security scanner class
+   558→   558→ * Provides comprehensive security testing for authentication mechanisms
+   559→   559→ */
+   560→   560→class AuthScanner {
+   561→   561→  private httpClient: AuthHttpClient;
+   562→   562→  private results: Partial<AuthScanResults> = {};
+   563→   563→  private scanStartTime: number = 0;
+   564→   564→
+   565→   565→  constructor() {
+   566→   566→    this.httpClient = new AuthHttpClient(15000, 5);
+   567→   567→  }
+   568→   568→
+   569→   569→  /**
+   570→   570→   * Run complete authentication security scan on target URL
+   571→   571→   * 
+   572→   572→   * @param targetUrl - The target application's login or base URL
+   573→   573→   * @param options - Optional configuration for the scan
+   574→   574→   * @returns Complete authentication security scan results
+   575→   575→   */
+   576→   576→  async scan(targetUrl: string, options: {
+   577→   577→    testDefaultCredentials?: boolean;
+   578→   578→    testUsernameEnum?: boolean;
+   579→   579→    testLockout?: boolean;
+   580→   580→    testMFA?: boolean;
+   581→   581→    testCookies?: boolean;
+   582→   582→    testJWT?: boolean;
+   583→   583→    testPasswordReset?: boolean;
+   584→   584→    testRememberMe?: boolean;
+   585→   585→    testLogout?: boolean;
+   586→   586→    customCredentials?: CredentialPair[];
+   587→   587→    concurrency?: number;
+   588→   588→  } = {}): Promise<AuthScanResults> {
+   589→   589→    
+   590→   590→    this.scanStartTime = Date.now();
+   591→   591→    
+   592→   592→    // Normalize target URL
+   593→   593→    const normalizedUrl = targetUrl.replace(/\/$/, '');
+   594→   594→    
+   595→   595→    // Initialize results structure
+   596→   596→    this.results = {
+   597→   597→      timestamp: new Date().toISOString(),
+   598→   598→      target: normalizedUrl,
+   599→   599→      summary: {
+   600→   600→        totalIssues: 0,
+   601→   601→        criticalIssues: 0,
+   602→   602→        highIssues: 0,
+   603→   603→        mediumIssues: 0,
+   604→   604→        lowIssues: 0,
+   605→   605→        infoIssues: 0,
+   606→   606→        securityScore: 100
+   607→   607→      },
+   608→   608→      recommendations: []
+   609→   609→    };
+   610→   610→
+   611→   611→    try {
+   612→   612→      // Run all enabled checks in parallel where possible
+   613→   613→      const checks: Promise<void>[] = [];
+   614→   614→
+   615→   615→      if (options.testDefaultCredentials !== false) {
+   616→   616→        checks.push(this.runDefaultCredentialTest(normalizedUrl, options));
+   617→   617→      }
+   618→   618→
+   619→   619→      if (options.testUsernameEnum !== false) {
+   620→   620→        checks.push(this.detectUsernameEnumeration(normalizedUrl));
+   621→   621→      }
+   622→   622→
+   623→   623→      if (options.testLockout !== false) {
+   624→   624→        checks.push(this.detectLockoutPolicy(normalizedUrl));
+   625→   625→      }
+   626→   626→
+   627→   627→      if (options.testMFA !== false) {
+   628→   628→        checks.push(this.checkMFASupport(normalizedUrl));
+   629→   629→      }
+   630→   630→
+   631→   631→      if (options.testCookies !== false) {
+   632→   632→        checks.push(this.analyzeSessionCookies(normalizedUrl));
+   633→   633→      }
+   634→   634→
+   635→   635→      if (options.testJWT !== false) {
+   636→   636→        checks.push(this.analyzeJWTConfiguration(normalizedUrl));
+   637→   637→      }
+   638→   638→
+   639→   639→      if (options.testPasswordReset !== false) {
+   640→   640→        checks.push(this.analyzePasswordReset(normalizedUrl));
+   641→   641→      }
+   642→   642→
+   643→   643→      if (options.testRememberMe !== false) {
+   644→   644→        checks.push(this.analyzeRememberMe(normalizedUrl));
+   645→   645→      }
+   646→   646→
+   647→   647→      if (options.testLogout !== false) {
+   648→   648→        checks.push(this.verifyLogout(normalizedUrl));
+   649→   649→      }
+   650→   650→
+   651→   651→      await Promise.all(checks);
+   652→   652→
+   653→   653→      // Calculate final scores and generate recommendations
+   654→   654→      this.calculateScores();
+   655→   655→      this.generateRecommendations();
+   656→   656→
+   657→   657→      this.results.scanDuration = Date.now() - this.scanStartTime;
+   658→   658→
+   659→   659→    } catch (error: any) {
+   660→   660→      console.error('Scan error:', error.message);
+   661→   661→      this.results.summary!.securityScore = Math.min(
+   662→   662→        this.results.summary!.securityScore || 100, 
+   663→   663→        50
+   664→   664→      );
+   665→   665→    }
+   666→   666→
+   667→   667→    return this.results as AuthScanResults;
+   668→   668→  }
+   669→   669→
+   670→   670→  /**
+   671→   671→   * Test default credentials against target
+   672→   672→   * Tests top 100+ default credential pairs
+   673→   673→   */
+   674→   674→  private async runDefaultCredentialTest(
+   675→   675→    targetUrl: string, 
+   676→   676→    options: any
+   677→   677→  ): Promise<void> {
+   678→   678→    const credentials = options.customCredentials?.length 
+   679→   679→      ? [...DEFAULT_CREDENTIALS, ...options.customCredentials]
+   680→   680→      : DEFAULT_CREDENTIALS;
+   681→   681→
+   682→   682→    const results: CredentialTestResult[] = [];
+   683→   683→    const vulnerable: CredentialTestResult[] = [];
+   684→   684→    const concurrency = options.concurrency || 5;
+   685→   685→
+   686→   686→    // Process credentials in batches
+   687→   687→    for (let i = 0; i < credentials.length; i += concurrency) {
+   688→   688→      const batch = credentials.slice(i, i + concurrency);
+   689→   689→      const batchPromises = batch.map(async (cred) => {
+   690→   690→        return await this.testSingleCredential(targetUrl, cred);
+   691→   691→      });
+   692→   692→      
+   693→   693→      const batchResults = await Promise.all(batchPromises);
+   694→   694→      results.push(...batchResults);
+   695→   695→
+   696→   696→      // Check for successful authentications
+   697→   697→      for (const result of batchResults) {
+   698→   698→        if (result.success) {
+   699→   699→          vulnerable.push(result);
+   700→   700→        }
+   701→   701→      }
+   702→   702→    }
+   703→   703→
+   704→   704→    this.results.defaultCredentials = {
+   705→   705→      tested: results.length,
+   706→   706→      vulnerable,
+   707→   707→      results
+   708→   708→    };
+   709→   709→
+   710→   710→    // Update issue counts based on findings
+   711→   711→    if (vulnerable.length > 0) {
+   712→   712→      this.results.summary!.totalIssues += vulnerable.length;
+   713→   713→      this.results.summary!.criticalIssues += vulnerable.length;
+   714→   714→      this.results.summary!.securityScore = Math.max(
+   715→   715→        0, 
+   716→   716→        (this.results.summary!.securityScore || 100) - (vulnerable.length * 20)
+   717→   717→      );
+   718→   718→    }
+   719→   719→  }
+   720→   720→
+   721→   721→  /**
+   722→   722→   * Test a single credential pair against the target
+   723→   723→   */
+   724→   724→  private async testSingleCredential(
+   725→   725→    targetUrl: string, 
+   726→   726→    credential: CredentialPair
+   727→   727→  ): Promise<CredentialTestResult> {
+   728→   728→    const result: CredentialTestResult = {
+   729→   729→      credential,
+   730→   730→      tested: true,
+   731→   731→      success: false
+   732→   732→    };
+   733→   733→
+   734→   734→    try {
+   735→   735→      // Try common login endpoints
+   736→   736→      const loginEndpoints = [
+   737→   737→        `${targetUrl}/login`,
+   738→   738→        `${targetUrl}/signin`,
+   739→   739→        `${targetUrl}/auth/login`,
+   740→   740→        `${targetUrl}/api/auth/login`,
+   741→   741→        `${targetUrl}/wp-login.php`,
+   742→   742→        `${targetUrl}/admin/login`,
+   743→   743→        `${targetUrl}/administrator`,
+   744→   744→        `${targetUrl}/j_spring_security_check`,
+   745→   745→        `${targetUrl}/user/login`,
+   746→   746→        `${targetUrl}/accounts/login`
+   747→   747→      ];
+   748→   748→
+   749→   749→      let foundEndpoint = false;
+   750→   750→      
+   751→   751→      for (const endpoint of loginEndpoints) {
+   752→   752→        try {
+   753→   753→          // Try POST request first (form-based auth)
+   754→   754→          const postResponse = await this.httpClient.makeRequest(endpoint, {
+   755→   755→            method: 'POST',
+   756→   756→            headers: {
+   757→   757→              'Content-Type': 'application/x-www-form-urlencoded',
+   758→   758→              'Accept': 'application/json, text/html, */*'
+   759→   759→            },
+   760→   760→            body: `username=${encodeURIComponent(credential.username)}&password=${encodeURIComponent(credential.password)}&login=Login`
+   761→   761→          });
+   762→   762→
+   763→   763→          result.responseCode = postResponse.status;
+   764→   764→          result.responseTime = postResponse.responseTime;
+   765→   765→
+   766→   766→          // Check for successful authentication indicators
+   767→   767→          const isSuccess = this.isAuthenticationSuccessful(postResponse, endpoint);
+   768→   768→          
+   769→   769→          if (isSuccess) {
+   770→   770→            result.success = true;
+   771→   771→            result.evidence = `Successful auth at ${endpoint} (status: ${postResponse.status})`;
+   772→   772→            foundEndpoint = true;
+   773→   773→            break;
+   774→   774→          }
+   775→   775→
+   776→   776→          // If we get a valid response (not 404), consider this endpoint exists
+   777→   777→          if (postResponse.status !== 404 && postResponse.status !== 405) {
+   778→   778→            foundEndpoint = true;
+   779→   779→            
+   780→   780→            // For non-200 responses, it's likely invalid creds but valid endpoint
+   781→   781→            break;
+   782→   782→          }
+   783→   783→        } catch (endpointError) {
+   784→   784→          // Continue to next endpoint
+   785→   785→          continue;
+   786→   786→        }
+   787→   787→      }
+   788→   788→
+   789→   789→      if (!foundEndpoint) {
+   790→   790→        result.error = 'No valid login endpoint found';
+   791→   791→      }
+   792→   792→
+   793→   793→    } catch (error: any) {
+   794→   794→      result.error = error.message || 'Unknown error during credential test';
+   795→   795→    }
+   796→   796→
+   797→   797→    return result;
+   798→   798→  }
+   799→   799→
+   800→   800→  /**
+   801→   801→   * Determine if authentication was successful based on response
+   802→   802→   */
+   803→   803→  private isAuthenticationSuccessful(response: any, endpoint: string): boolean {
+   804→   804→    // Success indicators:
+   805→   805→    // 1. Redirect after POST (common in form-based auth)
+   806→   806→    if (response.redirectUrl && response.status >= 300 && response.status < 400) {
+   807→   807→      // Check redirect doesn't go back to login
+   808→   808→      const loginPatterns = ['/login', '/signin', '/auth', '/error'];
+   809→   809→      const isLoginRedirect = loginPatterns.some(p => 
+   810→   810→        response.redirectUrl.toLowerCase().includes(p)
+   811→   811→      );
+   812→   812→      if (!isLoginRedirect) {
+   813→   813→        return true;
+   814→   814→      }
+   815→   815→    }
+   816→   816→
+   817→   817→    // 2. Status 200 with no error messages in body
+   818→   818→    if (response.status === 200) {
+   819→   819→      const errorPatterns = [
+   820→   820→        'invalid', 'incorrect', 'wrong', 'failed', 'error', 'denied',
+   821→   821→        'not found', 'unauthorized', 'forbidden', 'invalid credentials'
+   822→   822→      ];
+   823→   823→      const bodyLower = response.body?.toLowerCase() || '';
+   824→   824→      const hasError = errorPatterns.some(p => bodyLower.includes(p));
+   825→   825→      
+   826→   826→      // If body contains user dashboard indicators
+   827→   827→      const successPatterns = [
+   828→   828→        'dashboard', 'welcome', 'logout', 'profile', 'settings',
+   829→   829→        'my account', 'sign out'
+   830→   830→      ];
+   831→   831→      const hasSuccessIndicator = successPatterns.some(p => bodyLower.includes(p));
+   832→   832→      
+   833→   833→      if (hasSuccessIndicator || (!hasError && response.body?.length > 100)) {
+   834→   834→        return true;
+   835→   835→      }
+   836→   836→    }
+   837→   837→
+   838→   838→    // 3. JSON response with success flag
+   839→   839→    try {
+   840→   840→      if (response.headers['content-type']?.includes('json')) {
+   841→   841→        const jsonBody = JSON.parse(response.body || '{}');
+   842→   842→        if (jsonBody.success === true || jsonBody.authenticated === true || jsonBody.token) {
+   843→   843→          return true;
+   844→   844→        }
+   845→   845→      }
+   846→   846→    } catch {
+   847→   847→      // Not JSON, continue
+   848→   848→    }
+   849→   849→
+   850→   850→    return false;
+   851→   851→  }
+   852→   852→
+   853→   853→  /**
+   854→   854→   * Detect username enumeration vulnerabilities
+   855→   855→   * Uses timing analysis, error message comparison, and response differences
+   856→   856→   */
+   857→   857→  private async detectUsernameEnumeration(targetUrl: string): Promise<void> {
+   858→   858→    const result: UsernameEnumerationResult = {
+   859→   859→      detected: false,
+   860→   860→      method: null,
+   861→   861→      confidence: 0,
+   862→   862→      details: []
+   863→   863→    };
+   864→   864→
+   865→   865→    try {
+   866→   866→      const loginUrl = await this.findLoginEndpoint(targetUrl);
+   867→   867→      if (!loginUrl) {
+   868→   868→        result.details.push('Could not find login endpoint for testing');
+   869→   869→        this.results.usernameEnumeration = result;
+   870→   870→        return;
+   871→   871→      }
+   872→   872→
+   873→   873→      // Test usernames that likely don't exist vs potentially existent ones
+   874→   874→      const testUsernames = [
+   875→   875→        { username: `nonexistent_${Date.now()}@example.com`, exists: false },
+   876→   876→        { username: 'admin', exists: true },  // Very common
+   877→   877→        { username: 'administrator', exists: true },
+   878→   878→        { username: 'root', exists: true },
+   879→   879→        { username: `fake_user_${Math.random().toString(36).substring(7)}`, exists: false }
+   880→   880→      ];
+   881→   881→
+   882→   882→      const responses: Array<{
+   883→   883→        username: string;
+   884→   884→        expectedExists: boolean;
+   885→   885→        status: number;
+   886→   886→        body: string;
+   887→   887→        responseTime: number;
+   888→   888→        headers: Record<string, string>;
+   889→   889→      }> = [];
+   890→   890→
+   891→   891→      // Make requests for each test username
+   892→   892→      for (const testUser of testUsernames) {
+   893→   893→        try {
+   894→   894→          const response = await this.httpClient.makeRequest(loginUrl, {
+   895→   895→            method: 'POST',
+   896→   896→            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+   897→   897→            body: `username=${encodeURIComponent(testUser.username)}&password=WrongPassword123!&login=Login`
+   898→   898→          });
+   899→   899→
+   900→   900→          responses.push({
+   901→   901→            username: testUser.username,
+   902→   902→            expectedExists: testUser.exists,
+   903→   903→            status: response.status,
+   904→   904→            body: response.body.substring(0, 2000),
+   905→   905→            responseTime: response.responseTime,
+   906→   906→            headers: response.headers
+   907→   907→          });
+   908→   908→        } catch (err) {
+   909→   909→          // Skip failed requests
+   910→   910→        }
+   911→   911→      }
+   912→   912→
+   913→   913→      // Analyze responses for enumeration patterns
+   914→   914→      
+   915→   915→      // 1. Error message analysis
+   916→   916→      const existentResponses = responses.filter(r => r.expectedExists);
+   917→   917→      const nonexistentResponses = responses.filter(r => !r.expectedExists);
+   918→   918→
+   919→   919→      if (existentResponses.length > 0 && nonexistentResponses.length > 0) {
+   920→   920→        const existentBodies = existentResponses.map(r => r.body.toLowerCase());
+   921→   921→        const nonexistentBodies = nonexistentResponses.map(r => r.body.toLowerCase());
+   922→   922→
+   923→   923→        // Look for different error messages
+   924→   924→        const existentErrors = this.extractErrorMessages(existentBodies);
+   925→   925→        const nonexistentErrors = this.extractErrorMessages(nonexistentBodies);
+   926→   926→
+   927→   927→        if (existentErrors.length > 0 && nonexistentErrors.length > 0) {
+   928→   928→          const uniqueExistent = [...new Set(existentErrors)];
+   929→   929→          const uniqueNonexistent = [...new Set(nonexistentErrors)];
+   930→   930→
+   931→   931→          // If different error messages for existing vs non-existing users
+   932→   932→          if (uniqueExistent.some(e => !uniqueNonexistent.includes(e))) {
+   933→   933→            result.detected = true;
+   934→   934→            result.method = 'error_message';
+   935→   935→            result.confidence = 85;
+   936→   936→            result.details.push('Different error messages for existing vs non-existing usernames');
+   937→   937→            result.details.push(`Existing users see: ${uniqueExistent.join(', ')}`);
+   938→   938→            result.details.push(`Non-existing users see: ${uniqueNonexistent.join(', ')}`);
+   939→   939→            result.evidence = {
+   940→   940→              existentMessages: uniqueExistent,
+   941→   941→              nonexistentMessages: uniqueNonexistent
+   942→   942→            };
+   943→   943→          }
+   944→   944→        }
+   945→   945→
+   946→   946→        // 2. Response code analysis
+   947→   947→        const existentCodes = [...new Set(existentResponses.map(r => r.status))];
+   948→   948→        const nonexistentCodes = [...new Set(nonexistentResponses.map(r => r.status))];
+   949→   949→
+   950→   950→        if (existentCodes.some(c => !nonexistentCodes.includes(c))) {
+   951→   951→          result.detected = true;
+   952→   952→          if (result.method === null) result.method = 'response_code';
+   953→   953→          result.confidence = Math.max(result.confidence, 70);
+   954→   954→          result.details.push('Different HTTP status codes for existing vs non-existing usernames');
+   955→   955→        }
+   956→   956→
+   957→   957→        // 3. Content length analysis
+   958→   958→        const existentLengths = existentResponses.map(r => r.body.length);
+   959→   959→        const nonexistentLengths = nonexistentResponses.map(r => r.body.length);
+   960→   960→        
+   961→   961→        const avgExistentLength = existentLengths.reduce((a, b) => a + b, 0) / existentLengths.length;
+   962→   962→        const avgNonexistentLength = nonexistentLengths.reduce((a, b) => a + b, 0) / nonexistentLengths.length;
+   963→   963→
+   964→   964→        if (Math.abs(avgExistentLength - avgNonexistentLength) > 50) {
+   965→   965→          result.detected = true;
+   966→   966→          if (result.method === null) result.method = 'content_length';
+   967→   967→          result.confidence = Math.max(result.confidence, 60);
+   968→   968→          result.details.push('Different response content lengths suggest username enumeration possible');
+   969→   969→        }
+   970→   970→
+   971→   971→        // 4. Timing analysis (more subtle)
+   972→   972→        const existentTimings = existentResponses.map(r => r.responseTime);
+   973→   973→        const nonexistentTimings = nonexistentResponses.map(r => r.responseTime);
+   974→   974→
+   975→   975→        const avgExistentTiming = existentTimings.reduce((a, b) => a + b, 0) / existentTimings.length;
+   976→   976→        const avgNonexistentTiming = nonexistentTimings.reduce((a, b) => a + b, 0) / nonexistentTimings.length;
+   977→   977→
+   978→   978→        // Significant timing difference (>100ms) could indicate enumeration
+   979→   979→        if (Math.abs(avgExistentTiming - avgNonexistentTiming) > 100) {
+   980→   980→          result.detected = true;
+   981→   981→          if (result.method === null) result.method = 'timing';
+   982→   982→          result.confidence = Math.max(result.confidence, 50);
+   983→   983→          result.details.push('Timing differences detected between existing and non-existing usernames');
+   984→   984→          result.details.push(`Average timing for existing: ${avgExistentTiming.toFixed(0)}ms`);
+   985→   985→          result.details.push(`Average timing for non-existing: ${avgNonexistentTiming.toFixed(0)}ms`);
+   986→   986→        }
+   987→   987→      }
+   988→   988→
+   989→   989→    } catch (error: any) {
+   990→   990→      result.details.push(`Enumeration detection error: ${error.message}`);
+   991→   991→    }
+   992→   992→
+   993→   993→    this.results.usernameEnumeration = result;
+   994→   994→
+   995→   995→    // Update score if enumeration detected
+   996→   996→    if (result.detected) {
+   997→   997→      this.results.summary!.totalIssues++;
+   998→   998→      this.results.summary!.highIssues++;
+   999→   999→      this.results.summary!.securityScore = Math.max(0, (this.results.summary!.securityScore || 100) - 15);
+  1000→  1000→    }
+  1001→  1001→  }
+  1002→  1002→
+  1003→  1003→  /**
+  1004→  1004→   * Extract error messages from response bodies
+  1005→  1005→   */
+  1006→  1006→  private extractErrorMessages(bodies: string[]): string[] {
+  1007→  1007→    const messages: string[] = [];
+  1008→  1008→    const errorPatterns = [
+  1009→  1009→      /(?:username|user|account)\s+(?:does not exist|not found|invalid|incorrect)/gi,
+  1010→  1010→      /(?:password|pass)\s+(?:incorrect|invalid|wrong)/gi,
+  1011→  1011→      /(?:invalid|incorrect)\s+(?:credentials|login|authentication)/gi,
+  1012→  1012→      /(?:no\s+)?(?:user|account)\s+(?:found|exists)/gi,
+  1013→  1013→      /(?:user|account)\s+(?:disabled|locked|banned)/gi
+  1014→  1014→    ];
+  1015→  1015→
+  1016→  1016→    for (const body of bodies) {
+  1017→  1017→      for (const pattern of errorPatterns) {
+  1018→  1018→        const matches = body.match(pattern);
+  1019→  1019→        if (matches) {
+  1020→  1020→          messages.push(...matches);
+  1021→  1021→        }
+  1022→  1022→      }
+  1023→  1023→    }
+  1024→  1024→
+  1025→  1025→    return messages;
+  1026→  1026→  }
+  1027→  1027→
+  1028→  1028→  /**
+  1029→  1029→   * Detect account lockout policy by attempting multiple failed logins
+  1030→  1030→   */
+  1031→  1031→  private async detectLockoutPolicy(targetUrl: string): Promise<void> {
+  1032→  1032→    const result: LockoutPolicyResult = {
+  1033→  1033→      detected: false,
+  1034→  1034→      evidence: []
+  1035→  1035→    };
+  1036→  1036→
+  1037→  1037→    try {
+  1038→  1038→      const loginUrl = await this.findLoginEndpoint(targetUrl);
+  1039→  1039→      if (!loginUrl) {
+  1040→  1040→        result.evidence.push('Could not find login endpoint for lockout testing');
+  1041→  1041→        this.results.accountLockout = result;
+  1042→  1042→        return;
+  1043→  1043→      }
+  1044→  1044→
+  1045→  1045→      const testUsername = `lockout_test_${Date.now()}`;
+  1046→  1046→      const attempts = 10;
+  1047→  1047→      const responses: number[] = [];
+  1048→  1048→
+  1049→  1049→      // Make multiple failed login attempts
+  1050→  1050→      for (let i = 0; i < attempts; i++) {
+  1051→  1051→        try {
+  1052→  1052→          const response = await this.httpClient.makeRequest(loginUrl, {
+  1053→  1053→            method: 'POST',
+  1054→  1054→            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+  1055→  1055→            body: `username=${encodeURIComponent(testUsername)}&password=WrongPassword${i}!&login=Login`
+  1056→  1056→          });
+  1057→  1057→          responses.push(response.status);
+  1058→  1058→
+  1059→  1059→          // Check for lockout indication
+  1060→  1060→          const bodyLower = response.body?.toLowerCase() || '';
+  1061→  1061→          if (
+  1062→  1062→            bodyLower.includes('lock') ||
+  1063→  1063→            bodyLower.includes('temporary') ||
+  1064→  1064→            bodyLower.includes('try again later') ||
+  1065→  1065→            bodyLower.includes('too many') ||
+  1066→  1066→            bodyLower.includes('blocked') ||
+  1067→  1067→            bodyLower.includes('disabled')
+  1068→  1068→          ) {
+  1069→  1069→            result.detected = true;
+  1070→  1070→            result.lockoutThreshold = i + 1;
+  1071→  1071→            result.evidence.push(`Account locked after ${i + 1} failed attempts`);
+  1072→  1072→            
+  1073→  1073→            // Try to determine lockout duration
+  1074→  1074→            const durationMatch = response.body?.match(/(\d+)\s*(minute|hour|second)/i);
+  1075→  1075→            if (durationMatch) {
+  1076→  1076→              const value = parseInt(durationMatch[1]);
+  1077→  1077→              const unit = durationMatch[2].toLowerCase();
+  1078→  1078→              if (unit === 'minute') result.lockoutDuration = value * 60;
+  1079→  1079→              else if (unit === 'hour') result.lockoutDuration = value * 3600;
+  1080→  1080→              else result.lockoutDuration = value;
+  1081→  1081→            }
+  1082→  1082→            break;
+  1083→  1083→          }
+  1084→  1084→
+  1085→  1085→          // Small delay between attempts
+  1086→  1086→          await new Promise(resolve => setTimeout(resolve, 500));
+  1087→  1087→        } catch (err) {
+  1088→  1088→          // Continue trying
+  1089→  1089→        }
+  1090→  1090→      }
+  1091→  1091→
+  1092→  1092→      // If no lockout detected after many attempts
+  1093→  1093→      if (!result.detected) {
+  1094→  1094→        result.evidence.push(`No lockout detected after ${attempts} failed attempts`);
+  1095→  1095→        result.evidence.push('Account may be vulnerable to brute force attacks');
+  1096→  1096→      }
+  1097→  1097→
+  1098→  1098→    } catch (error: any) {
+  1099→  1099→      result.evidence.push(`Lockout detection error: ${error.message}`);
+  1100→  1100→    }
+  1101→  1101→
+  1102→  1102→    this.results.accountLockout = result;
+  1103→  1103→
+  1104→  1104→    // Update score if no lockout policy
+  1105→  1105→    if (!result.detected) {
+  1106→  1106→      this.results.summary!.totalIssues++;
+  1107→  1107→      this.results.summary!.highIssues++;
+  1108→  1108→      this.results.summary!.securityScore = Math.max(0, (this.results.summary!.securityScore || 100) - 15);
+  1109→  1109→    }
+  1110→  1110→  }
+  1111→  1111→
+  1112→  1112→  /**
+  1113→  1113→   * Check for MFA (Multi-Factor Authentication) support
+  1114→  1114→   */
+  1115→  1115→  private async checkMFASupport(targetUrl: string): Promise<void> {
+  1116→  1116→    const mfaStatus = {
+  1117→  1117→      implemented: false,
+  1118→  1118→      method: undefined as string | undefined,
+  1119→  1119→      enforced: false,
+  1120→  1120→      issues: [] as string[]
+  1121→  1121→    };
+  1122→  1122→
+  1123→  1123→    try {
+  1124→  1124→      // Check various MFA-related endpoints and indicators
+  1125→  1125→      const mfaIndicators = [
+  1126→  1126→        { url: `${targetUrl}/mfa`, label: 'MFA setup page' },
+  1127→  1127→        { url: `${targetUrl}/2fa`, label: '2FA setup page' },
+  1128→  1128→        { url: `${targetUrl}/auth/mfa`, label: 'Auth MFA page' },
+  1129→  1129→        { url: `${targetUrl}/auth/2fa`, label: 'Auth 2FA page' },
+  1130→  1130→        { url: `${targetUrl}/settings/security`, label: 'Security settings' },
+  1131→  1131→        { url: `${targetUrl}/account/security`, label: 'Account security' },
+  1132→  1132→        { url: `${targetUrl}/verify`, label: 'Verification page' }
+  1133→  1133→      ];
+  1134→  1134→
+  1135→  1135→      for (const indicator of mfaIndicators) {
+  1136→  1136→        try {
+  1137→  1137→          const response = await this.httpClient.makeRequest(indicator.url);
+  1138→  1138→          
+  1139→  1139→          if (response.status !== 404 && response.status !== 405) {
+  1140→  1140→            const bodyLower = response.body?.toLowerCase() || '';
+  1141→  1141→            
+  1142→  1142→            // Look for MFA-related content
+  1143→  1143→            const mfaKeywords = [
+  1144→  1144→              'two-factor', '2fa', 'mfa', 'multi-factor', 'totp',
+  1145→  1145→              'authenticator', 'verification code', 'sms code',
+  1146→  1146→              'google authenticator', 'authy', 'duo security',
+  1147→  1147→              'yubikey', 'hardware token', 'fido', 'webauthn'
+  1148→  1148→            ];
+  1149→  1149→
+  1150→  1150→            const foundKeywords = mfaKeywords.filter(kw => bodyLower.includes(kw));
+  1151→  1151→            
+  1152→  1152→            if (foundKeywords.length > 0) {
+  1153→  1153→              mfaStatus.implemented = true;
+  1154→  1154→              
+  1155→  1155→              // Determine MFA method
+  1156→  1156→              if (bodyLower.includes('totp') || bodyLower.includes('authenticator')) {
+  1157→  1157→                mfaStatus.method = 'TOTP (Time-based OTP)';
+  1158→  1158→              } else if (bodyLower.includes('sms') || bodyLower.includes('phone')) {
+  1159→  1159→                mfaStatus.method = 'SMS-based';
+  1160→  1160→              } else if (bodyLower.includes('email')) {
+  1161→  1161→                mfaStatus.method = 'Email-based';
+  1162→  1162→              } else if (bodyLower.includes('yubikey') || bodyLower.includes('fido') || bodyLower.includes('webauthn')) {
+  1163→  1163→                mfaStatus.method = 'Hardware Token / WebAuthn';
+  1164→  1164→              } else {
+  1165→  1165→                mfaStatus.method = 'Multiple methods available';
+  1166→  1166→              }
+  1167→  1167→
+  1168→  1168→              // Check if MFA is enforced (required vs optional)
+  1169→  1169→              if (bodyLower.includes('required') || bodyLower.includes('mandatory') || bodyLower.includes('enforced')) {
+  1170→  1170→                mfaStatus.enforced = true;
+  1171→  1171→              }
+  1172→  1172→              
+  1173→  1173→              break;
+  1174→  1174→            }
+  1175→  1175→          }
+  1176→  1176→        } catch (err) {
+  1177→  1177→          // Continue checking other endpoints
+  1178→  1178→        }
+  1179→  1179→      }
+  1180→  1180→
+  1181→  1181→      // Check login page for MFA prompts
+  1182→  1182→      const loginUrl = await this.findLoginEndpoint(targetUrl);
+  1183→  1183→      if (loginUrl) {
+  1184→  1184→        try {
+  1185→  1185→          const loginResponse = await this.httpClient.makeRequest(loginUrl);
+  1186→  1186→          const loginBody = loginResponse.body?.toLowerCase() || '';
+  1187→  1187→          
+  1188→  1188→          if (loginBody.includes('2fa') || loginBody.includes('mfa') || loginBody.includes('verification')) {
+  1189→  1189→            if (!mfaStatus.implemented) {
+  1190→  1190→              mfaStatus.implemented = true;
+  1191→  1191→              mfaStatus.method = 'Detected at login flow';
+  1192→  1192→            }
+  1193→  1193→          }
+  1194→  1194→        } catch (err) {
+  1195→  1195→          // Ignore errors
+  1196→  1196→        }
+  1197→  1197→      }
+  1198→  1198→
+  1199→  1199→      // Generate issues if MFA not implemented
+  1200→  1200→      if (!mfaStatus.implemented) {
+  1201→  1201→        mfaStatus.issues.push('Multi-factor authentication (MFA) is not implemented');
+  1202→  1202→        mfaStatus.issues.push('Accounts are protected only by single factor (password)');
+  1203→  1203→        mfaStatus.issues.push('Implement MFA to protect against credential theft and phishing');
+  1204→  1204→        
+  1205→  1205→        this.results.summary!.totalIssues++;
+  1206→  1206→        this.results.summary!.highIssues++;
+  1207→  1207→        this.results.summary!.securityScore = Math.max(0, (this.results.summary!.securityScore || 100) - 20);
+  1208→  1208→      } else if (!mfaStatus.enforced) {
+  1209→  1209→        mfaStatus.issues.push('MFA is available but not enforced for all users');
+  1210→  1210→        mfaStatus.issues.push('Consider enforcing MFA for enhanced security');
+  1211→  1211→        
+  1212→  1212→        this.results.summary!.totalIssues++;
+  1213→  1213→        this.results.summary!.mediumIssues++;
+  1214→  1214→        this.results.summary!.securityScore = Math.max(0, (this.results.summary!.securityScore || 100) - 5);
+  1215→  1215→      }
+  1216→  1216→
+  1217→  1217→    } catch (error: any) {
+  1218→  1218→      mfaStatus.issues.push(`MFA detection error: ${error.message}`);
+  1219→  1219→    }
+  1220→  1220→
+  1221→  1221→    this.results.mfaStatus = mfaStatus;
+  1222→  1222→  }
+  1223→  1223→
+  1224→  1224→  /**
+  1225→  1225→   * Analyze session cookies for security attributes
+  1226→  1226→   */
+  1227→  1227→  private async analyzeSessionCookies(targetUrl: string): Promise<void> {
+  1228→  1228→    const cookies: CookieAnalysisResult[] = [];
+  1229→  1229→
+  1230→  1230→    try {
+  1231→  1231→      // Request the main page to get initial cookies
+  1232→  1232→      const mainResponse = await this.httpClient.makeRequest(targetUrl);
+  1233→  1233→      cookies.push(...mainResponse.cookies);
+  1234→  1234→
+  1235→  1235→      // Try login page
+  1236→  1236→      const loginUrl = await this.findLoginEndpoint(targetUrl);
+  1237→  1237→      if (loginUrl) {
+  1238→  1238→        const loginResponse = await this.httpClient.makeRequest(loginUrl);
+  1239→  1239→        cookies.push(...loginResponse.cookies);
+  1240→  1240→      }
+  1241→  1241→
+  1242→  1242→      // Try other common pages that might set cookies
+  1243→  1243→      const additionalPages = [
+  1244→  1244→        `${targetUrl}/dashboard`,
+  1245→  1245→        `${targetUrl}/profile`,
+  1246→  1246→        `${targetUrl}/api/session`,
+  1247→  1247→        `${targetUrl}/health`
+  1248→  1248→      ];
+  1249→  1249→
+  1250→  1250→      for (const page of additionalPages) {
+  1251→  1251→        try {
+  1252→  1252→          const response = await this.httpClient.makeRequest(page);
+  1253→  1253→          cookies.push(...response.cookies);
+  1254→  1254→        } catch (err) {
+  1255→  1255→          // Skip unavailable pages
+  1256→  1256→        }
+  1257→  1257→      }
+  1258→  1258→
+  1259→  1259→      // Remove duplicate cookies by name
+  1260→  1260→      const uniqueCookies = cookies.filter((cookie, index, self) =>
+  1261→  1261→        index === self.findIndex(c => c.name === cookie.name)
+  1262→  1262→      );
+  1263→  1263→
+  1264→  1264→      this.results.sessionCookies = uniqueCookies;
+  1265→  1265→
+  1266→  1266→      // Count issues from cookies
+  1267→  1267→      for (const cookie of uniqueCookies) {
+  1268→  1268→        switch (cookie.severity) {
+  1269→  1269→          case 'critical':
+  1270→  1270→            this.results.summary!.criticalIssues++;
+  1271→  1271→            this.results.summary!.totalIssues++;
+  1272→  1272→            this.results.summary!.securityScore = Math.max(0, (this.results.summary!.securityScore || 100) - 10);
+  1273→  1273→            break;
+  1274→  1274→          case 'high':
+  1275→  1275→            this.results.summary!.highIssues++;
+  1276→  1276→            this.results.summary!.totalIssues++;
+  1277→  1277→            this.results.summary!.securityScore = Math.max(0, (this.results.summary!.securityScore || 100) - 7);
+  1278→  1278→            break;
+  1279→  1279→          case 'medium':
+  1280→  1280→            this.results.summary!.mediumIssues++;
+  1281→  1281→            this.results.summary!.totalIssues++;
+  1282→  1282→            this.results.summary!.securityScore = Math.max(0, (this.results.summary!.securityScore || 100) - 4);
+  1283→  1283→            break;
+  1284→  1284→          case 'low':
+  1285→  1285→            this.results.summary!.lowIssues++;
+  1286→  1286→            this.results.summary!.totalIssues++;
+  1287→  1287→            break;
+  1288→  1288→        }
+  1289→  1289→      }
+  1290→  1290→
+  1291→  1291→    } catch (error: any) {
+  1292→  1292→      console.error('Cookie analysis error:', error.message);
+  1293→  1293→      this.results.sessionCookies = cookies;
+  1294→  1294→    }
+  1295→  1295→  }
+  1296→  1296→
+  1297→  1297→  /**
+  1298→  1298→   * Analyze JWT (JSON Web Token) configuration if tokens are found
+  1299→  1299→   */
+  1300→  1300→  private async analyzeJWTConfiguration(targetUrl: string): Promise<void> {
+  1301→  1301→    const result: JwtAnalysisResult = {
+  1302→  1302→      algorithm: 'none',
+  1303→  1303→      hasNoneAlgorithm: false,
+  1304→  1304→      expiryTime: null,
+  1305→  1305→      secretStrength: 'unknown',
+  1306→  1306→      issues: [],
+  1307→  1307→      severity: 'info'
+  1308→  1308→    };
+  1309→  1309→
+  1310→  1310→    try {
+  1311→  1311→      // Look for JWT tokens in responses
+  1312→  1312→      const jwtPattern = /eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g;
+  1313→  1313→      
+  1314→  1314→      // Check multiple endpoints for JWT tokens
+  1315→  1315→      const endpointsToCheck = [
+  1316→  1316→        targetUrl,
+  1317→  1317→        `${targetUrl}/api/auth/token`,
+  1318→  1318→        `${targetUrl}/api/user`,
+  1319→  1319→        `${targetUrl}/auth/callback`
+  1320→  1320→      ];
+  1321→  1321→
+  1322→  1322→      let foundToken: string | null = null;
+  1323→  1323→
+  1324→  1324→      for (const endpoint of endpointsToCheck) {
+  1325→  1325→        try {
+  1326→  1326→          const response = await this.httpClient.makeRequest(endpoint);
+  1327→  1327→          const matches = response.body?.match(jwtPattern);
+  1328→  1328→          
+  1329→  1329→          if (matches && matches.length > 0) {
+  1330→  1330→            foundToken = matches[0];
+  1331→  1331→            break;
+  1332→  1332→          }
+  1333→  1333→
+  1334→  1334→          // Also check Authorization header requirements
+  1335→  1335→          const wwwAuth = response.headers['www-authenticate'] || '';
+  1336→  1336→          if (wwwAuth.toLowerCase().includes('bearer')) {
+  1337→  1337→            // Bearer token auth likely uses JWT
+  1338→  1338→            result.issues.push('Bearer token authentication detected - verify JWT implementation');
+  1339→  1339→            result.severity = 'info';
+  1340→  1340→          }
+  1341→  1341→        } catch (err) {
+  1342→  1342→          // Skip
+  1343→  1343→        }
+  1344→  1344→      }
+  1345→  1345→
+  1346→  1346→      if (foundToken) {
+  1347→  1347→        try {
+  1348→  1348→          // Decode JWT payload (without verification)
+  1349→  1349→          const parts = foundToken.split('.');
+  1350→  1350→          if (parts.length === 3) {
+  1351→  1351→            // Decode header
+  1352→  1352→            const header = JSON.parse(atob(parts[0]));
+  1353→  1353→            result.algorithm = header.alg || 'unknown';
+  1354→  1354→
+  1355→  1355→            // Decode payload
+  1356→  1356→            const payload = JSON.parse(atob(parts[1]));
+  1357→  1357→
+  1358→  1358→            // Check for expiry
+  1359→  1359→            if (payload.exp) {
+  1360→  1360→              const expTime = payload.exp * 1000;
+  1361→  1361→              const now = Date.now();
+  1362→  1362→              result.expiryTime = expTime - now;
+  1363→  1363→              
+  1364→  1364→              if (result.expiryTime <= 0) {
+  1365→  1365→                result.issues.push('JWT token has expired');
+  1366→  1366→                result.severity = 'medium';
+  1367→  1367→              } else if (result.expiryTime < 3600000) { // Less than 1 hour
+  1368→  1368→                result.issues.push('JWT token expires in less than 1 hour - may be too short');
+  1369→  1369→                result.severity = 'low';
+  1370→  1370→              } else if (result.expiryTime > 30 * 24 * 3600000) { // More than 30 days
+  1371→  1371→                result.issues.push('JWT token expiry time exceeds 30 days - may be too long');
+  1372→  1372→                result.severity = 'medium';
+  1373→  1373→              }
+  1374→  1374→            } else {
+  1375→  1375→              result.issues.push('JWT token has no expiration (exp claim)');
+  1376→  1376→              result.severity = 'critical';
+  1377→  1377→            }
+  1378→  1378→
+  1379→  1379→            // Check for audience
+  1380→  1380→            if (payload.aud) {
+  1381→  1381→              result.audience = Array.isArray(payload.aud) ? payload.aud.join(', ') : payload.aud;
+  1382→  1382→            } else {
+  1383→  1383→              result.issues.push('JWT token missing audience (aud) claim');
+  1384→  1384→              result.severity = this.getHigherJwtSeverity(result.severity, 'medium');
+  1385→  1385→            }
+  1386→  1386→
+  1387→  1387→            // Check for issuer
+  1388→  1388→            if (payload.iss) {
+  1389→  1389→              result.issuer = payload.iss;
+  1390→  1390→            } else {
+  1391→  1391→              result.issues.push('JWT token missing issuer (iss) claim');
+  1392→  1392→              result.severity = this.getHigherJwtSeverity(result.severity, 'low');
+  1393→  1393→            }
+  1394→  1394→
+  1395→  1395→            // Check for dangerous algorithms
+  1396→  1396→            if (result.algorithm === 'none' || result.algorithm === 'NONE') {
+  1397→  1397→              result.hasNoneAlgorithm = true;
+  1398→  1398→              result.issues.push('JWT accepts "none" algorithm - critical vulnerability!');
+  1399→  1399→              result.severity = 'critical';
+  1400→  1400→            } else if (result.algorithm === 'HS256' || result.algorithm === 'HS384' || result.algorithm === 'HS512') {
+  1401→  1401→              result.secretStrength = 'unknown'; // Cannot determine remotely
+  1402→  1402→              result.issues.push('HMAC-based algorithm used - ensure strong secret key');
+  1403→  1403→              result.severity = this.getHigherJwtSeverity(result.severity, 'info');
+  1404→  1404→            } else if (result.algorithm.startsWith('RS') || result.algorithm.startsWith('ES')) {
+  1405→  1405→              result.secretStrength = 'strong';
+  1406→  1406→              result.issues.push('Asymmetric algorithm used - good practice');
+  1407→  1407→              result.severity = 'info';
+  1408→  1408→            }
+  1409→  1409→
+  1410→  1410→            // Check for sensitive data in payload
+  1411→  1411→            const sensitiveFields = ['password', 'secret', 'apikey', 'token', 'credit'];
+  1412→  1412→            for (const field of sensitiveFields) {
+  1413→  1413→              if (field in payload) {
+  1414→  1414→                result.issues.push(`Sensitive field "${field}" found in JWT payload`);
+  1415→  1415→                result.severity = this.getHigherJwtSeverity(result.severity, 'high');
+  1416→  1416→              }
+  1417→  1417→            }
+  1418→  1418→          }
+  1419→  1419→        } catch (decodeError) {
+  1420→  1420→          result.issues.push('Failed to decode JWT token');
+  1421→  1421→          result.severity = 'medium';
+  1422→  1422→        }
+  1423→  1423→      } else {
+  1424→  1424→        // No JWT found - this is informational
+  1425→  1425→        result.issues.push('No JWT tokens detected in responses');
+  1426→  1426→        result.severity = 'info';
+  1427→  1427→      }
+  1428→  1428→
+  1429→  1429→    } catch (error: any) {
+  1430→  1430→      result.issues.push(`JWT analysis error: ${error.message}`);
+  1431→  1431→    }
+  1432→  1432→
+  1433→  1433→    this.results.jwtConfig = result;
+  1434→  1434→
+  1435→  1435→    // Update score based on JWT issues
+  1436→  1436→    if (result.severity === 'critical') {
+  1437→  1437→      this.results.summary!.criticalIssues++;
+  1438→  1438→      this.results.summary!.totalIssues++;
+  1439→  1439→      this.results.summary!.securityScore = Math.max(0, (this.results.summary!.securityScore || 100) - 25);
+  1440→  1440→    } else if (result.severity === 'high') {
+  1441→  1441→      this.results.summary!.highIssues++;
+  1442→  1442→      this.results.summary!.totalIssues++;
+  1443→  1443→      this.results.summary!.securityScore = Math.max(0, (this.results.summary!.securityScore || 100) - 10);
+  1444→  1444→    }
+  1445→  1445→  }
+  1446→  1446→
+  1447→  1447→  /**
+  1448→  1448→   * Get higher severity for JWT analysis
+  1449→  1449→   */
+  1450→  1450→  private getHigherJwtSeverity(current: string, newSeverity: string): 'critical' | 'high' | 'medium' | 'low' | 'info' {
+  1451→  1451→    const levels = ['info', 'low', 'medium', 'high', 'critical'];
+  1452→  1452→    const currentIndex = levels.indexOf(current);
+  1453→  1453→    const newIndex = levels.indexOf(newSeverity);
+  1454→  1454→    return (newIndex > currentIndex ? levels[newIndex] : levels[currentIndex]) as any;
+  1455→  1455→  }
+  1456→  1456→
+  1457→  1457→  /**
+  1458→  1458→   * Analyze password reset functionality for security flaws
+  1459→  1459→   */
+  1460→  1460→  private async analyzePasswordReset(targetUrl: string): Promise<void> {
+  1461→  1461→    const result: PasswordResetResult = {
+  1462→  1462→      tokenPredictionRisk: 'unknown',
+  1463→  1463→      hostHeaderInjection: false,
+  1464→  1464→      emailEnumeration: false,
+  1465→  1465→      issues: [],
+  1466→  1466→      severity: 'info'
+  1467→  1467→    };
+  1468→  1468→
+  1469→  1469→    try {
+  1470→  1470→      // Find password reset endpoint
+  1471→  1471→      const resetEndpoints = [
+  1472→  1472→        `${targetUrl}/forgot-password`,
+  1473→  1473→        `${targetUrl}/reset-password`,
+  1474→  1474→        `${targetUrl}/password/reset`,
+  1475→  1475→        `${targetUrl}/auth/forgot`,
+  1476→  1476→        `${targetUrl}/auth/reset`,
+  1477→  1477→        `${targetUrl}/recover`,
+  1478→  1478→        `${targetUrl}/account/recover`
+  1479→  1479→      ];
+  1480→  1480→
+  1481→  1481→      let resetUrl: string | null = null;
+  1482→  1482→
+  1483→  1483→      for (const endpoint of resetEndpoints) {
+  1484→  1484→        try {
+  1485→  1485→          const response = await this.httpClient.makeRequest(endpoint);
+  1486→  1486→          if (response.status !== 404 && response.status !== 405) {
+  1487→  1487→            resetUrl = endpoint;
+  1488→  1488→            break;
+  1489→  1489→          }
+  1490→  1490→        } catch (err) {
+  1491→  1491→          // Skip
+  1492→  1492→        }
+  1493→  1493→      }
+  1494→  1494→
+  1495→  1495→      if (!resetUrl) {
+  1496→  1496→        result.issues.push('No password reset endpoint found');
+  1497→  1497→        result.severity = 'info';
+  1498→  1498→        this.results.passwordReset = result;
+  1499→  1499→        return;
+  1500→  1500→      }
+  1501→  1501→
+  1502→  1502→      // Test for email enumeration through reset functionality
+  1503→  1503→      const testEmails = [
+  1504→  1504→        `nonexistent_${Date.now()}@example.com`,
+  1505→  1505→        'admin@example.com',
+  1506→  1506→        'test@example.com'
+  1507→  1507→      ];
+  1508→  1508→
+  1509→  1509→      const resetResponses: Array<{ email: string; status: number; body: string }> = [];
+  1510→  1510→
+  1511→  1511→      for (const email of testEmails) {
+  1512→  1512→        try {
+  1513→  1513→          const response = await this.httpClient.makeRequest(resetUrl!, {
+  1514→  1514→            method: 'POST',
+  1515→  1515→            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+  1516→  1516→            body: `email=${encodeURIComponent(email)}&submit=Submit`
+  1517→  1517→          });
+  1518→  1518→          resetResponses.push({ email, status: response.status, body: response.body?.substring(0, 500) || '' });
+  1519→  1519→        } catch (err) {
+  1520→  1520→          // Skip
+  1521→  1521→        }
+  1522→  1522→      }
+  1523→  1523→
+  1524→  1524→      // Analyze responses for email enumeration
+  1525→  1525→      if (resetResponses.length >= 2) {
+  1526→  1526→        const bodies = resetResponses.map(r => r.body.toLowerCase());
+  1527→  1527→        const statuses = [...new Set(resetResponses.map(r => r.status))];
+  1528→  1528→        
+  1529→  1529→        // Different messages for different emails
+  1530→  1530→        const messages = bodies.map(b => {
+  1531→  1531→          const match = b.match(/[a-z][^<>]{10,100}/gi);
+  1532→  1532→          return match ? match[0] : '';
+  1533→  1533→        }).filter(m => m);
+  1534→  1534→
+  1535→  1535→        const uniqueMessages = [...new Set(messages)];
+  1536→  1536→        
+  1537→  1537→        if (uniqueMessages.length > 1) {
+  1538→  1538→          result.emailEnumeration = true;
+  1539→  1539→          result.issues.push('Email enumeration possible through password reset');
+  1540→  1540→          result.issues.push('Different responses for different email addresses');
+  1541→  1541→          result.severity = 'high';
+  1542→  1542→        }
+  1543→  1543→
+  1544→  1544→        // Different status codes
+  1545→  1545→        if (statuses.length > 1) {
+  1546→  1546→          result.emailEnumeration = true;
+  1547→  1547→          result.issues.push('Different HTTP status codes indicate email existence');
+  1548→  1548→          result.severity = this.getHigherResetSeverity(result.severity, 'high');
+  1549→  1549→        }
+  1550→  1550→      }
+  1551→  1551→
+  1552→  1552→      // Test for Host header injection
+  1553→  1553→      try {
+  1554→  1554→        const injectedResponse = await this.httpClient.makeRequest(resetUrl!, {
+  1555→  1555→          method: 'POST',
+  1556→  1556→          headers: { 
+  1557→  1557→            'Content-Type': 'application/x-www-form-urlencoded',
+  1558→  1558→            'Host': 'attacker.com'
+  1559→  1559→          },
+  1560→  1560→          body: `email=victim@example.com&submit=Submit`
+  1561→  1561→        });
+  1562→  1562→
+  1563→  1563→        const bodyLower = injectedResponse.body?.toLowerCase() || '';
+  1564→  1564→        if (bodyLower.includes('attacker.com') || bodyLower.includes('link sent') || bodyLower.includes('email sent')) {
+  1565→  1565→          result.hostHeaderInjection = true;
+  1566→  1566→          result.issues.push('Possible Host header injection in password reset');
+  1567→  1567→          result.issues.push('Password reset links may be poisoned');
+  1568→  1568→          result.severity = this.getHigherResetSeverity(result.severity, 'critical');
+  1569→  1569→        }
+  1570→  1570→      } catch (err) {
+  1571→  1571→        // Skip
+  1572→  1572→      }
+  1573→  1573→
+  1574→  1574→      // Check for token prediction risks (based on response analysis)
+  1575→  1575→      const resetPageResponse = await this.httpClient.makeRequest(resetUrl!);
+  1576→  1576→      const resetBody = resetPageResponse.body?.toLowerCase() || '';
+  1577→  1577→
+  1578→  1578→      if (resetBody.includes('token') || resetBody.includes('code')) {
+  1579→  1579→        // Look for hints about token format
+  1580→  1580→        if (resetBody.includes('numeric') || resetBody.includes('digits')) {
+  1581→  1581→          result.tokenPredictionRisk = 'high';
+  1582→  1582→          result.issues.push('Reset token appears to be numeric - may be predictable');
+  1583→  1583→          result.severity = this.getHigherResetSeverity(result.severity, 'high');
+  1584→  1584→        } else if (resetBody.includes('6 digit') || resetBody.includes('4 digit')) {
+  1585→  1585→          result.tokenPredictionRisk = 'high';
+  1586→  1586→          result.issues.push('Short numeric code used for reset - brute forceable');
+  1587→  1587→          result.severity = this.getHigherResetSeverity(result.severity, 'high');
+  1588→  1588→        } else {
+  1589→  1589→          result.tokenPredictionRisk = 'low';
+  1590→  1590→          result.issues.push('Reset token format appears secure');
+  1591→  1591→        }
+  1592→  1592→      }
+  1593→  1593→
+  1594→  1594→      // General recommendations
+  1595→  1595→      if (result.issues.length === 0) {
+  1596→  1596→        result.issues.push('Password reset implementation appears secure');
+  1597→  1597→        result.severity = 'info';
+  1598→  1598→      }
+  1599→  1599→
+  1600→  1600→    } catch (error: any) {
+  1601→  1601→      result.issues.push(`Password reset analysis error: ${error.message}`);
+  1602→  1602→    }
+  1603→  1603→
+  1604→  1604→    this.results.passwordReset = result;
+  1605→  1605→
+  1606→  1606→    // Update score
+  1607→  1607→    if (result.severity === 'critical') {
+  1608→  1608→      this.results.summary!.criticalIssues++;
+  1609→  1609→      this.results.summary!.totalIssues++;
+  1610→  1610→      this.results.summary!.securityScore = Math.max(0, (this.results.summary!.securityScore || 100) - 20);
+  1611→  1611→    } else if (result.severity === 'high') {
+  1612→  1612→      this.results.summary!.highIssues++;
+  1613→  1613→      this.results.summary!.totalIssues++;
+  1614→  1614→      this.results.summary!.securityScore = Math.max(0, (this.results.summary!.securityScore || 100) - 12);
+  1615→  1615→    }
+  1616→  1616→  }
+  1617→  1617→
+  1618→  1618→  /**
+  1619→  1619→   * Get higher severity for password reset analysis
+  1620→  1620→   */
+  1621→  1621→  private getHigherResetSeverity(current: string, newSeverity: string): 'critical' | 'high' | 'medium' | 'low' | 'info' {
+  1622→  1622→    const levels = ['info', 'low', 'medium', 'high', 'critical'];
+  1623→  1623→    const currentIndex = levels.indexOf(current);
+  1624→  1624→    const newIndex = levels.indexOf(newSeverity);
+  1625→  1625→    return (newIndex > currentIndex ? levels[newIndex] : levels[currentIndex]) as any;
+  1626→  1626→  }
+  1627→  1627→
+  1628→  1628→  /**
+  1629→  1629→   * Analyze remember-me functionality for security
+  1630→  1630→   */
+  1631→  1631→  private async analyzeRememberMe(targetUrl: string): Promise<void> {
+  1632→  1632→    const rememberMe = {
+  1633→  1633→      present: false,
+  1634→  1634→      secure: false,
+  1635→  1635→      issues: [] as string[]
+  1636→  1636→    };
+  1637→  1637→
+  1638→  1638→    try {
+  1639→  1639→      const loginUrl = await this.findLoginEndpoint(targetUrl);
+  1640→  1640→      if (!loginUrl) {
+  1641→  1641→        rememberMe.issues.push('Could not find login endpoint to test remember-me');
+  1642→  1642→        this.results.rememberMe = rememberMe;
+  1643→  1643→        return;
+  1644→  1644→      }
+  1645→  1645→
+  1646→  1646→      // Get login page and look for remember-me checkbox
+  1647→  1647→      const loginPageResponse = await this.httpClient.makeRequest(loginUrl);
+  1648→  1648→      const loginBody = loginPageResponse.body?.toLowerCase() || '';
+  1649→  1649→
+  1650→  1650→      if (
+  1651→  1651→        loginBody.includes('remember') ||
+  1652→  1652→        loginBody.includes('remember-me') ||
+  1653→  1653→        loginBody.includes('remember_me') ||
+  1654→  1654→        loginBody.includes('keep me') ||
+  1655→  1655→        loginBody.includes('stay signed') ||
+  1656→  1656→        loginBody.includes('keep logged')
+  1657→  1657→      ) {
+  1658→  1658→        rememberMe.present = true;
+  1659→  1659→
+  1660→  1660→        // Try submitting with remember-me enabled
+  1661→  1661→        try {
+  1662→  1662→          const rememberMeResponse = await this.httpClient.makeRequest(loginUrl, {
+  1663→  1663→            method: 'POST',
+  1664→  1664→            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+  1665→  1665→            body: 'username=test&password=test&remember-me=on&remember=1&login=Login'
+  1666→  1666→          });
+  1667→  1667→
+  1668→  1668→          // Check if persistent cookie was set
+  1669→  1669→          const rememberCookie = rememberMeResponse.cookies.find(c =>
+  1670→  1670→            c.name.toLowerCase().includes('remember') ||
+  1671→  1671→            c.name.toLowerCase().includes('persistent') ||
+  1672→  1672→            c.name.toLowerCase().includes('auto_login')
+  1673→  1673→          );
+  1674→  1674→
+  1675→  1675→          if (rememberCookie) {
+  1676→  1676→            if (rememberCookie.secure && rememberCookie.httpOnly) {
+  1677→  1677→              rememberMe.secure = true;
+  1678→  1678→              rememberMe.issues.push('Remember-me cookie has Secure and HttpOnly flags');
+  1679→  1679→            } else {
+  1680→  1680→              rememberMe.secure = false;
+  1681→  1681→              if (!rememberCookie.secure) {
+  1682→  1682→                rememberMe.issues.push('Remember-me cookie missing Secure flag');
+  1683→  1683→              }
+  1684→  1684→              if (!rememberCookie.httpOnly) {
+  1685→  1685→                rememberMe.issues.push('Remember-me cookie missing HttpOnly flag');
+  1686→  1686→              }
+  1687→  1687→            }
+  1688→  1688→
+  1689→  1689→            // Check cookie lifetime
+  1690→  1690→            if (rememberCookie.maxAge && rememberCookie.maxAge > 30 * 24 * 60 * 60) {
+  1691→  1691→              rememberMe.issues.push('Remember-me cookie lifetime exceeds 30 days');
+  1692→  1692→            }
+  1693→  1693→          } else {
+  1694→  1694→            rememberMe.issues.push('Remember-me feature present but no persistent cookie detected');
+  1695→  1695→          }
+  1696→  1696→        } catch (err) {
+  1697→  1697→          rememberMe.issues.push('Could not test remember-me submission');
+  1698→  1698→        }
+  1699→  1699→      } else {
+  1700→  1700→        rememberMe.issues.push('No remember-me functionality detected');
+  1701→  1701→      }
+  1702→  1702→
+  1703→  1703→    } catch (error: any) {
+  1704→  1704→      rememberMe.issues.push(`Remember-me analysis error: ${error.message}`);
+  1705→  1705→    }
+  1706→  1706→
+  1707→  1707→    this.results.rememberMe = rememberMe;
+  1708→  1708→
+  1709→  1709→    // Update score if insecure remember-me
+  1710→  1710→    if (rememberMe.present && !rememberMe.secure) {
+  1711→  1711→      this.results.summary!.mediumIssues++;
+  1712→  1712→      this.results.summary!.totalIssues++;
+  1713→  1713→      this.results.summary!.securityScore = Math.max(0, (this.results.summary!.securityScore || 100) - 5);
+  1714→  1714→    }
+  1715→  1715→  }
+  1716→  1716→
+  1717→  1717→  /**
+  1718→  1718→   * Verify logout functionality properly invalidates sessions
+  1719→  1719→   */
+  1720→  1720→  private async verifyLogout(targetUrl: string): Promise<void> {
+  1721→  1721→    const logoutVerification = {
+  1722→  1722→      sessionInvalidated: false,
+  1723→  1723→      cookiesCleared: false,
+  1724→  1724→      redirectLocation: undefined as string | undefined,
+  1725→  1725→      issues: [] as string[]
+  1726→  1726→    };
+  1727→  1727→
+  1728→  1728→    try {
+  1729→  1729→      // Find logout endpoint
+  1730→  1730→      const logoutEndpoints = [
+  1731→  1731→        `${targetUrl}/logout`,
+  1732→  1732→        `${targetUrl}/signout`,
+  1733→  1733→        `${targetUrl}/auth/logout`,
+  1734→  1734→        `${targetUrl}/auth/signout`,
+  1735→  1735→        `${targetUrl}/api/auth/logout`,
+  1736→  1736→        `${targetUrl}/user/logout`,
+  1737→  1737→        `${targetUrl}/account/logout`
+  1738→  1738→      ];
+  1739→  1739→
+  1740→  1740→      let logoutUrl: string | null = null;
+  1741→  1741→
+  1742→  1742→      for (const endpoint of logoutEndpoints) {
+  1743→  1743→        try {
+  1744→  1744→          const response = await this.httpClient.makeRequest(endpoint);
+  1745→  1745→          if (response.status !== 404 && response.status !== 405) {
+  1746→  1746→            logoutUrl = endpoint;
+  1747→  1747→            break;
+  1748→  1748→          }
+  1749→  1749→        } catch (err) {
+  1750→  1750→          // Skip
+  1751→  1751→        }
+  1752→  1752→      }
+  1753→  1753→
+  1754→  1754→      if (!logoutUrl) {
+  1755→  1755→        // Try to find logout link in main page
+  1756→  1756→        const mainResponse = await this.httpClient.makeRequest(targetUrl);
+  1757→  1757→        const logoutLinkMatch = mainResponse.body?.match(/href=["']([^"']*(?:logout|signout)[^"']*)["']/i);
+  1758→  1758→        if (logoutLinkMatch) {
+  1759→  1759→          const relativePath = logoutLinkMatch[1];
+  1760→  1760→          logoutUrl = relativePath.startsWith('http') ? relativePath : `${targetUrl}${relativePath.startsWith('/') ? '' : '/'}${relativePath}`;
+  1761→  1761→        }
+  1762→  1762→      }
+  1763→  1763→
+  1764→  1764→      if (!logoutUrl) {
+  1765→  1765→        logoutVerification.issues.push('No logout endpoint found');
+  1766→  1766→        this.results.logoutVerification = logoutVerification;
+  1767→  1767→        return;
+  1768→  1768→      }
+  1769→  1769→
+  1770→  1770→      // Perform logout
+  1771→  1771→      const logoutResponse = await this.httpClient.makeRequest(logoutUrl, {
+  1772→  1772→        method: 'POST',
+  1773→  1773→        headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
+  1774→  1774→      });
+  1775→  1775→
+  1776→  1776→      // Check for session clearing cookies
+  1777→  1777→      const clearedCookies = logoutResponse.cookies.filter(c => 
+  1778→  1778→        c.maxAge === 0 || 
+  1779→  1779→        c.maxAge === -1 ||
+  1780→  1780→        (c.expires && c.expires.getTime() < Date.now())
+  1781→  1781→      );
+  1782→  1782→
+  1783→  1783→      if (clearedCookies.length > 0) {
+  1784→  1784→        logoutVerification.cookiesCleared = true;
+  1785→  1785→      }
+  1786→  1786→
+  1787→  1787→      // Check for redirect after logout
+  1788→  1788→      if (logoutResponse.redirectUrl || (logoutResponse.status >= 300 && logoutResponse.status < 400)) {
+  1789→  1789→        logoutVerification.redirectLocation = logoutResponse.redirectUrl || logoutResponse.headers['location'];
+  1790→  1790→        logoutVerification.sessionInvalidated = true;
+  1791→  1791→      }
+  1792→  1792→
+  1793→  1793→      // Verify session is actually invalidated by checking authenticated endpoint
+  1794→  1794→      if (logoutResponse.status !== 404) {
+  1795→  1795→        try {
+  1796→  1796→          const afterLogoutCheck = await this.httpClient.makeRequest(`${targetUrl}/dashboard` || `${targetUrl}/account` || targetUrl);
+  1797→  1797→          if (afterLogoutCheck.status === 401 || afterLogoutCheck.status === 403 || afterLogoutCheck.status === 302) {
+  1798→  1798→            logoutVerification.sessionInvalidated = true;
+  1799→  1799→          }
+  1800→  1800→        } catch (err) {
+  1801→  1801→          // Assume invalidated if can't access
+  1802→  1802→          logoutVerification.sessionInvalidated = true;
+  1803→  1803→        }
+  1804→  1804→      }
+  1805→  1805→
+  1806→  1806→      // Generate issues
+  1807→  1807→      if (!logoutVerification.sessionInvalidated) {
+  1808→  1808→        logoutVerification.issues.push('Session may not be properly invalidated on logout');
+  1809→  1809→        this.results.summary!.highIssues++;
+  1810→  1810→        this.results.summary!.totalIssues++;
+  1811→  1811→        this.results.summary!.securityScore = Math.max(0, (this.results.summary!.securityScore || 100) - 10);
+  1812→  1812→      }
+  1813→  1813→
+  1814→  1814→      if (!logoutVerification.cookiesCleared) {
+  1815→  1815→        logoutVerification.issues.push('Session cookies not cleared on logout');
+  1816→  1816→        this.results.summary!.mediumIssues++;
+  1817→  1817→        this.results.summary!.totalIssues++;
+  1818→  1818→        this.results.summary!.securityScore = Math.max(0, (this.results.summary!.securityScore || 100) - 5);
+  1819→  1819→      }
+  1820→  1820→
+  1821→  1821→      if (logoutVerification.issues.length === 0) {
+  1822→  1822→        logoutVerification.issues.push('Logout functionality appears to work correctly');
+  1823→  1823→      }
+  1824→  1824→
+  1825→  1825→    } catch (error: any) {
+  1826→  1826→      logoutVerification.issues.push(`Logout verification error: ${error.message}`);
+  1827→  1827→    }
+  1828→  1828→
+  1829→  1829→    this.results.logoutVerification = logoutVerification;
+  1830→  1830→  }
+  1831→  1831→
+  1832→  1832→  /**
+  1833→  1833→   * Find the login endpoint for a target
+  1834→  1834→   */
+  1835→  1835→  private async findLoginEndpoint(targetUrl: string): Promise<string | null> {
+  1836→  1836→    const loginEndpoints = [
+  1837→  1837→      `${targetUrl}/login`,
+  1838→  1838→      `${targetUrl}/signin`,
+  1839→  1839→      `${targetUrl}/auth/login`,
+  1840→  1840→      `${targetUrl}/auth/signin`,
+  1841→  1841→      `${targetUrl}/user/login`,
+  1842→  1842→      `${targetUrl}/account/login`,
+  1843→  1843→      `${targetUrl}/sessions/new`,
+  1844→  1844→      `${targetUrl}/wp-login.php`,
+  1845→  1845→      `${targetUrl}/admin`,
+  1846→  1846→      `${targetUrl}/administrator`,
+  1847→  1847→      `${targetUrl}/panel`,
+  1848→  1848→      `${targetUrl}/console`
+  1849→  1849→    ];
+  1850→  1850→
+  1851→  1851→    for (const endpoint of loginEndpoints) {
+  1852→  1852→      try {
+  1853→  1853→        const response = await this.httpClient.makeRequest(endpoint);
+  1854→  1854→        if (response.status !== 404 && response.status !== 405) {
+  1855→  1855→          const bodyLower = response.body?.toLowerCase() || '';
+  1856→  1856→          if (
+  1857→  1857→            bodyLower.includes('password') ||
+  1858→  1858→            bodyLower.includes('login') ||
+  1859→  1859→            bodyLower.includes('signin') ||
+  1860→  1860→            bodyLower.includes('sign in') ||
+  1861→  1861→            bodyLower.includes('log in') ||
+  1862→  1862→            bodyLower.includes('authenticate') ||
+  1863→  1863→            bodyLower.includes('credential')
+  1864→  1864→          ) {
+  1865→  1865→            return endpoint;
+  1866→  1866→          }
+  1867→  1867→        }
+  1868→  1868→      } catch (err) {
+  1869→  1869→        // Skip
+  1870→  1870→      }
+  1871→  1871→    }
+  1872→  1872→
+  1873→  1873→    return null;
+  1874→  1874→  }
+  1875→  1875→
+  1876→  1876→  /**
+  1877→  1877→   * Calculate final security score and update summary
+  1878→  1878→   */
+  1879→  1879→  private calculateScores(): void {
+  1880→  1880→    const summary = this.results.summary!;
+  1881→  1881→    
+  1882→  1882→    // Base score starts at 100, deductions already applied
+  1883→  1883→    // Ensure minimum score of 0
+  1884→  1884→    summary.securityScore = Math.max(0, summary.securityScore);
+  1885→  1885→    
+  1886→  1886→    // Recalculate totals
+  1887→  1887→    summary.totalIssues = summary.criticalIssues + summary.highIssues + 
+  1888→  1888→                          summary.mediumIssues + summary.lowIssues + summary.infoIssues;
+  1889→  1889→  }
+  1890→  1890→
+  1891→  1891→  /**
+  1892→  1892→   * Generate remediation recommendations based on findings
+  1893→  1893→   */
+  1894→  1894→  private generateRecommendations(): void {
+  1895→  1895→    const recommendations: string[] = [];
+  1896→  1896→
+  1897→  1897→    // Default credentials
+  1898→  1898→    if ((this.results.defaultCredentials?.vulnerable?.length || 0) > 0) {
+  1899→  1899→      recommendations.push('CRITICAL: Change all default credentials immediately');
+  1900→  1900→      recommendations.push('Implement mandatory password change on first login');
+  1901→  1901→      recommendations.push('Use a password manager to generate unique, strong passwords');
+  1902→  1902→    }
+  1903→  1903→
+  1904→  1904→    // Username enumeration
+  1905→  1905→    if (this.results.usernameEnumeration?.detected) {
+  1906→  1906→      recommendations.push('HIGH: Implement generic error messages for authentication failures');
+  1907→  1907→      recommendations.push('Use consistent response times for both valid and invalid usernames');
+  1908→  1908→      recommendations.push('Return identical error messages regardless of which field is wrong');
+  1909→  1909→    }
+  1910→  1910→
+  1911→  1911→    // Account lockout
+  1912→  1912→    if (!this.results.accountLockout?.detected) {
+  1913→  1913→      recommendations.push('HIGH: Implement account lockout policy after failed attempts');
+  1914→  1914→      recommendations.push('Recommended: Lock account after 5-10 failed attempts');
+  1915→  1915→      recommendations.push('Consider progressive delays instead of hard lockouts');
+  1916→  1916→    }
+  1917→  1917→
+  1918→  1918→    // MFA
+  1919→  1919→    if (!this.results.mfaStatus?.implemented) {
+  1920→  1920→      recommendations.push('CRITICAL: Implement multi-factor authentication (MFA)');
+  1921→  1921→      recommendations.push('Consider TOTP, WebAuthn, or hardware security keys');
+  1922→  1922→      recommendations.push('Enforce MFA for all users, especially privileged accounts');
+  1923→  1923→    }
+  1924→  1924→
+  1925→  1925→    // Session cookies
+  1926→  1926→    const criticalCookies = this.results.sessionCookies?.filter(c => c.severity === 'critical') || [];
+  1927→  1927→    if (criticalCookies.length > 0) {
+  1928→  1928→      recommendations.push('CRITICAL: Fix session cookie security attributes:');
+  1929→  1929→      criticalCookies.forEach(cookie => {
+  1930→  1930→        recommendations.push(`  - Set Secure, HttpOnly, and SameSite flags on ${cookie.name}`);
+  1931→  1931→      });
+  1932→  1932→    }
+  1933→  1933→
+  1934→  1934→    // JWT issues
+  1935→  1935→    if (this.results.jwtConfig?.severity === 'critical') {
+  1936→  1936→      recommendations.push('CRITICAL: Fix JWT configuration issues immediately');
+  1937→  1937→      this.results.jwtConfig?.issues.forEach(issue => {
+  1938→  1938→        recommendations.push(`  - ${issue}`);
+  1939→  1939→      });
+  1940→  1940→    }
+  1941→  1941→
+  1942→  1942→    // Password reset
+  1943→  1943→    if (this.results.passwordReset?.severity === 'critical' || this.results.passwordReset?.severity === 'high') {
+  1944→  1944→      recommendations.push('HIGH: Review password reset functionality security');
+  1945→  1945→      recommendations.push('Use cryptographically secure random tokens');
+  1946→  1946→      recommendations.push('Return consistent messages regardless of email existence');
+  1947→  1947→      recommendations.push('Implement rate limiting on reset requests');
+  1948→  1948→    }
+  1949→  1949→
+  1950→  1950→    // Remember-me
+  1951→  1951→    if (this.results.rememberMe?.present && !this.results.rememberMe?.secure) {
+  1952→  1952→      recommendations.push('MEDIUM: Secure remember-me functionality');
+  1953→  1953→      recommendations.push('Use encrypted, HttpOnly, Secure cookies for persistence');
+  1954→  1954→      recommendations.push('Limit remember-me session duration');
+  1955→  1955→    }
+  1956→  1956→
+  1957→  1957→    // Logout
+  1958→  1958→    if (!this.results.logoutVerification?.sessionInvalidated) {
+  1959→  1959→      recommendations.push('HIGH: Ensure logout completely invalidates sessions');
+  1960→  1960→      recommendations.push('Clear all session data server-side on logout');
+  1961→  1961→      recommendations.push('Expire session cookies properly');
+  1962→  1962→    }
+  1963→  1963→
+  1964→  1964→    // Add general recommendations
+  1965→  1965→    recommendations.push('GENERAL: Regularly audit authentication mechanisms');
+  1966→  1966→    recommendations.push('GENERAL: Implement logging and monitoring for auth events');
+  1967→  1967→    recommendations.push('GENERAL: Consider using established auth libraries/frameworks');
+  1968→  1968→
+  1969→  1969→    this.results.recommendations = recommendations;
+  1970→  1970→  }
+  1971→  1971→}
+  1972→  1972→
+  1973→  1973→// ============================================================================
+  1974→  1974→// API Server Setup
+  1975→  1975→// ============================================================================
+  1976→  1976→
+  1977→  1977→/**
+  1978→  1978→ * Initialize and start the Auth Scanner API server
+  1979→  1979→ */
+  1980→  1980→const scanner = new AuthScanner();
+  1981→  1981→
+  1982→  1982→const server = serve({
+  1983→  1983→  port: 3048,
+  1984→  1984→  async fetch(req: Request): Promise<Response> {
+  1985→  1985→    const url = new URL(req.url);
+  1986→  1986→    
+  1987→  1987→    // CORS headers
+  1988→  1988→    const corsHeaders = {
+  1989→  1989→      'Access-Control-Allow-Origin': '*',
+  1990→  1990→      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  1991→  1991→      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  1992→  1992→      'Content-Type': 'application/json'
+  1993→  1993→    };
+  1994→  1994→
+  1995→  1995→    // Handle preflight
+  1996→  1996→    if (req.method === 'OPTIONS') {
+  1997→  1997→      return new Response(null, { status: 204, headers: corsHeaders });
+  1998→  1998→    }
+  1999→  1999→
+  2000→  2000→    try {
+
+[showing lines 1-2000 of 2002; use offset=2001 with limit to continue reading]

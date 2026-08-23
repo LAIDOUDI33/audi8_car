@@ -1017,7 +1017,7 @@ async function handleRequest(request: Request): Promise<Response> {
   }
 }
 
-function findAttackPath(startNode: string, endNode: string, constraints?: { maxDepth?: number; avoidNodes?: string[] }): {
+function findAttackPath(startNode: string, endNode: string, constraints?: { maxDepth?: number; avoidNodes?: string[] }): AttackPath[] {
   // Simplified path finding - would use actual graph algorithm in production
   const maxDepth = constraints?.maxDepth || 10;
   

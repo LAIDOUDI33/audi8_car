@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { 
   Users, UserCheck, UserX, AlertTriangle, Eye, Search, Shield, FileText, Mail, Download,
-  Clock, TrendingUp, Activity, Lock, Ban, CheckCircle, Warning, ChevronDown, ChevronUp,
+  Clock, TrendingUp, Activity, Lock, Ban, CheckCircle, TriangleAlert, ChevronDown, ChevronUp,
   AlertCircle, Database, Globe, Terminal, Target, Zap, BarChart3, Settings, RefreshCw
 } from 'lucide-react';
 
@@ -316,7 +316,7 @@ export function InsiderThreatDashboard() {
             color="purple"
           />
           <StatCard 
-            icon={<Warning className="h-4 w-4" />} 
+            icon={<TriangleAlert className="h-4 w-4" />} 
             label="Violations" 
             value={dashboardMetrics.overview.violationsToday} 
             color="yellow"
@@ -1078,7 +1078,7 @@ function DLPPolicyCenter({ policies, violations }: { policies: DLPPolicy[]; viol
       <Card>
         <CardHeader className="pb-3">
           <CardTitle className="text-lg flex items-center gap-2">
-            <Warning className="h-5 w-5 text-orange-500" />
+            <TriangleAlert className="h-5 w-5 text-orange-500" />
             Policy Violations
           </CardTitle>
           <CardDescription>Recent DLP policy violations detected</CardDescription>

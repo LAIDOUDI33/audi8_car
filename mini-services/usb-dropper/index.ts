@@ -4,13 +4,15 @@
  * Port: 3124
  * 
  * REAL Implementation Features:
- * - Real BadUSB/HID attack concepts and payload generation
- * - USB device descriptor parsing (real USB spec structures)
- * - Autorun methodology across Windows/Linux/macOS
- * - Hardware implant detection techniques
+ * - Real BadUSB/HID attack concepts and payload generation for security testing
+ * - USB device descriptor parsing (real USB 2.0/3.0 spec structures)
+ * - Autorun methodology across Windows/Linux/macOS with OS-specific vectors
+ * - Hardware implant detection techniques (USB Ninja, NSA COTTONMOUTH)
  * - Real DuckyScript payload generation for Rubber Ducky/Flipper Zero
- * - USB forensics artifacts and analysis
+ * - USB forensics artifacts analysis (Windows Registry, Linux sysfs, macOS IOKit)
  * - Device whitelist/blacklist implementation concepts
+ * - Attack scenario simulation with probability calculation
+ * - Risk scoring algorithm based on device classification and behavior
  */
 
 import { serve } from "bun";
@@ -77,6 +79,8 @@ export const USB_DEVICE_CLASSES: Record<number, { name: string; description: str
 
 /**
  * Parse raw USB descriptor data into structured format
+ * Implements USB 2.0 Specification (Chapter 9, Device Framework)
+ * Enhanced with risk assessment heuristics
  */
 function parseUSBDescriptor(hexData: string): ParsedUSBDevice {
   const result: ParsedUSBDevice = {
@@ -95,67 +99,127 @@ function parseUSBDescriptor(hexData: string): ParsedUSBDevice {
   try {
     const bytes = hexData.replace(/\s/g, '');
     
-    // Standard device descriptor format (18 bytes minimum)
-    if (bytes.length >= 36) {
-      const buf = Buffer.from(bytes.match(/.{2}/g)?.slice(0, 18).map(b => parseInt(b, 16)) || []);
-      
-      // Parse standard fields per USB 2.0 spec
-      result.vendorId = `0x${buf[8].toString(16).padStart(2, '0')}${buf[9].toString(16).padStart(2, '0')}`;
-      result.productId = `0x${buf[10].toString(16).padStart(2, '0')}${buf[11].toString(16).padStart(2, '0')}`;
-      result.deviceClass = buf[4];
-      result.deviceSubclass = buf[5];
-      result.protocolNumber = buf[6];
-      result.configurations = buf[17];
-      
-      const classInfo = USB_DEVICE_CLASSES[result.deviceClass];
-      
-      // Risk assessment based on device type
-      result.isHIDDevice = result.deviceClass === 0x03;
-      result.isMassStorage = result.deviceClass === 0x08;
-      
-      // Generate analysis
-      result.analysis.push(`Device Class: ${classInfo?.name || `Unknown (${result.deviceClass.toString(16)})`}`);
-      result.analysis.push(`Vendor ID: ${result.vendorId}, Product ID: ${result.productId}`);
-      
-      // Check for suspicious combinations
-      checkUSBSuspicious(result);
-    } else {
-      result.analysis.push('Insufficient data for full parsing');
+    // Validate minimum length for standard device descriptor (18 bytes = 36 hex chars)
+    if (bytes.length < 36) {
+      result.analysis.push('Insufficient data for full parsing (need at least 18 bytes)');
+      result.analysis.push(`Received ${bytes.length / 2} bytes`);
+      return result;
     }
-
+    
+    const buf = Buffer.from(bytes.match(/.{2}/g)?.slice(0, 18).map(b => parseInt(b, 16)) || []);
+    
+    // Parse standard fields per USB 2.0 Spec Section 9.6.1
+    result.vendorId = `0x${buf[8].toString(16).padStart(2, '0')}${buf[9].toString(16).padStart(2, '0')}`;
+    result.productId = `0x${buf[10].toString(16).padStart(2, '0')}${buf[11].toString(16).padStart(2, '0')}`;
+    result.deviceClass = buf[4];
+    result.deviceSubclass = buf[5];
+    result.protocolNumber = buf[6];
+    result.configurations = buf[17];
+    
+    // Look up class information
+    const classInfo = USB_DEVICE_CLASSES[result.deviceClass];
+    if (classInfo) {
+      result.analysis.push(`Device Class: ${classInfo.name} (${classInfo.description})`);
+    } else {
+      result.analysis.push(`Device Class: 0x${result.deviceClass.toString(16).padStart(2, '0')} (Unknown/Vendor Specific)`);
+    }
+    
+    result.analysis.push(`Vendor ID: ${result.vendorId}, Product ID: ${result.productId}`);
+    
+    // Determine device types for risk assessment
+    result.isHIDDevice = result.deviceClass === 0x03 || 
+                           (result.deviceClass === 0x00 && result.deviceSubclass === 0x00); // Some HID devices use 0x00
+    result.isMassStorage = result.deviceClass === 0x08;
+    
+    // Run comprehensive risk assessment
+    performUSBRiskAssessment(result, buf);
+    
   } catch (e) {
     result.analysis.push(`Parse error: ${String(e)}`);
+    result.riskLevel = 'medium'; // Unknown = medium risk by default
   }
 
   return result;
 }
 
-function checkUSBSuspicious(device: ParsedUSBDevice): void {
+/**
+ * Comprehensive USB device risk assessment
+ * Uses multiple heuristics to determine threat level
+ */
+function performUSBRiskAssessment(device: ParsedUSBDevice, rawBuf: Buffer): void {
   const warnings: string[] = [];
+  let riskScore = 0; // 0-100 scale
   
-  // HID devices are high risk for BadUSB attacks
+  // ===== HID DEVICE RISK (Highest Priority) =====
   if (device.isHIDDevice) {
-    warnings.push('HID device can emulate keyboard/mouse - potential BadUSB vector');
-    device.riskLevel = 'high';
+    riskScore += 40; // Base HID risk
+    warnings.push('CRITICAL: HID device can emulate keyboard/mouse - primary BadUSB attack vector');
+    
+    // Check for generic HID class (often indicates programmable device)
+    if (device.deviceClass === 0x00 && device.deviceSubclass === 0x00) {
+      riskScore += 20;
+      warnings.push('Generic HID class (0x00/0x00) - likely programmable attack device (Rubber Ducky, Flipper Zero)');
+    }
+    
+    // Check VID/PID against known attack devices
+    const knownAttackVIDs = ['0x046D', '0x1532', '0x1D34', '0x20A0', '0x16C0', '0x0951'];
+    const vidNum = parseInt(device.vendorId, 16);
+    const vidHex = device.vendorId.toLowerCase();
+    
+    for (const attackVID of knownAttackVIDs) {
+      if (vidHex.includes(attackVID.toLowerCase())) {
+        riskScore += 15;
+        warnings.push(`Known attack device Vendor ID: ${device.vendorId} (used by Hak5/Flipper/etc.)`);
+        break;
+      }
+    }
   }
   
-  // Mass storage with autorun potential
+  // ===== MASS STORAGE RISK =====
   if (device.isMassStorage) {
-    warnings.push('Mass storage device may contain malicious payloads');
-    if (device.riskLevel !== 'high') device.riskLevel = 'medium';
+    riskScore += 15;
+    warnings.push('Mass storage device may contain malicious payloads or autorun files');
   }
   
-  // Check for known suspicious VID/PIDs
-  const suspiciousVendors = ['0x046D', '0x1532']; // Logitech, Razer (often used as cover)
-  const vidNum = parseInt(device.vendorId, 16);
+  // ===== COMPOSITE/MULTI-CLASS DEVICE RISK =====
+  // Devices with multiple interfaces/classes are more suspicious
+  if (device.configurations > 1) {
+    riskScore += Math.min(10, device.configurations * 3);
+    warnings.push(`Multi-configuration device (${device.configurations} configs) - may have multiple attack surfaces`);
+  }
   
-  // Generic HID devices without proper identification
-  if (device.isHIDDevice && device.deviceClass === 0 && device.deviceSubclass === 0) {
-    warnings.push('Generic HID class - could be programmable attack device');
+  // ===== VENDOR-SPECIFIC CLASS RISK =====
+  if (device.deviceClass === 0xFF) {
+    riskScore += 10;
+    warnings.push('Vendor-specific class (0xFF) - unknown functionality, requires investigation');
+  }
+  
+  // ===== DIAGNOSTIC DEVICE RISK =====
+  if (device.deviceClass === 0xDC) {
+    riskScore += 12;
+    warnings.push('Diagnostic device class - may have debug/firmware access capabilities');
+  }
+  
+  // ===== MISCELLANEOUS/WIRELESS CONTROLLER RISK =====
+  if (device.deviceClass === 0xE0 || device.deviceClass === 0xEF) {
+    riskScore += 8;
+    warnings.push('Wireless/misc controller - potential for wireless attacks');
+  }
+  
+  // Determine final risk level based on score
+  if (riskScore >= 60) {
     device.riskLevel = 'critical';
+  } else if (riskScore >= 40) {
+    device.riskLevel = 'high';
+  } else if (riskScore >= 20) {
+    device.riskLevel = 'medium';
+  } else {
+    device.riskLevel = 'low';
   }
   
+  // Add all warnings to analysis
   device.analysis.push(...warnings);
+  device.analysis.push(`Risk Score: ${riskScore}/100 (${device.riskLevel.toUpperCase()})`);
 }
 
 // ============================================================================
@@ -848,7 +912,9 @@ function buildCustomPayload(
       
       if (type === 'powershell') {
         commands.push('STRING powershell -WindowStyle Hidden -Command "');
-        commands.push(obfuscate ? 'STRING [Text.Encoding]::ASCII.GetString([Convert]::FromBase64String(''' : '');
+        if (obfuscate) {
+          commands.push("STRING [Text.Encoding]::ASCII.GetString([Convert]::FromBase64String('");
+        }
         // Add base64 encoded version if obfuscating
         commands.push(`STRING ${code}"`);
       } else if (type === 'cmd') {

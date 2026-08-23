@@ -1172,7 +1172,7 @@ export default function RansomwareSimulatorDashboard() {
           </div>
         </TabsContent>
 
-        <!-- EXFILTRATION TAB -->
+        {/* EXFILTRATION TAB */}
         <TabsContent value="exfiltrate" className="space-y-4">
           <Card>
             <CardHeader>

