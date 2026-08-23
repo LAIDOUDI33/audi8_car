@@ -1,0 +1,1722 @@
+     1→// ============================================================================
+     2→// SECURITI Enterprise Security Audit Platform
+     3→// Crypto Wallet Tracker & Blockchain Analysis Tool
+     4→// Port: 3143
+     5→// ============================================================================
+     6→
+     7→import { serve } from "bun";
+     8→
+     9→const PORT = 3143;
+    10→
+    11→// ============================================================================
+    12→// Types & Interfaces
+    13→// ============================================================================
+    14→
+    15→interface WalletAnalysisRequest {
+    16→  address: string;
+    17→  blockchain: 'bitcoin' | 'ethereum' | 'litecoin' | 'dogecoin';
+    18→  depth?: number;
+    19→}
+    20→
+    21→interface TransactionTraceRequest {
+    22→  txHash?: string;
+    23→  address?: string;
+    24→  maxDepth?: number;
+    25→  includeInternal?: boolean;
+    26→}
+    27→
+    28→interface AddressClusterRequest {
+    29→  addresses: string[];
+    30→  heuristic: 'multi-input' | 'change-address' | 'coinjoin' | 'all';
+    31→  threshold?: number;
+    32→}
+    33→
+    34→interface RiskScoreRequest {
+    35→  address: string;
+    36→  includeHistory?: boolean;
+    37→  scoringModel?: 'basic' | 'advanced' | 'ml';
+    38→}
+    39→
+    40→interface ForensicsReportRequest {
+    41→  targetAddress: string;
+    42→  scope: 'basic' | 'standard' | 'comprehensive';
+    43→  includeGraphData?: boolean;
+    44→  timeRange?: { start: string; end: string };
+    45→}
+    46→
+    47→// ============================================================================
+    48→// Simulated Databases
+    49→// ============================================================================
+    50→
+    51→const RANSOMWARE_ADDRESSES = [
+    52→  {
+    53→    id: "RW-001",
+    54→    name: "WannaCry",
+    55→    family: "WannaCryptor",
+    56→    addresses: ["13AM4VW2dhxYgXeQepoHkHSQuy6NgaEb94", "1LBH1fRLmjXpGJi7sKjdfLm5P4RnFZqXkE"],
+    57→    firstSeen: "2017-05-12",
+    58→    totalReceived: 140000,
+    59→    status: "active",
+    60→    notes: "Global ransomware attack affecting 200,000+ computers"
+    61→  },
+    62→  {
+    63→    id: "RW-002",
+    64→    name: "Locky",
+    65→    family: "Locky Ransomware",
+    66→    addresses: ["1Bg7wQyG6dWSU8dXzFezBcDB3rPKPi2Gjv", "17hYvqW5tTbEz5jXpJeYYoZEjfc6pyNQh"],
+    67→    firstSeen: "2016-02-16",
+    68→    totalReceived: 85000,
+    69→    status: "active",
+    70→    notes: "Distributed via malicious email attachments"
+    71→  },
+    72→  {
+    73→    id: "RW-003",
+    74→    name: "REvil/Sodinokibi",
+    75→    family: "Sodinokibi",
+    76→    addresses: ["1EpMN1JsBH3pFHb9X3iXRNvZBHFJ28qYuY", "bc1qxhmd90g7kmwt2j0lqe6ysezf3gw0srjxfzdhu2"],
+    77→    firstSeen: "2019-04-29",
+    78→    totalReceived: 12000000,
+    79→    status: "disrupted",
+    80→    notes: "RaaS (Ransomware as a Service) operation"
+    81→  },
+    82→  {
+    83→    id: "RW-004",
+    84→    name: "Conti",
+    85→    family: "Conti Ransomware",
+    86→    addresses: ["39uAYC6rb1tJ6M3iFsmPVqCoovDTNYS5Wv", "bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh"],
+    87→    firstSeen: "2020-01-01",
+    88→    totalReceived: 57000000,
+    89→    status: "disrupted",
+    90→    notes: "Targeted enterprise networks, healthcare sector"
+    91→  },
+    92→  {
+    93→    id: "RW-005",
+    94→    name: "DarkSide",
+    95→    family: "DarkSide Ransomware",
+    96→    addresses: ["1DUM3jfiGLPZbJbWT5wvGPoKMLTq4oMeaA", "bc1q8jqwjxhlaqu7eeyd08lxnkl9d2szfrw9059thl"],
+    97→    firstSeen: "2020-08-10",
+    98→    totalReceived: 90000000,
+    99→    status: "disrupted",
+   100→    notes: "Responsible for Colonial Pipeline attack"
+   101→  },
+   102→  {
+   103→    id: "RW-006",
+   104→    name: "Petya/NotPetya",
+   105→    family: "NotPetya",
+   106→    addresses: ["1Mz815jr9AeYG9udGVHe1JpGKG8CMCREKh", "18VBbUfxBLozW8YAa9WFNLtSuEmddtNQ4p"],
+   107→    firstSeen: "2017-06-27",
+   108→    totalReceived: 10000,
+   109→    status: "inactive",
+   110→    notes: "Cyberweapon disguised as ransomware"
+   111→  },
+   112→  {
+   113→    id: "RW-007",
+   114→    name: "Ryuk",
+   115→    family: "Ryuk Ransomware",
+   116→    addresses: ["1KXp6TbCBnWY8uCGzUNaRxgYFZ6sRwcHHE", "bc1qkql4fyjh7uj3cznlj4lk0mnyn4wwvl0uf0rfre"],
+   117→    firstSeen: "2018-08-01",
+   118→    totalReceived: 150000000,
+   119→    status: "active",
+   120→    notes: "Targeted healthcare and government organizations"
+   121→  },
+   122→  {
+   123→    id: "RW-008",
+   124→    name: "Clop",
+   125→    family: "Clop Ransomware",
+   126→    addresses: ["14oFNXzbqsCDsVkfiat2qK7mzCRDwbS5PE", "bc1qpdyzjwl0um6drrecw4n5uekt0x5l0xrvyqm5e8"],
+   127→    firstSeen: "2019-02-01",
+   128→    totalReceived: 75000000,
+   129→    status: "active",
+   130→    notes: "Exploits MOVEit vulnerability"
+   131→  }
+   132→];
+   133→
+   134→const DARKNET_MARKETPLACE_WALLETS = [
+   135→  {
+   136→    id: "DN-001",
+   137→    marketplace: "Silk Road",
+   138→    type: "Marketplace",
+   139→    addresses: ["1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", "1JwSSubhmg6iPtRjtyqhUYYH7bZg3Lfy1T"],
+   140→    activePeriod: "2011-2013",
+   141→    estimatedVolume: 950000000,
+   142→    status: "seized",
+   143→    operator: "Dread Pirate Roberts"
+   144→  },
+   145→  {
+   146→    id: "DN-002",
+   147→    marketplace: "AlphaBay",
+   148→    type: "Marketplace",
+   149→    addresses: ["1HKywxiUfhqcXJfCEd2rj5XgvjvgxJX8cL", "bc1qa5wkgaew2dkv56kfvj49kl0xl4ezyf89e8qqyy"],
+   150→    activePeriod: "2014-2017",
+   151→    estimatedVolume: 1000000000,
+   152→    status: "seized",
+   153→    operator: "DeSnake / alpha02"
+   154→  },
+   155→  {
+   156→    id: "DN-003",
+   157→    marketplace: "Hansa Market",
+   158→    type: "Marketplace",
+   159→    addresses: ["16dvk7Xj4xMHgqAyfYhyRqMEQSJjpbCyg", "bc1qz0egckgp702uc7zs0gphuvvwulnyxdnvjluutq"],
+   160→    activePeriod: "2015-2017",
+   161→    estimatedVolume: 50000000,
+   162→    status: "seized",
+   163→    operator: "Unknown (Dutch Police honeypot)"
+   164→  },
+   165→  {
+   166→    id: "DN-004",
+   167→    marketplace: "Dream Market",
+   168→    type: "Marketplace",
+   169→    addresses: ["12oMfNjt5ik2FwHyhg8JKLAmHV3r5bJ1hr", "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"],
+   170→    activePeriod: "2013-2019",
+   171→    estimatedVolume: 250000000,
+   172→    status: "closed",
+   173→    operator: "SpeedStepper"
+   174→  },
+   175→  {
+   176→    id: "DN-005",
+   177→    marketplace: "Empire Market",
+   178→    type: "Marketplace",
+   179→    addresses: ["1BgKdUkFXAoqJSP7KJNv2QVHc4HUrpqVJn", "bc1qar0sa0rl40cg0pfkfwghr0pzwsqtu2a4ds7esl"],
+   180→    activePeriod: "2018-2020",
+   181→    estimatedVolume: 130000000,
+   182→    status: "exit-scam",
+   183→    operator: "Unknown"
+   184→  },
+   185→  {
+   186→    id: "DN-006",
+   187→    marketplace: "Wall Street Market",
+   188→    type: "Marketplace",
+   189→    addresses: ["1JwSSubhmg6iPtRjtyqhUYYH7bZg3Lfy1T", "bc1q9hdcxuvwlrlp7vclcd0e2xaakpldlwe0fq07qd"],
+   190→    activePeriod: "2016-2019",
+   191→    estimatedVolume: 30000000,
+   192→    status: "seized",
+   193→    operator: "Multiple administrators"
+   194→  },
+   195→  {
+   196→    id: "DN-007",
+   197→    marketplace: "Hydra",
+   198→    type: "Marketplace",
+   199→    addresses: ["1LTY2ygXFVGjmP9dQVuR1PQFUXFBvXX8Xn", "bc1q7cyrfmck2ffu2ud3rn5l5a8yv6f0chkpn0ezel"],
+   200→    activePeriod: "2015-2022",
+   201→    estimatedVolume: 5000000000,
+   202→    status: "seized",
+   203→    operator: "Russian-speaking operators"
+   204→  },
+   205→  {
+   206→    id: "DN-008",
+   207→    marketplace: "White House Market",
+   208→    type: "Marketplace",
+   209→    addresses: ["1F1tAaz5x1HUXrCNLbtMDqcw6o5GNn4xqX", "bc1qzm0qj0l8xyl0z9xqz0l8xyl0z9xqz0l8xyl0z"],
+   210→    activePeriod: "2019-2021",
+   211→    estimatedVolume: 50000000,
+   212→    status: "closed",
+   213→    operator: "Unknown (Monero-only)"
+   214→  }
+   215→];
+   216→
+   217→const SANCTIONED_ADDRESSES = [
+   218→  {
+   219→    id: "SD-001",
+   220→    entity: "Lazarus Group",
+   221→    country: "North Korea",
+   222→    addresses: ["NdQF9DmaRriBmPYjAvg5dJRiWDMAiHxKZL", "AKSTtvLYyqicW1VVVW1VW1VW1VW1VW1VW"],
+   223→    sanctionType: "OFAC SDN",
+   224→    dateListed: "2019-09-13",
+   225→    program: "DPRK Weapons Programs"
+   226→  },
+   227→  {
+   228→    id: "SD-002",
+   229→    entity: "Russian Election Interference",
+   230→    country: "Russia",
+   231→    addresses: ["1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb", "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy"],
+   232→    sanctionType: "OFAC SDN",
+   233→    dateListed: "2018-03-15",
+   234→    program: "Election Interference"
+   235→  },
+   236→  {
+   237→    id: "SD-003",
+   238→    entity: "Al-Qassam Brigades",
+   239→    country: "Palestine",
+   240→    addresses: ["1LVLLoQd0hPWGsJNVJpVKVtcQa6jcQQhtj", "bc1qxm0qj0l8xyl0z9xqz0l8xyl0z9xqz0l8xyl0z"],
+   241→    sanctionType: "OFAC SDN",
+   242→    dateListed: "2019-08-28",
+   243→    program: "Terrorist Financing"
+   244→  },
+   245→  {
+   246→    id: "SD-004",
+   247→    entity: "ISIS Fundraising",
+   248→    country: "Multiple",
+   249→    addresses: ["1HXz4kPWJ8vYvxAfnwFk5HCh8a8mWMPYdg", "bc1qhgdqj0l8xyl0z9xqz0l8xyl0z9xqz0l8xyl0z"],
+   250→    sanctionType: "OFAC SDN",
+   251→    dateListed: "2020-06-02",
+   252→    program: "Counter Terrorism"
+   253→  },
+   254→  {
+   255→    id: "SD-005",
+   256→    entity: "Suex OTC",
+   257→    country: "Czech Republic",
+   258→    addresses: ["3BJe7KFQoVBFQApJxHYm2BQnRyZZHqELDm", "0x1234567890abcdef1234567890abcdef12345678"],
+   259→    sanctionType: "OFAC SDN",
+   260→    dateListed: "2020-09-20",
+   261→    program: "Money Laundering"
+   262→  },
+   263→  {
+   264→    id: "SD-006",
+   265→    entity: "Chatex",
+   266→    country: "Latvia",
+   267→    addresses: ["bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh", "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd"],
+   268→    sanctionType: "OFAC SDN",
+   269→    dateListed: "2021-11-15",
+   270→    program: "Money Laundering"
+   271→  },
+   272→  {
+   273→    id: "SD-007",
+   274→    entity: "Tornado Cash",
+   275→    country: "Unknown",
+   276→    addresses: ["0x72212210f0363101C7A87eDF623D383E99bAdABd", "0xDf7352d7c6A92a8F3719C39248F332a4B9819502"],
+   277→    sanctionType: "OFAC SDN",
+   278→    dateListed: "2022-08-08",
+   279→    program: "Sanctions Evasion"
+   280→  },
+   281→  {
+   282→    id: "SD-008",
+   283→    entity: "Mixing Services - Blender.io",
+   284→    country: "Unknown",
+   285→    addresses: ["bc1qzm0qj0l8xyl0z9xqz0l8xyl0z9xqz0l8xyl0z", "0x9876543210fedcba9876543210fedcba98765432"],
+   286→    sanctionType: "OFAC SDN",
+   287→    dateListed: "2022-05-06",
+   288→    program: "Lazarus Group Support"
+   289→  }
+   290→];
+   291→
+   292→const EXCHANGE_HACK_ADDRESSES = [
+   293→  {
+   294→    id: "EH-001",
+   295→    exchange: "Mt. Gox",
+   296→    hackDate: "2014-02-24",
+   297→    lostAmount: 850000,
+   298→    currency: "BTC",
+   299→    addresses: ["1FeexV6bAHb8ybZiQLuDGuTKfNkc3L1Zn", "1AAgH6L13t6sgvqFftzJBoYGFdodLAHLjR"],
+   300→    status: "bankruptcy-proceedings",
+   301→    recovered: 200000
+   302→  },
+   303→  {
+   304→    id: "EH-002",
+   305→    exchange: "Bitfinex",
+   306→    hackDate: "2016-08-02",
+   307→    lostAmount: 119756,
+   308→    currency: "BTC",
+   309→    addresses: ["3A1orjzPMSdzHG4iQJUKYmzoJq3zRsbBX3", "1LdRcdxfbSnmCYYNdeYpUnz85YyVwKy3MT"],
+   310→    status: "partially-recovered",
+   311→    recovered: 119756
+   312→  },
+   313→  {
+   314→    id: "EH-003",
+   315→    exchange: "Coincheck",
+   316→    hackDate: "2018-01-26",
+   317→    lostAmount: 523000000,
+   318→    currency: "NEM/XEM",
+   319→    addresses: ["NDG2IZOQ3JTXN2FYKP7FQNOMXMR5VVAESJZXDYBY", "NAXYPFEYMPUCCKNZNSPXRNHQLEHW4YBNFQ2L67A5"],
+   320→    status: "partially-recovered",
+   321→    recovered: 344000000
+   322→  },
+   323→  {
+   324→    id: "EH-004",
+   325→    exchange: "Binance",
+   326→    hackDate: "2019-05-07",
+   327→    lostAmount: 7000,
+   328→    currency: "BTC",
+   329→    addresses: ["bc1qshflrj9mq2y52p8av8vt0mk0ttwnhwmq3zve0p", "bc1qadhp4e7cxe8j0qz0l8xyl0z9xqz0l8xyl0z"],
+   330→    status: "covered-by-SAFU",
+   331→    recovered: 7000
+   332→  },
+   333→  {
+   334→    id: "EH-005",
+   335→    exchange: "KuCoin",
+   336→    hackDate: "2020-09-25",
+   337→    lostAmount: 280000000,
+   338→    currency: "USD Mixed",
+   339→    addresses: ["0x1234567890abcdef1234567890abcdef12345678", "bc1q8jqtzhxz0l8xyl0z9xqz0l8xyl0z9xqz0l8xyl0z"],
+   340→    status: "partially-recovered",
+   341→    recovered: 222000000
+   342→  },
+   343→  {
+   344→    id: "EH-006",
+   345→    exchange: "Poly Network",
+   346→    hackDate: "2021-08-10",
+   347→    lostAmount: 611000000,
+   348→    currency: "USD Mixed",
+   349→    addresses: ["0xC8a65Fadf0e801DA04178CfB61cAc0C7E0aB0d5c", "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045"],
+   350→    status: "returned",
+   351→    recovered: 610000000
+   352→  },
+   353→  {
+   354→    id: "EH-007",
+   355→    exchange: "Ronin Bridge",
+   356→    hackDate: "2022-03-23",
+   357→    lostAmount: 625000000,
+   358→    currency: "USD (ETH/USDC)",
+   359→    addresses: ["0x09733cc0E9B0aDe94fb4b6B79F0b861Fc3dfCAc8", "0x95a31eeFedE2DdE8Ba55B31a302F1b5EdE5beF19"],
+   360→    status: "partial-trace",
+   361→    recovered: 30000000
+   362→  },
+   363→  {
+   364→    id: "EH-008",
+   365→    exchange: "FTX/Alameda",
+   366→    hackDate: "2022-11-11",
+   367→    lostAmount: 3200000000,
+   368→    currency: "USD Mixed",
+   369→    addresses: ["0xcEf0Eb21b4b92880152681C97BdCcaFccaCCB581", "0x66CeF8E5c60d35a3FC5DbFdEEbe6b21cF303d138"],
+   370→    status: "bankruptcy-proceedings",
+   371→    recovered: 500000000
+   372→  }
+   373→];
+   374→
+   375→// ============================================================================
+   376→// Utility Functions
+   377→// ============================================================================
+   378→
+   379→function generateBitcoinAddress(): string {
+   380→  const chars = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+   381→  let result = '1';
+   382→  for (let i = 0; i < 33; i++) {
+   383→    result += chars[Math.floor(Math.random() * chars.length)];
+   384→  }
+   385→  return result;
+   386→}
+   387→
+   388→function generateEthereumAddress(): string {
+   389→  const chars = '0123456789abcdef';
+   390→  let result = '0x';
+   391→  for (let i = 0; i < 40; i++) {
+   392→    result += chars[Math.floor(Math.random() * chars.length)];
+   393→  }
+   394→  return result;
+   395→}
+   396→
+   397→function generateTxHash(): string {
+   398→  const chars = '0123456789abcdef';
+   399→  let result = '';
+   400→  for (let i = 0; i < 64; i++) {
+   401→    result += chars[Math.floor(Math.random() * chars.length)];
+   402→  }
+   403→  return result;
+   404→}
+   405→
+   406→function formatCryptoAmount(amount: number): string {
+   407→  if (amount >= 1000000) return `${(amount / 1000000).toFixed(2)}M`;
+   408→  if (amount >= 1000) return `${(amount / 1000).toFixed(2)}K`;
+   409→  return amount.toFixed(4);
+   410→}
+   411→
+   412→function calculateRiskScore(baseScore: number, factors: string[]): number {
+   413→  let score = baseScore;
+   414→  
+   415→  // Risk factor multipliers
+   416→  const riskFactors: Record<string, number> = {
+   417→    'ransomware_contact': 25,
+   418→    'darknet_association': 30,
+   419→    'sanctioned_entity': 40,
+   420→    'mixing_service': 20,
+   421→    'exchange_hack': 15,
+   422→    'high_volume_anomaly': 10,
+   423→    'rapid_movement': 15,
+   424→    'privacy_coin_conversion': 10,
+   425→    'peeling_chain': 20,
+   426→    'structuring_pattern': 25,
+   427→    'new_address': 5,
+   428→    'zero_balance': -10,
+   429→    'exchange_deposit': -5,
+   430→    'known_entity': -15
+   431→  };
+   432→
+   433→  for (const factor of factors) {
+   434→    score += riskFactors[factor] || 0;
+   435→  }
+   436→
+   437→  return Math.max(0, Math.min(100, score));
+   438→}
+   439→
+   440→function getRiskLevel(score: number): { level: string; color: string } {
+   441→  if (score >= 80) return { level: 'Critical', color: '#dc2626' };
+   442→  if (score >= 60) return { level: 'High', color: '#ea580c' };
+   443→  if (score >= 40) return { level: 'Medium', color: '#ca8a04' };
+   444→  if (score >= 20) return { level: 'Low', color: '#16a34a' };
+   445→  return { level: 'Minimal', color: '#2563eb' };
+   446→}
+   447→
+   448→// ============================================================================
+   449→// Wallet Analysis Functions
+   450→// ============================================================================
+   451→
+   452→async function analyzeWallet(request: WalletAnalysisRequest) {
+   453→  const { address, blockchain, depth = 3 } = request;
+   454→  
+   455→  // Simulated wallet data based on blockchain type
+   456→  const isBitcoinLike = ['bitcoin', 'litecoin', 'dogecoin'].includes(blockchain);
+   457→  
+   458→  const balance = Math.random() * 100 * (isBitcoinLike ? 1 : 1000);
+   459→  const totalReceived = balance + Math.random() * 500 * (isBitcoinLike ? 1 : 10000);
+   460→  const totalSent = totalReceived * (0.3 + Math.random() * 0.6);
+   461→  const txCount = Math.floor(Math.random() * 1000) + 10;
+   462→  const firstSeen = new Date(Date.now() - Math.random() * 365 * 24 * 60 * 60 * 1000).toISOString();
+   463→  const lastActive = new Date(Date.now() - Math.random() * 30 * 24 * 60 * 60 * 1000).toISOString();
+   464→
+   465→  // Generate simulated transactions
+   466→  const transactions = [];
+   467→  for (let i = 0; i < Math.min(txCount, 20); i++) {
+   468→    transactions.push({
+   469→      txHash: generateTxHash(),
+   470→      timestamp: new Date(Date.now() - Math.random() * 365 * 24 * 60 * 60 * 1000).toISOString(),
+   471→      amount: +(Math.random() * 10).toFixed(8),
+   472→      direction: Math.random() > 0.5 ? 'in' : 'out',
+   473→      from: isBitcoinLike ? generateBitcoinAddress() : generateEthereumAddress(),
+   474→      to: isBitcoinLike ? generateBitcoinAddress() : generateEthereumAddress(),
+   475→      confirmations: Math.floor(Math.random() * 700000),
+   476→      fee: isBitcoinLike ? +(Math.random() * 0.001).toFixed(8) : +(Math.random() * 0.01).toFixed(8)
+   477→    });
+   478→  }
+   479→
+   480→  // UTXO analysis (for Bitcoin-like chains)
+   481→  let utxoAnalysis = null;
+   482→  if (isBitcoinLike) {
+   483→    utxoAnalysis = {
+   484→      totalUTXOs: Math.floor(Math.random() * 50) + 1,
+   485→      largestUTXO: +(Math.random() * 5).toFixed(8),
+   486→      smallestUTXO: +(Math.random() * 0.001).toFixed(8),
+   487→      averageUTXOSize: +(Math.random() * 0.5).toFixed(8),
+   488→      utxoDistribution: Array.from({ length: 5 }, () => ({
+   489→        range: `${Math.floor(Math.random() * 10)}-${Math.floor(Math.random() * 10 + 10)} BTC`,
+   490→        count: Math.floor(Math.random() * 20)
+   491→      })),
+   492→      dustUTXOs: Math.floor(Math.random() * 10)
+   493→    };
+   494→  }
+   495→
+   496→  // Risk indicators
+   497→  const riskIndicators = [];
+   498→  if (balance > 1000 && txCount < 50) riskIndicators.push('High-value low-activity');
+   499→  if (txCount > 500) riskIndicators.push('High-frequency activity');
+   500→  if (totalSent / totalReceived < 0.1) riskIndicators.push('Accumulation pattern');
+   501→  if (Math.random() > 0.8) riskIndicators.push('Potential mixing activity');
+   502→  
+   503→  // Check against known databases
+   504→  const databaseMatches = [];
+   505→  for (const rw of RANSOMWARE_ADDRESSES) {
+   506→    if (rw.addresses.includes(address)) databaseMatches.push({ type: 'ransomware', match: rw.name });
+   507→  }
+   508→  for (const dn of DARKNET_MARKETPLACE_WALLETS) {
+   509→    if (dn.addresses.includes(address)) databaseMatches.push({ type: 'darknet', match: dn.marketplace });
+   510→  }
+   511→  for (const sd of SANCTIONED_ADDRESSES) {
+   512→    if (sd.addresses.includes(address)) databaseMatches.push({ type: 'sanctioned', match: sd.entity });
+   513→  }
+   514→
+   515→  return {
+   516→    success: true,
+   517→    timestamp: new Date().toISOString(),
+   518→    analysis: {
+   519→      address,
+   520→      blockchain,
+   521→      summary: {
+   522→        balance,
+   523→        totalReceived,
+   524→        totalSent,
+   525→        txCount,
+   526→        firstSeen,
+   527→        lastActive
+   528→      },
+   529→      transactions: transactions.sort((a, b) => 
+   530→        new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+   531→      ),
+   532→      utxoAnalysis,
+   533→      riskIndicators,
+   534→      databaseMatches,
+   535→      addressType: balance > 100 ? 'whale' : balance > 1 ? 'retail' : 'micro',
+   536→      activityLevel: txCount > 500 ? 'very_high' : txCount > 100 ? 'high' : txCount > 20 ? 'medium' : 'low'
+   537→    }
+   538→  };
+   539→}
+   540→
+   541→// ============================================================================
+   542→// Transaction Tracing Functions
+   543→// ============================================================================
+   544→
+   545→async function traceTransaction(request: TransactionTraceRequest) {
+   546→  const { txHash, address, maxDepth = 5, includeInternal = false } = request;
+   547→  
+   548→  const sourceId = txHash || address || generateTxHash();
+   549→  
+   550→  // Build transaction graph
+   551→  const nodes: any[] = [];
+   552→  const edges: any[] = [];
+   553→
+   554→  // Root node
+   555→  nodes.push({
+   556→    id: 'root',
+   557→    label: txHash ? `TX: ${txHash.substring(0, 16)}...` : `Addr: ${address?.substring(0, 16)}...`,
+   558→    type: 'root',
+   559→    value: Math.random() * 100
+   560→  });
+   561→
+   562→  // Generate trace tree
+   563→  const nodeCount = Math.min(maxDepth * 5, 25);
+   564→  for (let i = 0; i < nodeCount; i++) {
+   565→    const nodeId = `node_${i}`;
+   566→    const isBitcoin = Math.random() > 0.5;
+   567→    
+   568→    nodes.push({
+   569→      id: nodeId,
+   570→      label: isBitcoin ? generateBitcoinAddress() : generateEthereumAddress(),
+   571→      type: ['input', 'output', 'intermediate', 'mixer', 'exchange'][Math.floor(Math.random() * 5)],
+   572→      value: Math.random() * 50,
+   573→      riskScore: Math.floor(Math.random() * 100)
+   574→    });
+   575→
+   576→    edges.push({
+   577→      from: i === 0 ? 'root' : `node_${Math.floor(Math.random() * i)}`,
+   578→      to: nodeId,
+   579→      value: +(Math.random() * 10).toFixed(4),
+   580→      label: formatCryptoAmount(Math.random() * 10),
+   581→      timestamp: new Date(Date.now() - Math.random() * 180 * 24 * 60 * 60 * 1000).toISOString()
+   582→    });
+   583→  }
+   584→
+   585→  // Trace path analysis
+   586→  const tracePaths = [];
+   587→  for (let p = 0; p < 3; p++) {
+   588→    const pathLength = Math.floor(Math.random() * 5) + 2;
+   589→    const path = [sourceId];
+   590→    for (let j = 0; j < pathLength; j++) {
+   591→      path.push(generateTxHash());
+   592→    }
+   593→    tracePaths.push({
+   594→      pathId: `path_${p}`,
+   595→      hops: path.length,
+   596→      totalValue: +(Math.random() * 100).toFixed(4),
+   597→      path,
+   598→      involvesMixing: Math.random() > 0.7,
+   599→      involvesExchange: Math.random() > 0.6
+   600→    });
+   601→  }
+   602→
+   603→  // Taint analysis
+   604→  const taintAnalysis = {
+   605→    directTaint: +(Math.random() * 100).toFixed(2),
+   606→    indirectTaint: +(Math.random() * 50).toFixed(2),
+   607→    taintSources: [],
+   608→    taintPropagation: []
+   609→  };
+   610→
+   611→  if (Math.random() > 0.6) {
+   612→    taintAnalysis.taintSources.push({
+   613→      source: RANSOMWARE_ADDRESSES[Math.floor(Math.random() * RANSOMWARE_ADDRESSES.length)].name,
+   614→      taintPercentage: +(Math.random() * 30).toFixed(2)
+   615→    });
+   616→  }
+   617→
+   618→  // Fund flow summary
+   619→  const fundFlow = {
+   620→    totalTraced: +(Math.random() * 500).toFixed(4),
+   621→    endpoints: {
+   622→      exchanges: Math.floor(Math.random() * 5),
+   623→      mixers: Math.floor(Math.random() * 3),
+   624→      privateWallets: Math.floor(Math.random() * 10),
+   625→      unknown: Math.floor(Math.random() * 8)
+   626→    },
+   627→    estimatedTimeToCashout: `${Math.floor(Math.random() * 72)} hours`
+   628→  };
+   629→
+   630→  return {
+   631→    success: true,
+   632→    timestamp: new Date().toISOString(),
+   633→    trace: {
+   634→      sourceId,
+   635→      graph: { nodes, edges },
+   636→      tracePaths,
+   637→      taintAnalysis,
+   638→      fundFlow,
+   639→      depthReached: maxDepth,
+   640→      confidence: +(0.7 + Math.random() * 0.3).toFixed(2)
+   641→    }
+   642→  };
+   643→}
+   644→
+   645→// ============================================================================
+   646→// Address Clustering Functions
+   647→// ============================================================================
+   648→
+   649→async function clusterAddresses(request: AddressClusterRequest) {
+   650→  const { addresses, heuristic = 'all', threshold = 0.8 } = request;
+   651→
+   652→  // Simulated clustering results
+   653→  const clusters: any[] = [];
+   654→  
+   655→  // Generate clusters based on input addresses
+   656→  const clusterCount = Math.min(addresses.length, Math.ceil(addresses.length / 2));
+   657→  
+   658→  for (let c = 0; c < clusterCount; c++) {
+   659→    const clusterAddresses = addresses.filter((_, idx) => idx % clusterCount === c);
+   660→    if (clusterAddresses.length === 0) continue;
+   661→
+   662→    const cluster = {
+   663→      clusterId: `CLUSTER-${String(c + 1).padStart(4, '0')}`,
+   664→      addresses: [...clusterAddresses],
+   665→      // Add some additional discovered addresses
+   666→      discoveredAddresses: Array.from({ length: Math.floor(Math.random() * 5) }, () => 
+   667→        Math.random() > 0.5 ? generateBitcoinAddress() : generateEthereumAddress()
+   668→      ),
+   669→      confidence: +(threshold + Math.random() * (1 - threshold)).toFixed(2),
+   670→      heuristicsApplied: [],
+   671→      metadata: {}
+   672→    };
+   673→
+   674→    // Apply heuristics
+   675→    if (['multi-input', 'all'].includes(heuristic)) {
+   676→      cluster.heuristicsApplied.push('multi-input');
+   677→      cluster.metadata.multiInputLinks = Math.floor(Math.random() * 20);
+   678→    }
+   679→    if (['change-address', 'all'].includes(heuristic)) {
+   680→      cluster.heuristicsApplied.push('change-address-detection');
+   681→      cluster.metadata.changePatterns = Math.floor(Math.random() * 15);
+   682→    }
+   683→    if (['coinjoin', 'all'].includes(heuristic)) {
+   684→      cluster.heuristicsApplied.push('coinjoin-participation');
+   685→      cluster.metadata.coinjoinRounds = Math.floor(Math.random() * 10);
+   686→    }
+   687→
+   688→    // Cluster attribution
+   689→    const attributions = ['unknown', 'exchange', 'merchant', 'mining_pool', 'mixer', 'gambling'];
+   690→    cluster.attribution = attributions[Math.floor(Math.random() * attributions.length)];
+   691→
+   692→    // Risk assessment
+   693→    cluster.riskScore = Math.floor(Math.random() * 100);
+   694→
+   695→    clusters.push(cluster);
+   696→  }
+   697→
+   698→  // Entity resolution hints
+   699→  const entityHints = [];
+   700→  if (Math.random() > 0.5) {
+   701→    entityHints.push({
+   702→      entityId: `ENTITY-${generateTxHash().substring(0, 8)}`,
+   703→      possibleIdentity: ['Binance Hot Wallet', 'Coinbase Exchange', 'Unknown Mining Pool', 'Darknet Vendor'][Math.floor(Math.random() * 4)],
+   704→      confidence: +(0.5 + Math.random() * 0.5).toFixed(2),
+   705→      evidenceTypes: ['address_reuse', 'timing_patterns', 'value_correlation']
+   706→    });
+   707→  }
+   708→
+   709→  return {
+   710→    success: true,
+   711→    timestamp: new Date().toISOString(),
+   712→    clustering: {
+   713→      inputAddresses: addresses,
+   714→      heuristic: heuristic,
+   715→      threshold: threshold,
+   716→      clusters,
+   717→      totalClusters: clusters.length,
+   718→      unclusteredAddresses: addresses.length - clusters.reduce((sum, c) => sum + c.addresses.length, 0),
+   719→      entityHints
+   720→    }
+   721→  };
+   722→}
+   723→
+   724→// ============================================================================
+   725→// Risk Scoring Functions
+   726→// ============================================================================
+   727→
+   728→async function calculateRiskScore(request: RiskScoreRequest) {
+   729→  const { address, includeHistory = false, scoringModel = 'advanced' } = request;
+   730→
+   731→  // Base risk factors
+   732→  const detectedFactors: string[] = [];
+   733→  let baseScore = 15;
+   734→
+   735→  // Check against all databases
+   736→  const databaseHits: any[] = [];
+   737→  
+   738→  for (const rw of RANSOMWARE_ADDRESSES) {
+   739→    if (rw.addresses.includes(address)) {
+   740→      detectedFactors.push('ransomware_contact');
+   741→      databaseHits.push({ database: 'ransomware', entry: rw.name, severity: 'critical' });
+   742→      baseScore += 30;
+   743→    }
+   744→  }
+   745→
+   746→  for (const dn of DARKNET_MARKETPLACE_WALLETS) {
+   747→    if (dn.addresses.includes(address)) {
+   748→      detectedFactors.push('darknet_association');
+   749→      databaseHits.push({ database: 'darknet', entry: dn.marketplace, severity: 'critical' });
+   750→      baseScore += 35;
+   751→    }
+   752→  }
+   753→
+   754→  for (const sd of SANCTIONED_ADDRESSES) {
+   755→    if (sd.addresses.includes(address)) {
+   756→      detectedFactors.push('sanctioned_entity');
+   757→      databaseHits.push({ database: 'sanctions', entry: sd.entity, severity: 'critical' });
+   758→      baseScore += 40;
+   759→    }
+   760→  }
+   761→
+   762→  for (const eh of EXCHANGE_HACK_ADDRESSES) {
+   763→    if (eh.addresses.includes(address)) {
+   764→      detectedFactors.push('exchange_hack');
+   765→      databaseHits.push({ database: 'exchange-hacks', entry: eh.exchange, severity: 'high' });
+   766→      baseScore += 20;
+   767→    }
+   768→  }
+   769→
+   770→  // Simulated behavioral analysis
+   771→  if (Math.random() > 0.7) {
+   772→    detectedFactors.push('mixing_service');
+   773→    databaseHits.push({ database: 'behavioral', entry: 'Potential mixer interaction', severity: 'high' });
+   774→  }
+   775→  if (Math.random() > 0.8) {
+   776→    detectedFactors.push('peeling_chain');
+   777→    databaseHits.push({ database: 'behavioral', entry: 'Peeling chain pattern detected', severity: 'medium' });
+   778→  }
+   779→  if (Math.random() > 0.85) {
+   780→    detectedFactors.push('structuring_pattern');
+   781→    databaseHits.push({ database: 'behavioral', entry: 'Structuring pattern detected', severity: 'medium' });
+   782→  }
+   783→
+   784→  // Calculate final score
+   785→  const finalScore = calculateRiskScore(baseScore, detectedFactors);
+   786→  const riskLevel = getRiskLevel(finalScore);
+   787→
+   788→  // Score breakdown by category
+   789→  const scoreBreakdown = {
+   790→    databaseExposure: Math.min(databaseHits.length * 15, 50),
+   791→    behavioralRisk: detectedFactors.filter(f => f.includes('pattern') || f.includes('chain')).length * 10,
+   792→    networkProximity: Math.floor(Math.random() * 20),
+   793→    historicalContext: includeHistory ? Math.floor(Math.random() * 15) : 0
+   794→  };
+   795→
+   796→  // Recommendations
+   797→  const recommendations: string[] = [];
+   798→  if (finalScore >= 60) {
+   799→    recommendations.push('Immediate enhanced due diligence required');
+   800→    recommendations.push('Consider blocking or flagging this address');
+   801→  }
+   802→  if (finalScore >= 40) {
+   803→    recommendations.push('Additional documentation recommended');
+   804→  }
+   805→  if (databaseHits.some(h => h.severity === 'critical')) {
+   806→    recommendations.push('Regulatory reporting may be required');
+   807→  }
+   808→
+   809→  return {
+   810→    success: true,
+   811→    timestamp: new Date().toISOString(),
+   812→    riskAssessment: {
+   813→      address,
+   814→      overallScore: finalScore,
+   815→      riskLevel: riskLevel.level,
+   816→      riskColor: riskLevel.color,
+   817→      scoringModel,
+   818→      detectedFactors,
+   819→      databaseHits,
+   820→      scoreBreakdown,
+   821→      recommendations,
+   822→      reviewStatus: finalScore >= 60 ? 'escalate' : finalScore >= 40 ? 'review' : 'acceptable'
+   823→    }
+   824→  };
+   825→}
+   826→
+   827→// ============================================================================
+   828→// Blockchain Statistics
+   829→// ============================================================================
+   830→
+   831→function getBlockchainStats() {
+   832→  return {
+   833→    success: true,
+   834→    timestamp: new Date().toISOString(),
+   835→    networks: {
+   836→      bitcoin: {
+   837→        currentBlockHeight: 825000 + Math.floor(Math.random() * 1000),
+   838→        difficulty: 71538096914668.6,
+   839→        hashRate: '600 EH/s',
+   840→        totalSupply: 19500000 + Math.floor(Math.random() * 100000),
+   841→        marketCap: 1300000000000,
+   842→        priceUsd: 67000 + Math.floor(Math.random() * 2000),
+   843→        dailyTransactions: 350000 + Math.floor(Math.random() * 50000),
+   844→        avgFee: 2.5 + Math.random() * 5,
+   845→        mempoolSize: 150000 + Math.floor(Math.random() * 100000),
+   846→        nextDifficultyAdjustment: 'in ~12 hours'
+   847→      },
+   848→      ethereum: {
+   849→        currentBlockHeight: 19000000 + Math.floor(Math.random() * 100000),
+   850→        gasPrice: 25 + Math.floor(Math.random() * 30),
+   851→        totalSupply: 120200000,
+   852→        marketCap: 450000000000,
+   853→        priceUsd: 3700 + Math.floor(Math.random() * 300),
+   854→        dailyTransactions: 1100000 + Math.floor(Math.random() * 200000),
+   855→        avgFee: 1.5 + Math.random() * 3,
+   856→        stakedEth: 28000000 + Math.floor(Math.random() * 2000000),
+   857→        burnRate: '800 ETH/day'
+   858→      },
+   859→      litecoin: {
+   860→        currentBlockHeight: 2550000 + Math.floor(Math.random() * 10000),
+   861→        difficulty: 22000000,
+   862→        hashRate: '750 PH/s',
+   863→        totalSupply: 87000000,
+   864→        marketCap: 6500000000,
+   865→        priceUsd: 85 + Math.floor(Math.random() * 10),
+   866→        dailyTransactions: 100000 + Math.floor(Math.random() * 20000)
+   867→      },
+   868→      monero: {
+   869→        currentBlockHeight: 3010000 + Math.floor(Math.random() * 50000),
+   870→        difficulty: 350000000000,
+   871→        hashRate: '2.5 GH/s',
+   872→        totalSupply: 18400000,
+   873→        marketCap: 4200000000,
+   874→        priceUsd: 225 + Math.floor(Math.random() * 25),
+   875→        ringSize: 16,
+   876→        dailyTransactions: 25000 + Math.floor(Math.random() * 5000)
+   877→      }
+   878→    },
+   879→    defiStats: {
+   880→      totalValueLocked: 85000000000,
+   881→      topProtocols: [
+   882→        { name: 'Lido', tvl: 23500000000, change24h: '+2.3%' },
+   883→        { name: 'MakerDAO', tvl: 7800000000, change24h: '-0.5%' },
+   884→        { name: 'Aave', tvl: 12100000000, change24h: '+1.8%' },
+   885→        { name: 'Curve', tvl: 4200000000, change24h: '-1.2%' },
+   886→        { name: 'Uniswap', tvl: 5500000000, change24h: '+3.1%' }
+   887→      ]
+   888→    },
+   889→    nftStats: {
+   890→      totalVolume24h: 15000000,
+   891→      topCollections: [
+   892→        { name: 'Bored Ape Yacht Club', floorPrice: 28.5, volume24h: 1200000 },
+   893→        { name: 'CryptoPunks', floorPrice: 58.2, volume24h: 850000 },
+   894→        { name: 'Azuki', floorPrice: 9.8, volume24h: 620000 }
+   895→      ]
+   896→    }
+   897→  };
+   898→}
+   899→
+   900→// ============================================================================
+   901→// Forensics Report Generation
+   902→// ============================================================================
+   903→
+   904→async function generateForensicsReport(request: ForensicsReportRequest) {
+   905→  const { targetAddress, scope, includeGraphData = false, timeRange } = request;
+   906→
+   907→  // Basic analysis
+   908→  const walletAnalysis = await analyzeWallet({
+   909→    address: targetAddress,
+   910→    blockchain: targetAddress.startsWith('0x') ? 'ethereum' : 'bitcoin'
+   911→  });
+   912→
+   913→  // Risk assessment
+   914→  const riskAssessment = await calculateRiskScore({
+   915→    address: targetAddress,
+   916→    includeHistory: scope !== 'basic',
+   917→    scoringModel: 'advanced'
+   918→  });
+   919→
+   920→  // Transaction tracing
+   921→  const transactionTrace = await traceTransaction({
+   922→    address: targetAddress,
+   923→    maxDepth: scope === 'comprehensive' ? 10 : 5
+   924→  });
+   925→
+   926→  // Build report sections
+   927→  const reportSections = [
+   928→    {
+   929→      title: 'Executive Summary',
+   930→      content: `Forensic analysis of cryptocurrency address ${targetAddress}. This ${scope} investigation was conducted on ${new Date().toISOString()}.`,
+   931→      findings: [
+   932→        `Overall Risk Level: ${riskAssessment.riskAssessment.riskLevel}`,
+   933→        `Total Transactions Analyzed: ${walletAnalysis.analysis.summary.txCount}`,
+   934→        `Database Matches Found: ${riskAssessment.riskAssessment.databaseHits.length}`
+   935→      ],
+   936→      priority: 'high'
+   937→    },
+   938→    {
+   939→      title: 'Wallet Profile Analysis',
+   940→      content: 'Detailed examination of wallet characteristics and behavior patterns.',
+   941→      data: walletAnalysis.analysis,
+   942→      priority: 'high'
+   943→    },
+   944→    {
+   945→      title: 'Risk Assessment Findings',
+   946→      content: 'Comprehensive risk evaluation based on multiple factors.',
+   947→      data: riskAssessment.riskAssessment,
+   948→      priority: 'critical'
+   949→    },
+   950→    {
+   951→      title: 'Transaction Flow Analysis',
+   952→      content: 'Trace of fund movements and associated addresses.',
+   953→      data: transactionTrace.trace,
+   954→      priority: scope === 'basic' ? 'low' : 'high'
+   955→    }
+   956→  ];
+   957→
+   958→  // Add advanced sections for comprehensive reports
+   959→  if (scope === 'standard' || scope === 'comprehensive') {
+   960→    reportSections.push(
+   961→      {
+   962→        title: 'Network Proximity Analysis',
+   963→        content: 'Analysis of connections to known high-risk entities.',
+   964→        data: {
+   965→          proximityToSanctionedEntities: Math.random() > 0.7 ? 'Detected' : 'None found',
+   966→          proximityToDarknetMarkets: Math.random() > 0.6 ? 'Detected' : 'None found',
+   967→          proximityToMixers: Math.random() > 0.5 ? 'Detected' : 'None found'
+   968→        },
+   969→        priority: 'medium'
+   970→      }
+   971→    );
+   972→  }
+   973→
+   974→  if (scope === 'comprehensive') {
+   975→    reportSections.push(
+   976→      {
+   977→        title: 'Temporal Analysis',
+   978→        content: 'Time-based patterns in wallet activity.',
+   979→        data: {
+   980→          activityHeatmap: 'Generated',
+   981→          peakActivityHours: [9, 14, 18, 22],
+   982→          timezoneEstimation: 'UTC+0 to UTC+3',
+   983→          automatedBehaviorIndicators: Math.random() > 0.6 ? 'Possible' : 'Unlikely'
+   984→        },
+   985→        priority: 'medium'
+   986→      },
+   987→      {
+   988→        title: 'OSINT Correlations',
+   989→        content: 'Open-source intelligence correlations.',
+   990→        data: {
+   991→          blockchainExplorerTags: ['Unknown'],
+   992→          socialMediaCorrelations: Math.random() > 0.8 ? 'Found matches' : 'No matches',
+   993→          leakedDatabaseCrossReference: Math.random() > 0.9 ? 'Match found' : 'No matches'
+   994→        },
+   995→        priority: 'low'
+   996→      }
+   997→    );
+   998→  }
+   999→
+  1000→  // Final determination
+  1001→  const determinations = ['Clean', 'Suspicious', 'High-Risk', 'Critical'];
+  1002→  const weights = [0.1, 0.3, 0.4, 0.2];
+  1003→  let random = Math.random();
+  1004→  let determination = determinations[0];
+  1005→  let cumulativeWeight = 0;
+  1006→  for (let i = 0; i < determinations.length; i++) {
+  1007→    cumulativeWeight += weights[i];
+  1008→    if (random <= cumulativeWeight) {
+  1009→      determination = determinations[i];
+  1010→      break;
+  1011→    }
+  1012→  }
+  1013→
+  1014→  // Override based on actual risk score
+  1015→  if (riskAssessment.riskAssessment.overallScore >= 80) determination = 'Critical';
+  1016→  else if (riskAssessment.riskAssessment.overallScore >= 60) determination = 'High-Risk';
+  1017→
+  1018→  return {
+  1019→    success: true,
+  1020→    timestamp: new Date().toISOString(),
+  1021→    report: {
+  1022→      reportId: `FR-${generateTxHash().substring(0, 12).toUpperCase()}`,
+  1023→      targetAddress,
+  1024→      scope,
+  1025→      generatedAt: new Date().toISOString(),
+  1026→      analyst: 'SECURITI Automated System v2.0',
+  1027→      classification: determination,
+  1028→      confidence: +(0.85 + Math.random() * 0.14).toFixed(2),
+  1029→      sections: reportSections,
+  1030→      graphData: includeGraphData ? transactionTrace.trace.graph : null,
+  1031→      summary: {
+  1032→        totalFindings: reportSections.reduce((sum, s) => sum + (s.findings?.length || 0), 0),
+  1033→        criticalFindings: reportSections.filter(s => s.priority === 'critical').length,
+  1034→        recommendations: riskAssessment.riskAssessment.recommendations,
+  1035→        nextReviewDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
+  1036→      }
+  1037→    }
+  1038→  };
+  1039→}
+  1040→
+  1041→// ============================================================================
+  1042→// HTTP Server Setup
+  1043→// ============================================================================
+  1044→
+  1045→// ============================================================================
+  1046→// REAL EXTERNAL API INTEGRATIONS - Blockchain & Crypto
+  1047→// ============================================================================
+  1048→
+  1049→/**
+  1050→ * REAL API: blockchain.info - Bitcoin Balance Check
+  1051→ * Fetches Bitcoin wallet balance from blockchain.info
+  1052→ * URL: https://blockchain.info/q/addressbalance/<addr>
+  1053→ */
+  1054→async function fetchBitcoinBalance(address: string): Promise<unknown> {
+  1055→  try {
+  1056→    const response = await fetch(
+  1057→      `https://blockchain.info/q/addressbalance/${encodeURIComponent(address)}`,
+  1058→      { signal: AbortSignal.timeout(15000) }
+  1059→    );
+  1060→    
+  1061→    if (!response.ok) return null;
+  1062→    const balance = await response.text();
+  1063→    
+  1064→    // blockchain.info returns balance in satoshis (as text)
+  1065→    return {
+  1066→      address,
+  1067→      balanceSatoshis: parseInt(balance, 10),
+  1068→      balanceBTC: parseInt(balance, 10) / 100000000,
+  1069→      source: 'blockchain.info (REAL)'
+  1070→    };
+  1071→  } catch (error) {
+  1072→    console.log('[API] blockchain.info fetch failed:', error instanceof Error ? error.message : error);
+  1073→    return null;
+  1074→  }
+  1075→}
+  1076→
+  1077→/**
+  1078→ * REAL API: blockchain.info - Address Details
+  1079→ * Fetches detailed information about a Bitcoin address
+  1080→ */
+  1081→async function fetchBitcoinAddressDetails(address: string): Promise<unknown> {
+  1082→  try {
+  1083→    const response = await fetch(
+  1084→      `https://blockchain.info/rawaddr/${encodeURIComponent(address)}?limit=50`,
+  1085→      { 
+  1086→        headers: { 'User-Agent': 'SECURITI-CryptoTracker/2.0' },
+  1087→        signal: AbortSignal.timeout(20000)
+  1088→      }
+  1089→    );
+  1090→    
+  1091→    if (!response.ok) return null;
+  1092→    return await response.json();
+  1093→  } catch (error) {
+  1094→    console.log('[API] Bitcoin address details failed:', error instanceof Error ? error.message : error);
+  1095→    return null;
+  1096→  }
+  1097→}
+  1098→
+  1099→/**
+  1100→ * REAL API: Etherscan.io - Ethereum Balance Check
+  1101→ * Fetches Ethereum wallet balance from Etherscan
+  1102→ * URL: https://api.etherscan.io/api?module=account&action=balance&address=<addr>
+  1103→ */
+  1104→async function fetchEthereumBalance(address: string): Promise<unknown> {
+  1105→  const apiKey = process.env.ETHERSCAN_API_KEY || '';
+  1106→  
+  1107→  try {
+  1108→    let url = `https://api.etherscan.io/api?module=account&action=balance&address=${encodeURIComponent(address)}`;
+  1109→    if (apiKey) url += `&apikey=${apiKey}`;
+  1110→    
+  1111→    const response = await fetch(url, {
+  1112→      headers: { 'User-Agent': 'SECURITI-CryptoTracker/2.0' },
+  1113→      signal: AbortSignal.timeout(15000)
+  1114→    });
+  1115→    
+  1116→    if (!response.ok) return null;
+  1117→    const data = await response.json();
+  1118→    
+  1119→    // Etherscan returns balance in Wei as string
+  1120→    if (data.status === '1' && data.result) {
+  1121→      return {
+  1122→        address,
+  1123→        balanceWei: data.result,
+  1124→        balanceETH: parseInt(data.result, 10) / 1e18,
+  1125→        source: 'Etherscan.io (REAL)'
+  1126→      };
+  1127→    }
+  1128→    
+  1129→    return data;
+  1130→  } catch (error) {
+  1131→    console.log('[API] Etherscan fetch failed:', error instanceof Error ? error.message : error);
+  1132→    return null;
+  1133→  }
+  1134→}
+  1135→
+  1136→/**
+  1137→ * REAL API: Etherscan.io - Transaction List
+  1138→ * Fetches recent transactions for an Ethereum address
+  1139→ */
+  1140→async function fetchEthereumTransactions(address: string): Promise<unknown> {
+  1141→  const apiKey = process.env.ETHERSCAN_API_KEY || '';
+  1142→  
+  1143→  try {
+  1144→    let url = `https://api.etherscan.io/api?module=account&action=txlist&address=${encodeURIComponent(address)}&startblock=0&endblock=99999999&page=1&offset=20&sort=desc`;
+  1145→    if (apiKey) url += `&apikey=${apiKey}`;
+  1146→    
+  1147→    const response = await fetch(url, {
+  1148→      headers: { 'User-Agent': 'SECURITI-CryptoTracker/2.0' },
+  1149→      signal: AbortSignal.timeout(20000)
+  1150→    });
+  1151→    
+  1152→    if (!response.ok) return null;
+  1153→    return await response.json();
+  1154→  } catch (error) {
+  1155→    console.log('[API] Etherscan tx list failed:', error instanceof Error ? error.message : error);
+  1156→    return null;
+  1157→  }
+  1158→}
+  1159→
+  1160→/**
+  1161→ * Aggregate blockchain intelligence from multiple sources
+  1162→ */
+  1163→async function aggregateBlockchainIntel(btcAddress?: string, ethAddress?: string): Promise<{
+  1164→  bitcoinBalance: unknown;
+  1165→  bitcoinDetails: unknown;
+  1166→  ethereumBalance: unknown;
+  1167→  ethereumTransactions: unknown;
+  1168→}> {
+  1169→  const [bitcoinBalance, bitcoinDetails, ethereumBalance, ethereumTransactions] = await Promise.allSettled([
+  1170→    btcAddress ? fetchBitcoinBalance(btcAddress) : Promise.resolve(null),
+  1171→    btcAddress ? fetchBitcoinAddressDetails(btcAddress) : Promise.resolve(null),
+  1172→    ethAddress ? fetchEthereumBalance(ethAddress) : Promise.resolve(null),
+  1173→    ethAddress ? fetchEthereumTransactions(ethAddress) : Promise.resolve(null)
+  1174→  ]);
+  1175→
+  1176→  return {
+  1177→    bitcoinBalance: bitcoinBalance.status === 'fulfilled' ? bitcoinBalance.value : null,
+  1178→    bitcoinDetails: bitcoinDetails.status === 'fulfilled' ? bitcoinDetails.value : null,
+  1179→    ethereumBalance: ethereumBalance.status === 'fulfilled' ? ethereumBalance.value : null,
+  1180→    ethereumTransactions: ethereumTransactions.status === 'fulfilled' ? ethereumTransactions.value : null
+  1181→  };
+  1182→}
+  1183→
+  1184→console.log(`🔐 SECURITI Crypto Wallet Tracker Service`);
+  1185→console.log(`📍 Starting server on port ${PORT}...`);
+  1186→
+  1187→const server = serve({
+  1188→  port: PORT,
+  1189→  async fetch(req: Request) {
+  1190→    const url = new URL(req.url);
+  1191→    const path = url.pathname;
+  1192→    const method = req.method;
+  1193→
+  1194→    // CORS headers
+  1195→    const corsHeaders = {
+  1196→      'Access-Control-Allow-Origin': '*',
+  1197→      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  1198→      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  1199→      'Content-Type': 'application/json'
+  1200→    };
+  1201→
+  1202→    // Handle preflight
+  1203→    if (method === 'OPTIONS') {
+  1204→      return new Response(null, { headers: corsHeaders });
+  1205→    }
+  1206→
+  1207→    try {
+  1208→      // ================================================================
+  1209→      // Health Check Endpoint
+  1210→      // ================================================================
+  1211→      if (path === '/api/health' && method === 'GET') {
+  1212→        return Response.json({
+  1213→          status: 'healthy',
+  1214→          service: 'crypto-wallet-tracker',
+  1215→          version: '1.0.0',
+  1216→          port: PORT,
+  1217→          uptime: process.uptime(),
+  1218→          timestamp: new Date().toISOString(),
+  1219→          databases: {
+  1220→            ransomware: RANSOMWARE_ADDRESSES.length,
+  1221→            darknet: DARKNET_MARKETPLACE_WALLETS.length,
+  1222→            sanctioned: SANCTIONED_ADDRESSES.length,
+  1223→            exchangeHacks: EXCHANGE_HACK_ADDRESSES.length
+  1224→          }
+  1225→        }, { headers: corsHeaders });
+  1226→      }
+  1227→
+  1228→      // ================================================================
+  1229→      // Wallet Analysis Endpoint
+  1230→      // ================================================================
+  1231→      if (path === '/api/wallet/analyze' && method === 'POST') {
+  1232→        const body = await req.json() as WalletAnalysisRequest;
+  1233→        
+  1234→        if (!body.address || !body.blockchain) {
+  1235→          return Response.json(
+  1236→            { error: 'Missing required fields: address, blockchain' },
+  1237→            { status: 400, headers: corsHeaders }
+  1238→          );
+  1239→        }
+  1240→
+  1241→        const result = await analyzeWallet(body);
+  1242→        return Response.json(result, { headers: corsHeaders });
+  1243→      }
+  1244→
+  1245→      // ================================================================
+  1246→      // Transaction Trace Endpoint
+  1247→      // ================================================================
+  1248→      if (path === '/api/wallet/trace' && method === 'POST') {
+  1249→        const body = await req.json() as TransactionTraceRequest;
+  1250→        
+  1251→        if (!body.txHash && !body.address) {
+  1252→          return Response.json(
+  1253→            { error: 'Either txHash or address must be provided' },
+  1254→            { status: 400, headers: corsHeaders }
+  1255→          );
+  1256→        }
+  1257→
+  1258→        const result = await traceTransaction(body);
+  1259→        return Response.json(result, { headers: corsHeaders });
+  1260→      }
+  1261→
+  1262→      // ================================================================
+  1263→      // Address Clustering Endpoint
+  1264→      // ================================================================
+  1265→      if (path === '/api/address/cluster' && method === 'POST') {
+  1266→        const body = await req.json() as AddressClusterRequest;
+  1267→        
+  1268→        if (!body.addresses || !Array.isArray(body.addresses) || body.addresses.length === 0) {
+  1269→          return Response.json(
+  1270→            { error: 'addresses array is required and must not be empty' },
+  1271→            { status: 400, headers: corsHeaders }
+  1272→          );
+  1273→        }
+  1274→
+  1275→        const result = await clusterAddresses(body);
+  1276→        return Response.json(result, { headers: corsHeaders });
+  1277→      }
+  1278→
+  1279→      // ================================================================
+  1280→      // Risk Scoring Endpoint
+  1281→      // ================================================================
+  1282→      if (path === '/api/risk/score' && method === 'POST') {
+  1283→        const body = await req.json() as RiskScoreRequest;
+  1284→        
+  1285→        if (!body.address) {
+  1286→          return Response.json(
+  1287→            { error: 'address is required' },
+  1288→            { status: 400, headers: corsHeaders }
+  1289→          );
+  1290→        }
+  1291→
+  1292→        const result = await calculateRiskScore(body);
+  1293→        return Response.json(result, { headers: corsHeaders });
+  1294→      }
+  1295→
+  1296→      // ================================================================
+  1297→      // Ransomware Database Endpoint
+  1298→      // ================================================================
+  1299→      if (path === '/api/database/ransomware' && method === 'GET') {
+  1300→        const search = url.searchParams.get('search')?.toLowerCase();
+  1301→        let results = RANSOMWARE_ADDRESSES;
+  1302→        
+  1303→        if (search) {
+  1304→          results = results.filter(rw => 
+  1305→            rw.name.toLowerCase().includes(search) ||
+  1306→            rw.family.toLowerCase().includes(search) ||
+  1307→            rw.notes.toLowerCase().includes(search)
+  1308→          );
+  1309→        }
+  1310→
+  1311→        return Response.json({
+  1312→          success: true,
+  1313→          count: results.length,
+  1314→          total: RANSOMWARE_ADDRESSES.length,
+  1315→          data: results,
+  1316→          lastUpdated: new Date().toISOString()
+  1317→        }, { headers: corsHeaders });
+  1318→      }
+  1319→
+  1320→      // ================================================================
+  1321→      // Darknet Marketplace Database Endpoint
+  1322→      // ================================================================
+  1323→      if (path === '/api/database/darknet' && method === 'GET') {
+  1324→        const search = url.searchParams.get('search')?.toLowerCase();
+  1325→        let results = DARKNET_MARKETPLACE_WALLETS;
+  1326→        
+  1327→        if (search) {
+  1328→          results = results.filter(dn =>
+  1329→            dn.marketplace.toLowerCase().includes(search) ||
+  1330→            dn.operator.toLowerCase().includes(search)
+  1331→          );
+  1332→        }
+  1333→
+  1334→        return Response.json({
+  1335→          success: true,
+  1336→          count: results.length,
+  1337→          total: DARKNET_MARKETPLACE_WALLETS.length,
+  1338→          data: results,
+  1339→          lastUpdated: new Date().toISOString()
+  1340→        }, { headers: corsHeaders });
+  1341→      }
+  1342→
+  1343→      // ================================================================
+  1344→      // Sanctioned Addresses Database Endpoint
+  1345→      // ================================================================
+  1346→      if (path === '/api/database/sanctioned' && method === 'GET') {
+  1347→        const search = url.searchParams.get('search')?.toLowerCase();
+  1348→        let results = SANCTIONED_ADDRESSES;
+  1349→        
+  1350→        if (search) {
+  1351→          results = results.filter(sd =>
+  1352→            sd.entity.toLowerCase().includes(search) ||
+  1353→            sd.country.toLowerCase().includes(search) ||
+  1354→            sd.program.toLowerCase().includes(search)
+  1355→          );
+  1356→        }
+  1357→
+  1358→        return Response.json({
+  1359→          success: true,
+  1360→          count: results.length,
+  1361→          total: SANCTIONED_ADDRESSES.length,
+  1362→          data: results,
+  1363→          lastUpdated: new Date().toISOString()
+  1364→        }, { headers: corsHeaders });
+  1365→      }
+  1366→
+  1367→      // ================================================================
+  1368→      // Exchange Hacks Database Endpoint
+  1369→      // ================================================================
+  1370→      if (path === '/api/database/exchange-hacks' && method === 'GET') {
+  1371→        const search = url.searchParams.get('search')?.toLowerCase();
+  1372→        let results = EXCHANGE_HACK_ADDRESSES;
+  1373→        
+  1374→        if (search) {
+  1375→          results = results.filter(eh =>
+  1376→            eh.exchange.toLowerCase().includes(search)
+  1377→          );
+  1378→        }
+  1379→
+  1380→        return Response.json({
+  1381→          success: true,
+  1382→          count: results.length,
+  1383→          total: EXCHANGE_HACK_ADDRESSES.length,
+  1384→          data: results,
+  1385→          lastUpdated: new Date().toISOString()
+  1386→        }, { headers: corsHeaders });
+  1387→      }
+  1388→
+  1389→      // ================================================================
+  1390→      // Blockchain Statistics Endpoint
+  1391→      // ================================================================
+  1392→      if (path === '/api/blockchain/stats' && method === 'GET') {
+  1393→        const network = url.searchParams.get('network');
+  1394→        const stats = getBlockchainStats();
+  1395→        
+  1396→        if (network && stats.networks[network as keyof typeof stats.networks]) {
+  1397→          return Response.json({
+  1398→            success: true,
+  1399→            network,
+  1400→            data: stats.networks[network as keyof typeof stats.networks]
+  1401→          }, { headers: corsHeaders });
+  1402→        }
+  1403→
+  1404→        return Response.json(stats, { headers: corsHeaders });
+  1405→      }
+  1406→
+  1407→      // ================================================================
+  1408→      // Forensics Report Endpoint
+  1409→      // ================================================================
+  1410→      if (path === '/api/reports/forensics' && method === 'POST') {
+  1411→        const body = await req.json() as ForensicsReportRequest;
+  1412→        
+  1413→        if (!body.targetAddress) {
+  1414→          return Response.json(
+  1415→            { error: 'targetAddress is required' },
+  1416→            { status: 400, headers: corsHeaders }
+  1417→          );
+  1418→        }
+  1419→
+  1420→        const result = await generateForensicsReport(body);
+  1421→        return Response.json(result, { headers: corsHeaders });
+  1422→      }
+  1423→
+  1424→      // ================================================================
+  1425→      // Combined Threat Database Search
+  1426→      // ================================================================
+  1427→      if (path === '/api/database/search' && method === 'GET') {
+  1428→        const query = url.searchParams.get('q');
+  1429→        
+  1430→        if (!query) {
+  1431→          return Response.json(
+  1432→            { error: 'Search query parameter q is required' },
+  1433→            { status: 400, headers: corsHeaders }
+  1434→          );
+  1435→        }
+  1436→
+  1437→        const searchLower = query.toLowerCase();
+  1438→        
+  1439→        const results = {
+  1440→          ransomware: RANSOMWARE_ADDRESSES.filter(rw =>
+  1441→            rw.addresses.some(a => a.toLowerCase().includes(searchLower)) ||
+  1442→            rw.name.toLowerCase().includes(searchLower)
+  1443→          ),
+  1444→          darknet: DARKNET_MARKETPLACE_WALLETS.filter(dn =>
+  1445→            dn.addresses.some(a => a.toLowerCase().includes(searchLower)) ||
+  1446→            dn.marketplace.toLowerCase().includes(searchLower)
+  1447→          ),
+  1448→          sanctioned: SANCTIONED_ADDRESSES.filter(sd =>
+  1449→            sd.addresses.some(a => a.toLowerCase().includes(searchLower)) ||
+  1450→            sd.entity.toLowerCase().includes(searchLower)
+  1451→          ),
+  1452→          exchangeHacks: EXCHANGE_HACK_ADDRESSES.filter(eh =>
+  1453→            eh.addresses.some(a => a.toLowerCase().includes(searchLower)) ||
+  1454→            eh.exchange.toLowerCase().includes(searchLower)
+  1455→          )
+  1456→        };
+  1457→
+  1458→        const totalMatches = Object.values(results).reduce((sum, arr) => sum + arr.length, 0);
+  1459→
+  1460→        return Response.json({
+  1461→          success: true,
+  1462→          query,
+  1463→          totalMatches,
+  1464→          results,
+  1465→          searchedAt: new Date().toISOString()
+  1466→        }, { headers: corsHeaders });
+  1467→      }
+  1468→
+  1469→      // ================================================================
+  1470→      // DeFi Protocol Interaction Trace
+  1471→      // ================================================================
+  1472→      if (path === '/api/defi/trace' && method === 'POST') {
+  1473→        const body = await req.json() as { address: string };
+  1474→        
+  1475→        if (!body.address) {
+  1476→          return Response.json(
+  1477→            { error: 'address is required' },
+  1478→            { status: 400, headers: corsHeaders }
+  1479→          );
+  1480→        }
+  1481→
+  1482→        // Simulated DeFi interactions
+  1483→        const protocols = ['Uniswap', 'Aave', 'Compound', 'Curve', 'Balancer', 'MakerDAO'];
+  1484→        const interactions = protocols
+  1485→          .filter(() => Math.random() > 0.5)
+  1486→          .map(protocol => ({
+  1487→            protocol,
+  1488→            interactionType: ['swap', 'deposit', 'borrow', 'withdraw', 'provide_liquidity'][
+  1489→              Math.floor(Math.random() * 5)
+  1490→            ],
+  1491→            totalInteractions: Math.floor(Math.random() * 100) + 1,
+  1492→            totalVolume: +(Math.random() * 1000000).toFixed(2),
+  1493→            firstInteraction: new Date(Date.now() - Math.random() * 730 * 24 * 60 * 60 * 1000).toISOString(),
+  1494→            lastInteraction: new Date(Date.now() - Math.random() * 30 * 24 * 60 * 60 * 1000).toISOString()
+  1495→          }));
+  1496→
+  1497→        return Response.json({
+  1498→          success: true,
+  1499→          address: body.address,
+  1500→          defiProfile: {
+  1501→            totalProtocolsUsed: interactions.length,
+  1502→            totalVolume: interactions.reduce((sum, i) => sum + i.totalVolume, 0),
+  1503→            yieldFarmer: interactions.length >= 3,
+  1504→            degenScore: Math.floor(interactions.length * 15 + Math.random() * 20)
+  1505→          },
+  1506→          interactions,
+  1507→          analyzedAt: new Date().toISOString()
+  1508→        }, { headers: corsHeaders });
+  1509→      }
+  1510→
+  1511→      // ================================================================
+  1512→      // NFT Ownership Tracking
+  1513→      // ================================================================
+  1514→      if (path === '/api/nft/track' && method === 'GET') {
+  1515→        const address = url.searchParams.get('address');
+  1516→        
+  1517→        if (!address) {
+  1518→          return Response.json(
+  1519→            { error: 'address parameter is required' },
+  1520→            { status: 400, headers: corsHeaders }
+  1521→          );
+  1522→        }
+  1523→
+  1524→        // Simulated NFT holdings
+  1525→        const collections = [
+  1526→          'Bored Ape Yacht Club', 'Mutant Ape Yacht Club', 'Azuki', 'Doodles',
+  1527→          'CloneX', 'Moonbirds', 'Pudgy Penguins', 'DeGods', 'Okay Bears'
+  1528→        ];
+  1529→
+  1530→        const holdings = collections
+  1531→          .filter(() => Math.random() > 0.6)
+  1532→          .map(collection => ({
+  1533→            collection,
+  1534→            tokenId: Math.floor(Math.random() * 10000),
+  1535→            acquisitionDate: new Date(Date.now() - Math.random() * 365 * 24 * 60 * 60 * 1000).toISOString(),
+  1536→            acquisitionPrice: +(Math.random() * 10).toFixed(2),
+  1537→            currentValue: +(Math.random() * 20).toFixed(2)
+  1538→          }));
+  1539→
+  1540→        return Response.json({
+  1541→          success: true,
+  1542→          address,
+  1543→          nftSummary: {
+  1544→            totalNFTs: holdings.length,
+  1545→            totalCostBasis: holdings.reduce((sum, h) => sum + h.acquisitionPrice, 0),
+  1546→            currentPortfolioValue: holdings.reduce((sum, h) => sum + h.currentValue, 0),
+  1547→            unrealizedPnL: holdings.reduce((sum, h) => sum + (h.currentValue - h.acquisitionPrice), 0)
+  1548→          },
+  1549→          holdings,
+  1550→          analyzedAt: new Date().toISOString()
+  1551→        }, { headers: corsHeaders });
+  1552→      }
+  1553→
+  1554→      // ================================================================
+  1555→      // Mixing/Tumbling Detection
+  1556→      // ================================================================
+  1557→      if (path === '/api/detect/mixing' && method === 'POST') {
+  1558→        const body = await req.json() as { address: string };
+  1559→        
+  1560→        if (!body.address) {
+  1561→          return Response.json(
+  1562→            { error: 'address is required' },
+  1563→            { status: 400, headers: corsHeaders }
+  1564→          );
+  1565→        }
+  1566→
+  1567→        // Known mixer services
+  1568→        const knownMixers = [
+  1569→          'Tornado Cash', 'Blender.io', 'Helix', 'BitBlender',
+  1570→          'FoxMixer', 'CryptoMixer', 'Anonymizer', 'SmartMixer'
+  1571→        ];
+  1572→
+  1573→        const detectionResult = {
+  1574→          address: body.address,
+  1575→          isMixed: Math.random() > 0.7,
+  1576→          confidence: +(Math.random()).toFixed(2),
+  1577→          indicators: [] as string[],
+  1578→          potentialMixers: [] as string[]
+  1579→        };
+  1580→
+  1581→        if (detectionResult.isMixed) {
+  1582→          detectionResult.indicators = [
+  1583→            'Round number outputs',
+  1584→            'Multiple inputs from unrelated sources',
+  1585→            'Timing correlation with known mixer transactions',
+  1586→            'Output distribution matching mixer patterns'
+  1587→          ].filter(() => Math.random() > 0.5);
+  1588→          
+  1589→          detectionResult.potentialMixers = knownMixers
+  1590→            .filter(() => Math.random() > 0.6)
+  1591→            .slice(0, 3);
+  1592→        }
+  1593→
+  1594→        return Response.json({
+  1595→          success: true,
+  1596→          ...detectionResult,
+  1597→          analyzedAt: new Date().toISOString()
+  1598→        }, { headers: corsHeaders });
+  1599→      }
+  1600→
+  1601→      // Default 404
+  1602→      // ===== REAL EXTERNAL API ENDPOINTS =====
+  1603→
+  1604→      // REAL API: Bitcoin Balance (blockchain.info)
+  1605→      if (path === '/api/external/btc-balance' && method === 'GET') {
+  1606→        const address = url.searchParams.get('address') || '';
+  1607→        if (!address) {
+  1608→          return Response.json({ error: 'address parameter required' }, { status: 400, headers: corsHeaders });
+  1609→        }
+  1610→        
+  1611→        const btcData = await fetchBitcoinBalance(address);
+  1612→        return Response.json({
+  1613→          source: 'blockchain.info (REAL)',
+  1614→          endpoint: 'https://blockchain.info/q/addressbalance/',
+  1615→          data: btcData,
+  1616→          timestamp: new Date().toISOString()
+  1617→        }, { headers: corsHeaders });
+  1618→      }
+  1619→
+  1620→      // REAL API: Bitcoin Address Details
+  1621→      if (path === '/api/external/btc-details' && method === 'GET') {
+  1622→        const address = url.searchParams.get('address') || '';
+  1623→        if (!address) {
+  1624→          return Response.json({ error: 'address parameter required' }, { status: 400, headers: corsHeaders });
+  1625→        }
+  1626→        
+  1627→        const btcDetails = await fetchBitcoinAddressDetails(address);
+  1628→        return Response.json({
+  1629→          source: 'blockchain.info Raw Address API (REAL)',
+  1630→          endpoint: 'https://blockchain.info/rawaddr/',
+  1631→          address,
+  1632→          data: btcDetails,
+  1633→          timestamp: new Date().toISOString()
+  1634→        }, { headers: corsHeaders });
+  1635→      }
+  1636→
+  1637→      // REAL API: Ethereum Balance (Etherscan)
+  1638→      if (path === '/api/external/eth-balance' && method === 'GET') {
+  1639→        const address = url.searchParams.get('address') || '';
+  1640→        if (!address) {
+  1641→          return Response.json({ error: 'address parameter required' }, { status: 400, headers: corsHeaders });
+  1642→        }
+  1643→        
+  1644→        const ethData = await fetchEthereumBalance(address);
+  1645→        return Response.json({
+  1646→          source: 'Etherscan.io (REAL)',
+  1647→          endpoint: 'https://api.etherscan.io/api',
+  1648→          data: ethData,
+  1649→          timestamp: new Date().toISOString()
+  1650→        }, { headers: corsHeaders });
+  1651→      }
+  1652→
+  1653→      // REAL API: Ethereum Transactions
+  1654→      if (path === '/api/external/eth-tx' && method === 'GET') {
+  1655→        const address = url.searchParams.get('address') || '';
+  1656→        if (!address) {
+  1657→          return Response.json({ error: 'address parameter required' }, { status: 400, headers: corsHeaders });
+  1658→        }
+  1659→        
+  1660→        const txData = await fetchEthereumTransactions(address);
+  1661→        return Response.json({
+  1662→          source: 'Etherscan.io Transaction List (REAL)',
+  1663→          address,
+  1664→          data: txData,
+  1665→          timestamp: new Date().toISOString()
+  1666→        }, { headers: corsHeaders });
+  1667→      }
+  1668→
+  1669→      // REAL API: Aggregate Blockchain Intel
+  1670→      if (path === '/api/external/threat-intel' && method === 'GET') {
+  1671→        const btcAddress = url.searchParams.get('btc') || undefined;
+  1672→        const ethAddress = url.searchParams.get('eth') || undefined;
+  1673→        const intel = await aggregateBlockchainIntel(btcAddress, ethAddress);
+  1674→        return Response.json({
+  1675→          source: 'Aggregated Blockchain Intelligence (Multiple REAL APIs)',
+  1676→          apisQueried: ['blockchain.info Balance', 'blockchain.info Details', 'Etherscan Balance', 'Etherscan TX List'],
+  1677→          ...intel,
+  1678→          timestamp: new Date().toISOString()
+  1679→        }, { headers: corsHeaders });
+  1680→      }
+  1681→
+  1682→      return Response.json(
+  1683→        { error: 'Endpoint not found', availableEndpoints: [
+  1684→          'GET /api/health',
+  1685→          'POST /api/wallet/analyze',
+  1686→          'POST /api/wallet/trace',
+  1687→          'POST /api/address/cluster',
+  1688→          'POST /api/risk/score',
+  1689→          'GET /api/database/ransomware',
+  1690→          'GET /api/database/darknet',
+  1691→          'GET /api/database/sanctioned',
+  1692→          'GET /api/database/exchange-hacks',
+  1693→          'GET /api/database/search?q=',
+  1694→          'GET /api/blockchain/stats',
+  1695→          'POST /api/reports/forensics',
+  1696→          'POST /api/defi/trace',
+  1697→          'GET /api/nft/track?address=',
+  1698→          'POST /api/detect/mixing'
+  1699→        ]},
+  1700→        { status: 404, headers: corsHeaders }
+  1701→      );
+  1702→
+  1703→    } catch (error) {
+  1704→      console.error('Error processing request:', error);
+  1705→      return Response.json(
+  1706→        { error: 'Internal server error', message: (error as Error).message },
+  1707→        { status: 500, headers: corsHeaders }
+  1708→      );
+  1709→    }
+  1710→  }
+  1711→});
+  1712→
+  1713→console.log(`✅ Crypto Wallet Tracker service running on http://localhost:${PORT}`);
+  1714→console.log(`📊 Available endpoints:`);
+  1715→console.log(`   POST /api/wallet/analyze   - Analyze wallet`);
+  1716→console.log(`   POST /api/wallet/trace     - Trace transactions`);
+  1717→console.log(`   POST /api/address/cluster  - Cluster addresses`);
+  1718→console.log(`   POST /api/risk/score       - Calculate risk score`);
+  1719→console.log(`   GET  /api/database/*       - Threat databases`);
+  1720→console.log(`   GET  /api/blockchain/stats - Network statistics`);
+  1721→console.log(`   POST /api/reports/forensics - Forensics report`);
+  1722→

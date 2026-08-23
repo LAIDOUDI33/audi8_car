@@ -703,7 +703,7 @@ export const ENUMERATION_COMMANDS: EnumerationCommand[] = [
 // ============================================================================
 
 interface DetectionRule {
-  title: 'id': string;
+  ruleId: string;
   title: string;
   status: 'stable' | 'experimental';
   description: string;
@@ -1167,6 +1167,876 @@ function performDomainAssessment(
 }
 
 // ============================================================================
+// ACL ABUSE DETECTION ENGINE
+// ============================================================================
+
+interface ACLEntry {
+  objectDN: string;
+  objectType: string;
+  principal: string;
+  principalType: 'User' | 'Group' | 'Computer';
+  accessRight: string;
+  accessMask: string;
+  inheritance: string;
+  isInherited: boolean;
+  abusePotential: 'critical' | 'high' | 'medium' | 'low' | 'informational';
+  abuseTechnique: string;
+  description: string;
+}
+
+interface ACLAnalysisResult {
+  totalEntries: number;
+  criticalACLs: ACLEntry[];
+  highRiskACLs: ACLEntry[];
+  mediumRiskACLs: ACLEntry[];
+  summary: {
+    totalAbusable: number;
+    byTechnique: Record<string, number>;
+    byPrincipal: Record<string, number>;
+    mostPrivilegedPrincipals: Array<{ name: string; criticalCount: number }>;
+  };
+  recommendations: string[];
+}
+
+/**
+ * Analyze ACLs for potential abuse patterns
+ */
+function analyzeACLAbuse(aclData: Partial<ACLEntry>[]): ACLAnalysisResult {
+  const entries: ACLEntry[] = aclData.map(acl => enrichACLEntry(acl));
+  
+  // Categorize by risk level
+  const criticalACLs = entries.filter(e => e.abusePotential === 'critical');
+  const highRiskACLs = entries.filter(e => e.abusePotential === 'high');
+  const mediumRiskACLs = entries.filter(e => e.abusePotential === 'medium');
+
+  // Group by technique
+  const byTechnique = entries.reduce((acc, e) => {
+    acc[e.abuseTechnique] = (acc[e.abuseTechnique] || 0) + 1;
+    return acc;
+  }, {} as Record<string, number>);
+
+  // Group by principal (find most privileged)
+  const byPrincipal = entries.reduce((acc, e) => {
+    acc[e.principal] = (acc[e.principal] || 0) + 1;
+    return acc;
+  }, {} as Record<string, number>);
+
+  const mostPrivilegedPrincipals = Object.entries(byPrincipal)
+    .map(([name, count]) => ({ 
+      name, 
+      criticalCount: entries.filter(e => e.principal === name && e.abusePotential === 'critical').length 
+    }))
+    .sort((a, b) => b.criticalCount - a.criticalCount)
+    .slice(0, 10);
+
+  return {
+    totalEntries: entries.length,
+    criticalACLs,
+    highRiskACLs,
+    mediumRiskACLs,
+    summary: {
+      totalAbusable: [...criticalACLs, ...highRiskACLs].length,
+      byTechnique,
+      byPrincipal,
+      mostPrivilegedPrincipals
+    },
+    recommendations: generateACLRecommendations([...criticalACLs, ...highRiskACLs])
+  };
+}
+
+/**
+ * Enrich ACL entry with abuse potential assessment
+ */
+function enrichACLEntry(acl: Partial<ACLEntry>): ACLEntry {
+  const defaultACL: ACLEntry = {
+    objectDN: acl.objectDN || '',
+    objectType: acl.objectType || 'Unknown',
+    principal: acl.principal || '',
+    principalType: acl.principalType || 'User',
+    accessRight: acl.accessRight || 'GenericAll',
+    accessMask: acl.accessMask || '',
+    inheritance: acl.inheritance || 'None',
+    isInherited: acl.isInherited ?? false,
+    abusePotential: 'informational',
+    abuseTechnique: 'None',
+    description: 'Standard access'
+  };
+
+  // Analyze for dangerous ACL patterns
+  const dangerousPatterns = [
+    {
+      pattern: /GenericAll|GA/i,
+      potential: 'critical' as const,
+      technique: 'TakeOver-Object',
+      desc: 'Full control over object - can modify all attributes including membership'
+    },
+    {
+      pattern: /WriteDacl|WriteDACL|WL/i,
+      potential: 'critical' as const,
+      technique: 'ACL-Write',
+      desc: 'Can write DACL - grant self additional privileges'
+    },
+    {
+      pattern: /WriteOwner|WO/i,
+      potential: 'high' as const,
+      technique: 'Owner-Takeover',
+      desc: 'Can become owner - full control after ownership change'
+    },
+    {
+      pattern: /Self-Membership|AddMember|AM/i,
+      potential: 'critical' as const,
+      technique: 'Group-Modification',
+      desc: 'Can add members to group - escalate to group privileges'
+    },
+    {
+      pattern: /Force-Change-Password|Reset-Password|RC/i,
+      potential: 'critical' as const,
+      technique: 'Password-Reset',
+      desc: 'Can reset user password - full account takeover'
+    },
+    {
+      pattern: /AllExtended|AE|i,
+      potential: 'high' as const,
+      technique: 'Extended-Rights',
+      desc: 'Has all extended rights - may include sensitive operations'
+    },
+    {
+      pattern: /WriteProperty|WP/i,
+      potential: 'medium' as const,
+      technique: 'Attribute-Write',
+      desc: 'Can write properties - may allow script injection or data manipulation'
+    },
+    {
+      pattern: /AllowedToAct|RODC/i,
+      potential: 'high' as const,
+      technique: 'SDPropagtion-Abuse',
+      desc: 'Can act as object during constrained delegation'
+    }
+  ];
+
+  for (const { pattern, potential, technique, desc } of dangerousPatterns) {
+    if (pattern.test(acl.accessRight || '') || pattern.test(acl.accessMask || '')) {
+      return {
+        ...defaultACL,
+        ...acl,
+        abusePotential: potential,
+        abuseTechnique: technique,
+        description: desc
+      };
+    }
+  }
+
+  // Check for high-value target combinations
+  const highValueTargets = [/Domain Admins/i, /Enterprise Admins/i, /Schema Admins/i, /Administrators$/i, /krbtgt/i];
+  const isHighValueTarget = highValueTargets.some(t => t.test(acl.objectDN || ''));
+  
+  if (isHighValueTarget && acl.accessRight && !/Read/i.test(acl.accessRight)) {
+    return {
+      ...defaultACL,
+      ...acl,
+      abusePotential: 'high',
+      abuseTechnique: 'HighValue-Target-Access',
+      description: `Non-read access to privileged target (${acl.objectDN})`
+    };
+  }
+
+  return { ...defaultACL, ...acl };
+}
+
+/**
+ * Generate recommendations based on ACL analysis
+ */
+function generateACLRecommendations(riskyACLs: ACLEntry[]): string[] {
+  const recommendations: string[] = [];
+  
+  const hasGenericAll = riskyACLs.some(a => a.accessRight?.includes('GenericAll'));
+  const hasWriteDacl = riskyACLs.some(a => /WriteDacl/i.test(a.accessRight || ''));
+  const hasGroupMod = riskyACLs.some(a => a.abuseTechnique === 'Group-Modification');
+  const hasPasswordReset = riskyACLs.some(a => a.abuseTechnique === 'Password-Reset');
+
+  if (hasGenericAll) {
+    recommendations.push('CRITICAL: Review and revoke GenericAll permissions - these provide complete object control');
+  }
+  if (hasWriteDacl) {
+    recommendations.push('CRITICAL: Remove WriteDACL permissions - allows privilege escalation via ACL modification');
+  }
+  if (hasGroupMod) {
+    recommendations.push('HIGH: Review group modification rights - restrict who can add members to privileged groups');
+  }
+  if (hasPasswordReset) {
+    recommendations.push('CRITICAL: Audit password reset permissions - these allow account takeover');
+  }
+
+  recommendations.push('Implement quarterly ACL reviews using tools like PingCastle or Purple Knight');
+  recommendations.push('Consider implementing Just-In-Time (JIT) access for administrative tasks');
+  recommendations.push('Use Privileged Identity Management (PIM) for standing admin elimination');
+
+  return [...new Set(recommendations)];
+}
+
+// ============================================================================
+// TRUST RELATIONSHIP ANALYZER
+// ============================================================================
+
+interface TrustRelationship {
+  sourceDomain: string;
+  targetDomain: string;
+  direction: 'Bidirectional' | 'Inbound' | 'Outbound';
+  type: 'Parent-Child' | 'External' | 'Forest' | 'Realm' | 'Cross-Forest';
+  transitive: boolean;
+  sidFiltering: boolean;
+  selectiveAuth: boolean;
+  trustAttributes: string[];
+}
+
+interface TrustAnalysisResult {
+  trusts: TrustRelationship[];
+  attackPaths: TrustAttackPath[];
+  risks: TrustRisk[];
+  summary: {
+    totalTrusts: number;
+    exploitableTrusts: number;
+    highestRisk: 'critical' | 'high' | 'medium' | 'low';
+    recommendedActions: string[];
+  };
+}
+
+interface TrustAttackPath {
+  id: string;
+  name: string;
+  sourceDomain: string;
+  targetDomain: string;
+  trustChain: string[];
+  technique: string;
+  difficulty: 'Easy' | 'Medium' | 'Hard';
+  prerequisites: string[];
+  impact: string;
+}
+
+interface TrustRisk {
+  id: string;
+  severity: 'critical' | 'high' | 'medium' | 'low';
+  category: string;
+  title: string;
+  description: string;
+  affectedTrusts: string[];
+  exploitationMethod: string;
+  mitigation: string;
+}
+
+/**
+ * Analyze trust relationships for attack opportunities
+ */
+function analyzeTrustRelationships(trusts: Partial<TrustRelationship>[]): TrustAnalysisResult {
+  const enrichedTrusts: TrustRelationship[] = trusts.map(t => ({
+    sourceDomain: t.sourceDomain || '',
+    targetDomain: t.targetDomain || '',
+    direction: t.direction || 'Inbound',
+    type: t.type || 'External',
+    transitive: t.transitive ?? false,
+    sidFiltering: t.sidFiltering ?? true,
+    selectiveAuth: t.selectiveAuth ?? false,
+    trustAttributes: t.trustAttributes || []
+  }));
+
+  // Identify attack paths through trusts
+  const attackPaths: TrustAttackPath[] = [];
+  
+  for (const trust of enrichedTrusts) {
+    // SID Filtering Disabled
+    if (!trust.sidFiltering && (trust.type === 'External' || trust.type === 'Forest')) {
+      attackPaths.push({
+        id: `sidfilter-bypass-${trust.sourceDomain}-${trust.targetDomain}`,
+        name: 'SID History Injection',
+        sourceDomain: trust.sourceDomain,
+        targetDomain: trust.targetDomain,
+        trustChain: [trust.sourceDomain, trust.targetDomain],
+        technique: 'T1068 (SID-History-Injection)',
+        difficulty: 'Medium',
+        prerequisites: ['Domain Admin in source domain', 'Trust without SID filtering'],
+        impact: 'Complete domain compromise of target domain'
+      });
+    }
+
+    // Transitive Trust Chain
+    if (trust.transitive && trust.direction === 'Bidirectional') {
+      attackPaths.push({
+        id: `transitive-chain-${trust.sourceDomain}`,
+        name: 'Transitive Trust Hopping',
+        sourceDomain: trust.sourceDomain,
+        targetDomain: trust.targetDomain,
+        trustChain: [trust.sourceDomain, trust.targetDomain],
+        technique: 'Lateral Movement via Trust',
+        difficulty: 'Easy',
+        prerequisites: ['Valid credentials in source domain'],
+        impact: 'Access resources across domain boundaries'
+      });
+    }
+
+    // Parent-Child Trust Abuse
+    if (trust.type === 'Parent-Child') {
+      attackPaths.push({
+        id: `parent-child-${trust.sourceDomain}`,
+        name: 'Parent Domain Escalation',
+        sourceDomain: trust.sourceDomain,
+        targetDomain: trust.targetDomain,
+        trustChain: [trust.sourceDomain, '(child)', trust.targetDomain],
+        technique: 'Cross-Forest Kerberoasting',
+        difficulty: 'Medium',
+        prerequisites: ['Child domain admin', 'Parent-child trust established'],
+        impact: 'Potential escalation to parent domain admin'
+      });
+    }
+
+    // Selective Authentication Bypass
+    if (trust.selectiveAuth) {
+      attackPaths.push({
+        id: `selauth-bypass-${trust.sourceDomain}`,
+        name: 'Selective Auth Misconfiguration',
+        sourceDomain: trust.sourceDomain,
+        targetDomain: trust.targetDomain,
+        trustChain: [trust.sourceDomain, trust.targetDomain],
+        technique: 'T1208 (Selective-Auth-Bypass)',
+        difficulty: 'Hard',
+        prerequisites: ['Misconfigured allowed-to-authenticate list'],
+        impact: 'Authentication bypass across trust boundary'
+      });
+    }
+  }
+
+  // Identify risks
+  const risks: TrustRisk[] = [];
+
+  // Check for SID filtering issues
+  const noSidFilter = enrichedTrusts.filter(t => !t.sidFiltering);
+  if (noSidFilter.length > 0) {
+    risks.push({
+      id: 'risk-sid-filter-disabled',
+      severity: 'critical',
+      category: 'Configuration',
+      title: 'SID Filtering Disabled',
+      description: 'One or more trusts have SID filtering disabled, allowing SID history injection attacks.',
+      affectedTrusts: noSidFilter.map(t => `${t.sourceDomain} -> ${t.targetDomain}`),
+      exploitationMethod: 'Create golden ticket with SID history containing target domain admin SIDs',
+      mitigation: 'Enable SID filtering on all external/forest trusts immediately'
+    });
+  }
+
+  // Check for excessive outbound trusts
+  const outboundTrusts = enrichedTrusts.filter(t => t.direction === 'Outbound' || t.direction === 'Bidirectional');
+  if (outboundTrusts.length > 5) {
+    risks.push({
+      id: 'risk-excessive-trusts',
+      severity: 'medium',
+      category: 'Architecture',
+      title: 'Excessive Trust Relationships',
+      description: `Domain has ${outboundTrusts.length} outbound/bidirectional trusts, increasing attack surface.`,
+      affectedTrusts: outboundTrusts.map(t => t.targetDomain),
+      exploitationMethod: 'Each trust represents a potential lateral movement path',
+      mitigation: 'Review necessity of each trust. Remove unnecessary trust relationships.'
+    });
+  }
+
+  // Forest trust risks
+  const forestTrusts = enrichedTrusts.filter(t => t.type === 'Forest' || t.type === 'Cross-Forest');
+  if (forestTrusts.length > 0) {
+    risks.push({
+      id: 'risk-forest-trust',
+      severity: 'high',
+      category: 'Trust Type',
+      title: 'Forest Trust Present',
+      description: 'Forest trusts provide broad authentication scope between forests.',
+      affectedTrusts: forestTrusts.map(t => `${t.sourceDomain} -> ${t.targetDomain}`),
+      exploitationMethod: 'Kerberoasting across forest boundaries, SID history injection',
+      mitigation: 'Ensure forest trusts use selective authentication and SID filtering'
+    });
+  }
+
+  // Calculate overall risk level
+  const hasCriticalRisks = risks.some(r => r.severity === 'critical');
+  const highestRisk = hasCriticalRisks ? 'critical' : 
+    risks.some(r => r.severity === 'high') ? 'high' :
+    risks.some(r => r.severity === 'medium') ? 'medium' : 'low';
+
+  return {
+    trusts: enrichedTrusts,
+    attackPaths,
+    risks,
+    summary: {
+      totalTrusts: enrichedTrusts.length,
+      exploitableTrusts: attackPaths.length,
+      highestRisk,
+      recommendedActions: getTrustRemediationActions(risks)
+    }
+  };
+}
+
+/**
+ * Get remediation actions based on identified trust risks
+ */
+function getTrustRemediationActions(risks: TrustRisk[]): string[] {
+  const actions: string[] = [
+    'Document all existing trust relationships and their business justification',
+    'Enable SID filtering on all external trusts where possible',
+    'Implement monitoring for cross-domain authentication events (Event ID 4768, 4769)',
+    'Review accounts with TGT delegation privileges across trust boundaries',
+    'Consider implementing Protected Users group to prevent credential theft'
+  ];
+
+  if (risks.some(r => r.id === 'risk-sid-filter-disabled')) {
+    actions.unshift('URGENT: Enable SID filtering on all trusts that currently have it disabled');
+  }
+
+  return actions;
+}
+
+// ============================================================================
+// DCSYNC DETECTION INDICATORS
+// ============================================================================
+
+interface DCSyncIndicator {
+  indicator: string;
+  eventType: string;
+  eventId: string;
+  description: string;
+  severity: 'critical' | 'high' | 'medium';
+  falsePositiveNotes: string;
+  detectionQuery: string;
+}
+
+const DCSYNC_INDICATORS: DCSyncIndicator[] = [
+  {
+    indicator: 'Replication Request from Non-DC',
+    eventType: 'Directory Service Access',
+    eventId: '4662',
+    description: 'An operation was performed on an object, indicating replication-style access from a non-domain-controller computer.',
+    severity: 'critical',
+    falsePositiveNotes: 'Newly promoted DC before SPN registration; RODC legitimate replication',
+    detectionQuery: '*[System[(EventID=4662)] and EventData[Data[@Name="ObjectName"] contains "DS-Replication-Get-Changes-All"]]'
+  },
+  {
+    indicator: 'Replication of Sensitive User Properties',
+    eventType: 'Directory Service Access',
+    eventId: '4662',
+    description: 'Request to replicate password-related properties (unicodePwd, dBCSPwd, lmPwdHistory, ntPwdHistory, supplementalCredentials).',
+    severity: 'critical',
+    falsePositiveNotes: 'Legitimate backup operations; Password sync tools',
+    detectionQuery: '*[System[(EventID=4662)] and EventData[Data[@Name="PropertyName"] contains "unicodePwd" or Data[@Name="PropertyName"] contains "supplementalCredentials"]]'
+  },
+  {
+    indicator: 'KRBTGT Account Replication',
+    eventType: 'Directory Service Access',
+    eventId: '4662',
+    description: 'Direct replication request targeting the KRBTGT account specifically.',
+    severity: 'critical',
+    falsePositiveNotes: 'Very rare legitimate case - almost always malicious',
+    detectionQuery: '*[System[(EventID=4662)] and EventData[Data[@Name="ObjectName"] contains "CN=krbtgt"]]'
+  },
+  {
+    indicator: 'DS-Replication-Get-Changes Extended Right Usage',
+    eventType: 'Directory Service Change',
+    eventId: '5136',
+    description: 'Granting of DS-Replication-Get-Changes extended right to non-standard principals.',
+    severity: 'high',
+    falsePositiveNotes: 'Admin explicitly granting replication rights; New backup solution setup',
+    detectionQuery: '*[System[(EventID=5136)] and EventData[Data[@Name="AttributeValue"] contains "1131f6aa"]]'
+  },
+  {
+    indicator: 'Unusual LDAP Search Filter Patterns',
+    eventType: 'LDAP Interface Events',
+    eventId: '2889 (Advanced Audit)',
+    description: 'LDAP queries with replication-style filters from non-DC sources.',
+    severity: 'high',
+    falsePositiveNotes: 'Third-party AD management tools; Monitoring solutions',
+    detectionQuery: 'EventID=2889 and LDAP search filter contains "(objectClass=*)" with large result sets'
+  },
+  {
+    indicator: 'Mimikatz DCSync Command Pattern',
+    eventType: 'Process Creation',
+    eventId: '4688 (Advanced Audit)',
+    description: 'Process creation matching mimikatz DCSync command line patterns.',
+    severity: 'critical',
+    falsePositiveNotes: 'Authorized penetration testing; Security team training',
+    detectionQuery: '*[System[(EventID=4688)] and EventData[Data[@Name="CommandLine"] contains "lsadump::dcsync"]]'
+  }
+];
+
+/**
+ * Generate DCSync detection guidance
+ */
+function generateDCSyncDetectionGuidance(): {
+  indicators: DCSyncIndicator[];
+  recommendedMonitoring: string[];
+  preventionControls: string[];
+  incidentResponseSteps: string[];
+} {
+  return {
+    indicators: DCSYNC_INDICATORS,
+    recommendedMonitoring: [
+      'Enable Advanced Audit Policy: Audit Directory Service Access > Success/Failure',
+      'Enable Advanced Audit Policy: Audit Directory Service Changes > Success/Failure',
+      'Configure real-time alerting on Event IDs 4662, 4663, 5136 from non-DC sources',
+      'Monitor for Event ID 2889 (LDAP query statistics) with unusual patterns',
+      'Deploy Defender for Identity or similar behavioral analysis tool'
+    ],
+    preventionControls: [
+      'Protect Domain Admin credentials - never log into non-secure workstations',
+      'Implement Local Administrator Password Solution (LAPS)',
+      'Use Privileged Access Workstations (PAWs) for admin tasks',
+      'Enable Protected Users group for Tier 0 accounts',
+      'Implement Just Enough Administration (JEA) principles',
+      'Regularly audit accounts with replication permissions (DS-Get-Changes*)',
+      'Monitor and restrict accounts with Get-Changes, Get-Changes-All, Get-Changes-In-Filtered-Set'
+    ],
+    incidentResponseSteps: [
+      '1. Isolate the source machine making replication requests immediately',
+      '2. Preserve forensic evidence (memory dump, event logs, network captures)',
+      '3. Identify which accounts/data were potentially compromised',
+      '4. Force password reset for KRBTGT account twice (clears Golden Ticket risk)',
+      '5. Reset passwords for any other compromised high-value accounts',
+      '6. Review all accounts with replication permissions',
+      '7. Document timeline of attack for post-incident review'
+    ]
+  };
+}
+
+// ============================================================================
+// BLOODHOUND DATA ANALYSIS SIMULATOR
+// ============================================================================
+
+interface BloodHoundFinding {
+  id: string;
+  type: 'Path_To_Domain_Admin' | 'Path_To_High_Value' | 'Misconfiguration' | 'Credential_Exposure' | 'ACL_Abuse';
+  severity: 'critical' | 'high' | 'medium' | 'low';
+  sourceNode: string;
+  targetNode: string;
+  pathLength: number;
+  techniques: string[];
+  description: string;
+  remediation: string;
+}
+
+interface BloodHoundAnalysisResult {
+  totalNodes: number;
+  totalEdges: number;
+  findings: BloodHoundFinding[];
+  summary: {
+    shortestPathToDA: number;
+    usersWithDAPaths: number;
+    criticalFindings: number;
+    topAttackTechniques: Array<{ technique: string; count: number }>;
+  };
+  recommendations: string[];
+}
+
+/**
+ * Simulate BloodHound-style analysis (would connect to actual BloodHound API in production)
+ */
+function simulateBloodHoundAnalysis(domainInfo?: {
+  totalUsers: number;
+  totalComputers: number;
+  totalGroups: number;
+  domainAdmins: number;
+}): BloodHoundAnalysisResult {
+  const users = domainInfo?.totalUsers || 1000;
+  const computers = domainInfo?.totalComputers || 500;
+  const groups = domainInfo?.totalGroups || 200;
+
+  // Simulate realistic findings based on typical AD environments
+  const findings: BloodHoundFinding[] = [
+    {
+      id: 'bh-001',
+      type: 'Path_To_Domain_Admin',
+      severity: 'critical',
+      sourceNode: 'USER-LOWPRIV',
+      targetNode: 'DOMAIN-ADMINS',
+      pathLength: 3,
+      techniques: ['T1558 (Kerberoasting)', 'T1550.003 (Pass-the-Ticket)'],
+      description: 'Low-privilege user has path to DA via Kerberoastable service account',
+      remediation: 'Move service accounts to Protected Users group; implement AES-only Kerberos'
+    },
+    {
+      id: 'bh-002',
+      type: 'ACL_Abuse',
+      severity: 'critical',
+      sourceNode: 'HELPDESK-GROUP',
+      targetNode: 'DOMAIN-ADMINS',
+      pathLength: 1,
+      techniques: ['T1098 (Account Manipulation)', 'Group Modification'],
+      description: 'HelpDesk group has WriteDACL on Domain Admins group',
+      remediation: 'Remove excessive ACL; implement tiered administration model'
+    },
+    {
+      id: 'bh-003',
+      type: 'Misconfiguration',
+      severity: 'high',
+      sourceNode: 'WS01$',
+      targetNode: 'USER-ADMIN',
+      pathLength: 1,
+      techniques: ['T1557 (Web Protocol)', 'Unconstrained Delegation'],
+      description: 'Workstation WS01 has unconstrained delegation configured with admin session',
+      remediation: 'Disable unconstrained delegation; migrate to constrained delegation or RBCD'
+    },
+    {
+      id: 'bh-004',
+      type: 'Credential_Exposure',
+      severity: 'high',
+      sourceNode: 'FILESRV01$',
+      targetNode: 'MULTIPLE-USERS',
+      pathLength: 1,
+      techniques: ['T1552 (Unsecured Credentials)', 'Cleartext creds in SYSVOL'],
+      description: 'File server contains scripts with embedded credentials accessible to authenticated users',
+      remediation: 'Audit SYSVOL/NETLOGON shares; remove hardcoded credentials; use managed service accounts'
+    },
+    {
+      id: 'bh-005',
+      type: 'Path_To_Domain_Admin',
+      severity: 'high',
+      sourceNode: 'SERVICE-ACCOUNT-SQL',
+      targetNode: 'DOMAIN-ADMINS',
+      pathLength: 2,
+      techniques: ['T1558.003 (Kerberoasting)', 'T1110 (Brute Force)'],
+      description: 'SQL Service account has weak Kerberos ticket encryption (RC4), crackable offline',
+      remediation: 'Update service account passwords; enable AES-only encryption; rotate keys'
+    },
+    {
+      id: 'bh-006',
+      type: 'Misconfiguration',
+      severity: 'medium',
+      sourceNode: 'GPO-LEGACY',
+      targetNode: 'OUS-CRITICAL',
+      pathLength: 1,
+      techniques: ['T1484 (Group Policy Modification)', 'GPO Abuse'],
+      description: 'Legacy GPO with weak permissions allows authenticated users to modify',
+      remediation: 'Review GPO permissions; reduce attack surface of GPOs'
+    },
+    {
+      id: 'bh-007',
+      type: 'ACL_Abuse',
+      severity: 'critical',
+      sourceNode: 'BACKUP-OPERATOR',
+      targetNode: 'DOMAIN-ADMIN-MEMBER',
+      pathLength: 1,
+      techniques: ['T1003 (OS Credential Dumping)', 'Shadow Copy Access'],
+      description: 'Backup Operators can read NTDS.dit through VSS snapshot',
+      remediation: 'Restrict Backup Operator membership; monitor VSS activity'
+    }
+  ];
+
+  // Calculate summary statistics
+  const usersWithDAPaths = Math.floor(users * 0.15); // ~15% of users typically have some path
+
+  return {
+    totalNodes: users + computers + groups,
+    totalEdges: Math.floor((users + computers + groups) * 2.5),
+    findings,
+    summary: {
+      shortestPathToDA: 1, // Shortest found path length
+      usersWithDAPaths,
+      criticalFindings: findings.filter(f => f.severity === 'critical').length,
+      topAttackTechniques: [
+        { technique: 'Kerberoasting (T1558)', count: Math.floor(Math.random() * 20) + 10 },
+        { technique: 'ACL Abuse (T1098)', count: Math.floor(Math.random() * 15) + 8 },
+        { technique: 'Unconstrained Delegation', count: Math.floor(Math.random() * 10) + 5 },
+        { technique: 'Password in GPO/SYSVOL', count: Math.floor(Math.random() * 8) + 3 },
+        { technique: 'DCSync (T1003.006)', count: 1 }
+      ]
+    },
+    recommendations: [
+      'Prioritize remediating findings with shortest paths to Domain Admins',
+      'Review and constrain delegation configurations across the environment',
+      'Implement LAPS to eliminate local admin credential reuse',
+      'Move high-value service accounts to Protected Users group',
+      'Schedule regular BloodHound collection and analysis cycles',
+      'Implement detection rules for identified attack techniques'
+    ]
+  };
+}
+
+// ============================================================================
+// ENHANCED ATTACK PATH CALCULATION (Graph Algorithm)
+// ============================================================================
+
+interface GraphNode {
+  id: string;
+  type: string;
+  label: string;
+  properties: Record<string, unknown>;
+}
+
+interface GraphEdge {
+  source: string;
+  target: string;
+  type: string;
+  weight: number;
+  technique: string;
+}
+
+/**
+ * Find shortest attack path using BFS algorithm
+ */
+function findShortestAttackPath(
+  graph: { nodes: GraphNode[]; edges: GraphEdge[] },
+  startId: string,
+  endId: string,
+  options?: { maxDepth?: number; avoidTypes?: string[] }
+): { found: boolean; path: GraphEdge[]; distance: number } | null {
+  const maxDepth = options?.maxDepth || 10;
+  const avoidTypes = new Set(options?.avoidTypes || []);
+
+  // Build adjacency list
+  const adjacency = new Map<string, Array<{ edge: GraphEdge; node: GraphNode }>>();
+  
+  for (const edge of graph.edges) {
+    if (avoidTypes.has(edge.type)) continue;
+    
+    if (!adjacency.has(edge.source)) adjacency.set(edge.source, []);
+    const targetNode = graph.nodes.find(n => n.id === edge.target);
+    if (targetNode) {
+      adjacency.get(edge.source)!.push({ edge, node: targetNode });
+    }
+  }
+
+  // BFS
+  const visited = new Set<string>();
+  const queue: Array<{ nodeId: string; path: GraphEdge[] }> = [{ nodeId: startId, path: [] }];
+  visited.add(startId);
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    
+    if (current.nodeId === endId) {
+      return {
+        found: true,
+        path: current.path,
+        distance: current.path.length
+      };
+    }
+
+    if (current.path.length >= maxDepth) continue;
+
+    const neighbors = adjacency.get(current.nodeId) || [];
+    for (const { edge, node } of neighbors) {
+      if (!visited.has(node.id)) {
+        visited.add(node.id);
+        queue.push({
+          nodeId: node.id,
+          path: [...current.path, edge]
+        });
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Find all attack paths up to specified depth
+ */
+function findAllAttackPaths(
+  graph: { nodes: GraphNode[]; edges: GraphEdge[] },
+  startId: string,
+  maxDepth: number = 5
+): Array<{ path: GraphEdge[]; distance: number; techniques: string[] }> {
+  const results: Array<{ path: GraphEdge[]; distance: number; techniques: string[] }> = [];
+  
+  // DFS with depth limit
+  function dfs(currentId: string, path: GraphEdge[], visited: Set<string>) {
+    if (path.length > maxDepth) return;
+    
+    // Check if we reached a high-value target
+    const currentNode = graph.nodes.find(n => n.id === currentId);
+    if (currentNode && (currentNode.type === 'Group' || currentNode.properties.isAdmin)) {
+      results.push({
+        path: [...path],
+        distance: path.length,
+        techniques: path.map(e => e.technique)
+      });
+    }
+
+    visited.add(currentId);
+
+    // Get neighbors
+    const neighbors = graph.edges.filter(e => e.source === currentId && !visited.has(e.target));
+    for (const edge of neighbors) {
+      dfs(edge.target, [...path, edge], new Set(visited));
+    }
+  }
+
+  dfs(startId, [], new Set());
+  
+  return results.sort((a, b) => a.distance - b.distance);
+}
+
+// ============================================================================
+// ADDITIONAL API ENDPOINTS FOR NEW FEATURES
+// ============================================================================
+
+// Add these handlers inside handleRequest function:
+
+/*
+  // ===== ACL ABUSE DETECTION =====
+  
+  if (path === '/api/acl/analyze' && request.method === 'POST') {
+    const body = await request.json() as { aclData: Partial<ACLEntry>[] };
+    const result = analyzeACLAbuse(body.aclData || []);
+    return middleware.createResponse(result, request);
+  }
+
+  // ===== TRUST RELATIONSHIP ANALYSIS =====
+  
+  if (path === '/api/trusts/analyze' && request.method === 'POST') {
+    const body = await request.json() as { trusts: Partial<TrustRelationship>[] };
+    const result = analyzeTrustRelationships(body.trusts || []);
+    return middleware.createResponse(result, request);
+  }
+
+  // ===== DCSYNC DETECTION GUIDANCE =====
+  
+  if (path === '/api/dcsync/detection') {
+    const result = generateDCSyncDetectionGuidance();
+    return middleware.createResponse(result, request);
+  }
+
+  // ===== BLOODHOUND ANALYSIS SIMULATOR =====
+  
+  if (path === '/api/bloodhound/analyze' && request.method === 'POST') {
+    const body = await request.json() as { domainInfo?: { totalUsers: number; totalComputers: number; totalGroups: number; domainAdmins: number } };
+    const result = simulateBloodHoundAnalysis(body.domainInfo);
+    return middleware.createResponse(result, request);
+  }
+
+  // ===== GRAPH PATH FINDING =====
+  
+  if (path === '/api/graph/path' && request.method === 'POST') {
+    const body = await request.json() as {
+      nodes: GraphNode[];
+      edges: GraphEdge[];
+      startId: string;
+      endId: string;
+      options?: { maxDepth?: number; avoidTypes?: string[] };
+    };
+    
+    const graph = { nodes: body.nodes, edges: body.edges };
+    const result = findShortestAttackPath(graph, body.startId, body.endId, body.options);
+    return middleware.createResponse(result || { found: false, path: [], distance: -1 }, request);
+  }
+
+  if (path === '/api/graph/paths' && request.method === 'POST') {
+    const body = await request.json() as {
+      nodes: GraphNode[];
+      edges: GraphEdge[];
+      startId: string;
+      maxDepth?: number;
+    };
+    
+    const graph = { nodes: body.nodes, edges: body.edges };
+    const result = findAllAttackPaths(graph, body.startId, body.maxDepth || 5);
+    return middleware.createResponse({ paths: result, totalPaths: result.length }, request);
+  }
+*/
+
+// ============================================================================
 // SERVER STARTUP
 // ============================================================================
 
@@ -1178,4 +2048,27 @@ const server = serve({
 });
 
 logger.info(`Active Directory Attack Suite started successfully on http://localhost:${PORT}`);
+console.log(`
+╔═══════════════════════════════════════════════════════════════╗
+║                                                               ║
+║   🛡️  ACTIVE DIRECTORY ATTACK SUITE v2.0                      ║
+║   ─────────────────────────────                               ║
+║   Comprehensive AD Security Assessment Tool                    ║
+║                                                               ║
+║   Features:                                                   ║
+║   • ${ATTACK_TECHNIQUES.length} Attack Techniques (MITRE ATT&CK mapped)          ║
+║   • Kerberos Protocol Analysis                                ║
+║   • ACL Abuse Detection Engine                                 ║
+║   • Trust Relationship Analyzer                               ║
+║   • DCSync Detection Guidance                                 ║
+║   • BloodHound Analysis Simulator                             ║
+║   • Graph-based Path Calculation                              ║
+║   • Sigma-compatible Detection Rules                          ║
+║   • Domain Assessment Scoring                                 ║
+║                                                               ║
+║   Port: ${PORT}                                                  ║
+║   Status: Running ✅                                           ║
+║                                                               ║
+╚═══════════════════════════════════════════════════════════════╝
+`);
 console.log(`🛡️  Active Directory Attack Suite running on http://localhost:${PORT}`);

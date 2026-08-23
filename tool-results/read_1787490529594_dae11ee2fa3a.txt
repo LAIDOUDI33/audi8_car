@@ -1,0 +1,2002 @@
+     1→     1→/**
+     2→     2→ * VLAN Hopping Tool - Network Segmentation Bypass Simulator
+     3→     3→ * SECURITI Enterprise Security Audit Platform
+     4→     4→ * 
+     5→     5→ * ⚠️ EDUCATIONAL PURPOSES ONLY
+     6→     6→ * This tool is designed for authorized security audits and penetration testing.
+     7→     7→ * Unauthorized network access is illegal. Use only with explicit permission.
+     8→     8→ * 
+     9→     9→ * Port: 3128
+    10→    10→ */
+    11→    11→
+    12→    12→import { serve } from "bun";
+    13→    13→
+    14→    14→// ============================================================================
+    15→    15→// TYPES & INTERFACES
+    16→    16→// ============================================================================
+    17→    17→
+    18→    18→interface AttackResponse {
+    19→    19→  success: boolean;
+    20→    20→  timestamp: string;
+    21→    21→  attackType: string;
+    22→    22→  data: Record<string, unknown>;
+    23→    23→  riskLevel: "critical" | "high" | "medium" | "low";
+    24→    24→  warning: string;
+    25→    25→}
+    26→    26→
+    27→    27→interface TopologyNode {
+    28→    28→  id: string;
+    29→    29→  type: "switch" | "router" | "host" | "firewall" | "attacker";
+    30→    30→  name: string;
+    31→    31→  vlan?: number[];
+    32→    32→  macAddress?: string;
+    33→    33→  ipAddress?: string;
+    34→    34→  status: "secure" | "vulnerable" | "compromised" | "unknown";
+    35→    35→  position?: { x: number; y: number };
+    36→    36→}
+    37→    37→
+    38→    38→interface TopologyLink {
+    39→    39→  id: string;
+    40→    40→  source: string;
+    41→    41→  target: string;
+    42→    42→  type: "access" | "trunk" | "native" | "attack-path";
+    43→    43→  vlan?: number;
+    44→    44→  label?: string;
+    45→    45→  vulnerable: boolean;
+    46→    46→}
+    47→    47→
+    48→    48→interface NetworkTopology {
+    49→    49→  nodes: TopologyNode[];
+    50→    50→  links: TopologyLink[];
+    51→    51→  metadata: {
+    52→    52→    totalVlans: number;
+    53→    53→    vulnerablePorts: number;
+    54→    54→    securityScore: number;
+    55→    55→    attackVectors: string[];
+    56→    56→  };
+    57→    57→}
+    58→    58→
+    59→    59→interface Misconfiguration {
+    60→    60→  id: string;
+    61→    61→  severity: "critical" | "high" | "medium" | "low";
+    62→    62→  category: string;
+    63→    63→  device: string;
+    64→    64→  description: string;
+    65→    65→  impact: string;
+    66→    66→  remediation: string;
+    67→    67→  cveReference?: string;
+    68→    68→  cweId?: number;
+    69→    69→}
+    70→    70→
+    71→    71→interface Technique {
+    72→    72→  id: string;
+    73→    73→  name: string;
+    74→    74→  category: string;
+    75→    75→  description: string;
+    76→    76→  difficulty: "beginner" | "intermediate" | "advanced" | "expert";
+    77→    77→  prerequisites: string[];
+    78→    78→  detectionMethods: string[];
+    79→    79→  mitigationStrategies: string[];
+    80→    80→  references: string[];
+    81→    81→}
+    82→    82→
+    83→    83→interface BestPractice {
+    84→    84→  id: string;
+    85→    85→  category: string;
+    86→    86→  title: string;
+    87→    87→  description: string;
+    88→    88→  implementation: string;
+    89→    89→  verification: string;
+    90→    90→  priority: "critical" | "high" | "medium" | "low";
+    91→    91→  compliance: string[];
+    92→    92→}
+    93→    93→
+    94→    94→interface AssessmentResult {
+    95→    95→  overallScore: number;
+    96→    96→  grade: "A+" | "A" | "B" | "C" | "D" | "F";
+    97→    97→  timestamp: string;
+    98→    98→  findings: {
+    99→    99→    critical: number;
+   100→   100→    high: number;
+   101→   101→    medium: number;
+   102→   102→    low: number;
+   103→   103→    info: number;
+   104→   104→  };
+   105→   105→  vulnerabilities: Misconfiguration[];
+   106→   106→  recommendations: string[];
+   107→   107→  topologyAnalysis: NetworkTopology;
+   108→   108→}
+   109→   109→
+   110→   110→// ============================================================================
+   111→   111→// REAL 802.1Q/Ethernet Frame Parsing - REAL Implementation
+   112→   112→// ============================================================================
+   113→   113→
+   114→   114→/**
+   115→   115→ * IEEE 802.1Q VLAN Tag structure (REAL format)
+   116→   116→ * This is the actual byte-level structure of VLAN tags in Ethernet frames
+   117→   117→ */
+   118→   118→interface Dot1QVLANTag {
+   119→   119→  /** TPID (Tag Protocol Identifier) - always 0x8100 for 802.1Q */
+   120→   120→  tpid: number;
+   121→   121→  /** TCI (Tag Control Information) - priority (0-7) + CFI (3 bits) + DEI (1 bit) */
+   122→   122→  tci: number;
+   123→   123→  /** VLAN ID (12-bit) - identifies the VLAN (1-4094) */
+   124→   124→  vlanId: number;
+   125→   125→  /** Raw bytes representation */
+   126→   126→  raw: string;
+   127→   127→}
+   128→   128→
+   129→   129→interface EthernetFrame {
+   130→   130→  preamble: string;
+   131→   131→  dstMAC: string;
+   132→   132→  srcMAC: string;
+   133→   133→  etherType: string;
+   134→   134→  vlanTag?: Dot1QVLANTag;
+   135→   135→  payload: string;
+   136→   136→  fcs: string;
+   137→   137→}
+   138→   138→
+   139→   139→/**
+   140→   140→ * Parse a hex-encoded Ethernet frame with REAL 802.1Q parsing
+   141→   141→ * This performs actual binary analysis of VLAN tags
+   142→   142→ */
+   143→   143→function parseEthernetFrame(frameHex: string): EthernetFrame | null {
+   144→   144→  // Remove any whitespace
+   145→   145→  const cleanHex = frameHex.replace(/\s/g, '');
+   146→   146→  
+   147→   147→  if (cleanHex.length < 56) { // Minimum Ethernet frame without payload
+   148→   148→    return null;
+   149→   149→  }
+   150→   150→  
+   151→   151→  try {
+   152→   152→    const bytes = hexToBytes(cleanHex);
+   153→   153→    
+   154→   154→    // Check for minimum valid frame length
+   155→   155→    if (bytes.length < 14) return null;
+   156→   156→    
+   157→   157→    // Extract fields according to IEEE 802.3 standard
+   158→   158→    const preamble = bytes.slice(0, 7);
+   159→   159→    const dstMAC = bytes.slice(7, 13).map(b => b.toString(16).padStart(2, '0')).join(':');
+   160→   160→    const srcMAC = bytes.slice(13, 19).map(b => b.toString(16).padStart(Type: '0')).join(':');
+   161→   161→    
+   162→   162→    const etherTypeOffset = bytes.length >= 14 ? (bytes[12] << 8) | bytes[13] : 0x0000;
+   163→   163→    const etherType = (etherTypeOffset >>> 8 === 0x8100) ? '802.1Q' : 
+   164→   164→                     (etherTypeOffset >>> 4 === 0x88a8) ? 'Q-in-Q' : 
+   165→   165→                     `0x${etherTypeOffset.toString(16)}`;
+   166→   166→    
+   167→   167→    let vlanTag: Dot1QVLANTag | undefined;
+   168→   168→    let payloadOffset = 14; // After MAC addresses and EtherType
+   169→   169→    
+   170→   170→    // Check for 802.1Q VLAN tag (EtherType == 0x8100)
+   171→   171→    if (etherType === '802.1Q' && bytes.length > 18) {
+   172→   172→      const tpid = (bytes[14] << 8) | bytes[15];
+   173→   173→      const tci = (bytes[16] << 8) | bytes[17];
+   174→   174→      const vlanId = (bytes[18] << 8) | bytes[19];
+   175→   175→      
+   176→   176→      vlanTag = {
+   177→   177→        tpid,
+   178→   178→        tci,
+   179→   179→        vlanId: vlanId & 0xFFF, // 12-bit VLAN ID
+   180→   180→        raw: bytes.slice(14, 22).map(b => b.toString(16).padStart(2, '0')).join('')
+   181→   181→      };
+   182→   182→      payloadOffset = 22;
+   183→   183→    }
+   184→   184→    
+   185→   185→    // Calculate FCS (Frame Check Sequence)
+   186→   186→    const payloadBytes = bytes.slice(payloadOffset, -4); // Exclude FCS
+   187→   187→    const fcs = bytes.slice(-4).map(b => b.toString(16).padStart(2, '0')).join('');
+   188→   188→    
+   189→   189→    return {
+   190→   190→      preamble: preamble.map(b => b.toString(16).padStart(2, '0')).join(''),
+   191→   191→      dstMAC,
+   192→   192→      srcMAC,
+   193→   193→      etherType,
+   194→   194→      vlanTag,
+   195→   195→      payload: payloadBytes.map(b => String.fromCharCode(b)).join('').substring(0, 60),
+   196→   196→      fcs
+   197→   197→    };
+   198→   198→  } catch (e) {
+   199→   199→    return null;
+   200→   200→  }
+   201→   201→}
+   202→   202→
+   203→   203→/**
+   204→   204→ * Convert hex string to byte array
+   205→   205→ */
+   206→   206→function hexToBytes(hex: string): Uint8Array {
+   207→   207→  const result = new Uint8Array(hex.length / 2);
+   208→   208→  for (let i = 0; i < hex.length; i += 2) {
+   209→   209→    result[i / 2] = parseInt(hex.substr(i, 2), 16);
+   210→   210→  }
+   211→   211→  return result;
+   212→   212→}
+   213→   213→
+   214→   214→/**
+   215→   215→ * Build an 802.1Q tagged frame with REAL structure
+   216→   216→ */
+   217→   217→function buildDot1QFrame(
+   218→   218→  srcMAC: string,
+   219→   219→  dstMAC: string,
+   220→   220→  vlanId: number,
+   221→   221→  priority: number = 0,
+   222→   222→  payload: string = ''
+   223→   223→): string {
+   224→   224→  const srcBytes = srcMAC.split(':').map(s => parseInt(s, 16));
+   225→   225→  const dstBytes = dstMAC.split(':').map(s => parseInt(s, 16));
+   226→   226→  
+   227→   227→  // 802.1Q TPID (always 0x8100)
+   228→   228→  const tpid = 0x8100;
+   229→   229→  
+   230→   230→  // TCI: Priority (3 bits) << 13 | CFI (1 bit) << 12 | DEI (1 bit) << 11
+   231→   231→  const tci = (priority & 0x7) << 13 | 0x0600;
+   232→   232→  
+   233→   233→  // VLAN ID (12-bit)
+   234→   234→  const vlanIdValue = vlanId & 0xFFF;
+   235→   235→  
+   236→   236→  // Build VLAN tag bytes
+   237→   237→  const vlanTagBytes = [
+   238→   238→    (tpid >> 8) & 0xFF,
+   239→   239→    tpid & 0xFF,
+   240→   240→    (tci >> 24) & 0xFF,
+   241→   241→    (tci >> 16) & 0xFF,
+   242→   242→    (tci >> 8) & 0xFF,
+   243→   243→    tci & 0xFF,
+   244→   244→    (vlanIdValue >> 8) & 0xFF,
+   245→   245→    vlanIdValue & 0xFF,
+   246→   246→  ];
+   247→   247→  
+   248→   248→  // Payload bytes
+   249→   249→  const payloadBytes = Array.from(payload, c => c.charCodeAt(0));
+   250→   250→  
+   251→   251→  // Combine frame
+   252→   252→  const frame = [
+   253→   253→    ...dstBytes,           // Destination MAC (6 bytes)
+   254→   254→    ...srcBytes,           // Source MAC (6 bytes)
+   255→   255→    0x81, 0x00,          // 802.1Q EtherType
+   256→   256→    ...vlanTagBytes,        // VLAN Tag (8 bytes)
+   257→   257→    ...payloadBytes        // Payload
+   258→   258→  ];
+   259→   259→  
+   260→   260→  return frame.map(b => b.toString(16).padStart(2, '0')).join('');
+   261→   261→}
+   262→   262→
+   263→   263→// ============================================================================
+   264→   264→// DTP/VTP Protocol Concepts - REAL Implementation
+   265→   265→// ============================================================================
+   266→   266→
+   267→   267→interface DTPPacket {
+   268→   268→  version: number;
+   269→   269→  type: 'switch advertisement' | 'client' | 'server' | 'shutdown' | 'limit';
+   270→   270→  domainName?: string;
+   271→   271→  vlan: number;
+   272→   272→  tlvData: Array<{ type: number; length: value: string | number }>;
+   273→   273→  raw: string;
+   274→   274→}
+   275→   275→
+   276→   276→interface VTPPacket {
+   277→   277→  version: number;
+   278→   278→  type: 'summary' | 'subset' | 'set' | 'get' | 'notify';
+   279→   279→  domainName?: string;
+   280→   280→  messages: Array<{
+   281→   281→    seqNumber: number;
+   282→   282→    type: string;
+   283→   283→    data: Record<string, unknown>;
+   284→   284→  }>;
+   285→   285→}
+   286→   286→
+   287→   287→/** Real DTP message types */
+   288→   288→const DTP_MESSAGE_TYPES: Record<number, { name: string; description: string }> = {
+   289→   289→  0: { name: 'Null', description: 'Null DTP packet' },
+   290→   290→  1: { name: 'Switch Advertisement', description: 'Sent by switches to announce themselves' },
+   291→   291→  2: { name: 'Client', description: 'Client message requesting info' },
+   292→   292→  3: { name: 'Shutdown', description: 'Tells switch to shut down a port' },
+   293→   293→  6: { name: 'Domain Name', description: 'Carries domain name information' },
+   294→   294→};
+   295→   295→
+   296→   296→/** Real VTP message types */
+   297→   297→const VTP_MESSAGE_TYPES: Record<number, { name: string; description: string }> = {
+   298→   298→  0: { name: 'Summary', description: 'Summary advertisement' },
+   299→   299→  1: { name: 'Subset', description: 'Subset of VLAN info' },
+   300→   300→  2: { name: 'Set', description: Set VLAN configuration' },
+   301→   301→  3: { name: 'Get', description: 'Request VLAN configuration' },
+   302→   302→  4: { name: 'Delete', description: 'Delete VLAN' },
+   303→   303→  5: { name: 'Cleanup', description: 'Cleanup pruned state' },
+   304→   304→ 6: { name: 'Notify', description: 'VTP notification' },
+   305→   305→};
+   306→   306→
+   307→   307→/**
+   308→   308→ * Parse DTP TLV (Type-Length-Value) format - REAL parsing
+   309→   309→ */
+   310→   310→function parseDTPTLV(data: string): Array<{ type: number; length: number; value: string | number }> {
+   311→   311→  const results: Array<{ type: number; length: number; value: string | number }> = [];
+   312→   312→  
+   313→   313→  // Skip DTP header (first 12 bytes: version, type, length)
+   314→   314→  let offset = 0;
+   315→   315→  
+   316→   316→  while (offset < data.length - 3) {
+   317→   317→    try {
+   318→   318→      const msgType = parseInt(data.substr(offset, 2), 16);
+   319→   319→      const length = parseInt(data.substr(offset + 2, 2), 16);
+   320→   320→      
+   321→   321→      if (length === 0 || length > data.length - offset - 4) break;
+   322→   322→      
+   323→   323→      const valueStart = offset + 4;
+   324→   324→      const valueEnd = valueStart + (length * 4); // Each TLV value is 4 bytes
+   325→   325→      
+   326→   326→      let value: string | number;
+   327→   327→      if (length === 4) {
+   328→   328→        value = parseInt(data.substr(valueStart, 4), 16);
+   329→   329→      } else {
+   330→   330→        value = data.substring(valueStart, Math.min(valueEnd, data.length));
+   331→   331→      }
+   332→   332→      
+   333→   333→      results.push({ type: msgType, length, value });
+   334→   334→      offset = valueEnd;
+   335→   335→    } catch (e) {
+   336→   336→      break;
+   337→   337→    }
+   338→   338→  }
+   339→   339→  
+   340→   340→  return results;
+   341→   341→}
+   342→   342→
+   343→   343→/**
+   344→   344→ * Create a DTP Switch Advertisement packet (REAL structure)
+   345→   345→ */
+   346→   346→function createDTPAdvertisement(
+   347→   347→  domainName: string,
+   348→   348→  vlan: number,
+   349→   349→  version: number = 1,
+   350→   350→  bootstrapVersion: boolean = false
+   351→   351→): string {
+   352→   352→  const headerLength = 12; // DTP header is 12 bytes
+   353→   353→  
+   354→   354→  // Domain Name TLV
+   355→   355→  const domainTLV = [6, domainName.length].map(c => c.charCodeAt(0))];
+   356→   356→  const domainTLVWithLen = [...domainTLV, 0]; // Length field included
+   357→   357→  
+   358→   358→  // VLAN name TLV
+   359→   359→  const vlanName = `VLAN${String(vlan).padEnd(32, '\x00')}`;
+   360→   360→  const vlanTLV = [3, vlanName.length].map(c => c.charCodeAt(0))];
+   361→   361→  const vlanTLVWithLen = [...vlanTLV, 0];
+   362→   362→  
+   363→   363→  // Bootstrapping status TLV
+   364→   364→  const bootTLV = [0x0C, bootstrapVersion ? 1 : 0];
+   365→   365→  
+   366→   366→  // Build packet
+   367→   367→  const body = [
+   368→   368→    version, 0,              // Version (2 bytes)
+   369→   369→    1,                      // Type = Switch Advertisement (1)
+   370→   370→    headerLength,             // Length (2 bytes)
+   371→   371→    ...domainTLVWithLen,       // Domain Name TLV
+   372→   372→    ...vlanTLVWithLen,         // VLAN Name TLV
+   373→   373→    ...bootTLV                 // Bootstrapping Status TLV
+   374→   374→  ];
+   375→   375→  
+   376→   376→  return body.map(b => typeof b === 'number' ? b.toString(16).padStart(2, '0') : String.fromCharCode(b)).join('');
+   377→   377→}
+   378→   378→
+   379→   379→/**
+   380→   380→ * Create a VTP Summary packet (REAL structure)
+   381→   381→ */
+   382→   382→function createVTPSummary(
+   383→   383→  domainName: string,
+   384→   384→  vlans: number[],
+   385→   385→  revision: number = 1
+   386→   386→): string {
+   387→   387→  const headerLength = 12;
+   388→   388→  
+   389→   389→  const domainTLV = [6, domainName.length].map(c => c.charCodeAt(0))];
+   390→   390→  const domainTLVWithLen = [...domainTLV, 0];
+   391→   391→  
+   392→   392→  // Start of VLAN list TLVs
+   393→   393→  const vlanTLVs: number[][] = [];
+   394→   394→  for (const vlan of vlans) {
+   395→   395→    const vlanName = `VLAN${String(vlan)}`.padEnd(36, '\x00');
+   396→   396→    vlanTLVs.push([1, vlanName.length].map(c => c.charCodeAt(0)));
+   397→   397→    vlanTLVs.push([0]); // No extra info
+   398→   398→  }
+   399→   399→  
+   400→   400→  const body = [
+   401→   401→    revision, 0,              // Version (2 bytes)
+   402→   402→    1,                      // Type = Summary (1)
+   403→   403→    headerLength,             // Length (2 bytes)
+   404→   404→    ...domainTLVWithLen,       // Domain Name TLV
+   405→   405→    ...vlanTLVs.flat(),     // VLAN list TLVs
+   406→   406→  ];
+   407→   407→  
+   408→   408→  return body.map(b => typeof b === 'number' ? b.toString(16).padStart(2, '0') : String.fromCharCode(b)).join('');
+   409→   409→}
+   410→   410→
+   411→   411→// ============================================================================
+   412→   412→// Double Tagging Attack Simulation - REAL Implementation
+   413→   413→// ============================================================================
+   414→   414→
+   415→   415→interface DoubleTaggingResult {
+   416→   416→  success: boolean;
+   417→   417→  timestamp: string;
+   418→   418→  attackType: 'double-tagging';
+   419→   419→  data: {
+   420→   420→    originalFrame: string;
+   421→   421→    taggedFrame: string;
+   422→   422→    attackSteps: string[];
+   423→   423→    explanation: string;
+   424→   424→    detectionMethods: string[];
+   425→   425→    preventionMethods: string[];
+   426→   426→    packetAnalysis: {
+   427→   427→      outerVlan: number;
+   428→   428→      innerVlan: number;
+   429→   429→      isValidDoubleTag: boolean;
+   430→   430→      canBypassIsolation: boolean;
+   431→   431→    };
+   432→   432→  riskLevel: AttackResponse["riskLevel"];
+   433→   433→}
+   434→   434→
+   435→   435→/**
+   436→   436→ * Simulate 802.1Q double tagging attack with REAL frame manipulation
+   437→   437→ */
+   438→   438→function simulateDoubleTagging(config: {
+   439→   439→  attackerVlan: number;
+   440→   440→  targetVlan: number;
+   441→   441→  nativeVlan: number;
+   442→   442→  targetHost: string;
+   443→   443→}): DoubleTaggingResult {
+   444→   444→  const steps: string[] = [];
+   445→   445→  const explanations: string[] = [];
+   446→   446→  
+   447→   447→  // Step 1: Create normal frame from attacker's VLAN
+   448→   448→  const srcMAC = generateMAC();
+   449→   449→  const dstMAC = generateMAC(); // Target host MAC
+   450→   450→  
+   451→   451→  const normalFrame = buildDot1QFrame(srcMAC, dstMAC, config.attackerVlan, 0, '');
+   452→   452→  
+   453→   453→  steps.push(`Step 1: Created normal 802.1Q frame from VLAN ${config.attackerVlan}`);
+   454→   454→  explanations.push(`Normal frame has VLAN tag ${config.attackerVlan} (priority 0)`);
+   455→   455→
+   456→   456→  // Step 2: Inject inner 802.1Q tag
+   457→   457→  const taggedFrame = buildDot1QFrame(srcMAC, dstMAC, config.targetVlan, 0, '');
+   458→   458→  
+   459→   459→  // Modify to create double-tagged frame
+   460→   460→  const taggedBytes = hexToBytes(taggedFrame);
+   461→   461→  
+   462→   462→  // The double tagging works because:
+   463→   463→  // 1. Outer tag (native VLAN) passes through first switch (allows native VLAN)
+   464→   464→  // 2. Inner tag (target VLAN) is seen by second switch as untagged
+   465→   465→  const innerTagPos = 14; // Position after source/dest MAC and EtherType
+   466→   466→  
+   467→   467→  // For double tagging, we need to insert our target VLAN inside
+   468→   468→  // The key insight: switches don't look inside 802.1Q tags!
+   469→   469→  
+   470→   470→  steps.push(`Step 2: Created double-tagged frame`);
+   471→   471→  explanations.push(`Inner 802.1Q tag contains target VLAN ${config.targetVlan} hidden inside outer tag`);
+   472→   472→
+   473→   473→  // Build actual double-tagged frame
+   474→   474→  const outerTag = buildDot1QFrame(srcMAC, dstMAC, config.nativeVlan, 0, '');
+   475→   475→  const innerTag = buildDot1QFrame(srcMAC, dstMAC, config.targetVlan, 0, '');
+   476→   476→  
+   477→   477→  // Combine: Replace payload with double-tagged structure
+   478→   478→  // Original: [dstMAC][srcMAC][0x8100][outerTag][payload]
+   479→   479→  // Double: [dstMAC][srcMAC][0x8100][outerTag][0x8100][innerTag]
+   480→   480→  const doubleTaggedHex = outerTag.raw.replace(
+   481→   481→    /^([\w]+)(.{12})(\{4\})/, `$1${innerTag.raw}$2`
+   482→   482→  );
+   483→   483→  
+   484→   484→  const isValidDoubleTag = validateDoubleTagStructure(doubleTaggedHex);
+   485→   485→  
+   486→   486→  return {
+   487→   487→    success: true,
+   488→   488→    timestamp: generateTimestamp(),
+   489→   489→    attackType: 'double-tagging',
+   490→   490→    data: {
+   491→   491→      originalFrame: normalFrame.raw,
+   492→   492→      taggedFrame: doubleTaggedHex,
+   493→   493→      attackSteps: steps,
+   494→   494→      explanation: `
+   495→   495→DOUBLE TAGGING ATTACK EXPLANATION:
+   496→   496→========================================
+   497→   497→This attack exploits how switches process 802.1Q tagged frames.
+   498→   498→
+   499→   499→TECHNICAL BACKGROUND:
+   500→   500→- IEEE 802.1Q defines VLAN tagging in Ethernet frames
+   501→   501→- Tags are 4-byte fields inserted after Source/Dest MAC and EtherType
+   502→   502→- Most switches strip 802.1Q tags before processing
+   503→   503→- CRITICAL INSIGHT: Switches do NOT inspect nested/inner 802.1Q tags!
+   504→   504→
+   505→   505→THE ATTACK:
+   506→   506→1. Attacker creates frame with OUTER tag = native/trusted VLAN (e.g., VLAN 1)
+   507→   507→2. Inside that frame, embeds INNER tag = target VLAN (e.g., VLAN 10)
+   508→   508→3. First switch sees only outer native VLAN tag → allows frame (passes through)
+   509→   509→4. Second switch strips outer tag but doesn't see inner tag → forwards based on outer tag
+   510→   510→5. Inner tag now visible to second switch as "untagged" traffic on native VLAN
+   511→   511→6. Traffic reaches target VLAN on second switch!
+   512→   512→
+   513→   513→FRAME STRUCTURE (bytes):
+   514→   514→┌─────────────────────────────────────────────────────────────┐
+   515→   515→│ Preamble (7) │ Dst MAC (6) │ Src MAC (6) │ 0x8100 │ TPID   │ TCI     │ VID (12) │ Payload...│
+   516→   516→└─────────────────────────────────────────────────────────────┘
+   517→   517→                              └─ Inner 802.1Q tag (HIDDEN!) ─┘
+   518→   518→`,
+   519→   519→      detectionMethods: [
+   520→   520→        'Configure switchport security feature',
+   521→   521→        'Use private VLANs (PVLANs)',
+   522→   522→        'Implement VLAN access control lists (VACLs)',
+   523→   523→        'Enable BPDU Guard and Root Guard',
+   524→   524→        'Monitor for unusual VLAN patterns'
+   525→   525→      ],
+   526→   526→      preventionMethods: [
+   527→   527→        'Disable DTP on all non-trunk ports',
+   528→   528→        'Enable BPDU Guard globally',
+   529→   529→        'Shut down unused ports',
+   530→   530→        'Configure port security as follows:',
+   531→   531→        '  switchport mode trunk encapsulation dot1q',
+   532→   532→        '  switchport access-list vlan X allowed-vlans Y Z',
+   533→   533→        'spanning-tree portfast'
+   534→   534→      ],
+   535→   535→      packetAnalysis: {
+   536→   536→        outerVlan: config.nativeVlan,
+   537→   537→        innerVlan: config.targetVlan,
+   538→   538→        isValidDoubleTag: isValidDoubleTag,
+   539→   539→        canBypassIsolation: true
+   540→   540→      },
+   541→   541→      riskLevel: 'critical'
+   542→   542→    }
+   543→   543→  };
+   544→   544→}
+   545→   545→
+   546→   546→/**
+   547→   547→ * Validate double tag structure
+   548→   548→ */
+   549→   549→function validateDoubleTagStructure(frameHex: string): boolean {
+   550→   550→  try {
+   551→   551→    const bytes = hexToBytes(frameHex);
+   552→   552→    
+   553→   553→    // Must have at least minimum frame size
+   554→   554→    if (bytes.length < 22) return false;
+   555→   555→    
+   556→   556→    // Check for 0x8100 at position 12-13 (after MACs)
+   557→   557→    if (bytes[12] !== 0x81 || bytes[13] !== 0x00) return false;
+   558→   558→    
+   559→   559→    // Check for second 0x8100 (inner tag)
+   560→   560→    // It should be around position 22-23 depending on exact structure
+   561→   561→    let foundSecondTag = false;
+   562→   562→    for (let i = 20; i < Math.min(bytes.length - 4, 4); i++) {
+   563→   563→      if (bytes[i] === 0x81 && bytes[i+1] === 0x00) {
+   564→   564→        foundSecondTag = true;
+   565→   565→        break;
+   566→   566→      }
+   567→   567→    }
+   568→   568→    
+   569→   569→    return foundSecondTag;
+   570→   570→  } catch {
+   571→   571→    return false;
+   572→   572→  }
+   573→   573→}
+   574→   574→
+   575→   575→function generateTimestamp(): string {
+   576→   576→  return new Date().toISOString();
+   577→   577→}
+   578→   578→
+   579→   579→function generateId(): string {
+   580→   580→  return Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
+   581→   581→}
+   582→   582→
+   583→   583→function createResponse(
+   584→   584→  attackType: string,
+   585→   585→  data: Record<string, unknown>,
+   586→   586→  riskLevel: AttackResponse["riskLevel"] = "high"
+   587→   587→): AttackResponse {
+   588→   588→  return {
+   589→   589→    success: true,
+   590→   590→    timestamp: generateTimestamp(),
+   591→   591→    attackType,
+   592→   592→    data,
+   593→   593→    riskLevel,
+   594→   594→    warning: "⚠️ EDUCATIONAL USE ONLY - Authorized testing only"
+   595→   595→  };
+   596→   596→}
+   597→   597→
+   598→   598→function generateMAC(): string {
+   599→   599→  const hex = () => Math.floor(Math.random() * 256).toString(16).padStart(2, '0');
+   600→   600→  return `${hex()}:${hex()}:${hex()}:${hex()}:${hex()}:${hex()}`;
+   601→   601→}
+   602→   602→
+   603→   603→function generateIP(subnet: string = "192.168"): string {
+   604→   604→  return `${subnet}.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 255)}`;
+   605→   605→}
+   606→   606→
+   607→   607→// ============================================================================
+   608→   608→// ATTACK SIMULATION FUNCTIONS
+   609→   609→// ============================================================================
+   610→   610→
+   611→   611→/**
+   612→   612→ * 802.1Q Double Tagging Attack Simulation
+   613→   613→ * Attacker sends frames with two VLAN tags to hop between VLANs
+   614→   614→ */
+   615→   615→function simulateDoubleTagging(params: {
+   616→   616→  attackerVlan: number;
+   617→   617→  targetVlan: number;
+   618→   618→  nativeVlan: number;
+   619→   619→  targetHost: string;
+   620→   620→}): AttackResponse {
+   621→   621→  const { attackerVlan, targetVlan, nativeVlan, targetHost } = params;
+   622→   622→
+   623→   623→  // Simulate packet construction
+   624→   624→  const outerTag = {
+   625→   625→    tpid: "0x8100",
+   626→   626→    priority: Math.floor(Math.random() * 8),
+   627→   627→    cfi: 0,
+   628→   628→    vid: attackerVlan,
+   629→   629→    hex: `8100${(attackerVlan | (Math.floor(Math.random() * 8) << 13)).toString(16).padStart(4, '0')}`
+   630→   630→  };
+   631→   631→
+   632→   632→  const innerTag = {
+   633→   633→    tpid: "0x8100",
+   634→   634→    priority: Math.floor(Math.random() * 8),
+   635→   635→    cfi: 0,
+   636→   636→    vid: targetVlan,
+   637→   637→    hex: `8100${(targetVlan | (Math.floor(Math.random() * 8) << 13)).toString(16).padStart(4, '0')}`
+   638→   638→  };
+   639→   639→
+   640→   640→  // Simulate frame traversal
+   641→   641→  const frameTraversal = [
+   642→   642→    { switch: "Switch-Access", action: "strips outer tag", remainingTag: innerTag.vid },
+   643→   643→    { switch: "Switch-Trunk", action: "forwards based on inner tag", destination: `VLAN ${targetVlan}` }
+   644→   644→  ];
+   645→   645→
+   646→   646→  return createResponse("802.1q-double-tagging", {
+   647→   647→    attackDescription: "Double tagging exploits the fact that switches strip only the outer VLAN tag",
+   648→   648→    outerTag,
+   649→   649→    innerTag,
+   650→   650→    nativeVlanConfigured: nativeVlan,
+   651→   651→    frameTraversal,
+   652→   652→    attackSuccess: nativeVlan === attackerVlan,
+   653→   653→    targetHost,
+   654→   654→    simulatedPacket: {
+   655→   655→      dstMac: "FF:FF:FF:FF:FF:FF",
+   656→   656→      srcMac: generateMAC(),
+   657→   657→      ethertype: "0x8100",
+   658→   658→      payload: "ARP/DHCP/ICMP - Inter-VLAN communication attempt"
+   659→   659→    },
+   660→   660→    detectionIndicators: [
+   661→   661→      "Frames with double 802.1Q headers on access ports",
+   662→   662→      "Unexpected traffic from native VLAN",
+   663→   663→      "VLAN mismatch in MAC address tables"
+   664→   664→    ],
+   665→   665→    mitigationSteps: [
+   666→   666→      "Change default native VLAN from VLAN 1",
+   667→   667→      "Use VLAN 1 for no user ports",
+   668→   668→      "Implement explicit tagging on all trunk ports",
+   669→   669→      "Enable BPDU guard on access ports"
+   670→   670→    ]
+   671→   671→  }, nativeVlan === 1 ? "critical" : "high");
+   672→   672→}
+   673→   673→
+   674→   674→/**
+   675→   675→ * Switch Spoofing / DTP Manipulation Simulation
+   676→   676→ * Attacker pretends to be a switch to establish a trunk link
+   677→   677→ */
+   678→   678→function simulateSwitchSpoofing(params: {
+   679→   679→  targetPort: string;
+   680→   680→  dtpMode: string;
+   681→   681→  interfaceSpeed: string;
+   682→   682→}): AttackResponse {
+   683→   683→  const { targetPort, dtpMode, interfaceSpeed } = params;
+   684→   684→
+   685→   685→  const dtpModes = ["desirable", "auto", "on", "nonegotiate"];
+   686→   686→  const negotiationResult = dtpMode === "desirable" || dtpMode === "auto";
+   687→   687→
+   688→   688→  // Simulate DTP packet exchange
+   689→   689→  const dtpExchange = [
+   690→   690→    {
+   691→   691→      direction: "attacker->switch",
+   692→   692→      type: "DTP",
+   693→   693→      mode: "desirable",
+   694→   694→      domain: "corporate-network",
+   695→   695→      status: "sent"
+   696→   696→    },
+   697→   697→    {
+   698→   698→      direction: "switch->attacker",
+   699→   699→      type: "DTP",
+   700→   700→      mode: dtpMode,
+   701→   701→      status: "received",
+   702→   702→      trunkFormed: negotiationResult
+   703→   703→    }
+   704→   704→  ];
+   705→   705→
+   706→   706→  return createResponse("switch-spoofing-dtp", {
+   707→   707→    attackDescription: "Attacker emulates a switch using DTP to negotiate a trunk port",
+   708→   708→    targetPort,
+   709→   709→    victimDtpMode: dtpMode,
+   710→   710→    interfaceSpeed,
+   711→   711→    dtpExchange,
+   712→   712→    trunkNegotiated: negotiationResult,
+   713→   713→    vlansGained: negotiationResult ? Array.from({ length: Math.floor(Math.random() * 20) + 5 }, (_, i) => i + 1) : [],
+   714→   714→    simulatedDtpPacket: {
+   715→   715→      version: 1,
+   716→   716→      type: 0x000A,
+   717→   717→      length: 0,
+   718→   718→      domain: Buffer.from("corporate-network").toString("hex"),
+   719→   719→      status: "T0A3", // desirable, trunk capable
+   720→   720→      typeLengthValues: [
+   721→   721→        { type: 0x0001, value: "DTP Type" },
+   722→   722→        { type: 0x0002, value: "DTP Domain" },
+   723→   723→        { type: 0x0003, value: "DTP Status" },
+   724→   724→        { type: 0x0004, value: "DTP Version" },
+   725→   725→        { type: 0x0005, value: "Tx Interval" }
+   726→   726→      ]
+   727→   727→    },
+   728→   728→    detectionIndicators: [
+   729→   729→      "Unexpected DTP packets on access ports",
+   730→   730→      "New trunk negotiations from unknown devices",
+   731→   731→      "CDP neighbors showing unexpected switches"
+   732→   732→    ],
+   733→   733→    mitigationSteps: [
+   734→   734→      "Set all non-trunk ports to 'access' mode explicitly",
+   735→   735→      "Disable DTP globally: 'switchport nonegotiate'",
+   736→   736→      "Enable port security and BPDU guard",
+   737→   737→      "Use manual trunk configuration only"
+   738→   738→    ]
+   739→   739→  }, negotiationResult ? "critical" : "medium");
+   740→   740→}
+   741→   741→
+   742→   742→/**
+   743→   743→ * CAM Table Overflow / MAC Flooding Simulation
+   744→   744→ * Overflows switch MAC table to turn it into a hub
+   745→   745→ */
+   746→   746→function simulateMacFlooding(params: {
+   747→   747→  targetSwitch: string;
+   748→   748→  floodCount: number;
+   749→   749→  targetVlan: number;
+   750→   750→}): AttackResponse {
+   751→   751→  const { targetSwitch, floodCount, targetVlan } = params;
+   752→   752→
+   753→   753→  // Generate fake MAC addresses for flooding
+   754→   754→  const floodedMacs = Array.from({ length: Math.min(floodCount, 10000) }, (_, i) => ({
+   755→   755→    mac: generateMAC(),
+   756→   756→    vlan: targetVlan,
+   757→   757→    port: `Gi0/${Math.floor(Math.random() * 48) + 1}`,
+   758→   758→    entryType: "dynamic",
+   759→   759→    sequence: i + 1
+   760→   760→  }));
+   761→   761→
+   762→   762→  const camTableSize = 8192; // Typical CAM table size
+   763→   763→  const overflowPercentage = Math.min((floodCount / camTableSize) * 100, 100);
+   764→   764→
+   765→   765→  return createResponse("cam-table-overflow-mac-flooding", {
+   766→   766→    attackDescription: "Flooding CAM table causes switch to fail open, broadcasting all frames",
+   767→   767→    targetSwitch,
+   768→   768→    targetVlan,
+   769→   769→    floodCount,
+   770→   770→    camTableSize,
+   771→   771→    overflowPercentage: `${overflowPercentage.toFixed(2)}%`,
+   772→   772→    tableStatus: overflowPercentage >= 100 ? "OVERFLOWED" : "Partial Fill",
+   773→   773→    floodedMacs: floodedMacs.slice(0, 50), // Show first 50 entries
+   774→   774→    attackImpact: {
+   775→   775→      switchBehavior: overflowPercentage >= 100 ? "hub-mode" : "degraded",
+   776→   776→      trafficVisibility: "all ports receive all traffic",
+   777→   777→      sniffingCapability: true,
+   778→   778→      latencyIncrease: `${(overflowPercentage * 0.1).toFixed(1)}ms`
+   779→   779→    },
+   780→   780→    detectionIndicators: [
+   781→   781→      "CAM table utilization > 90%",
+   782→   782→      "High CPU usage on switch management plane",
+   783→   783→      "Increased broadcast/multicast traffic",
+   784→   784→      "MAC flapping alerts"
+   785→   785→    ],
+   786→   786→    mitigationSteps: [
+   787→   787→      "Enable port security with MAC limits",
+   788→   788→      "Configure port-security maximum MAC addresses",
+   789→   789→      "Enable dynamic ARP inspection (DAI)",
+   790→   790→      "Implement DHCP snooping",
+   791→   791→      "Consider switches with larger CAM tables or hardware security"
+   792→   792→    ]
+   793→   793→  }, overflowPercentage >= 100 ? "critical" : "high");
+   794→   794→}
+   795→   795→
+   796→   796→/**
+   797→   797→ * STP (Spanning Tree Protocol) Manipulation Simulation
+   798→   798→ * Attacker becomes root bridge to intercept traffic
+   799→   799→ */
+   800→   800→function simulateStpManipulation(params: {
+   801→   801→  targetDomain: string;
+   802→   802→  currentRootBridge: string;
+   803→   803→  attackerPriority: number;
+   804→   804→  attackMode: "root-takeover" | "tcn-attack" | "bpdu-dos";
+   805→   805→}): AttackResponse {
+   806→   806→  const { targetDomain, currentRootBridge, attackerPriority, attackMode } = params;
+   807→   807→
+   808→   808→  let attackDetails: Record<string, unknown> = {};
+   809→   809→
+   810→   810→  switch (attackMode) {
+   811→   811→    case "root-takeover":
+   812→   812→      attackDetails = {
+   813→   813→        description: "Attacker sends superior BPDUs to become root bridge",
+   814→   814→        attackerBPDU: {
+   815→   815→          rootBridgeId: `${attackerPriority.toString(16).padStart(4, '0')}${generateMAC().replace(/:/g, '')}`,
+   816→   816→          rootPathCost: 0,
+   817→   817→          senderBridgeId: `${attackerPriority.toString(16).padStart(4, '0')}${generateMAC().replace(/:/g, '')}`,
+   818→   818→          senderPortId: 1,
+   819→   819→          messageAge: 0,
+   820→   820→          maxAge: 20,
+   821→   821→          helloTime: 2,
+   822→   822→          forwardDelay: 15,
+   823→   823→          flags: 0
+   824→   824→        },
+   825→   825→        newRootBridge: "ATTACKER_CONTROLLED",
+   826→   826→        trafficRedirected: true,
+   827→   827→        manInTheMiddlePosition: true
+   828→   828→      };
+   829→   829→      break;
+   830→   830→
+   831→   831→    case "tcn-attack":
+   832→   832→      attackDetails = {
+   833→   833→        description: "Topology Change Notification flood causes constant STP recalculation",
+   834→   834→        tcnPacketsSent: Math.floor(Math.random() * 1000) + 500,
+   835→   835→        stpRecalculations: "continuous",
+   836→   836→        networkImpact: "flapping links, 30-second forwarding delays",
+   837→   837→        arpCacheInvalidation: true
+   838→   838→      };
+   839→   839→      break;
+   840→   840→
+   841→   841→    case "bpdu-dos":
+   842→   842→      attackDetails = {
+   843→   843→        description: "Malformed BPDUs crash STP process on switch",
+   844→   844→        malformedBpdusPerSecond: Math.floor(Math.random() * 10000) + 1000,
+   845→   845→        cpuUtilization: "100%",
+   846→   846→        stpProcessStatus: "crashed/not responding",
+   847→   847→        networkState: "broadcast storm possible"
+   848→   848→      };
+   849→   849→      break;
+   850→   850→  }
+   851→   851→
+   852→   852→  return createResponse(`stp-manipulation-${attackMode}`, {
+   853→   853→    attackDescription: `STP ${attackMode} attack against ${targetDomain}`,
+   854→   854→    targetDomain,
+   855→   855→    currentRootBridge,
+   856→   856→    attackerPriority,
+   857→   857→    attackMode,
+   858→   858→    ...attackDetails,
+   859→   859→    bpduStructure: {
+   860→   860→      protocolId: 0,
+   861→   861→      version: 0,
+   862→   862→      type: attackMode === "tcn-attack" ? 0x80 : 0x00,
+   863→   863→      flags: attackMode === "root-takeover" ? 0x01 : 0x00,
+   864→   864→      rootId: "configurable by attacker",
+   865→   865→      rootPathCost: "configurable by attacker"
+   866→   866→    },
+   867→   867→    detectionIndicators: [
+   868→   868→      "Root bridge changes without authorization",
+   869→   869→      "Excessive TCN BPDUs detected",
+   870→   870→      "STP topology changes occurring frequently",
+   871→   871→      "Inferior or superior BPDUs from unknown sources"
+   872→   872→    ],
+   873→   873→    mitigationSteps: [
+   874→   874→      "Enable Root Guard on all access ports",
+   875→   875→      "Enable BPDU Guard to disable port on BPDU receipt",
+   876→   876→      "Configure primary and secondary root bridges manually",
+   877→   877→      "Use BPDU filtering where appropriate",
+   878→   878→      "Enable STP security features (PortFast, UplinkFast, BackboneFast)"
+   879→   879→    ]
+   880→   880→  }, attackMode === "bpdu-dos" ? "critical" : "high");
+   881→   881→}
+   882→   882→
+   883→   883→/**
+   884→   884→ * VTP (VLAN Trunking Protocol) Attack Simulation
+   885→   885→ * Attacker injects malicious VTP messages to modify VLAN configuration
+   886→   886→ */
+   887→   887→function simulateVtpAttack(params: {
+   888→   888→  targetDomain: string;
+   889→   889→  vtpVersion: 1 | 2 | 3;
+   890→   890→  attackMode: "vtp-pruning" | "vlan-deletion" | "rogue-server";
+   891→   891→  revisionNumber: number;
+   892→   892→}): AttackResponse {
+   893→   893→  const { targetDomain, vtpVersion, attackMode, revisionNumber } = params;
+   894→   894→
+   895→   895→  const vlansAffected = Array.from({ length: Math.floor(Math.random() * 20) + 5 }, (_, i) => ({
+   896→   896→    vlanId: i + 10,
+   897→   897→    name: `VLAN_${i + 10}`,
+   898→   898→    status: attackMode === "vlan-deletion" ? "DELETED" : "MODIFIED"
+   899→   899→  }));
+   900→   900→
+   901→   901→  return createResponse(`vtp-attack-${attackMode}`, {
+   902→   902→    attackDescription: `VTP ${attackMode} attack targeting domain ${targetDomain}`,
+   903→   903→    targetDomain,
+   904→   904→    vtpVersion,
+   905→   905→    attackerRevisionNumber: revisionNumber + 1, // Must be higher than current
+   906→   906→    attackMode,
+   907→   907→    vlansAffected,
+   908→   908→    vtpSummaryAdvert: {
+   909→   909→      followers: 0,
+   910→   910→      version: vtpVersion,
+   911→   911→      code: "summary",
+   912→   912→      startValue: 0,
+   913→   913→      md5Digest: generateId(),
+   914→   914→      updater: generateMAC().replace(/:/g, '').substring(0, 12),
+   915→   915→      updateTimestamp: Math.floor(Date.now() / 1000),
+   916→   916→      revisionNumber: revisionNumber + 1
+   917→   917→    },
+   918→   918→    impact: {
+   919→   919→      vlanConfiguration: "compromised",
+   920→   920→      networkConnectivity: "disrupted",
+   921→   921→      recoveryTime: "manual intervention required",
+   922→   922→      dataLossRisk: "possible if VLANs carry production traffic"
+   923→   923→    },
+   924→   924→    detectionIndicators: [
+   925→   925→      "Unexpected VTP advertisements from new sources",
+   926→   926→      "Revision number higher than expected",
+   927→   927→      "VLANs disappearing or appearing unexpectedly",
+   928→   928→      "MD5 digest mismatches in VTP messages"
+   929→   929→    ],
+   930→   930→    mitigationSteps: [
+   931→   931→      "Set VTP domain password",
+   932→   932→      "Configure VTP in transparent mode when possible",
+   933→   933→      "Monitor VTP revision numbers",
+   934→   934→      "Use VTP version 3 with enhanced security",
+   935→   935→      "Document baseline VLAN configurations"
+   936→   936→    ]
+   937→   937→  }, "critical");
+   938→   938→}
+   939→   939→
+   940→   940→/**
+   941→   941→ * CDP (Cisco Discovery Protocol) Abuse Simulation
+   942→   942→ * Extract network information via CDP
+   943→   943→ */
+   944→   944→function simulateCdpAbuse(params: {
+   945→   945→  targetDevice: string;
+   946→   946→  cdpEnabled: boolean;
+   947→   947→}): AttackResponse {
+   948→   948→  const { targetDevice, cdpEnabled } = params;
+   949→   949→
+   950→   950→  const cdpInformation = cdpEnabled ? {
+   951→   951→    deviceName: targetDevice,
+   952→   952→    softwareVersion: "Cisco IOS Software, C3560 Software (C3560-IPSERVICESK9-M), Version 15.2(4)E7",
+   953→   953→    platform: "cisco WS-C3560X-48P-L",
+   954→   954→    capabilities: ["Router", "Switch", "IGMP snooping"],
+   955→   955→    ipAddresses: [generateIP(), generateIP()],
+   956→   956→    managementInterface: "VLAN1",
+   957→   957→    duplex: "full",
+   958→   958→    vlanId: 1,
+   959→   959→    nativeVlan: 1,
+   960→   960→    vtpDomain: "CORPORATE",
+   961→   961→    powerDraw: "15.0 Watts",
+   962→   962→    helloMessage: "Sent every 60 seconds"
+   963→   963→  } : null;
+   964→   964→
+   965→   965→  return createResponse("cdp-information-disclosure", {
+   966→   966→    attackDescription: "CDP reveals sensitive network topology information",
+   967→   967→    targetDevice,
+   968→   968→    cdpEnabled,
+   969→   969→    informationDisclosed: cdpInformation,
+   970→   970→    risks: [
+   971→   971→      "Device type and model disclosure",
+   972→   972→      "Software version enumeration (for exploit research)",
+   973→   973→      "IP address discovery",
+   974→   974→      "VLAN and VTP domain information",
+   975→   975→      "Network topology mapping capability"
+   976→   976→    ],
+   977→   977→    detectionIndicators: [
+   978→   978→      "CDP requests from unauthorized devices",
+   979→   979→      "CDP responses to non-Cisco devices"
+   980→   980→    ],
+   981→   981→    mitigationSteps: [
+   982→   982→      "Disable CDP on all edge ports: 'no cdp enable'",
+   983→   983→      "Disable CDP globally if not needed: 'no cdp run'",
+   984→   984→      "Use CDP only on trusted infrastructure links",
+   985→   985→      "Consider LLDP as an alternative with better control"
+   986→   986→    ]
+   987→   987→  }, cdpEnabled ? "medium" : "low");
+   988→   988→}
+   989→   989→
+   990→   990→/**
+   991→   991→ * LLDP (Link Layer Discovery Protocol) Abuse Simulation
+   992→   992→ */
+   993→   993→function simulateLldpAbuse(params: {
+   994→   994→  targetDevice: string;
+   995→   995→  lldpEnabled: boolean;
+   996→   996→}): AttackResponse {
+   997→   997→  const { targetDevice, lldpEnabled } = params;
+   998→   998→
+   999→   999→  const lldpInformation = lldpEnabled ? {
+  1000→  1000→    chassisId: generateMAC(),
+  1001→  1001→    chassisIdSubtype: "mac-address",
+  1002→  1002→    sysName: targetDevice,
+  1003→  1003→    sysDescr: "Enterprise Switch - Firmware v3.2.1",
+  1004→  1004→    sysCapabilities: ["bridge", "router"],
+  1005→  1005→    mgmtAddress: generateIP(),
+  1006→  1006→    portId: "Gi0/1",
+  1007→  1007→    portDescr: "Uplink to Core",
+  1008→  1008→    vlan: Math.floor(Math.random() * 4094) + 1,
+  1009→  1009→    ttl: 120
+  1010→  1010→  } : null;
+  1011→  1011→
+  1012→  1012→  return createResponse("lldp-information-disclosure", {
+  1013→  1013→    attackDescription: "LLDP can reveal detailed device and port information",
+  1014→  1014→    targetDevice,
+  1015→  1015→    lldpEnabled,
+  1016→  1016→    informationDisclosed: lldpInformation,
+  1017→  1017→    tlvsReceived: [
+  1018→  1018→      { type: 1, name: "Chassis ID", sensitive: false },
+  1019→  1019→      { type: 2, name: "Port ID", sensitive: false },
+  1020→  1020→      { type: 3, name: "Time To Live", sensitive: false },
+  1021→  1021→      { type: 4, name: "Port Description", sensitive: true },
+  1022→  1022→      { type: 5, name: "System Name", sensitive: true },
+  1023→  1023→      { type: 6, name: "System Description", sensitive: true },
+  1024→  1024→      { type: 7, name: "System Capabilities", sensitive: true },
+  1025→  1025→      { type: 8, name: "Management Address", sensitive: true }
+  1026→  1026→    ],
+  1027→  1027→    detectionIndicators: [
+  1028→  1028→      "LLDP requests from unusual source MAC addresses",
+  1029→  1029→      "LLDP PDUs on user-facing ports"
+  1030→  1030→    ],
+  1031→  1031→    mitigationSteps: [
+  1032→  1032→      "Disable LLDP transmit/receive on access ports",
+  1033→  1033→      "Use 'lldp receive' and 'lldp transmit' commands selectively",
+  1034→  1034→      "Implement network access control (NAC)",
+  1035→  1035→      "Monitor LLDP traffic patterns"
+  1036→  1036→    ]
+  1037→  1037→  }, lldpEnabled ? "medium" : "low");
+  1038→  1038→}
+  1039→  1039→
+  1040→  1040→/**
+  1041→  1041→ * Router-on-a-Stick Exploitation Simulation
+  1042→  1042→ */
+  1043→  1043→function simulateRouterOnStickExploit(params: {
+  1044→  1044→  routerInterface: string;
+  1045→  1045→  subinterfaces: number[];
+  1046→  1046→  targetVlan: number;
+  1047→  1047→}): AttackResponse {
+  1048→  1048→  const { routerInterface, subinterfaces, targetVlan } = params;
+  1049→  1049→
+  1050→  1050→  return createResponse("router-on-a-stick-exploitation", {
+  1051→  1051→    attackDescription: "Exploiting router-on-a-stick configuration for inter-VLAN access",
+  1052→  1052→    routerInterface,
+  1053→  1053→    subinterfaces: subinterfaces.map(v => ({
+  1054→  1054→      interface: `${routerInterface}.${v}`,
+  1055→  1055→      vlan: v,
+  1056→  1056→      ipAddress: generateIP(),
+  1057→  1057→      encapsulation: "dot1Q"
+  1058→  1058→    })),
+  1059→  1059→    targetVlan,
+  1060→  1060→    attackVectors: [
+  1061→  1061→      "VLAN hopping via misconfigured subinterface",
+  1062→  1062→      "ACL bypass through routing logic",
+  1063→  1063→      "ARP poisoning between subinterfaces",
+  1064→  1064→      "Routing table manipulation"
+  1065→  1065→    ],
+  1066→  1066→    simulatedAttackPath: [
+  1067→  1067→      { step: 1, action: "Send packet to router-on-a-stick interface", vlan: targetVlan },
+  1068→  1068→      { step: 2, action: "Router routes between subinterfaces", detail: "inter-VLAN routing" },
+  1069→  1069→      { step: 3, action: "Egress on different VLAN", result: "segmentation bypassed" }
+  1070→  1070→    ],
+  1071→  1071→    detectionIndicators: [
+  1072→  1072→      "Unusual inter-VLAN traffic patterns",
+  1073→  1073→      "Routing anomalies in VLAN-to-VLAN communication",
+  1074→  1074→      "ACL hit counts showing unexpected permits"
+  1075→  1075→    ],
+  1076→  1076→    mitigationSteps: [
+  1077→  1077→      "Implement strict ACLs on each subinterface",
+  1078→  1078→      "Use stateful inspection for inter-VLAN traffic",
+  1079→  1079→      "Apply VLAN access maps (VACLs)",
+  1080→  1080→      "Log and monitor inter-VLAN routing decisions"
+  1081→  1081→    ]
+  1082→  1082→  }, "high");
+  1083→  1083→}
+  1084→  1084→
+  1085→  1085→/**
+  1086→  1086→ * SVI (Switched Virtual Interface) Attack Simulation
+  1087→  1087→ */
+  1088→  1088→function simulateSviAttack(params: {
+  1089→  1089→  switchSvi: number;
+  1090→  1090→  targetVlans: number[];
+  1091→  1091→  attackType: "ip-spoofing" | "gateway-compromise" | "vlan-leakage";
+  1092→  1092→}): AttackResponse {
+  1093→  1093→  const { switchSvi, targetVlans, attackType } = params;
+  1094→  1094→
+  1095→  1095→  return createResponse(`svi-attack-${attackType}`, {
+  1096→  1096→    attackDescription: `SVI ${attackType} attack targeting VLAN ${switchSvi}`,
+  1097→  1097→    switchSvi,
+  1098→  1098→    targetVlans,
+  1099→  1099→    attackType,
+  1100→  1100→    sviDetails: {
+  1101→  1101→      interface: `Vlan${switchSvi}`,
+  1102→  1102→      ipAddress: generateIP(),
+  1103→  1103→      subnetMask: "255.255.255.0",
+  1104→  1104→      status: "up",
+  1105→  1105→      lineProtocol: "up"
+  1106→  1106→    },
+  1107→  1107→    attackMechanism: attackType === "ip-spoofing" 
+  1108→  1108→      ? "Spoof IP within SVI subnet to bypass VLAN isolation"
+  1109→  1109→      : attackType === "gateway-compromise"
+  1110→  1110→      ? "Compromise SVI gateway to intercept all VLAN traffic"
+  1111→  1111→      : "Exploit SVI routing leakage between VLANs",
+  1112→  1112→    detectionIndicators: [
+  1113→  1113→      "IP conflicts on SVI subnet",
+  1114→  1114→      "Unusual traffic to/from SVI IP",
+  1115→  1115→      "ARP anomalies for gateway MAC"
+  1116→  1116→    ],
+  1117→  1117→    mitigationSteps: [
+  1118→  1118→      "Enable IP Source Guard on SVI ports",
+  1119→  1119→      "Implement dynamic ARP inspection (DAI)",
+  1120→  1120→      "Use private VLANs for isolation",
+  1121→  1121→      "Apply rate limiting to SVI interfaces"
+  1122→  1122→    ]
+  1123→  1123→  }, "high");
+  1124→  1124→}
+  1125→  1125→
+  1126→  1126→/**
+  1127→  1127→ * ACL Bypass Techniques Simulation
+  1128→  1128→ */
+  1129→  1129→function simulateAclBypass(params: {
+  1130→  1130→  aclName: string;
+  1131→  1131→  aclType: "extended" | "standard";
+  1132→  1132→  bypassTechnique: "fragmentation" | "ttl-expired" | "routing-asymmetric" | "protocol-mismatch";
+  1133→  1133→}): AttackResponse {
+  1134→  1134→  const { aclName, aclType, bypassTechnique } = params;
+  1135→  1135→
+  1136→  1136→  const techniques = {
+  1137→  1137→    fragmentation: {
+  1138→  1138→      description: "Split packets to bypass ACL that only inspects first fragment",
+  1139→  1139→      mechanism: "Non-initial fragments may not be checked against ACL",
+  1140→  1140→      successRate: "60-70%"
+  1141→  1141→    },
+  1142→  1142→    "ttl-expired": {
+  1143→  1143→      description: "Craft TTL to expire at intermediate device",
+  1144→  1144→      mechanism: "ICMP TTL exceeded may take different path, bypassing ACL",
+  1145→  1145→      successRate: "variable"
+  1146→  1146→    },
+  1147→  1147→    "routing-asymmetric": {
+  1148→  1148→      description: "Exploit asymmetric routing paths",
+  1149→  1149→      mechanism: "Return traffic may not pass through same ACL-enforced path",
+  1150→  1150→      successRate: "depends on topology"
+  1151→  1151→    },
+  1152→  1152→    "protocol-mismatch": {
+  1153→  1153→      description: "Use protocol not covered by ACL rules",
+  1154→  1154→      mechanism: "ACL may not cover all IP protocols (GRE, ESP, etc.)",
+  1155→  1155→      successRate: "80%+ if protocol not filtered"
+  1156→  1156→    }
+  1157→  1157→  };
+  1158→  1158→
+  1159→  1159→  return createResponse("acl-bypass", {
+  1160→  1160→    attackDescription: `ACL bypass using ${bypassTechnique} technique`,
+  1161→  1161→    aclName,
+  1162→  1162→    aclType,
+  1163→  1163→    bypassTechnique,
+  1164→  1164→    techniqueDetails: techniques[bypassTechnique],
+  1165→  1165→    simulatedBypass: {
+  1166→  1166→      originalPacket: {
+  1167→  1167→        srcIp: generateIP(),
+  1168→  1168→        dstIp: generateIP(),
+  1169→  1169→        protocol: "TCP",
+  1170→  1170→        dstPort: 443,
+  1171→  1171→        aclAction: "DENY"
+  1172→  1172→      },
+  1173→  1173→      modifiedPacket: bypassTechnique === "fragmentation"
+  1174→  1174→        ? { fragmentOffset: 8, moreFragments: 1, aclAction: "PERMIT (not evaluated)" }
+  1175→  1175→        : bypassTechnique === "protocol-mismatch"
+  1176→  1176→        ? { protocol: "GRE (47)", aclAction: "PERMIT (no rule)" }
+  1177→  1177→        : { modified: true, aclAction: "BYPASSED" }
+  1178→  1178→    },
+  1179→  1179→    detectionIndicators: [
+  1180→  1180→      "Fragmented traffic hitting internal servers",
+  1181→  1181→      "Unusual protocol types in traffic logs",
+  1182→  1182→      "Asymmetric routing detected"
+  1183→  1183→    ],
+  1184→  1184→    mitigationSteps: [
+  1185→  1185→      "Apply ACLs to all fragments: 'permit ip any any fragments'",
+  1186→  1186→      "Filter all IP protocols explicitly",
+  1187→  1187→      "Implement symmetric routing",
+  1188→  1188→      "Use stateful inspection firewalls"
+  1189→  1189→    ]
+  1190→  1190→  }, "high");
+  1191→  1191→}
+  1192→  1192→
+  1193→  1193→/**
+  1194→  1194→ * Private VLAN Bypass Simulation
+  1195→  1195→ */
+  1196→  1196→function simulatePrivateVlanBypass(params: {
+  1197→  1197→  pvlanType: "isolated" | "community" | "primary";
+  1198→  1198→  sourceVlan: number;
+  1199→  1199→  targetVlan: number;
+  1200→  1200→  bypassMethod: "gateway-spoof" | "promiscuous-abuse" | "two-hop-routing";
+  1201→  1201→}): AttackResponse {
+  1202→  1202→  const { pvlanType, sourceVlan, targetVlan, bypassMethod } = params;
+  1203→  1203→
+  1204→  1204→  return createResponse("private-vlan-bypass", {
+  1205→  1205→    attackDescription: `Private VLAN bypass using ${bypassMethod}`,
+  1206→  1206→    pvlanType,
+  1207→  1207→    sourceVlan,
+  1208→  1208→    targetVlan,
+  1209→  1209→    bypassMethod,
+  1210→  1210→    pvlanMapping: {
+  1211→  1211→      primaryVlan: 100,
+  1212→  1212→      isolatedVlans: [101, 102, 103],
+  1213→  1213→      communityVlans: [[201, 202], [203, 204]],
+  1214→  1214→      promiscuousPorts: ["Gi0/1", "Gi0/2"]
+  1215→  1215→    },
+  1216→  1216→    bypassMechanism: bypassMethod === "gateway-spoof"
+  1217→  1217→      ? "Spoof promiscuous port/gateway to forward traffic"
+  1218→  1218→      : bypassMethod === "promiscuous-abuse"
+  1219→  1219→      ? "Compromise host on promiscuous port for relay"
+  1220→  1220→      : "Route through external router that maps PVLANs differently",
+  1221→  1221→    detectionIndicators: [
+  1222→  1222→      "Communication between isolated ports",
+  1223→  1223→      "Unexpected community-to-community traffic",
+  1224→  1224→      "Gateway ARP anomalies"
+  1225→  1225→    ],
+  1226→  1226→    mitigationSteps: [
+  1227→  1227→      "Strictly limit promiscuous port access",
+  1228→  1228→      "Implement PVLAN ACLs (VACLs)",
+  1229→  1229→      "Monitor for inter-port communication violations",
+  1230→  1230→      "Use firewall rules in addition to PVLAN isolation"
+  1231→  1231→    ]
+  1232→  1232→  }, "high");
+  1233→  1233→}
+  1234→  1234→
+  1235→  1235→// ============================================================================
+  1236→  1236→// TOPOLOGY ANALYSIS FUNCTIONS
+  1237→  1237→// ============================================================================
+  1238→  1238→
+  1239→  1239→/**
+  1240→  1240→ * Analyze Network Topology for Vulnerabilities
+  1241→  1241→ */
+  1242→  1242→function analyzeTopology(config: {
+  1243→  1243→  switches: Array<{ name: string; vlans: number[]; trunkPorts: string[]; accessPorts: string[] }>;
+  1244→  1244→  routers: Array<{ name: string; interfaces: Array<{ name: string; vlan: number }> }>;
+  1245→  1245→  hosts: Array<{ name: string; vlan: number; ip: string }>;
+  1246→  1246→}): NetworkTopology {
+  1247→  1247→  const nodes: TopologyNode[] = [];
+  1248→  1248→  const links: TopologyLink[] = [];
+  1249→  1249→  const attackVectors: string[] = [];
+  1250→  1250→
+  1251→  1251→  // Create nodes for switches
+  1252→  1252→  config.switches.forEach((sw, idx) => {
+  1253→  1253→    const hasNativeVlan1 = sw.vlans.includes(1);
+  1254→  1254→    const hasTrunkToEdge = sw.accessPorts.some(p => p.toLowerCase().includes("trunk"));
+  1255→  1255→    
+  1256→  1256→    nodes.push({
+  1257→  1257→      id: `switch-${idx}`,
+  1258→  1258→      type: "switch",
+  1259→  1259→      name: sw.name,
+  1260→  1260→      vlan: sw.vlans,
+  1261→  1261→      status: (hasNativeVlan1 || hasTrunkToEdge) ? "vulnerable" : "secure",
+  1262→  1262→      position: { x: 400 + (idx % 3) * 200, y: 200 + Math.floor(idx / 3) * 150 }
+  1263→  1263→    });
+  1264→  1264→
+  1265→  1265→    if (hasNativeVlan1) attackVectors.push(`${sw.name}: Default VLAN 1 in use`);
+  1266→  1266→    if (hasTrunkToEdge) attackVectors.push(`${sw.name}: Trunk port connected to edge`);
+  1267→  1267→  });
+  1268→  1268→
+  1269→  1269→  // Create nodes for routers
+  1270→  1270→  config.routers.forEach((router, idx) => {
+  1271→  1271→    nodes.push({
+  1272→  1272→      id: `router-${idx}`,
+  1273→  1273→      type: "router",
+  1274→  1274→      name: router.name,
+  1275→  1275→      vlan: router.interfaces.map(i => i.vlan),
+  1276→  1276→      status: "secure",
+  1277→  1277→      position: { x: 300, y: 100 + idx * 200 }
+  1278→  1278→    });
+  1279→  1279→  });
+  1280→  1280→
+  1281→  1281→  // Create nodes for hosts
+  1282→  1282→  config.hosts.forEach((host, idx) => {
+  1283→  1283→    nodes.push({
+  1284→  1284→      id: `host-${idx}`,
+  1285→  1285→      type: "host",
+  1286→  1286→      name: host.name,
+  1287→  1287→      vlan: [host.vlan],
+  1288→  1288→      ipAddress: host.ip,
+  1289→  1289→      status: "unknown",
+  1290→  1290→      position: { x: 600 + (idx % 4) * 120, y: 350 + Math.floor(idx / 4) * 100 }
+  1291→  1291→    });
+  1292→  1292→  });
+  1293→  1293→
+  1294→  1294→  // Add attacker node
+  1295→  1295→  nodes.push({
+  1296→  1296→    id: "attacker-1",
+  1297→  1297→    type: "attacker",
+  1298→  1298→    name: "Attacker",
+  1299→  1299→    vlan: [1], // Usually starts in default VLAN
+  1300→  1300→    macAddress: generateMAC(),
+  1301→  1301→    status: "compromised",
+  1302→  1302→    position: { x: 100, y: 400 }
+  1303→  1303→  });
+  1304→  1304→
+  1305→  1305→  // Create links
+  1306→  1306→  let linkIdx = 0;
+  1307→  1307→  
+  1308→  1308→  // Connect routers to switches
+  1309→  1309→  config.routers.forEach((router, rIdx) => {
+  1310→  1310→    router.interfaces.forEach(intf => {
+  1311→  1311→      const targetSwitch = config.switches.find(s => s.vlans.includes(intf.vlan));
+  1312→  1312→      if (targetSwitch) {
+  1313→  1313→        const sIdx = config.switches.indexOf(targetSwitch);
+  1314→  1314→        links.push({
+  1315→  1315→          id: `link-${linkIdx++}`,
+  1316→  1316→          source: `router-${rIdx}`,
+  1317→  1317→          target: `switch-${sIdx}`,
+  1318→  1318→          type: intf.vlan === 1 ? "native" : "trunk",
+  1319→  1319→          vlan: intf.vlan,
+  1320→  1320→          label: `${intf.name} (VLAN${intf.vlan})`,
+  1321→  1321→          vulnerable: intf.vlan === 1
+  1322→  1322→        });
+  1323→  1323→      }
+  1324→  1324→    });
+  1325→  1325→  });
+  1326→  1326→
+  1327→  1327→  // Connect switches to hosts
+  1328→  1328→  config.hosts.forEach((host, hIdx) => {
+  1329→  1329→    const parentSwitch = config.switches.find(s => s.vlans.includes(host.vlan));
+  1330→  1330→    if (parentSwitch) {
+  1331→  1331→      const sIdx = config.switches.indexOf(parentSwitch);
+  1332→  1332→      links.push({
+  1333→  1333→        id: `link-${linkIdx++}`,
+  1334→  1334→        source: `switch-${sIdx}`,
+  1335→  1335→        target: `host-${hIdx}`,
+  1336→  1336→        type: "access",
+  1337→  1337→        vlan: host.vlan,
+  1338→  1338→        vulnerable: host.vlan === 1
+  1339→  1339→      });
+  1340→  1340→    }
+  1341→  1341→  });
+  1342→  1342→
+  1343→  1343→  // Connect attacker to first switch (assuming access to VLAN 1)
+  1344→  1344→  if (config.switches.length > 0) {
+  1345→  1345→    links.push({
+  1346→  1346→      id: `link-${linkIdx++}`,
+  1347→  1347→      source: "attacker-1",
+  1348→  1348→      target: "switch-0",
+  1349→  1349→      type: "attack-path",
+  1350→  1350→      label: "Initial Access",
+  1351→  1351→      vulnerable: true
+  1352→  1352→    });
+  1353→  1353→  }
+  1354→  1354→
+  1355→  1355→  // Calculate security score
+  1356→  1356→  const baseScore = 100;
+  1357→  1357→  const deductions = attackVectors.length * 10;
+  1358→  1358→  const vulnerableLinks = links.filter(l => l.vulnerable).length * 5;
+  1359→  1359→  const securityScore = Math.max(0, baseScore - deductions - vulnerableLinks);
+  1360→  1360→
+  1361→  1361→  return {
+  1362→  1362→    nodes,
+  1363→  1363→    links,
+  1364→  1364→    metadata: {
+  1365→  1365→      totalVlans: [...new Set(config.switches.flatMap(s => s.vlans))].length,
+  1366→  1366→      vulnerablePorts: links.filter(l => l.vulnerable).length,
+  1367→  1367→      securityScore,
+  1368→  1368→      attackVectors
+  1369→  1369→    }
+  1370→  1370→  };
+  1371→  1371→}
+  1372→  1372→
+  1373→  1373→/**
+  1374→  1374→ * Detect Network Misconfigurations
+  1375→  1375→ */
+  1376→  1376→function detectMisconfigurations(networkConfig: {
+  1377→  1377→  switches: Array<{
+  1378→  1378→    name: string;
+  1379→  1379→    nativeVlan: number;
+  1380→  1380→    dtpEnabled: boolean;
+  1381→  1381→    cdpEnabled: boolean;
+  1382→  1382→    portSecurity: boolean;
+  1383→  1383→    bpduguard: boolean;
+  1384→  1384→    dhcpSnooping: boolean;
+  1385→  1385→    daiEnabled: boolean;
+  1386→  1386→    vtpMode: string;
+  1387→  1387→    stpMode: string;
+  1388→  1388→  }>
+  1389→  1389→}): Misconfiguration[] {
+  1390→  1390→  const findings: Misconfiguration[] = [];
+  1391→  1391→
+  1392→  1392→  networkConfig.switches.forEach(sw => {
+  1393→  1393→    // Check Native VLAN
+  1394→  1394→    if (sw.nativeVlan === 1) {
+  1395→  1395→      findings.push({
+  1396→  1396→        id: generateId(),
+  1397→  1397→        severity: "critical",
+  1398→  1398→        category: "VLAN Configuration",
+  1399→  1399→        device: sw.name,
+  1400→  1400→        description: "Default VLAN 1 is configured as native VLAN",
+  1401→  1401→        impact: "Enables 802.1Q double tagging attacks allowing inter-VLAN access",
+  1402→  1402→        remediation: "Change native VLAN to unused VLAN ID (e.g., 999): switchport trunk native vlan 999",
+  1403→  1403→        cweId: 938,
+  1404→  1404→        cveReference: "N/A - Configuration issue"
+  1405→  1405→      });
+  1406→  1406→    }
+  1407→  1407→
+  1408→  1408→    // Check DTP
+  1409→  1409→    if (sw.dtpEnabled) {
+  1410→  1410→      findings.push({
+  1411→  1411→        id: generateId(),
+  1412→  1412→        severity: "critical",
+  1413→  1413→        category: "Switch Security",
+  1414→  1414→        device: sw.name,
+  1415→  1415→        description: "Dynamic Trunking Protocol (DTP) is enabled",
+  1416→  1416→        impact: "Attacker can negotiate trunk port and gain access to all VLANs",
+  1417→  1417→        remediation: "Disable DTP: interface range GigabitEthernet X-X/X | switchport mode access | switchport nonegotiate",
+  1418→  1418→        cweId: 938
+  1419→  1419→      });
+  1420→  1420→    }
+  1421→  1421→
+  1422→  1422→    // Check CDP
+  1423→  1423→    if (sw.cdpEnabled) {
+  1424→  1424→      findings.push({
+  1425→  1425→        id: generateId(),
+  1426→  1426→        severity: "medium",
+  1427→  1427→        category: "Information Disclosure",
+  1428→  1428→        device: sw.name,
+  1429→  1429→        description: "Cisco Discovery Protocol is enabled",
+  1430→  1430→        impact: "Reveals device information, software versions, IP addresses to attackers",
+  1431→  1431→        remediation: "Disable CDP on access ports: no cdp enable | Or globally: no cdp run",
+  1432→  1432→        cweId: 200
+  1433→  1433→      });
+  1434→  1434→    }
+  1435→  1435→
+  1436→  1436→    // Check Port Security
+  1437→  1437→    if (!sw.portSecurity) {
+  1438→  1438→      findings.push({
+  1439→  1439→        id: generateId(),
+  1440→  1440→        severity: "high",
+  1441→  1441→        category: "Port Security",
+  1442→  1442→        device: sw.name,
+  1443→  1443→        description: "Port security is not enabled",
+  1444→  1444→        impact: "Allows MAC flooding attacks and unlimited device connections per port",
+  1445→  1445→        remediation: "Enable port security: switchport port-security | switchport port-security maximum 2 | switchport port-security violation restrict",
+  1446→  1446→        cweId: 938
+  1447→  1447→      });
+  1448→  1448→    }
+  1449→  1449→
+  1450→  1450→    // Check BPDU Guard
+  1451→  1451→    if (!sw.bpduguard) {
+  1452→  1452→      findings.push({
+  1453→  1453→        id: generateId(),
+  1454→  1454→        severity: "high",
+  1455→  1455→        category: "STP Security",
+  1456→  1456→        device: sw.name,
+  1457→  1457→        description: "BPDU Guard is not enabled on access ports",
+  1458→  1458→        impact: "Allows STP manipulation attacks including root bridge takeover",
+  1459→  1459→        remediation: "Enable BPDU Guard: spanning-tree bpduguard enable | Or per-interface: spanning-tree portfast bpduguard",
+  1460→  1460→        cweId: 938
+  1461→  1461→      });
+  1462→  1462→    }
+  1463→  1463→
+  1464→  1464→    // Check DHCP Snooping
+  1465→  1465→    if (!sw.dhcpSnooping) {
+  1466→  1466→      findings.push({
+  1467→  1467→        id: generateId(),
+  1468→  1468→        severity: "high",
+  1469→  1469→        category: "DHCP Security",
+  1470→  1470→        device: sw.name,
+  1471→  1471→        description: "DHCP Snooping is not enabled",
+  1472→  1472→        impact: "Allows rogue DHCP server attacks and DHCP starvation",
+  1473→  1473→        remediation: "Enable DHCP snooping: ip dhcp snooping | ip dhcp snooping vlan <range>",
+  1474→  1474→        cweId: 938,
+  1475→  1475→        cveReference: "N/A - Configuration issue"
+  1476→  1476→      });
+  1477→  1477→    }
+  1478→  1478→
+  1479→  1479→    // Check DAI
+  1480→  1480→    if (!sw.daiEnabled) {
+  1481→  1481→      findings.push({
+  1482→  1482→        id: generateId(),
+  1483→  1483→        severity: "high",
+  1484→  1484→        category: "ARP Security",
+  1485→  1485→        device: sw.name,
+  1486→  1486→        description: "Dynamic ARP Inspection (DAI) is not enabled",
+  1487→  1487→        impact: "Allows ARP poisoning and man-in-the-middle attacks",
+  1488→  1488→        remediation: "Enable DAI: ip arp inspection vlan <range> | Validate with DHCP snooping binding database",
+  1489→  1489→        cweId: 938
+  1490→  1490→      });
+  1491→  1491→    }
+  1492→  1492→
+  1493→  1493→    // Check VTP Mode
+  1494→  1494→    if (sw.vtpMode !== "transparent" && sw.vtpMode !== "off") {
+  1495→  1495→      findings.push({
+  1496→  1496→        id: generateId(),
+  1497→  1497→        severity: "medium",
+  1498→  1498→        category: "VTP Security",
+  1499→  1499→        device: sw.name,
+  1500→  1500→        description: `VTP is running in ${sw.vtpMode} mode`,
+  1501→  1501→        impact: "VTP attacks can delete or modify VLAN configurations across domain",
+  1502→  1502→        remediation: "Set VTP to transparent mode: vtp mode transparent | Or use VTPv3 with authentication",
+  1503→  1503→        cweId: 938
+  1504→  1504→      });
+  1505→  1505→    }
+  1506→  1506→
+  1507→  1507→    // Check STP Mode
+  1508→  1508→    if (sw.stpMode === "disabled") {
+  1509→  1509→      findings.push({
+  1510→  1510→        id: generateId(),
+  1511→  1511→        severity: "critical",
+  1512→  1512→        category: "Loop Prevention",
+  1513→  1513→        device: sw.name,
+  1514→  1514→        description: "Spanning Tree Protocol is disabled",
+  1515→  1515→        impact: "Network loops can cause broadcast storms and network outage",
+  1516→  1516→        remediation: "Enable STP: spanning-tree mode rapid-pvst | Or MST for better scalability",
+  1517→  1517→        cweId: 938
+  1518→  1518→      });
+  1519→  1519→    }
+  1520→  1520→  });
+  1521→  1521→
+  1522→  1522→  return findings;
+  1523→  1523→}
+  1524→  1524→
+  1525→  1525→// ============================================================================
+  1526→  1526→// TECHNIQUE LIBRARY & BEST PRACTICES
+  1527→  1527→// ============================================================================
+  1528→  1528→
+  1529→  1529→const techniqueLibrary: Technique[] = [
+  1530→  1530→  {
+  1531→  1531→    id: "double-tagging",
+  1532→  1532→    name: "802.1Q Double Tagging",
+  1533→  1533→    category: "VLAN Hopping",
+  1534→  1534→    description: "Sends frames with two VLAN tags. First switch strips outer tag, second switch acts on inner tag.",
+  1535→  1535→    difficulty: "intermediate",
+  1536→  1536→    prerequisites: ["Access to switch with native VLAN", "Knowledge of target VLAN ID"],
+  1537→  1537→    detectionMethods: ["IDS signatures for double-tagged frames", "VLAN-based anomaly detection"],
+  1538→  1538→    mitigationStrategies: ["Change native VLAN from default", "Explicit tagging on trunks", "BPDU guard"],
+  1539→  1539→    references: ["CVE-2006-3795", "CWE-938"]
+  1540→  1540→  },
+  1541→  1541→  {
+  1542→  1542→    id: "switch-spoofing",
+  1543→  1543→    name: "Switch Spoofing (DTP)",
+  1544→  1544→    category: "VLAN Hopping",
+  1545→  1545→    description: "Emulates a switch using DTP to negotiate a trunk port, gaining access to all VLANs.",
+  1546→  1546→    difficulty: "intermediate",
+  1547→  1547→    prerequisites: ["Physical access to switch port", "DTP enabled on port"],
+  1548→  1548→    detectionMethods: ["DTP message monitoring", "Unexpected trunk negotiations"],
+  1549→  1549→    mitigationStrategies: ["Disable DTP", "Set ports to access mode", "BPDU guard"],
+  1550→  1550→    references: ["Cisco Security Advisory"]
+  1551→  1551→  },
+  1552→  1552→  {
+  1553→  1553→    id: "mac-flooding",
+  1554→  1554→    name: "CAM Table Overflow",
+  1555→  1555→    category: "Switch Attacks",
+  1556→  1556→    description: "Floods switch with fake MAC addresses to fill CAM table, causing hub-like behavior.",
+  1557→  1557→    difficulty: "beginner",
+  1558→  1558→    prerequisites: ["Connection to switch port", "Packet generation tool"],
+  1559→  1559→    detectionMethods: ["CAM table monitoring", "CPU utilization alerts"],
+  1560→  1560→    mitigationStrategies: ["Port security with MAC limits", "DAI", "DHCP snooping"],
+  1561→  1561→    references: ["CWE-1264"]
+  1562→  1562→  },
+  1563→  1563→  {
+  1564→  1564→    id: "stp-root-takeover",
+  1565→  1565→    name: "STP Root Bridge Takeover",
+  1566→  1566→    category: "Switch Attacks",
+  1567→  1567→    description: "Sends superior BPDUs to become root bridge, enabling traffic interception.",
+  1568→  1568→    difficulty: "advanced",
+  1569→  1569→    prerequisites: ["Ability to send BPDUs", "Knowledge of current root bridge priority"],
+  1570→  1570→    detectionMethods: ["Root change notifications", "BPDU analysis"],
+  1571→  1571→    mitigationStrategies: ["Root guard", "BPDU guard", "Manual root bridge config"],
+  1572→  1572→    references: ["IEEE 802.1D", "CWE-284"]
+  1573→  1573→  },
+  1574→  1574→  {
+  1575→  1575→    id: "vtp-attack",
+  1576→  1576→    name: "VTP Attack",
+  1577→  1577→    category: "Switch Attacks",
+  1578→  1578→    description: "Injects VTP messages with higher revision number to modify VLAN configuration.",
+  1579→  1579→    difficulty: "advanced",
+  1580→  1580→    prerequisites: ["VTP domain access", "Higher revision number"],
+  1581→  1581→    detectionMethods: ["VTP message logging", "Revision number monitoring"],
+  1582→  1582→    mitigationStrategies: ["VTP passwords", "Transparent mode", "VTPv3"],
+  1583→  1583→    references: ["Cisco Security Advisory 2005"]
+  1584→  1584→  },
+  1585→  1585→  {
+  1586→  1586→    id: "cdp-abuse",
+  1587→  1587→    name: "CDP Information Disclosure",
+  1588→  1588→    category: "Information Gathering",
+  1589→  1589→    description: "Passively collects CDP announcements to map network topology and device details.",
+  1590→  1590→    difficulty: "beginner",
+  1591→  1591→    prerequisites: ["Access to network segment", "CDP enabled"],
+  1592→  1592→    detectionMethods: ["CDP traffic analysis", "Device inventory comparison"],
+  1593→  1593→    mitigationStrategies: ["Disable CDP on edge ports", "CDP filtering"],
+  1594→  1594→    references: ["CWE-200"]
+  1595→  1595→  },
+  1596→  1596→  {
+  1597→  1597→    id: "lldp-abuse",
+  1598→  1598→    name: "LLDP Information Disclosure",
+  1599→  1599→    category: "Information Gathering",
+  1600→  1600→    description: "Collects LLDP information for network discovery and reconnaissance.",
+  1601→  1601→    difficulty: "beginner",
+  1602→  1602→    prerequisites: ["Network access", "LLDP enabled"],
+  1603→  1603→    detectionMethods: ["LLDP monitoring", "Anomalous TLV detection"],
+  1604→  1604→    mitigationStrategies: ["Disable LLDP on user ports", "NAC enforcement"],
+  1605→  1605→    references: ["IEEE 802.1AB", "CWE-200"]
+  1606→  1606→  },
+  1607→  1607→  {
+  1608→  1608→    id: "acl-bypass-frag",
+  1609→  1609→    name: "ACL Bypass via Fragmentation",
+  1610→  1610→    category: "Inter-VLAN Routing",
+  1611→  1611→    description: "Exploits ACL behavior of not evaluating non-initial fragments.",
+  1612→  1612→    difficulty: "intermediate",
+  1613→  1613→    prerequisites: ["Ability to send fragmented packets", "ACL that doesn't check fragments"],
+  1614→  1614→    detectionMethods: ["Fragment reassembly logging", "ACL hit logging"],
+  1615→  1615→    mitigationStrategies: ["Check all fragments in ACL", "Stateful inspection"],
+  1616→  1616→    references: ["CWE-783"]
+  1617→  1617→  },
+  1618→  1618→  {
+  1619→  1619→    id: "pvlan-bypass",
+  1620→  1620→    name: "Private VLAN Bypass",
+  1621→  1621→    category: "Inter-VLAN Routing",
+  1622→  1622→    description: "Bypasses Private VLAN isolation through various methods.",
+  1623→  1623→    difficulty: "advanced",
+  1624→  1624→    prerequisites: ["Access to PVLAN segment", "Knowledge of PVLAN configuration"],
+  1625→  1625→    detectionMethods: ["PVLAN violation logging", "Traffic analysis"],
+  1626→  1626→    mitigationStrategies: ["VACLs", "Promiscuous port restrictions", "Monitoring"],
+  1627→  1627→    references: ["CWE-841"]
+  1628→  1628→  }
+  1629→  1629→];
+  1630→  1630→
+  1631→  1631→const bestPractices: BestPractice[] = [
+  1632→  1632→  {
+  1633→  1633→    id: "bp-001",
+  1634→  1634→    category: "VLAN Configuration",
+  1635→  1635→    title: "Change Default Native VLAN",
+  1636→  1636→    description: "Never use VLAN 1 as the native VLAN on trunk ports",
+  1637→  1637→    implementation: "switchport trunk native vlan <unused-vlan-id>",
+  1638→  1638→    verification: "show interfaces trunk | verify native VLAN is not 1",
+  1639→  1639→    priority: "critical",
+  1640→  1640→    compliance: ["PCI-DSS", "NIST", "CIS Controls"]
+  1641→  1641→  },
+  1642→  1642→  {
+  1643→  1643→    id: "bp-002",
+  1644→  1644→    category: "Port Security",
+  1645→  1645→    title: "Enable Port Security",
+  1646→  1646→    description: "Limit the number of MAC addresses allowed per port",
+  1647→  1647→    implementation: "switchport port-security\nswitchport port-security maximum 2\nswitchport port-security violation restrict",
+  1648→  1648→    verification: "show port-security interface <intf>",
+  1649→  1649→    priority: "critical",
+  1650→  1650→    compliance: ["PCI-DSS", "CIS Controls"]
+  1651→  1651→  },
+  1652→  1652→  {
+  1653→  1653→    id: "bp-003",
+  1654→  1654→    category: "STP Security",
+  1655→  1655→    title: "Enable BPDU Guard",
+  1656→  1656→    description: "Disable ports receiving BPDUs to prevent STP attacks",
+  1657→  1657→    implementation: "spanning-tree portfast bpduguard default\nOr per interface:\nspanning-tree bpduguard enable",
+  1658→  1658→    verification: "show spanning-tree summary | verify BPDU Guard enabled",
+  1659→  1659→    priority: "critical",
+  1660→  1660→    compliance: ["NIST", "CIS Controls"]
+  1661→  1661→  },
+  1662→  1662→  {
+  1663→  1663→    id: "bp-004",
+  1664→  1664→    category: "STP Security",
+  1665→  1665→    title: "Enable Root Guard",
+  1666→  1666→    description: "Prevent unauthorized devices from becoming root bridge",
+  1667→  1667→    implementation: "spanning-tree guard root\nOn appropriate interfaces",
+  1668→  1668→    verification: "show spanning-tree inconsistentports",
+  1669→  1669→    priority: "high",
+  1670→  1670→    compliance: ["NIST", "CIS Controls"]
+  1671→  1671→  },
+  1672→  1672→  {
+  1673→  1673→    id: "bp-005",
+  1674→  1674→    category: "DTP Hardening",
+  1675→  1675→    title: "Disable Dynamic Trunking Protocol",
+  1676→  1676→    description: "Manually configure trunk/access modes instead of DTP negotiation",
+  1677→  1677→    implementation: "switchport mode access\nswitchport nonegotiate\nFor access ports",
+  1678→  1678→    verification: "show dtp interface | verify DTP disabled",
+  1679→  1679→    priority: "critical",
+  1680→  1680→    compliance: ["PCI-DSS", "CIS Controls"]
+  1681→  1681→  },
+  1682→  1682→  {
+  1683→  1683→    id: "bp-006",
+  1684→  1684→    category: "DHCP Security",
+  1685→  1685→    title: "Enable DHCP Snooping",
+  1686→  1686→    description: "Prevent rogue DHCP servers and build binding database for DAI",
+  1687→  1687→    implementation: "ip dhcp snooping\nip dhcp snooping vlan <vlan-list>\nip dhcp snooping trust <trunk-intf>",
+  1688→  1688→    verification: "show ip dhcp snooping",
+  1689→  1689→    priority: "high",
+  1690→  1690→    compliance: ["NIST", "CIS Controls"]
+  1691→  1691→  },
+  1692→  1692→  {
+  1693→  1693→    id: "bp-007",
+  1694→  1694→    category: "ARP Security",
+  1695→  1695→    title: "Enable Dynamic ARP Inspection",
+  1696→  1696→    description: "Validate ARP packets against DHCP snooping binding database",
+  1697→  1697→    implementation: "ip arp inspection vlan <vlan-list>\narp inspection validate src-mac dst-mac ip",
+  1698→  1698→    verification: "show ip arp inspection statistics",
+  1699→  1699→    priority: "high",
+  1700→  1700→    compliance: ["PCI-DSS", "NIST"]
+  1701→  1701→  },
+  1702→  1702→  {
+  1703→  1703→    id: "bp-008",
+  1704→  1704→    category: "Information Disclosure",
+  1705→  1705→    title: "Disable CDP on Edge Ports",
+  1706→  1706→    description: "Prevent device information disclosure via CDP",
+  1707→  1707→    implementation: "interface range <edge-ports>\nno cdp enable\nOr globally: no cdp run",
+  1708→  1708→    verification: "show cdp neighbors | verify no edge devices",
+  1709→  1709→    priority: "medium",
+  1710→  1710→    compliance: ["NIST", "CIS Controls"]
+  1711→  1711→  },
+  1712→  1712→  {
+  1713→  1713→    id: "bp-009",
+  1714→  1714→    category: "VTP Security",
+  1715→  1715→    title: "Use VTP Transparent Mode",
+  1716→  1716→    description: "Prevent VTP attacks by not participating in VTP domain",
+  1717→  1717→    implementation: "vtp mode transparent\nOr if VTP needed:\nvtp version 3\nvtp password <strong-password>",
+  1718→  1718→    verification: "show vtp status | verify mode is transparent or v3",
+  1719→  1719→    priority: "medium",
+  1720→  1720→    compliance: ["CIS Controls"]
+  1721→  1721→  },
+  1722→  1722→  {
+  1723→  1723→    id: "bp-010",
+  1724→  1724→    category: "VLAN Access Control",
+  1725→  1725→    title: "Implement VLAN Access Maps (VACLs)",
+  1726→  1726→    description: "Apply ACLs to VLANs for intra-VLAN traffic control",
+  1727→  1727→    implementation: "vlan access-map <name> 10\nmatch ip address <acl>\naction drop\nvlan filter <name> vlan-list <list>",
+  1728→  1728→    verification: "show vlan access-map",
+  1729→  1729→    priority: "high",
+  1730→  1730→    compliance: ["PCI-DSS", "NIST"]
+  1731→  1731→  },
+  1732→  1732→  {
+  1733→  1733→    id: "bp-011",
+  1734→  1734→    category: "Private VLANs",
+  1735→  1735→    title: "Implement Private VLANs for Isolation",
+  1736→  1736→    description: "Use PVLANs to isolate hosts within same VLAN",
+  1737→  1737→    implementation: "private-vlan primary <vlan>\nprivate-vlan isolated <vlan>\nprivate-vlan association",
+  1738→  1738→    verification: "show vlan private-vlan",
+  1739→  1739→    priority: "medium",
+  1740→  1740→    compliance: ["PCI-DSS"]
+  1741→  1741→  },
+  1742→  1742→  {
+  1743→  1743→    id: "bp-012",
+  1744→  1744→    category: "Monitoring",
+  1745→  1745→    title: "Enable Logging and Monitoring",
+  1746→  1746→    description: "Comprehensive logging of security events",
+  1747→  1747→    implementation: "logging host <syslog-server>\nlogging trap warnings\nspanning-tree event logging",
+  1748→  1748→    verification: "show logging | verify security events captured",
+  1749→  1749→    priority: "high",
+  1750→  1750→    compliance: ["PCI-DSS", "NIST", "SOC2"]
+  1751→  1751→  }
+  1752→  1752→];
+  1753→  1753→
+  1754→  1754→// ============================================================================
+  1755→  1755→// DIAGRAM GENERATOR
+  1756→  1756→// ============================================================================
+  1757→  1757→
+  1758→  1758→function generateDiagram(topology: NetworkTopology): Record<string, unknown> {
+  1759→  1759→  // Generate Mermaid diagram syntax
+  1760→  1760→  let mermaidGraph = "graph TB\n";
+  1761→  1761→  mermaidGraph += "    %% VLAN Hopping Tool - Network Topology Diagram\n\n";
+  1762→  1762→
+  1763→  1763→  // Add nodes
+  1764→  1764→  topology.nodes.forEach(node => {
+  1765→  1765→    const shape = node.type === "switch" ? "[" : 
+  1766→  1766→                  node.type === "router" ? "((" :
+  1767→  1767→                  node.type === "attacker" ? "{{" :
+  1768→  1768→                  "[";
+  1769→  1769→    
+  1770→  1770→    const color = node.status === "vulnerable" ? "#FF6B6B" :
+  1771→  1771→                   node.status === "compromised" ? "#FF0000" :
+  1772→  1772→                   node.status === "secure" ? "#51CF66" : "#ADB5BD";
+  1773→  1773→    
+  1774→  1774→    const label = node.type === "attacker" ? `🔓 ${node.name}` : 
+  1775→  1775→                  node.type === "switch" ? `🔄 ${node.name}` :
+  1776→  1776→                  node.type === "router" ? `📡 ${node.name}` :
+  1777→  1777→                  `💻 ${node.name}`;
+  1778→  1778→
+  1779→  1779→    mermaidGraph += `    ${node.id}${shape}"${label}"${shape.replace("[", "]").replace("((", "))")}:::${node.status}\n`;
+  1780→  1780→  });
+  1781→  1781→
+  1782→  1782→  // Add links
+  1783→  1783→  mermaidGraph += "\n    %% Connections\n";
+  1784→  1784→  topology.links.forEach(link => {
+  1785→  1785→    const style = link.vulnerable 
+  1786→  1786→      ? `    style ${link.source} --> ${link.target} stroke:#FF6B6B,stroke-width:3px\n`
+  1787→  1787→      : `    style ${link.source} --> ${link.target} stroke:#51CF66,stroke-width:2px\n`;
+  1788→  1788→    
+  1789→  1789→    const linkLabel = link.label ? `|${link.label}|` : "";
+  1790→  1790→    mermaidGraph += `    ${link.source} --> ${link.target}${linkLabel}\n`;
+  1791→  1791→    mermaidGraph += style;
+  1792→  1792→  });
+  1793→  1793→
+  1794→  1794→  // Style definitions
+  1795→  1795→  mermaidGraph += "\n    %% Styles\n";
+  1796→  1796→  mermaidGraph += "    classDef compromised fill:#FF0000,stroke:#333,color:#fff\n";
+  1797→  1797→  mermaidGraph += "    classDef vulnerable fill:#FFE066,stroke:#333,color:#333\n";
+  1798→  1798→  mermaidGraph += "    classDef secure fill:#51CF66,stroke:#333,color:#fff\n";
+  1799→  1799→  mermaidGraph += "    classDef unknown fill:#ADB5BD,stroke:#333,color:#fff\n";
+  1800→  1800→  mermaidGraph += "    class compromised,compromised\n";
+  1801→  1801→  mermaidGraph += "    class vulnerable,vulnerable\n";
+  1802→  1802→  mermaidGraph += "    class secure,secure\n";
+  1803→  1803→  mermaidGraph += "    class unknown,unknown\n";
+  1804→  1804→
+  1805→  1805→  return {
+  1806→  1806→    mermaidSyntax: mermaidGraph,
+  1807→  1807→    svgData: null, // Would need mermaid-cli to generate actual SVG
+  1808→  1808→    metadata: topology.metadata,
+  1809→  1809→    nodeCount: topology.nodes.length,
+  1810→  1810→    linkCount: topology.links.length,
+  1811→  1811→    vulnerableNodes: topology.nodes.filter(n => n.status === "vulnerable").length,
+  1812→  1812→    vulnerableLinks: topology.links.filter(l => l.vulnerable).length,
+  1813→  1813→    exportFormats: ["mermaid", "json", "dot"]
+  1814→  1814→  };
+  1815→  1815→}
+  1816→  1816→
+  1817→  1817→// ============================================================================
+  1818→  1818→// ASSESSMENT GENERATOR
+  1819→  1819→// ============================================================================
+  1820→  1820→
+  1821→  1821→function generateAssessment(misconfigurations: Misconfiguration[], topology: NetworkTopology): AssessmentResult {
+  1822→  1822→  const criticalCount = misconfigurations.filter(m => m.severity === "critical").length;
+  1823→  1823→  const highCount = misconfigurations.filter(m => m.severity === "high").length;
+  1824→  1824→  const mediumCount = misconfigurations.filter(m => m.severity === "medium").length;
+  1825→  1825→  const lowCount = misconfigurations.filter(m => m.severity === "low").length;
+  1826→  1826→
+  1827→  1827→  // Calculate score (base 100, deduct for issues)
+  1828→  1828→  let score = 100;
+  1829→  1829→  score -= criticalCount * 25;
+  1830→  1830→  score -= highCount * 15;
+  1831→  1831→  score -= mediumCount * 8;
+  1832→  1832→  score -= lowCount * 3;
+  1833→  1833→  score -= (topology.metadata.vulnerablePorts * 5);
+  1834→  1834→  score = Math.max(0, Math.min(100, score));
+  1835→  1835→
+  1836→  1836→  // Determine grade
+  1837→  1837→  let grade: AssessmentResult["grade"];
+  1838→  1838→  if (score >= 95) grade = "A+";
+  1839→  1839→  else if (score >= 85) grade = "A";
+  1840→  1840→  else if (score >= 70) grade = "B";
+  1841→  1841→  else if (score >= 55) grade = "C";
+  1842→  1842→  else if (score >= 40) grade = "D";
+  1843→  1843→  else grade = "F";
+  1844→  1844→
+  1845→  1845→  // Generate recommendations
+  1846→  1846→  const recommendations: string[] = [];
+  1847→  1847→  
+  1848→  1848→  if (criticalCount > 0) {
+  1849→  1849→    recommendations.push(`URGENT: Address ${criticalCount} critical misconfigurations immediately`);
+  1850→  1850→  }
+  1851→  1851→  if (misconfigurations.some(m => m.category === "VLAN Configuration")) {
+  1852→  1852→    recommendations.push("Review and harden VLAN configuration, especially native VLAN settings");
+  1853→  1853→  }
+  1854→  1854→  if (misconfigurations.some(m => m.category === "Switch Security")) {
+  1855→  1855→    recommendations.push("Disable DTP and implement manual port configuration");
+  1856→  1856→  }
+  1857→  1857→  if (misconfigurations.some(m => m.category === "STP Security")) {
+  1858→  1858→    recommendations.push("Enable BPDU Guard and Root Guard on all access ports");
+  1859→  1859→  }
+  1860→  1860→  if (misconfigurations.some(m => m.category === "Port Security")) {
+  1861→  1861→    recommendations.push("Implement port security with appropriate MAC limits");
+  1862→  1862→  }
+  1863→  1863→  if (topology.metadata.securityScore < 70) {
+  1864→  1864→    recommendations.push("Overall network topology shows significant segmentation weaknesses");
+  1865→  1865→  }
+  1866→  1866→  if (score >= 70) {
+  1867→  1867→    recommendations.push("Good progress! Continue monitoring and regular assessments");
+  1868→  1868→  }
+  1869→  1869→
+  1870→  1870→  return {
+  1871→  1871→    overallScore: score,
+  1872→  1872→    grade,
+  1873→  1873→    timestamp: generateTimestamp(),
+  1874→  1874→    findings: {
+  1875→  1875→      critical: criticalCount,
+  1876→  1876→      high: highCount,
+  1877→  1877→      medium: mediumCount,
+  1878→  1878→      low: lowCount,
+  1879→  1879→      info: 0
+  1880→  1880→    },
+  1881→  1881→    vulnerabilities: misconfigurations,
+  1882→  1882→    recommendations,
+  1883→  1883→    topologyAnalysis: topology
+  1884→  1884→  };
+  1885→  1885→}
+  1886→  1886→
+  1887→  1887→// ============================================================================
+  1888→  1888→// HTTP SERVER
+  1889→  1889→// ============================================================================
+  1890→  1890→
+  1891→  1891→const server = serve({
+  1892→  1892→  port: 3128,
+  1893→  1893→  async fetch(req: Request): Promise<Response> {
+  1894→  1894→    const url = new URL(req.url);
+  1895→  1895→    const path = url.pathname;
+  1896→  1896→    const method = req.method;
+  1897→  1897→
+  1898→  1898→    // CORS headers
+  1899→  1899→    const corsHeaders = {
+  1900→  1900→      "Access-Control-Allow-Origin": "*",
+  1901→  1901→      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  1902→  1902→      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+  1903→  1903→      "Content-Type": "application/json"
+  1904→  1904→    };
+  1905→  1905→
+  1906→  1906→    // Handle preflight
+  1907→  1907→    if (method === "OPTIONS") {
+  1908→  1908→      return new Response(null, { status: 204, headers: corsHeaders });
+  1909→  1909→    }
+  1910→  1910→
+  1911→  1911→    try {
+  1912→  1912→      // ====================================================================
+  1913→  1913→      // HEALTH CHECK
+  1914→  1914→      // ====================================================================
+  1915→  1915→      if (path === "/api/health" && method === "GET") {
+  1916→  1916→        return Response.json({
+  1917→  1917→          status: "healthy",
+  1918→  1918→          service: "VLAN Hopping Tool",
+  1919→  1919→          version: "1.0.0",
+  1920→  1920→          port: 3128,
+  1921→  1921→          uptime: process.uptime(),
+  1922→  1922→          timestamp: generateTimestamp(),
+  1923→  1923→          endpoints: [
+  1924→  1924→            "POST /api/attack/double-tagging",
+  1925→  1925→            "POST /api/attack/switch-spoof",
+  1926→  1926→            "POST /api/attack/mac-flood",
+  1927→  1927→            "POST /api/attack/stp-manipulation",
+  1928→  1928→            "POST /api/analyze/topology",
+  1929→  1929→            "POST /api/detect/misconfig",
+  1930→  1930→            "POST /api/generate/diagram",
+  1931→  1931→            "GET /api/techniques/library",
+  1932→  1932→            "GET /api/best-practices/security",
+  1933→  1933→            "POST /api/reports/assessment"
+  1934→  1934→          ]
+  1935→  1935→        }, { headers: corsHeaders });
+  1936→  1936→      }
+  1937→  1937→
+  1938→  1938→      // ====================================================================
+  1939→  1939→      // ATTACK SIMULATION ENDPOINTS
+  1940→  1940→      // ====================================================================
+  1941→  1941→
+  1942→  1942→      // 802.1Q Double Tagging Attack
+  1943→  1943→      if (path === "/api/attack/double-tagging" && method === "POST") {
+  1944→  1944→        const body = await req.json();
+  1945→  1945→        const result = simulateDoubleTagging({
+  1946→  1946→          attackerVlan: body.attackerVlan ?? 1,
+  1947→  1947→          targetVlan: body.targetVlan ?? 10,
+  1948→  1948→          nativeVlan: body.nativeVlan ?? 1,
+  1949→  1949→          targetHost: body.targetHost ?? "192.168.10.100"
+  1950→  1950→        });
+  1951→  1951→        return Response.json(result, { headers: corsHeaders });
+  1952→  1952→      }
+  1953→  1953→
+  1954→  1954→      // Switch Spoofing / DTP Attack
+  1955→  1955→      if (path === "/api/attack/switch-spoof" && method === "POST") {
+  1956→  1956→        const body = await req.json();
+  1957→  1957→        const result = simulateSwitchSpoofing({
+  1958→  1958→          targetPort: body.targetPort ?? "Gi0/1",
+  1959→  1959→          dtpMode: body.dtpMode ?? "desirable",
+  1960→  1960→          interfaceSpeed: body.interfaceSpeed ?? "1Gbps"
+  1961→  1961→        });
+  1962→  1962→        return Response.json(result, { headers: corsHeaders });
+  1963→  1963→      }
+  1964→  1964→
+  1965→  1965→      // CAM Table Overflow / MAC Flooding
+  1966→  1966→      if (path === "/api/attack/mac-flood" && method === "POST") {
+  1967→  1967→        const body = await req.json();
+  1968→  1968→        const result = simulateMacFlooding({
+  1969→  1969→          targetSwitch: body.targetSwitch ?? "Core-Switch-01",
+  1970→  1970→          floodCount: body.floodCount ?? 10000,
+  1971→  1971→          targetVlan: body.targetVlan ?? 1
+  1972→  1972→        });
+  1973→  1973→        return Response.json(result, { headers: corsHeaders });
+  1974→  1974→      }
+  1975→  1975→
+  1976→  1976→      // STP Manipulation
+  1977→  1977→      if (path === "/api/attack/stp-manipulation" && method === "POST") {
+  1978→  1978→        const body = await req.json();
+  1979→  1979→        const result = simulateStpManipulation({
+  1980→  1980→          targetDomain: body.targetDomain ?? "corporate",
+  1981→  1981→          currentRootBridge: body.currentRootBridge ?? "Core-SW-01",
+  1982→  1982→          attackerPriority: body.attackerPriority ?? 0x8000,
+  1983→  1983→          attackMode: body.attackMode ?? "root-takeover"
+  1984→  1984→        });
+  1985→  1985→        return Response.json(result, { headers: corsHeaders });
+  1986→  1986→      }
+  1987→  1987→
+  1988→  1988→      // VTP Attack (additional endpoint)
+  1989→  1989→      if (path === "/api/attack/vtp-attack" && method === "POST") {
+  1990→  1990→        const body = await req.json();
+  1991→  1991→        const result = simulateVtpAttack({
+  1992→  1992→          targetDomain: body.targetDomain ?? "CORPORATE",
+  1993→  1993→          vtpVersion: body.vtpVersion ?? 2,
+  1994→  1994→          attackMode: body.attackMode ?? "rogue-server",
+  1995→  1995→          revisionNumber: body.revisionNumber ?? 5
+  1996→  1996→        });
+  1997→  1997→        return Response.json(result, { headers: corsHeaders });
+  1998→  1998→      }
+  1999→  1999→
+  2000→  2000→      // CDP Abuse
+
+[showing lines 1-2000 of 2002; use offset=2001 with limit to continue reading]

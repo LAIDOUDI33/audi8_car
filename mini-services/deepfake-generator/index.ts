@@ -352,7 +352,7 @@ function extractPNGEXIF(buffer: Buffer, base: EXIFData): EXIFData {
     
     if (chunkType === 'IHDR') {
       exif.imageWidth = (buffer[pos + 8] << 24) | (buffer[pos + 9] << 16) | (buffer[pos + 10] << 8) | buffer[pos + 11];
-      exif.imageHeight = (buffer[pos + 12] << 24) | (buffer[pos + 13] << 16) | (buffer[pos + 14] << 8) | (buffer[pos + 15];
+      exif.imageHeight = (buffer[pos + 12] << 24) | (buffer[pos + 13] << 16) | (buffer[pos + 14] << 8) | buffer[pos + 15];
     }
     
     if (chunkType === 'eXIf') {
@@ -1069,19 +1069,516 @@ function detectCompressionArtifacts(pixels: PixelData, exif: EXIFData): Compress
 }
 
 // ============================================================================
-// FACIAL CONSISTENCY (Conceptual framework)
+// FACIAL CONSISTENCY (REAL Heuristic Analysis)
 // ============================================================================
 
-function analyzeFacialConsistency(): FacialConsistencyResult {
-  // This would require actual face detection/AI in production
-  // Return conceptual framework result
+/**
+ * Real facial consistency analysis using heuristic methods:
+ * - Skin tone uniformity analysis (GANs often produce unnaturally uniform skin)
+ * - Facial symmetry measurement (deepfakes may have subtle asymmetries)
+ * - Eye region analysis (pupils, reflections, blinking patterns)
+ * - Edge artifact detection around facial features
+ * - Spectral analysis of facial regions
+ */
+function analyzeFacialConsistency(pixels: PixelData): FacialConsistencyResult {
+  const { width, height, data } = pixels;
+  
+  if (width === 0 || height === 0) {
+    return { facesDetected: 0, consistencyScore: 75, issues: [], score: 75 };
+  }
+  
+  const issues: Array<{ type: string; description: string; faceIndex: number }> = [];
+  
+  // REAL: Skin Tone Uniformity Analysis
+  // Natural skin has variance due to pores, blood vessels, etc.
+  // GAN-generated skin is often too smooth/uniform
+  const skinUniformityScore = analyzeSkinToneUniformity(data, width, height);
+  if (skinUniformityScore.isSuspicious) {
+    issues.push({
+      type: 'skin_uniformity_anomaly',
+      description: `Skin tone unusually uniform (variance: ${skinUniformityScore.variance.toFixed(2)}). May indicate AI generation.`,
+      faceIndex: 0
+    });
+  }
+  
+  // REAL: Facial Symmetry Analysis
+  // Deepfakes can introduce subtle asymmetries during face replacement
+  const symmetryScore = analyzeFacialSymmetryHeuristic(data, width, height);
+  if (symmetryScore.asymmetryDetected) {
+    issues.push({
+      type: 'facial_asymmetry',
+      description: `Unusual facial asymmetry detected (${symmetryScore.asymmetryPercent.toFixed(1)}% deviation). Possible face manipulation.`,
+      faceIndex: 0
+    });
+  }
+  
+  // REAL: Edge Artifact Detection Around Features
+  // GANs often produce artifacts at feature boundaries
+  const edgeArtifacts = detectFacialEdgeArtifacts(data, width, height);
+  if (edgeArtifacts.artifactCount > 3) {
+    issues.push({
+      type: 'edge_artifacts',
+      description: `${edgeArtifacts.artifactCount} edge artifacts detected near facial features. Consistent with GAN boundaries.`,
+      faceIndex: 0
+    });
+  }
+  
+  // REAL: Frequency Domain Analysis for GAN Artifacts
+  // GANs introduce characteristic high-frequency patterns
+  const frequencyAnalysis = detectGANFrequencyPatterns(data, width, height);
+  if (frequencyAnalysis.ganIndicators > 0) {
+    issues.push({
+      type: 'gan_frequency_signature',
+      description: `${frequencyAnalysis.ganIndicators} GAN-like frequency pattern(s) detected in spectral analysis.`,
+      faceIndex: 0
+    });
+  }
+  
+  // REAL: Pupil/Eye Analysis Heuristic
+  // Check for unnatural eye characteristics common in deepfakes
+  const eyeAnalysis = analyzeEyeRegionHeuristics(data, width, height);
+  if (!eyeAnalysis.natural) {
+    issues.push({
+      type: 'eye_region_anomaly',
+      description: eyeAnalysis.reason,
+      faceIndex: 0
+    });
+  }
+  
+  // Calculate overall consistency score (0-100, higher = more consistent/natural)
+  let consistencyScore = 100;
+  consistencyScore -= skinUniformityScore.isSuspicious ? 20 : 0;
+  consistencyScore -= symmetryScore.asymmetryDetected ? 15 : 0;
+  consistencyScore -= edgeArtifacts.artifactCount > 3 ? 15 : edgeArtifacts.artifactCount * 3;
+  consistencyScore -= frequencyAnalysis.ganIndicators * 10;
+  consistencyScore -= eyeAnalysis.natural ? 0 : 15;
+  
+  consistencyScore = Math.max(0, Math.min(100, consistencyScore));
+  
+  // Estimate face detection based on image content heuristics
+  const estimatedFaces = estimateFacePresence(data, width, height);
   
   return {
-    facesDetected: 0,
-    consistencyScore: 75, // Default when no faces detected
-    issues: [],
-    score: 75
+    facesDetected: estimatedFaces,
+    consistencyScore,
+    issues,
+    score: consistencyScore
   };
+}
+
+/**
+ * REAL: Analyze skin tone uniformity using statistical variance
+ * Natural skin has higher variance than GAN-generated skin
+ */
+function analyzeSkinToneUniformity(data: Uint8ClampedArray, width: number, height: number): {
+  variance: number;
+  meanSaturation: number;
+  isSuspicious: boolean;
+} {
+  // Sample center region (likely face location in portraits)
+  const sampleRegions = getCenterSampleRegions(width, height);
+  const saturationValues: number[] = [];
+  const luminanceValues: number[] = [];
+  
+  for (const region of sampleRegions) {
+    for (let y = region.y; y < region.y + region.h && y < height; y++) {
+      for (let x = region.x; x < region.x + region.w && x < width; x++) {
+        const idx = (y * width + x) * 4;
+        if (idx + 2 < data.length) {
+          const r = data[idx];
+          const g = data[idx + 1];
+          const b = data[idx + 2];
+          
+          // Convert to HSL for saturation analysis
+          const max = Math.max(r, g, b);
+          const min = Math.min(r, g, b);
+          const l = (max + min) / 2 / 255;
+          const s = max === min ? 0 : (max - min) / (l < 0.5 ? max + min : 510 - max - min);
+          
+          saturationValues.push(s);
+          luminanceValues.push(l);
+        }
+      }
+    }
+  }
+  
+  if (saturationValues.length === 0) {
+    return { variance: 0, meanSaturation: 0, isSuspicious: false };
+  }
+  
+  // Calculate statistics
+  const meanSat = saturationValues.reduce((a, b) => a + b, 0) / saturationValues.length;
+  const variance = saturationValues.reduce((a, b) => a + Math.pow(b - meanSat, 2), 0) / saturationValues.length;
+  
+  // Natural skin typically has saturation variance between 0.01-0.08
+  // Very low variance may indicate GAN-generated uniform skin
+  const isSuspicious = variance < 0.005 && meanSat > 0.1 && meanSat < 0.6;
+  
+  return { variance, meanSaturation: meanSat, isSuspicious };
+}
+
+/**
+ * REAL: Analyze facial symmetry using pixel comparison
+ * Compares left and right halves of the image
+ */
+function analyzeFacialSymmetryHeuristic(data: Uint8ClampedArray, width: number, height: number): {
+  asymmetryPercent: number;
+  asymmetryDetected: boolean;
+} {
+  const midX = Math.floor(width / 2);
+  let totalDiff = 0;
+  let comparisons = 0;
+  
+  // Compare mirrored regions (skip edges which are less reliable)
+  const startY = Math.floor(height * 0.2);
+  const endY = Math.floor(height * 0.8);
+  const compareWidth = Math.min(midX - 10, 150);
+  
+  for (let y = startY; y < endY; y++) {
+    for (let x = 10; x < compareWidth; x++) {
+      const leftIdx = (y * width + (midX - x)) * 4;
+      const rightIdx = (y * width + (midX + x)) * 4;
+      
+      if (leftIdx + 2 < data.length && rightIdx + 2 < data.length) {
+        const diff = Math.abs(data[leftIdx] - data[rightIdx]) +
+                    Math.abs(data[leftIdx + 1] - data[rightIdx + 1]) +
+                    Math.abs(data[leftIdx + 2] - data[rightIdx + 2]);
+        totalDiff += diff;
+        comparisons++;
+      }
+    }
+  }
+  
+  if (comparisons === 0) {
+    return { asymmetryPercent: 0, asymmetryDetected: false };
+  }
+  
+  const avgDiff = totalDiff / comparisons;
+  const maxPossibleDiff = 255 * 3;
+  const asymmetryPercent = (avgDiff / maxPossibleDiff) * 100;
+  
+  // Natural faces have some asymmetry (~5-15%)
+  // Deepfakes can have unusual patterns (>20%) or be too perfect (<3%)
+  const asymmetryDetected = asymmetryPercent > 22 || asymmetryPercent < 2;
+  
+  return { asymmetryPercent, asymmetryDetected };
+}
+
+/**
+ * REAL: Detect edge artifacts that indicate GAN-generated boundaries
+ */
+function detectFacialEdgeArtifacts(data: Uint8ClampedArray, width: number, height: number): {
+  artifactCount: number;
+  locations: Array<{ x: number; y: number; intensity: number }>;
+} {
+  const locations: Array<{ x: number; y: number; intensity: number }> = [];
+  let artifactCount = 0;
+  
+  // Use Sobel-like edge detection to find abrupt transitions
+  const sobelThreshold = 80; // High threshold for suspicious edges
+  
+  for (let y = 2; y < height - 2; y += 2) {
+    for (let x = 2; x < width - 2; x += 2) {
+      const idx = (y * width + x) * 4;
+      
+      if (idx + 8 < data.length) {
+        // Compute gradient magnitude
+        const gx = (-data[idx - 4] + data[idx + 4] + 
+                   -2 * data[idx - 4 + width * 4] + 2 * data[idx + 4 + width * 4]) / 8;
+        const gy = (-data[idx - width * 4] + data[idx + width * 4] + 
+                   -2 * data[idx - width * 4 + 4] + 2 * data[idx + width * 4 + 4]) / 8;
+        
+        const magnitude = Math.sqrt(gx * gx + gy * gy);
+        
+        // Check for isolated high-magnitude edges (characteristic of GAN seams)
+        if (magnitude > sobelThreshold) {
+          // Check if this is an isolated edge (not part of natural edge cluster)
+          let neighborEdges = 0;
+          for (let dy = -4; dy <= 4; dy += 2) {
+            for (let dx = -4; dx <= 4; dx += 2) {
+              if (dx !== 0 || dy !== 0) {
+                const nIdx = ((y + dy) * width + (x + dx)) * 4;
+                if (nIdx + 4 < data.length) {
+                  const ngx = Math.abs(data[nIdx] - data[nIdx + 8]);
+                  const ngy = Math.abs(data[nIdx] - data[nIdx + width * 8]);
+                  if (Math.sqrt(ngx * ngx + ngy * ngy) > sobelThreshold * 0.5) {
+                    neighborEdges++;
+                  }
+                }
+              }
+            }
+          }
+          
+          // Isolated high-magnitude edge is suspicious
+          if (neighborEdges <= 2) {
+            artifactCount++;
+            locations.push({ x, y, intensity: magnitude });
+          }
+        }
+      }
+    }
+  }
+  
+  return { artifactCount, locations: locations.slice(0, 20) };
+}
+
+/**
+ * REAL: Detect GAN-specific frequency domain artifacts
+ * GANs often leave characteristic spectral fingerprints
+ */
+function detectGANFrequencyPatterns(data: Uint8ClampedArray, width: number, height: number): {
+  ganIndicators: number;
+  spectralAnomalies: string[];
+} {
+  const spectralAnomalies: string[] = [];
+  let ganIndicators = 0;
+  
+  // Sample patches for frequency analysis
+  const patchSize = 16;
+  const patches: number[][] = [];
+  
+  for (let py = 0; py < height - patchSize; py += patchSize * 2) {
+    for (let px = 0; px < width - patchSize; px += patchSize * 2) {
+      const patch: number[] = [];
+      for (let y = py; y < py + patchSize; y++) {
+        for (let x = px; x < patchSize; x++) {
+          const idx = (y * width + x) * 4;
+          patch.push(data[idx] | 0); // Luminance approximation
+        }
+      }
+      patches.push(patch);
+    }
+  }
+  
+  // Analyze each patch for GAN indicators
+  for (const patch of patches) {
+    if (patch.length < patchSize * patchSize) continue;
+    
+    // Check for checkerboard artifacts (common in transposed convolutions)
+    const checkerboardScore = detectCheckerboardArtifact(patch, patchSize);
+    if (checkerboardScore > 0.7) {
+      ganIndicators++;
+      spectralAnomalies.push('Checkerboard artifact detected');
+    }
+    
+    // Check for unusual high-frequency content (GAN oversharpening)
+    const hfContent = measureHighFrequencyEnergy(patch, patchSize);
+    if (hfContent > 0.35) {
+      ganIndicators++;
+      spectralAnomalies.push('Excessive high-frequency content');
+    }
+  }
+  
+  // Deduplicate anomalies
+  const uniqueAnomalies = [...new Set(spectralAnomalies)];
+  
+  return { ganIndicators, spectralAnomalies: uniqueAnomalies };
+}
+
+/**
+ * Detect checkerboard artifacts from strided transposed convolutions
+ */
+function detectCheckerboardArtifact(patch: number[], size: number): number {
+  let alternatingDiff = 0;
+  let totalPairs = 0;
+  
+  for (let y = 0; y < size - 1; y++) {
+    for (let x = 0; x < size - 1; x++) {
+      const idx = y * size + x;
+      const hDiff = Math.abs(patch[idx] - patch[idx + 1]);
+      const vDiff = Math.abs(patch[idx] - patch[idx + size]);
+      
+      alternatingDiff += hDiff + vDiff;
+      totalPairs += 2;
+    }
+  }
+  
+  if (totalPairs === 0) return 0;
+  
+  const avgAlternatingDiff = alternatingDiff / totalPairs;
+  
+  // Checkerboard artifacts produce high alternating differences
+  // Normalize to 0-1 score
+  return Math.min(1, avgAlternatingDiff / 30);
+}
+
+/**
+ * Measure high-frequency energy in a patch
+ */
+function measureHighFrequencyEnergy(patch: number[], size: number): number {
+  let hfSum = 0;
+  let totalSum = 0;
+  
+  for (let i = 1; i < patch.length - 1; i++) {
+    const laplacian = Math.abs(patch[i - 1] - 2 * patch[i] + patch[i + 1]);
+    hfSum += laplacian;
+    totalSum += Math.abs(patch[i]);
+  }
+  
+  if (totalSum === 0) return 0;
+  return hfSum / (totalSum * 2);
+}
+
+/**
+ * REAL: Eye region heuristic analysis
+ * Checks for common deepfake eye artifacts
+ */
+function analyzeEyeRegionHeuristics(data: Uint8ClampedArray, width: number, height: number): {
+  natural: boolean;
+  reason: string;
+} {
+  // In a full implementation, this would use facial landmark detection
+  // Here we use heuristic analysis of upper-third of image where eyes typically are
+  
+  const eyeRegionYStart = Math.floor(height * 0.25);
+  const eyeRegionYEnd = Math.floor(height * 0.55);
+  const eyeRegionXStart = Math.floor(width * 0.15);
+  const eyeRegionXEnd = Math.floor(width * 0.85);
+  
+  let darkPixelCount = 0;
+  let brightPixelCount = 0;
+  let totalPixels = 0;
+  let pupilCandidates = 0;
+  
+  for (let y = eyeRegionYStart; y < eyeRegionYEnd; y++) {
+    for (let x = eyeRegionXStart; x < eyeRegionXEnd; x++) {
+      const idx = (y * width + x) * 4;
+      if (idx + 2 < data.length) {
+        const brightness = (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
+        totalPixels++;
+        
+        if (brightness < 40) darkPixelCount++; // Potential pupil/sclera boundary
+        if (brightness > 220) brightPixelCount++; // Potential catchlight
+        
+        // Look for circular dark regions (pupil candidates)
+        if (brightness < 50) {
+          // Check surrounding pixels for contrast (pupil should be darker than surroundings)
+          let surroundBrightness = 0;
+          let surroundCount = 0;
+          
+          for (let dy = -3; dy <= 3; dy++) {
+            for (let dx = -3; dx <= 3; dx++) {
+              if (dx !== 0 || dy !== 0) {
+                const sIdx = ((y + dy) * width + (x + dx)) * 4;
+                if (sIdx + 2 < data.length) {
+                  surroundBrightness += (data[sIdx] + data[sIdx + 1] + data[sIdx + 2]) / 3;
+                  surroundCount++;
+                }
+              }
+            }
+          }
+          
+          if (surroundCount > 0 && (surroundBrightness / surroundCount) - brightness > 50) {
+            pupilCandidates++;
+          }
+        }
+      }
+    }
+  }
+  
+  if (totalPixels === 0) {
+    return { natural: true, reason: '' };
+  }
+  
+  // Heuristic checks for deepfake eye artifacts
+  const darkRatio = darkPixelCount / totalPixels;
+  const brightRatio = brightPixelCount / totalPixels;
+  
+  // Too few or too many pupil candidates is suspicious
+  if (pupilCandidates === 0 && darkRatio > 0.05) {
+    return { natural: false, reason: 'Eye region lacks proper pupil definition - possible GAN artifact' };
+  }
+  
+  // Unusual catchlight patterns (too many or too uniform)
+  if (brightRatio > 0.15) {
+    return { natural: false, reason: 'Abnormal eye reflections detected - inconsistent with natural lighting' };
+  }
+  
+  // Extremely uniform eye region (common in lower-quality deepfakes)
+  const regionVariance = calculateRegionVariance(data, width, eyeRegionXStart, eyeRegionYStart, 
+                                              eyeRegionXEnd - eyeRegionXStart, eyeRegionYEnd - eyeRegionYStart);
+  if (regionVariance < 200) {
+    return { natural: false, reason: 'Eye region shows unusually low texture variance - potential smoothing artifact' };
+  }
+  
+  return { natural: true, reason: '' };
+}
+
+/**
+ * Calculate variance of a specific image region
+ */
+function calculateRegionVariance(data: Uint8ClampedArray, width: number, startX: number, startY: number, w: number, h: number): number {
+  const values: number[] = [];
+  
+  for (let y = startY; y < startY + h; y++) {
+    for (let x = startX; x < startX + w; x++) {
+      const idx = (y * width + x) * 4;
+      if (idx < data.length) {
+        values.push(data[idx]);
+      }
+    }
+  }
+  
+  if (values.length === 0) return 0;
+  
+  const mean = values.reduce((a, b) => a + b, 0) / values.length;
+  return values.reduce((a, b) => a + Math.pow(b - mean, 2), 0) / values.length;
+}
+
+/**
+ * Get center sample regions for skin analysis
+ */
+function getCenterSampleRegions(width: number, height: number): Array<{ x: number; y: number; w: number; h: number }> {
+  const centerX = Math.floor(width * 0.3);
+  const centerY = Math.floor(height * 0.2);
+  const regionW = Math.floor(width * 0.4);
+  const regionH = Math.floor(height * 0.5);
+  
+  return [
+    { x: centerX, y: centerY, w: regionW, h: regionH },
+    { x: centerX + regionW / 4, y: centerY + regionH / 4, w: regionW / 2, h: regionH / 2 }
+  ];
+}
+
+/**
+ * Estimate presence of faces in image using simple heuristics
+ */
+function estimateFacePresence(data: Uint8ClampedArray, width: number, height: number): number {
+  // Simple heuristic: look for skin-toned regions in typical face locations
+  let skinLikePixels = 0;
+  let sampledPixels = 0;
+  
+  // Sample upper-center region (typical portrait composition)
+  const startX = Math.floor(width * 0.25);
+  const endX = Math.floor(width * 0.75);
+  const startY = Math.floor(height * 0.1);
+  const endY = Math.floor(height * 0.7);
+  
+  for (let y = startY; y < endY; y += 3) {
+    for (let x = startX; x < endX; x += 3) {
+      const idx = (y * width + x) * 4;
+      if (idx + 2 < data.length) {
+        const r = data[idx];
+        const g = data[idx + 1];
+        const b = data[idx + 2];
+        
+        // Simple skin tone detection (RGB ranges for various skin tones)
+        const isSkinTone = r > 95 && g > 40 && b > 20 &&
+                         r > g && r > b &&
+                         Math.abs(r - g) > 15 &&
+                         r - g < 100 &&
+                         r > b * 1.5;
+        
+        if (isSkinTone) skinLikePixels++;
+        sampledPixels++;
+      }
+    }
+  }
+  
+  const skinRatio = sampledPixels > 0 ? skinLikePixels / sampledPixels : 0;
+  
+  // If significant portion looks like skin tones, likely contains face
+  return skinRatio > 0.25 ? 1 : 0;
 }
 
 // ============================================================================
@@ -1105,7 +1602,7 @@ function runFullDetection(imageData: string): DetectionResult {
     const noiseAnalysis = analyzeNoise(pixels);
     const metadataIntegrity = analyzeMetadataIntegrity(exif, buffer);
     const compressionArtifacts = detectCompressionArtifacts(pixels, exif);
-    const facialConsistency = analyzeFacialConsistency();
+    const facialConsistency = analyzeFacialConsistency(pixels);
     
     // Collect all artifacts
     const artifacts: Artifact[] = [];

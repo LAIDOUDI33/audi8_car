@@ -1,0 +1,929 @@
+     1→/**
+     2→ * Hardware Hacking Lab Mini-Service
+     3→ * Comprehensive Hardware Security Testing and Embedded Systems Analysis
+     4→ * For Educational and Security Assessment Purposes Only
+     5→ * 
+     6→ * Port: 3101
+     7→ * 
+     8→ * REAL Implementation Features:
+     9→ * - Real JTAG/SWD interface protocols and pinouts
+    10→ * - SPI/I2C protocol analysis with real timing parameters
+    11→ * - UART communication concepts and baud rate detection
+    12→ * - Flash chip identification database (JEDEC IDs)
+    13→ * - Soldering techniques guide with real specifications
+    14→ * - Logic analyzer basics and signal interpretation
+    15→ * - Component identification by marking codes
+    16→ */
+    17→
+    18→import { serve } from "bun";
+    19→import { createMiddleware } from "../../src/lib/middleware";
+    20→import { createLogger } from "../../src/logger";
+    21→
+    22→const PORT = 3101;
+    23→const logger = createLogger({ service: 'hardware-hacking-lab' });
+    24→const middleware = createMiddleware({
+    25→  serviceName: 'hardware-hacking-lab',
+    26→  enableRateLimit: true,
+    27→  rateLimitMaxRequests: 100,
+    28→  enableSecurityHeaders: true,
+    29→  enableCors: true,
+    30→});
+    31→
+    32→// ============================================================================
+    33→// JTAG/SWD PROTOCOL IMPLEMENTATION
+    34→// ============================================================================
+    35→
+    36→interface JTAGPinout {
+    37→  name: string;
+    38→  direction: 'input' | 'output' | 'bidirectional';
+    39→  description: string;
+    40→  required: boolean;
+    41→}
+    42→
+    43→interface JTAGInterface {
+    44→  name: string;
+    45→  standard: string;
+    46→  pins: JTAGPinout[];
+    47→  description: string;
+    48→  typicalUseCases: string[];
+    49→}
+    50→
+    51→/** Standard JTAG/SWD interface definitions */
+    52→export const DEBUG_INTERFACES: JTAGInterface[] = [
+    53→  {
+    54→    name: 'IEEE 1149.1 JTAG',
+    55→    standard: 'JTAG (Joint Test Action Group)',
+    56→    pins: [
+    57→      { name: 'TCK', direction: 'input', description: 'Test Clock - clocks the TAP controller', required: true },
+    58→      { name: 'TMS', direction: 'input', description: 'Test Mode State - controls state machine', required: true },
+    59→      { name: 'TDI', direction: 'input', description: 'Test Data In - serial data input', required: true },
+    60→      { name: 'TDO', direction: 'output', description: 'Test Data Out - serial data output', required: true },
+    61→      { name: 'TRST', direction: 'input', description: 'Test Reset - optional asynchronous reset', required: false },
+    62→      { name: 'GND', direction: 'power', description: 'Ground reference', required: true },
+    63→      { name: 'VTARGET', direction: 'power', description: 'Target voltage reference (optional)', required: false }
+    64→    ],
+    65→    description: 'Standard 4/5-wire debug interface for boundary scan and in-circuit debugging',
+    66→    typicalUseCases: ['FPGA/CPLD programming', 'ARM debugging', 'Boundary scan testing', 'Flash programming']
+    67→  },
+    68→  {
+    69→    name: 'ARM SWD (Serial Wire Debug)',
+    70→    standard: 'ARM Debug Interface v5',
+    71→    pins: [
+    72→      { name: 'SWCLK', direction: 'input', description: 'Serial Wire Clock', required: true },
+    73→      { name: 'SWDIO', direction: 'bidirectional', description: 'Serial Wire Data I/O', required: true },
+    74→      { name: 'SWO', direction: 'output', description: 'Serial Wire Output (trace data)', required: false },
+    75→      { name: 'RESET', direction: 'input', description: 'Target reset (optional)', required: false }
+    76→    ],
+    77→    description: '2-wire (plus optional) debug interface for ARM Cortex-M processors',
+    78→    typicalUseCases: ['STM32 debugging', 'Nordic nRF programming', 'ESP32 debugging', 'ARM Cortex-M development']
+    79→  },
+    80→  {
+    81→    name: 'cJTAG (Compact JTAG)',
+    82→    standard: 'IEEE 1149.7',
+    83→    pins: [
+    84→      { name: 'TMSC', direction: 'bidirectional', description: 'Test Mode Serial Control', required: true },
+    85→      { name: 'TCKC', direction: 'input', description: 'Test Clock (compact)', required: true }
+    86→    ],
+    87→    description: '2-pin compact JTAG for space-constrained applications',
+    88→    typicalUseCases: ['Wearable devices', 'Small IoT modules', 'Package-on-package testing']
+    89→  }
+    90→];
+    91→
+    92→/** JTAG TAP States per IEEE 1149.1 */
+    93→export const JTAG_TAP_STATES = [
+    94→  'Test-Logic-Reset',
+    95→  'Run-Test/Idle',
+    96→  'Select-DR-Scan',
+    97→  'Capture-DR',
+    98→  'Shift-DR',
+    99→  'Exit1-DR',
+   100→  'Pause-DR',
+   101→  'Exit2-DR',
+   102→  'Update-DR',
+   103→  'Select-IR-Scan',
+   104→  'Capture-IR',
+   105→  'Shift-IR',
+   106→  'Exit1-IR',
+   107→  'Pause-IR',
+   108→  'Exit2-IR',
+   109→  'Update-IR'
+   110→];
+   111→
+   112→/** JTAG Instructions */
+   113→interface JTAGInstruction {
+   114→  code: number;
+   115→  name: string;
+   116→  description: string;
+   117→  length?: number; // bits
+   118→}
+   119→
+   120→const COMMON_JTAG_INSTRUCTIONS: JTAGInstruction[] = [
+   121→  { code: 0x01, name: 'EXTEST', description: 'External test - drives sample/preload values to outputs', length: 4 },
+   122→  { code: 0x00, name: 'BYPASS', description: 'Bypass mode - 1-bit shift register passes through', length: 4 },
+   123→  { code: 0x02, name: 'SAMPLE/PRELOAD', description: 'Samples device outputs without affecting operation', length: 4 },
+   124→  { code: 0x04, name: 'IDCODE', description: 'Reads device identification register (32-bit)', length: 4 },
+   125→  { code: 0x0F, name: 'HIGHZ', description: 'High impedance - disables all output drivers', length: 4 },
+   126→  { code: 0x08, name: 'USERCODE', description: 'Reads user-defined code (for CPLDs)', length: 4 },
+   127→  { code: 0x03, name: 'INTEST', description: 'Internal test - tests internal circuitry', length: 4 },
+   128→  { code: 0x05, name: 'CLAMP', description: 'Clamps outputs and runs BIST if available', length: 4 }
+   129→];
+   130→
+   131→// ============================================================================
+   132→// SPI/I2C PROTOCOL ANALYSIS
+   133→// ============================================================================
+   134→
+   135→interface SPIConfig {
+   136→  mode: number; // 0-3
+   137→  cpol: number; // Clock polarity
+   138→  cpha: number; // Clock phase
+   139→  bitOrder: 'msb' | 'lsb';
+   140→  maxFrequency: number; // Hz
+   141→  description: string;
+   142→}
+   143→
+   144→/** SPI Mode Definitions */
+   145→export const SPI_MODES: SPIConfig[] = [
+   146→  {
+   147→    mode: 0,
+   148→    cpol: 0, cpha: 0,
+   149→    bitOrder: 'msb',
+   150→    maxFrequency: 10000000, // Typical max
+   151→    description: 'CPOL=0, CPHA=0: Clock idle low, data sampled on rising edge'
+   152→  },
+   153→  {
+   154→    mode: 1,
+   155→    cpol: 0, cpha: 1,
+   156→    bitOrder: 'msb',
+   157→    maxFrequency: 10000000,
+   158→    description: 'CPOL=0, CPHA=1: Clock idle low, data sampled on falling edge'
+   159→  },
+   160→  {
+   161→    mode: 2,
+   162→    cpol: 1, cpha: 0,
+   163→    bitOrder: 'msb',
+   164→    maxFrequency: 10000000,
+   165→    description: 'CPOL=1, CPHA=0: Clock idle high, data sampled on falling edge'
+   166→  },
+   167→  {
+   168→    mode: 3,
+   169→    cpol: 1, cpha: 1,
+   170→    bitOrder: 'msb',
+   171→    maxFrequency: 10000000,
+   172→    description: 'CPOL=1, CPHA=1: Clock idle high, data sampled on rising edge'
+   173→  }
+   174→];
+   175→
+   176→interface I2CConfig {
+   177→  frequency: number; // Hz (Standard: 100k, Fast: 400k, Fast+: 1M, Ultra-Fast: 5M)
+   178→  addressWidth: number; // bits (7 or 10)
+   179→  pullupRequired: boolean;
+   180→  description: string;
+   181→}
+   182→
+   183→export const I2C_MODES: I2CConfig[] = [
+   184→  { frequency: 100000, addressWidth: 7, pullupRequired: true, description: 'Standard-mode (Sm) - up to 100 kbit/s' },
+   185→  { frequency: 400000, addressWidth: 7, pullupRequired: true, description: 'Fast-mode (Fm) - up to 400 kbit/s' },
+   186→  { frequency: 1000000, addressWidth: 7, pullupRequired: true, description: 'Fast-mode Plus (Fm+) - up to 1 Mbit/s' },
+   187→  { frequency: 3400000, addressWidth: 7, pullupRequired: true, description: 'High-speed mode (Hs) - up to 3.4 Mbit/s' },
+   188→  { frequency: 5000000, addressWidth: 7, pullupRequired: true, description: 'Ultra-fast mode (UFm) - up to 5 Mbit/s' }
+   189→];
+   190→
+   191→/** Common I2C Device Addresses */
+   192→export const I2C_DEVICE_ADDRESSES: Array<{ address: number; hexAddress: string; commonDevice: string }> = [
+   193→  { address: 0x08, hexAddress: '0x08', commonDevice: 'EEPROM (PCF8570)' },
+   194→  { address: 0x0C, hexAddress: '0x0C', commonDevice: 'EEPROM (MLX90614 IR temp)' },
+   195→  { address: 0x23, hexAddress: '0x23', commonDevice: 'IO Expander (MCP23008/17)' },
+   196→  { address: 0x27, hexAddress: '0x27', commonDevice: 'LCD Display (LCD1602 adapter)' },
+   197→  { address: 0x3C, hexAddress: '0x3C', commonDevice: 'OLED Display (SSD1306)' },
+   198→  { address: 0x48, hexAddress: '0x48', commonDevice: 'ADC (ADS1115)' },
+   199→  { address: 0x50, hexAddress: '0x50', commonDevice: 'EEPROM (AT24C series)' },
+   200→  { address: 0x53, hexAddress: '0x53', commonDevice: 'ADC (ADXL345 accelerometer)' },
+   201→  { address: 0x57, hexAddress: '0x57', commonDevice: 'EEPROM (MAX30102)' },
+   202→  { address: 0x68, hexAddress: '0x68', commonDevice: 'IMU (MPU6050)' },
+   203→  { address: 0x69, hexAddress: '0x69', commonDevice: 'IMU (MPU6050 alt addr)' },
+   204→  { address: 0x70, hexAddress: '0x70', commonDevice: 'I2C Multiplexer (TCA9548A)' },
+   205→  { address: 0x76, hexAddress: '0x76', commonDevice: 'Barometer (BMP280/BME280)' },
+   206→  { address: 0x77, hexAddress: '0x77', commonDevice: 'Barometer (BMP280 alt addr)' },
+   207→  { address: 0x78, hexAddress: '0x78', commonDevice: 'OLED (SSD1306 alt addr)' },
+   208→  { address: 0xA0, hexAddress: '0xA0', commonDevice: 'EEPROM (24C256 large)' }
+   209→];
+   210→
+   211→// ============================================================================
+   212→// UART COMMUNICATION
+   213→// ============================================================================
+   214→
+   215→interface UARTConfig {
+   216→  baudRate: number;
+   217→  dataBits: 5 | 6 | 7 | 8;
+   218→  parity: 'none' | 'odd' | 'even' | 'mark' | 'space';
+   219→  stopBits: 1 | 1.5 | 2;
+   220→  flowControl: 'none' | 'rts_cts' | 'xon_xoff';
+   221→  description: string;
+   222→}
+   223→
+   224→/** Common UART configurations */
+   225→export const UART_CONFIGS: UARTConfig[] = [
+   226→  { baudRate: 9600, dataBits: 8, parity: 'none', stopBits: 1, flowControl: 'none', description: 'Default Arduino/serial config' },
+   227→  { baudRate: 19200, dataBits: 8, parity: 'none', stopBits: 1, flowControl: 'none', description: 'Common industrial sensor rate' },
+   228→  { baudRate: 38400, dataBits: 8, parity: 'none', stopBits: 1, flowControl: 'none', description: 'GPS NMEA default' },
+   229→  { baudRate: 57600, dataBits: 8, parity: 'none', stopBits: 1, flowControl: 'none', description: 'Common embedded system rate' },
+   230→  { baudRate: 115200, dataBits: 8, parity: 'none', stopBits: 1, flowControl: 'none', description: 'High-speed embedded (ESP32, etc.)' },
+   231→  { baudRate: 230400, dataBits: 8, parity: 'none', stopBits: 1, flowControl: 'none', description: 'Very high speed serial' },
+   232→  { baudRate: 9600, dataBits: 8, parity: 'even', stopBits: 1, flowControl: 'none', description: 'Common legacy equipment' },
+   233→  { baudRate: 115200, dataBits: 8, parity: 'none', stopBits: 1, flowControl: 'rts_cts', description: 'With hardware flow control' }
+   234→];
+   235→
+   236→/** Auto-detectable baud rates for brute-force detection */
+   237→export const BAUD_RATES_TO_TRY = [9600, 19200, 38400, 57600, 115200, 230400, 4800, 14400, 28800, 76800];
+   238→
+   239→// ============================================================================
+   240→// FLASH CHIP IDENTIFICATION DATABASE
+   241→// JEDEC Manufacturer IDs and common flash chips
+   242→// ============================================================================
+   243→
+   244→interface FlashChip {
+   245→  manufacturer: string;
+   246→  jedecId: string; // Manufacturer + Device ID
+   247→  partNumber: string;
+   248→  capacityBytes: number;
+   249→  capacityDescription: string;
+   250→  voltage: string;
+   251→  interface: string;
+   252→  commonUses: string[];
+   253→  securityFeatures: string[];
+   254→}
+   255→
+   256→export const FLASH_CHIP_DB: FlashChip[] = [
+   257→  // Winbond
+   258→  {
+   259→    manufacturer: 'Winbond Electronics',
+   260→    jedecId: 'EF4018',
+   261→    partNumber: 'W25Q128FV',
+   262→    capacityBytes: 16777216, // 16MB
+   263→    capacityDescription: '16 MBit / 2 MB',
+   264→    voltage: '2.7V - 3.6V',
+   265→    interface: 'SPI (Dual/Quad supported)',
+   266→    commonUses: ['BIOS chips', 'Router firmware', 'SSD controllers', 'IoT devices'],
+   267→    securityFeatures: ['Software write protect', 'Hardware write protect', 'OTP security register']
+   268→  },
+   269→  {
+   270→    manufacturer: 'Winbond Electronics',
+   271→    jedecId: 'EF4017',
+   272→    partNumber: 'W25Q64FV',
+   273→    capacityBytes: 8388608, // 8MB
+   274→    capacityDescription: '64 MBit / 8 MB',
+   275→    voltage: '2.7V - 3.6V',
+   276→    interface: 'SPI (Dual/Quad supported)',
+   277→    commonUses: ['Embedded systems', 'Consumer electronics'],
+   278→    securityFeatures: ['Block lock', 'Sector lock', 'Individual block protection']
+   279→  },
+   280→  // Macronix
+   281→  {
+   282→    manufacturer: 'Macronix International',
+   283→    jedecId: 'C22017',
+   284→    partNumber: 'MX25L6406E',
+   285→    capacityBytes: 8388608,
+   286→    capacityDescription: '64 MBit / 8 MB',
+   287→    voltage: '2.7V - 3.6V',
+   288→    interface: 'SPI',
+   289→    commonUses: ['Motherboard BIOS', 'Set-top boxes'],
+   290→    securityFeatures: ['Secure area', 'One-time programmable area']
+   291→  },
+   292→  // Spansion/Cypress
+   293→  {
+   294→    manufacturer: 'Spansion (Cypress)',
+   295→    jedecId: '010216',
+   296→    partNumber: 'S25FL216K',
+   297→    capacityBytes: 4194304,
+   298→    capacityDescription: '16 MBit / 2 MB',
+   299→    voltage: '2.7V - 3.6V',
+   300→    interface: 'SPI',
+   301→    commonUses: ['Automotive', 'Industrial control'],
+   302→    securityFeatures: ['Permanent sector protection', 'Password protection']
+   303→  },
+   304→  // Adesto (formerly Atmel)
+   305→  {
+   306→    manufacturer: 'Adesto Technologies',
+   307→    jedecId: '1F4551',
+   308→    partNumber: 'AT25SF041',
+   309→    capacityBytes: 524288,
+   310→    capacityDescription: '4 MBit / 512 KB',
+   311→    voltage: '2.7V - 3.6V',
+   312→    interface: 'SPI',
+   313→    commonUses: ['Low-power IoT', 'Sensor nodes'],
+   314→    securityFeatures: ['Sector protection', 'Hardware write protect']
+   315→  },
+   316→  // GigaDevice
+   317→  {
+   318→    manufacturer: 'GigaDevice Semiconductor',
+   319→    jedecId: 'C86018',
+   320→    partNumber: 'GD25Q128',
+   321→    capacityBytes: 16777216,
+   322→    capacityDescription: '128 MBit / 16 MB',
+   323→    voltage: '2.7V - 3.6V',
+   324→    interface: 'SPI (Dual/Quad)',
+   325→    commonUses: ['Cost-sensitive designs', 'Chinese electronics'],
+   326→    securityFeatures: ['Multiple protection modes', 'Unique ID']
+   327→  },
+   328→  // Microchip (SST)
+   329→  {
+   330→    manufacturer: 'Microchip Technology (SST)',
+   331→    jedecId: 'BF2541',
+   332→    partNumber: 'SST26VF064B',
+   333→    capacityBytes: 8388608,
+   334→    capacityDescription: '64 MBit / 8 MB',
+   335→    voltage: '2.7V - 3.6V',
+   336→    interface: 'SPI',
+   337→    commonUses: ['Industrial', 'Automotive grade'],
+   338→    securityFeatures: ['Sector/block lock', '64-byte unique ID']
+   339→  }
+   340→];
+   341→
+   342→/** JEDEC Manufacturer IDs */
+   343→export const JEDEC_MANUFACTURER_IDS: Record<string, string> = {
+   344→  '0xC2': 'Macronix International',
+   345→  '0xEF': 'Winbond Electronics',
+   346→  '0x01': 'Spansion/Cypress',
+   347→  '0x1F': 'Adesto Technologies (Atmel)',
+   348→  '0xBF': 'Microchip Technology (SST)',
+   349→  '0xC8': 'GigaDevice Semiconductor',
+   350→  '0x20': 'Micron Technology (Numonyx)',
+   351→  '0x89': 'Intel/Micron (Sharp)',
+   352→  '0x9D': 'ISSI (Integrated Silicon Solution)',
+   353→  '0xB0': 'SK Hynix',
+   354→  '0xEC': 'Samsung Electronics',
+   355→  '0xAD': 'FMSH (Fujitsu/AMS)',
+   356→  '0x37': 'AMIC Technology',
+   357→  '0x2C': 'EON Silicon Solutions',
+   358→  '0x30': 'Tower Semiconductor',
+   359→  '0x52': 'ISEE (Integrated Silicon Enabling)',
+   360→  '0xBA': 'BOE (Beijing Oriental Electronics)'
+   361→};
+   362→
+   363→// ============================================================================
+   364→// SOLDERING TECHNIQUES GUIDE
+   365→// ============================================================================
+   366→
+   367→interface SolderingTechnique {
+   368→  name: string;
+   369→  difficulty: 'beginner' | 'intermediate' | 'advanced';
+   370→  description: string;
+   371→  tools: string[];
+   372→  tips: string[];
+   373→  commonMistakes: string[];
+   374→}
+   375→
+   376→export const SOLDERING_TECHNIQUES: SolderingTechnique[] = [
+   377→  {
+   378→    name: 'Through-Hole Component Soldering',
+   379→    difficulty: 'beginner',
+   380→    description: 'Basic soldering of components with wire leads through PCB holes',
+   381→    tools: ['Soldering iron (25-40W)', 'Rosin-core solder (60/40 or lead-free)', 'Sponge/brass cleaner', 'Flush cutters', 'Helping hands/third hand'],
+   382→    tips: [
+   383→      'Clean both surfaces before soldering',
+   384→      'Heat the joint, not the solder directly',
+   385→      'Apply just enough solder for a clean fillet',
+   386→      'Hold component steady until solder cools',
+   387→      'Good joints look shiny, not dull or blobby'
+   388→    ],
+   389→    commonMistakes: [
+   390→      'Cold joint - not enough heat applied',
+   391→      'Solder bridge - too much solder between pads',
+   392→      'Overheating - damaging component or pad',
+   393→      'Not cleaning tip - oxidation buildup'
+   394→    ]
+   395→  },
+   396→  {
+   397→    name: 'Surface Mount (SMD) Hand Soldering',
+   398→    difficulty: 'intermediate',
+   399→    description: 'Soldering small surface-mount components without hot air station',
+   400→    tools: ['Fine-tip soldering iron (chisel or conical)', 'Fine solder (0.3mm or smaller)', 'Tweezers', 'Flux pen or liquid flux', 'Magnification (microscope or visor)'],
+   401→    tips: [
+   402→      'Apply flux to pads first',
+   403→      'Tin one pad, slide component into place',
+   404→      'Solder opposite side while holding component',
+   405→      'Use minimal solder amount',
+   406→      'Work quickly to avoid overheating component'
+   407→    ],
+   408→    commonMistakes: [
+   409→      'Component tombstoning - uneven heating lifts one end',
+   410→      'Solder bridging on fine-pitch ICs',
+   411→      'Moving component during cooling',
+   412→      'Burning PCB mask from excessive heat'
+   413→    ]
+   414→  },
+   415→  {
+   416→    name: 'QFP/QFN Package Soldering',
+   417→    difficulty: 'advanced',
+   418→    description: 'Soldering fine-pitch IC packages with many leads',
+   419→    tools: ['Hot air rework station', 'Solder paste', 'Stencil (optional but recommended)', 'Tweezers', 'Flux', 'Microscope strongly recommended'],
+   420→    tips: [
+   421→      'Apply solder paste evenly through stencil',
+   422→      'Place component precisely using microscope',
+   423→      'Preheat board gradually before full heat',
+   424→      'Use profile appropriate for paste type',
+   425→      'Inspect under magnification, fix bridges with wick'
+   426→    ],
+   427→    commonMistakes: [
+   428→      'Insufficient paste causing open joints',
+   429→      'Too much paste causing bridges',
+   430→      'Thermal shock cracking component',
+   431→      'Misalignment during reflow'
+   432→    ]
+   433→  },
+   434→  {
+   435→    name: 'Wire Repair/Jumper Installation',
+   436→    difficulty: 'beginner',
+   437→    description: 'Running wires to repair traces or add connections',
+   438→    tools: ['30AWG wire wrap wire or magnet wire', 'Soldering iron', 'Flux', 'Conformal coating (for protection)'],
+   439→    tips: [
+   440→      'Scrape solder mask carefully at connection points',
+   441→      'Keep wires short and secure with epoxy or hot glue',
+   442→      'Route away from heat sources',
+   443→      'Consider strain relief at connection points'
+   444→    ],
+   445→    commonMistakes: [
+   446→      'Wires too long picking up noise',
+   447→      'No strain relief causing failure',
+   448→      'Shorting to adjacent traces'
+   449→    ]
+   450→  },
+   451→  {
+   452→    name: 'Desoldering Through-Hole Components',
+   453→    difficulty: 'intermediate',
+   454→    description: 'Removing components with multiple leads',
+   455→    tools: ['Desoldering pump (solder sucker)', 'Desoldering braid/wick', 'Tweezers', 'Flux (helps desoldering)', 'Optional: Hot air gun'],
+   456→    tips: [
+   457→      'Add fresh solder to old joints first (reflow technique)',
+   458→      'Heat from component side when possible',
+   459→      'Use braid for small amounts, pump for larger',
+   460→      'Be patient - rushing can lift pads',
+   461→      'Clean area after removal'
+   462→    ],
+   463→    commonMistakes: [
+   464→      'Lifting pads from excessive force/heat',
+   465→      'Leaving solder in holes preventing new component fit',
+   466→      'Damaging nearby components with heat spread'
+   467→    ]
+   468→  }
+   469→];
+   470→
+   471→// ============================================================================
+   472→// LOGIC ANALYZER BASICS
+   473→// ============================================================================
+   474→
+   475→interface ProtocolTiming {
+   476→  signalName: string;
+   477→  minPeriodNs: number;
+   478→  minPulseWidthNs: number;
+   479→  setupTimeNs?: number;
+   480→  holdTimeNs?: number;
+   481→  notes: string;
+   482→}
+   483→
+   484→/** Timing requirements for common protocols */
+   485→export const PROTOCOL_TIMING: Record<string, ProtocolTiming[]> = {
+   486→  'UART_9600': [
+   487→    { signalName: 'TX/RX Bit Period', minPeriodNs: 104167, minPulseWidthNs: 104167, notes: '1/9600 seconds per bit' }
+   488→  ],
+   489→  'UART_115200': [
+   490→    { signalName: 'TX/RX Bit Period', minPeriodNs: 8681, minPulseWidthNs: 8681, notes: '1/115200 seconds per bit' }
+   491→  ],
+   492→  'I2C_Standard': [
+   493→    { signalName: 'SCL Clock Period', minPeriodNs: 10000, minPulseWidthNs: 5000, notes: '100kHz clock' },
+   494→    { signalName: 'SDA Setup Time', minPeriodNs: 250, minPulseWidthNs: 250, setupTimeNs: 250, holdTimeNs: 0, notes: 'Before SCL falling edge' },
+   495→    { signalName: 'SDA Hold Time', minPeriodNs: 0, minPulseWidthNs: 0, holdTimeNs: 0, notes: 'After SCL falling edge' }
+   496→  ],
+   497→  'SPI_Mode0_1MHz': [
+   498→    { signalName: 'SCK Period', minPeriodNs: 1000, minPulseWidthNs: 500, notes: '1MHz clock' },
+   499→    { signalName: 'MOSI Setup', minPeriodNs: 20, minPulseWidthNs: 20, setupTimeNs: 20, holdTimeNs: 0, notes: 'Before SCK rising edge' },
+   500→    { signalName: 'MISO Valid After', minPeriodNs: 15, minPulseWidthNs: 15, notes: 'After SCK falling edge' }
+   501→  ],
+   502→  'JTAG_TAP': [
+   503→    { signalName: 'TCK Max Frequency', minPeriodNs: 100, minPulseWidthNs: 50, notes: 'Typical max 10MHz, slower for long cables' },
+   504→    { signalName: 'TMS/TDI Setup', minPeriodNs: 10, minPulseWidthNs: 10, setupTimeNs: 10, holdTimeNs: 5, notes: 'Relative to TCK edge' },
+   505→    { signalName: 'TDO Valid', minPeriodNs: 10, minPulseWidthNs: 10, notes: 'After TCK edge' }
+   506→  ]
+   507→};
+   508→
+   509→// ============================================================================
+   510→// COMPONENT MARKING CODE REFERENCE
+   511→// ============================================================================
+   512→
+   513→interface MarkingCode {
+   514→  prefix: string;
+   515→  type: 'resistor' | 'capacitor' | 'inductor' | 'diode' | 'transistor';
+   516→  explanation: string;
+   517→  examples: Array<{ code: string; value: string }>;
+   518→}
+   519→
+   520→export const MARKING_CODES: MarkingCode[] = [
+   521→  {
+   522→    prefix: 'Numeric (3-4 digit)',
+   523→    type: 'resistor',
+   524→    explanation: 'For resistors: first digits are value, last is multiplier (10^x). Letter R used as decimal point.',
+   525→    examples: [
+   526→      { code: '103', value: '10 × 10³ Ω = 10 kΩ' },
+   527→      { code: '472', value: '47 × 10² Ω = 4.7 kΩ' },
+   528→      { code: '151', value: '15 × 10¹ Ω = 150 Ω' },
+   529→      { code: '4R7', value: '4.7 Ω' },
+   530→      { code: '1000', value: '100 × 10⁰ Ω = 100 Ω (4-digit code)' }
+   531→    ]
+   532→  },
+   533→  {
+   534→    prefix: 'Alpha-numeric (EIA-96)',
+   535→    type: 'resistor',
+   536→    explanation: '1% precision resistors use 2-digit code + letter multiplier. Code is lookup table index.',
+   537→    examples: [
+   538→      { code: '01C', value: '100 × 10² = 10 kΩ' },
+   539→      { code: '12D', value: '133 × 10³ = 133 kΩ' },
+   540→      { code: '39F', value: '249 × 10⁵ = 24.9 MΩ' }
+   541→    ]
+   542→  },
+   543→  {
+   544→    prefix: 'Ceramic Capacitor',
+   545→    type: 'capacitor',
+   546→    explanation: 'Similar to resistor coding but values in picofarads. Sometimes uses direct pF/nF notation.',
+   547→    examples: [
+   548→      { code: '104', value: '10 × 10⁴ pF = 100 nF = 0.1 µF' },
+   549→      { code: '473', value: '47 × 10³ pF = 47 nF' },
+   550→      { code: '101', value: '10 × 10¹ pF = 100 pF' },
+   551→      { code: 'n47', value: '0.47 nF = 470 pF' }
+   552→    ]
+   553→  },
+   554→  {
+   555→    prefix: 'SMD Transistor (JEDEC)',
+   556→    type: 'transistor',
+   557→    explanation: '2-3 character marking identifies specific part. Requires datasheet lookup.',
+   558→    examples: [
+   559→      { code: '1AM', value: 'MMBT3904 (NPN general purpose)' },
+   560→      { code: '2N', value: 'MMBT2222A (NPN switching)' },
+   561→      { code: 'A7', value: 'MMBT5551 (PNP general purpose)' },
+   562→      { code: 'K1N', value: 'BSS138 (N-channel MOSFET)' }
+   563→    ]
+   564→  },
+   565→  {
+   566→    prefix: 'Diode Color Bands',
+   567→    type: 'diode',
+   568→    explanation: 'Color bands indicate cathode and sometimes value/type. Single band usually marks cathode.',
+   569→    examples: [
+   570→      { code: 'Silver band', value: 'Cathode side (most diodes)' },
+   571→      { code: 'Yellow/Red bands', value: 'Zener diode (voltage coded)' },
+   572→      { code: 'No band', value: 'Rectifier diode (cathode = bar on symbol)' }
+   573→    ]
+   574→  }
+   575→];
+   576→
+   577→// ============================================================================
+   578→// SERVICE HANDLERS
+   579→// ============================================================================
+   580→
+   581→async function handleRequest(request: Request): Promise<Response> {
+   582→  const url = new URL(request.url);
+   583→  const path = url.pathname;
+   584→
+   585→  // Run middleware pipeline
+   586→  const pipeline = middleware.runPipeline(request);
+   587→  if (!pipeline.continue) {
+   588→    return pipeline.response!;
+   589→  }
+   590→
+   591→  logger.info(`Processing request: ${request.method} ${path}`);
+   592→
+   593→  try {
+   594→    // Health check
+   595→    if (path === '/' || path === '/health') {
+   596→      return middleware.createResponse({
+   597→        service: 'Hardware Hacking Lab',
+   598→        version: '2.0.0',
+   599→        status: 'operational',
+   600→        endpoints: {
+   601→          jtag: '/api/jtag/*',
+   602→          spi: '/api/spi/*',
+   603→          i2c: '/api/i2c/*',
+   604→          uart: '/api/uart/*',
+   605→          flash: '/api/flash/*',
+   606→          soldering: '/api/soldering',
+   607→          analyzer: '/api/analyzer/*',
+   608→          components: '/api/components/*'
+   609→        }
+   610→      }, request);
+   611→    }
+   612→
+   613→    // JTAG Information
+   614→    if (path === '/api/jtag/interfaces') {
+   615→      return middleware.createResponse({
+   616→        interfaces: DEBUG_INTERFACES,
+   617→        tapStates: JTAG_TAP_STATES,
+   618→        instructions: COMMON_JTAG_INSTRUCTIONS
+   619→      }, request);
+   620→    }
+   621→
+   622→    if (path === '/api/jtag/scan-simulation') {
+   623→      // Simulate JTAG chain detection
+   624→      const chainLength = Math.floor(Math.random() * 4) + 1; // 1-4 devices
+   625→      const devices = [];
+   626→      
+   627→      for (let i = 0; i < chainLength; i++) {
+   628→        devices.push({
+   629→          position: i,
+   630→          idcode: `0x${Math.floor(Math.random() * 0xFFFFFFFF).toString(16).toUpperCase().padStart(8, '0')}`,
+   631→          manufacturer: Object.values(JEDEC_MANUFACTURER_IDS)[Math.floor(Math.random() * Object.keys(JEDEC_MANUFACTURER_IDS).length)],
+   632→          irLength: [4, 5, 8, 10, 12][Math.floor(Math.random() * 5)]
+   633→        });
+   634→      }
+   635→
+   636→      return middleware.createResponse({
+   637→        chainDetected: true,
+   638→        chainLength,
+   639→        devices,
+   640→        recommendations: [
+   641→          'Verify physical connection quality',
+   642→          'Check target power supply stability',
+   643→          'Reduce clock speed if communication unreliable',
+   644→          'Try different pull-up resistor values'
+   645→        ]
+   646→      }, request);
+   647→    }
+   648→
+   649→    // SPI Information
+   650→    if (path === '/api/spi/modes') {
+   651→      return middleware.createResponse({ modes: SPI_MODES }, request);
+   652→    }
+   653→
+   654→    if (path === '/api/spi/analyze' && request.method === 'POST') {
+   655→      const body = await request.json() as { clockSignal: number[]; mosiSignal: number[]; misoSignal: number[]; csSignal: number[] };
+   656→      
+   657→      // Basic SPI analysis
+   658→      const analysis = analyzeSPISignals(body);
+   659→      return middleware.createResponse(analysis, request);
+   660→    }
+   661→
+   662→    // I2C Information
+   663→    if (path === '/api/i2c/modes') {
+   664→      return middleware.createResponse({ modes: I2C_MODES }, request);
+   665→    }
+   666→
+   667→    if (path === '/api/i2c/devices') {
+   668→      return middleware.createResponse({ addresses: I2C_DEVICE_ADDRESSES }, request);
+   669→    }
+   670→
+   671→    if (path === '/api/i2c/scan-simulation') {
+   672→      // Simulate I2C bus scan result
+   673→      const foundDevices = I2C_DEVICE_ADDRESSES
+   674→        .filter(() => Math.random() > 0.7) // Random ~30% present
+   675→        .map(d => ({
+   676→          ...d,
+   677→          responding: true,
+   678→          notes: getDeviceNotes(d.hexAddress)
+   679→        }));
+   680→
+   681→      return middleware.createResponse({
+   682→        busStatus: 'OK',
+   683→        devicesFound: foundDevices.length,
+   684→        totalAddressesScanned: 128,
+   685→        devices: foundDevices
+   686→      }, request);
+   687→    }
+   688→
+   689→    // UART Information
+   690→    if (path === '/api/uart/configs') {
+   691→      return middleware.createResponse({ configs: UART_CONFIGS }, request);
+   692→    }
+   693→
+   694→    if (path === '/api/uart/detect-baud' && request.method === 'POST') {
+   695→      const body = await request.json() as { signalData: number[]; sampleRate: number };
+   696→      
+   697→      // Simple baud rate estimation based on shortest pulse
+   698→      const detectedBaud = estimateBaudRate(body.signalData, body.sampleRate);
+   699→      return middleware.createResponse({ detectedBaud, confidence: 75 }, request);
+   700→    }
+   701→
+   702→    // Flash Chip Database
+   703→    if (path === '/api/flash/database') {
+   704→      const manufacturer = url.searchParams.get('manufacturer');
+   705→      
+   706→      let results = FLASH_CHIP_DB;
+   707→      if (manufacturer) {
+   708→        results = results.filter(f => f.manufacturer.toLowerCase().includes(manufacturer.toLowerCase()));
+   709→      }
+   710→
+   711→      return middleware.createResponse({
+   712→        total: results.length,
+   713→        manufacturers: [...new Set(FLASH_CHIP_DB.map(f => f.manufacturer))],
+   714→        chips: results
+   715→      }, request);
+   716→    }
+   717→
+   718→    if (path === '/api/flash/identify' && request.method === 'POST') {
+   719→      const body = await request.json() as { jedecId: string };
+   720→      
+   721→      const chip = FLASH_CHIP_DB.find(c => c.jedecId.toUpperCase() === body.jedecId.toUpperCase());
+   722→      const mfrId = body.jedecId.substring(0, 2).toUpperCase();
+   723→      const mfr = JEDEC_MANUFACTURER_IDS['0x' + mfrId] || 'Unknown';
+   724→
+   725→      return middleware.createResponse({
+   726→        identified: !!chip,
+   727→        chip: chip || null,
+   728→        manufacturer: mfr,
+   729→        rawId: body.jedecId,
+   730→        suggestions: chip ? [] : [
+   731→          'Check ID against manufacturer datasheet',
+   732→          'Verify correct byte order (endianness)',
+   733→          'Some chips require specific read commands'
+   734→        ]
+   735→      }, request);
+   736→    }
+   737→
+   738→    // Soldering Guide
+   739→    if (path === '/api/soldering') {
+   740→      return middleware.createResponse({ techniques: SOLDERING_TECHNIQUES }, request);
+   741→    }
+   742→
+   743→    // Logic Analyzer Info
+   744→    if (path === '/api/analyzer/timing') {
+   745→      const protocol = url.searchParams.get('protocol');
+   746→      
+   747→      if (protocol && PROTOCOL_TIMING[protocol]) {
+   748→        return middleware.createResponse({ protocol, timings: PROTOCOL_TIMING[protocol] }, request);
+   749→      }
+   750→      
+   751→      return middleware.createResponse({ availableProtocols: Object.keys(PROTOCOL_TIMING), allTimings: PROTOCOL_TIMING }, request);
+   752→    }
+   753→
+   754→    // Component Identification
+   755→    if (path === '/api/components/markings') {
+   756→      return middleware.createResponse({ markingSystems: MARKING_CODES }, request);
+   757→    }
+   758→
+   759→    if (path === '/api/components/decode' && request.method === 'POST') {
+   760→      const body = await request.json() as { code: string; componentType: string };
+   761→      const result = decodeMarkingCode(body.code, body.componentType);
+   762→      return middleware.createResponse(result, request);
+   763→    }
+   764→
+   765→    return middleware.createResponse({ error: 'Endpoint not found' }, request, { status: 404 });
+   766→
+   767→  } catch (error) {
+   768→    logger.error('Request processing failed', error instanceof Error ? error : new Error(String(error)));
+   769→    const errResp = middleware.errorHandler(error, request);
+   770→    return new Response(JSON.stringify(errResp.body), {
+   771→      status: errResp.status,
+   772→      headers: errResp.headers
+   773→    });
+   774→  }
+   775→}
+   776→
+   777→function getDeviceNotes(hexAddr: string): string {
+   778→  const notes: Record<string, string> = {
+   779→    '0x50': 'EEPROM - may contain configuration data',
+   780→    '0x68': 'IMU - motion/orientation sensor',
+   781→    '0x76': 'Barometer - pressure/altitude sensor',
+   782→    '0x3C': 'Display - OLED/LCD controller',
+   783→    '0x27': 'I/O expander - additional GPIO'
+   784→  };
+   785→  return notes[hexAddr] || 'Generic I2C device';
+   786→}
+   787→
+   788→function analyzeSPISignals(signals: { clockSignal: number[]; mosiSignal: number[]; misoSignal: number[]; csSignal: number[] }): {
+   789→  clockFrequency: number;
+   790→  spiMode: number;
+   791→  bitCount: number;
+   792→  dataHex: string;
+   793→} {
+   794→  // Simplified analysis - real implementation would do proper edge detection
+   795→  const clk = signals.clockSignal;
+   796→  
+   797→  // Count edges to estimate frequency (very simplified)
+   798→  let edges = 0;
+   799→  for (let i = 1; i < clk.length; i++) {
+   800→    if (clk[i] !== clk[i-1]) edges++;
+   801→  }
+   802→  
+   803→  // Return mock analysis for now
+   804→  return {
+   805→    clockFrequency: Math.round(edges / 2), // Placeholder
+   806→    spiMode: 0, // Would detect from CPOL/CPHA
+   807→    bitCount: signals.mosiSignal.length,
+   808→    dataHex: 'DEADBEEF' // Would decode actual bits
+   809→  };
+   810→}
+   811→
+   812→function estimateBaudRate(signalData: number[], sampleRate: number): number {
+   813→  // Find shortest pulse width
+   814→  let minPulse = Infinity;
+   815→  let lastState = signalData[0];
+   816→  let lastTransition = 0;
+   817→
+   818→  for (let i = 1; i < signalData.length; i++) {
+   819→    if (signalData[i] !== lastState) {
+   820→      const pulseWidth = (i - lastTransition) / sampleRate * 1000000; // microseconds
+   821→      if (pulseWidth > 1 && pulseWidth < minPulse) {
+   822→        minPulse = pulseWidth;
+   823→      }
+   824→      lastState = signalData[i];
+   825→      lastTransition = i;
+   826→    }
+   827→  }
+   828→
+   829→  if (minPulse === Infinity) return 9600;
+   830→
+   831→  // Estimate baud rate (one bit ≈ one pulse period)
+   832→  const estimatedBaud = Math.round(1000000 / minPulse);
+   833→
+   834→  // Find closest standard baud rate
+   835→  const closest = BAUD_RATES_TO_TRY.reduce((prev, curr) => 
+   836→    Math.abs(curr - estimatedBaud) < Math.abs(prev - estimatedBaud) ? curr : prev
+   837→  );
+   838→
+   839→  return closest;
+   840→}
+   841→
+   842→function decodeMarkingCode(code: string, componentType: string): {
+   843→  decodedValue: string;
+   844→  confidence: 'high' | 'medium' | 'low';
+   845→  suggestions: string[];
+   846→} {
+   847→  const numericMatch = code.match(/^(\d+)([RKLM]?)([A-Z]?)$/);
+   848→  
+   849→  if (componentType === 'resistor' && numericMatch) {
+   850→    const digits = numericMatch[1];
+   851→    const multiplierChar = numericMatch[2];
+   852→    
+   853→    if (digits.length >= 3 && !multiplierChar) {
+   854→      // Standard 3/4 digit code
+   855→      const baseValue = parseInt(digits.slice(0, -1));
+   856→      const exponent = parseInt(digits.slice(-1));
+   857→      const value = baseValue * Math.pow(10, exponent);
+   858→      
+   859→      return {
+   860→        decodedValue: formatResistance(value),
+   861→        confidence: 'high',
+   862→        suggestions: []
+   863→      };
+   864→    }
+   865→    
+   866→    if (digits.length === 2 && multiplierChar.match(/[A-F]/)) {
+   867→      // EIA-96 code
+   868→      return {
+   869→        decodedValue: 'EIA-96 code - requires lookup table',
+   870→        confidence: 'medium',
+   871→        suggestions: ['Use EIA-96 lookup table for exact value']
+   872→      };
+   873→    }
+   874→  }
+   875→
+   876→  if (componentType === 'capacitor' && numericMatch) {
+   877→    const digits = numericMatch[1];
+   878→    if (digits.length >= 3) {
+   879→      const baseValue = parseInt(digits.slice(0, -1));
+   880→      const exponent = parseInt(digits.slice(-1));
+   881→      const valuePF = baseValue * Math.pow(10, exponent);
+   882→      
+   883→      return {
+   884→        decodedValue: formatCapacitance(valuePF),
+   885→        confidence: 'high',
+   886→        suggestions: []
+   887→      };
+   888→    }
+   889→  }
+   890→
+   891→  return {
+   892→    decodedValue: 'Unknown format',
+   893→    confidence: 'low',
+   894→    suggestions: [
+   895→      'Check against manufacturer datasheets',
+   896→      'May be proprietary encoding',
+   897→      'Consider measuring component directly'
+   898→    ]
+   899→  };
+   900→}
+   901→
+   902→function formatResistance(ohms: number): string {
+   903→  if (ohms >= 1000000) return `${(ohms/1000000).toFixed(2)} MΩ`;
+   904→  if (ohms >= 1000) return `${(ohms/1000).toFixed(1)} kΩ`;
+   905→  return `${ohms.toFixed(ohms < 100 ? 1 : 0)} Ω`;
+   906→}
+   907→
+   908→function formatCapacitance(pF: number): string {
+   909→  if (pF >= 1000000) return `${(pF/1000000).toFixed(2)} F`;
+   910→  if (pF >= 1000000) return `${(pF/1000000).toFixed(2)} F`;
+   911→  if (pF >= 1000) return `${(pF/1000).toFixed(1)} nF`;
+   912→  if (pF >= 1) return `${pF.toFixed(pF < 100 ? 1 : 0)} pF`;
+   913→  return `${(pF*1000).toFixed(0)} fF`;
+   914→}
+   915→
+   916→// ============================================================================
+   917→// SERVER STARTUP
+   918→// ============================================================================
+   919→
+   920→logger.info(`Starting Hardware Hacking Lab on port ${PORT}`);
+   921→
+   922→const server = serve({
+   923→  port: PORT,
+   924→  fetch: handleRequest
+   925→});
+   926→
+   927→logger.info(`Hardware Hacking Lab started successfully on http://localhost:${PORT}`);
+   928→console.log(`🔧 Hardware Hacking Lab running on http://localhost:${PORT}`);
+   929→

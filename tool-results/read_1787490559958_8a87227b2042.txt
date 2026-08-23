@@ -1,0 +1,683 @@
+   500→  description: string;
+   501→  riskLevel: 'low' | 'medium' | 'high' | 'critical';
+   502→}
+   503→
+   504→interface AttackPath {
+   505→  id: string;
+   506→  name: string;
+   507→  startNode: string;
+   508→  endNode: string;
+   509→  nodes: AttackPathNode[];
+   510→  edges: AttackPathEdge[];
+   511→  totalLength: number;
+   512→  estimatedTime: string;
+   513→  techniquesUsed: string[];
+   514→}
+   515→
+   516→/** Sample attack paths demonstrating common AD attack chains */
+   517→export const SAMPLE_ATTACK_PATHS: AttackPath[] = [
+   518→  {
+   519→    id: 'path-user-to-da-basic',
+   520→    name: 'Basic User → Domain Admin (Generic)',
+   521→    startNode: 'USER001',
+   522→    endNode: 'DOMAIN-ADMINS',
+   523→    nodes: [
+   524→      { id: 'USER001', type: 'User', name: 'jdoe', properties: {memberOf: 'STAFF-GROUP'} },
+   525→      { id: 'WORKSTATION01', type: 'Computer', name: 'WS01$', properties: {hasLocalAdmin: 'USER001'} },
+   526→      { id: 'STAFF-GROUP', type: 'Group', name: 'Staff', properties: {} },
+   527→      { id: 'SERVER01', type: 'Computer', name: 'FILESRV01$', properties: {hasDelegation: 'STAFF-GROUP'} },
+   528→      { id: 'IT-ADMIN', type: 'User', name: 'itadmin', properties: {memberOf: 'SERVER-OPS'}} ,
+   529→      { id: 'DOMAIN-ADMINS', type: 'Group', name: 'Domain Admins', properties: {} }
+   530→    ],
+   531→    edges: [
+   532→      { source: 'USER001', target: 'WORKSTATION01', type: 'HasSession', description: 'User logged into workstation', riskLevel: 'low' },
+   533→      { source: 'USER001', target: 'WORKSTATION01', type: 'AdminTo', description: 'Local Administrator on workstation', riskLevel: 'medium' },
+   534→      { source: 'WORKSTATION01', target: 'SERVER01', type: 'CanReach', description: 'SMB access to file server', riskLevel: 'medium' },
+   535→      { source: 'SERVER01', target: 'IT-ADMIN', type: 'ConstrainedDelegation', description: 'Constrained delegation allows impersonation', riskLevel: 'high' },
+   536→      { source: 'IT-ADMIN', target: 'DOMAIN-ADMINS', type: 'MemberOf', description: 'IT-Admin is Domain Admin', riskLevel: 'critical' }
+   537→    ],
+   538→    totalLength: 5,
+   539→    estimatedTime: '2-4 hours',
+   540→    techniquesUsed: ['T1003.001 (OS Credential Dumping)', 'T1550.002 (Pass-the-Hash)', 'T1558.002 (Silver Ticket)']
+   541→  },
+   542→  {
+   543→    id: 'path-unconstrained-delegation',
+   544→    name: 'Unconstrained Delegation Path',
+   545→    startNode: 'USER002',
+   546→    endNode: 'KRBTGT-ACCOUNT',
+   547→    nodes: [
+   548→      { id: 'USER002', type: 'User', name: 'asmith', properties: {hasDelegation: true} },
+   549→      { id: 'WEBSERVER01', type: 'Computer', name: 'WEB01$', properties: {delegationFor: 'USER002'} },
+   550→      { id: 'SERVICE-ACCT', type: 'User', name: 'svc_webapp', properties: {isServiceAccount: true} },
+   551→      { id: 'DC01', type: 'Computer', name: 'DC01$', properties: {isDomainController: true} },
+   552→      { id: 'KRBTGT-ACCOUNT', type: 'User', name: 'KRBTGT', properties: {isCriticalAccount: true} }
+   553→    ],
+   554→    edges: [
+   555→      { source: 'USER002', target: 'WEBSERVER01', type: 'HasSession', description: 'User has session on web server', riskLevel: 'low' },
+   556→      { source: 'WEBSERVER01', target: 'SERVICE-ACCT', type: 'UnconstrainedDelegation', description: 'Web server can delegate to svc_webapp', riskLevel: 'high' },
+   557→      { source: 'SERVICE-ACCT', target: 'DC01', type: 'RunsOn', description: 'Service account runs on DC', riskLevel: 'critical' },
+   558→      { source: 'DC01', target: 'KRBTGT-ACCOUNT', type: 'HasAccessTo', description: 'DC holds KRBTGT hash', riskLevel: 'critical' }
+   559→    ],
+   560→    totalLength: 4,
+   561→    estimatedTime: '30min - 2 hours',
+   562→    techniquesUsed: ['T1558.001 (Golden Ticket)', 'T1003.006 (DCSync)']
+   563→  },
+   564→  {
+   565→    id: 'path-zerologon',
+   566→    name: 'ZeroLogon (CVE-2020-0787) Path',
+   567→    startNode: 'ATTACKER',
+   568→    endNode: 'DOMAIN-ADMINS',
+   569→    nodes: [
+   570→      { id: 'ATTACKER', type: 'User', name: 'attacker', properties: {networkAccess: true} },
+   571→      { id: 'DC01-VULN', type: 'Computer', name: 'DC01 (Unpatched)', properties: {zeroLogonVuln: true} },
+   572→      { id: 'DOMAIN-ADMINS', type: 'Group', name: 'Domain Admins', properties: {} }
+   573→    ],
+   574→    edges: [
+   575→      { source: 'ATTACK', target: 'DC01-VULN', type: 'NetworkAccess', description: 'Attacker can reach DC on port 445', riskLevel: 'high' },
+   576→      { source: 'DC01-VULN', target: 'DOMAIN-ADMINS', type: 'ZeroLogonExploit', description: 'CVE-2020-0787 exploitation', riskLevel: 'critical' }
+   577→    ],
+   578→    totalLength: 2,
+   579→    estimatedTime: '< 5 minutes (if unpatched)',
+   580→    techniquesUsed: ['T1210 (Exploitation of Remote Services)', 'T1558.001 (Golden Ticket)']
+   581→  }
+   582→];
+   583→
+   584→// ============================================================================
+   585→// ENUMERATION COMMANDS REFERENCE
+   586→// ============================================================================
+   587→
+   588→interface EnumerationCommand {
+   589→  tool: string;
+   590→  command: string;
+   591→  purpose: string;
+   592→  outputInterpretation: string;
+   593→  requiredRights: string;
+   594→}
+   595→
+   596→export const ENUMERATION_COMMANDS: EnumerationCommand[] = [
+   597→  // PowerView Commands
+   598→  {
+   599→    tool: 'PowerView',
+   600→    command: 'Get-NetDomain | Select-Object Name, Forest, DomainMode, DomainMaster',
+   601→    purpose: 'Enumerate basic domain information',
+   602→    outputInterpretation: 'Shows domain name, forest root, functional level, and PDC emulator',
+   603→    requiredRights: 'Authenticated domain user'
+   604→  },
+   605→  {
+   606→    tool: 'PowerView',
+   607→    command: 'Get-NetDomainController | Select-Object Name, OS, SiteName, IPv4Address',
+   608→    purpose: 'Find all Domain Controllers',
+   609→    outputInterpretation: 'List of DCs with OS version, site, and IP addresses',
+   610→    requiredRights: 'Authenticated domain user'
+   611→  },
+   612→  {
+   613→    tool: 'PowerView',
+   614→    command: 'Get-NetUser -UserName "krbtgt" | Select-Object MemberOf, PasswordLastSet, LastLogon',
+   615→    purpose: 'Check KRBTGT account status',
+   616→    outputInterpretation: 'Password last set date indicates when KRBTGT was rotated',
+   617→    requiredRights: 'Authenticated domain user'
+   618→  },
+   619→  {
+   620→    tool: 'PowerView',
+   621→    command: 'Find-DomainUserLocation -Identity "admin" | Select-Object ComputerName, SessionCount',
+   622→    purpose: 'Find where admin user is logged in',
+   623→    outputInterpretation: 'Computers where target has active sessions - targets for lateral movement',
+   624→    requiredRights: 'Authenticated domain user'
+   625→  },
+   626→  {
+   627→    tool: 'PowerView',
+   628→    command: 'Get-NetGroup -GroupName "*Admin*" -FullData | Select-Object MemberName, MemberSid',
+   629→    purpose: 'Enumerate members of admin groups',
+   630→    outputInterpretation: 'All members of Domain Admins, Enterprise Admins, etc.',
+   631→    requiredRights: 'Authenticated domain user'
+   632→  },
+   633→  {
+   634→    tool: 'PowerView',
+   635→    command: 'Get-NetGPO -Properties @{displayname="*"} | Select-Object DisplayName, GpoStatus, GPCFileSysPath',
+   636→    purpose: 'Find GPOs by display name',
+   637→    outputInterpretation: 'GPO names, status (enforced/unlinked), and GUID paths',
+   638→    requiredRights: 'Authenticated domain user'
+   639→  },
+   640→  {
+   641→    tool: 'PowerView',
+   642→    command: 'Get-DomainTrust | Select-Object SourceName, TargetName, TrustDirection, TrustAttributes',
+   643→    purpose: 'Map domain trusts',
+   644→    outputInterpretation: 'Bidirectional/inbound/outbound trusts between forests/domains',
+   645→    requiredRights: 'Authenticated domain user'
+   646→  },
+   647→  // BloodHound/SharpHound
+   648→  {
+   649→    tool: 'SharpHound',
+   650→    command: '.\\SharpHound.exe -c All --LdapUsername USER --LdapPassword PASS -d DOMAIN.LOCAL',
+   651→    purpose: 'Collect comprehensive AD data for BloodHound analysis',
+   652→    outputInterpretation: 'Creates JSON files for import into BloodHound GUI/CE',
+   653→    requiredRights: 'Any authenticated user'
+   654→  },
+   655→  // Mimikatz
+   656→  {
+   657→    tool: 'mimikatz',
+   658→    command: 'sekurlsa::logonpasswords',
+   659→    purpose: 'Extract plaintext passwords from LSASS memory',
+   660→    outputInterpretation: 'Shows all cached credentials including NTLM hashes and plaintext',
+   661→    requiredRights: 'SYSTEM privileges'
+   662→  },
+   663→  {
+   664→    tool: 'mimikatz',
+   665→    command: 'lsadump::dcsync /domain:DOMAIN.LOCAL /user:administrator',
+   666→    purpose: 'DCSync to extract administrator hash',
+   667→    outputInterpretation: 'RC4/HMAC/AES keys and NTLM hash for target user',
+   668→    requiredRights: 'DA rights or replication permissions'
+   669→  },
+   670→  {
+   671→    tool: 'mimikatz',
+   672→    command: 'kerberos::list /export',
+   673→    purpose: 'Export current user\'s Kerberos tickets',
+   674→    outputInterpretation: 'Exported .kirbi files usable for Pass-the-Ticket attacks',
+   675→    requiredRights: 'Current user context'
+   676→  },
+   677→  // Rubeus
+   678→  {
+   679→    tool: 'Rubeus',
+   680→    command: 'asreproast /user:TARGET_USER /domain:DOMAIN.LOCAL /outfile:asreps.txt',
+   681→    purpose: 'Perform AS-REP Roasting against target user',
+   682→    outputInterpretation: 'Captured AS-REP messages for offline cracking',
+   683→    requiredRights: 'Any authenticated user'
+   684→  },
+   685→  {
+   686→    tool: 'Rubeus',
+   687→    command: 'kerberoast /user:TARGET_USER /domain:DOMAIN.LOCAL /outfile:tgs.txt',
+   688→    purpose: 'Kerberoast target user\'s SPNs',
+   689→    outputInterpretation: 'Captured TGS tickets for offline cracking',
+   690→    requiredRights: 'Any authenticated user'
+   691→  },
+   692→  {
+   693→    tool: 'Rubeus',
+   694→    command: 'ptt /kirbi:ticket.kirbi',
+   695→    purpose: 'Inject Kerberos ticket for Pass-the-Ticket',
+   696→    outputInterpretation: 'Ticket loaded into current session',
+   697→    requiredRights: 'Current user context'
+   698→  }
+   699→];
+   700→
+   701→// ============================================================================
+   702→// DETECTION RULE REFERENCE (Sigma-compatible)
+   703→// ============================================================================
+   704→
+   705→interface DetectionRule {
+   706→  title: 'id': string;
+   707→  title: string;
+   708→  status: 'stable' | 'experimental';
+   709→  description: string;
+   710→  author: string;
+   711→  date: string;
+   712→  logsource: { category: string; product: string; service: string };
+   713→  detection: {
+   714→    condition: string;
+   715→    fields: string[];
+   716→  };
+   717→  falsepositives: string[];
+   718→  level: 'low' | 'medium' | 'high' | 'critical';
+   719→}
+   720→
+   721→export const DETECTION_RULES: DetectionRule[] = [
+   722→  {
+   723→    id: 'detection-kerberoasting-spike',
+   724→    title: 'Kerberoasting Activity Spike',
+   725→    status: 'stable',
+   726→    description: 'Detects unusually high volume of TGS-REQ events which may indicate Kerberoasting activity',
+   727→    author: 'SECURITI Platform',
+   728→    date: '2024-01-15',
+   729→    logsource: { category: 'authentication', product: 'windows', service: 'security' },
+   730→    detection: {
+   731→      condition: 'EventID=4769 | count(EventID) > 50 | timeframe=5m',
+   732→      fields: ['EventID', 'TargetUserName', 'ServiceName', 'Status']
+   733→    },
+   734→    falsepositives: ['Service account ticket requests during normal operations', 'Backup software Kerberos auth'],
+   735→    level: 'medium'
+   736→  },
+   737→  {
+   738→    id: '_detection-dcsync-attempt',
+   739→    title: 'DCSync Replication Attempt',
+   740→    status: 'stable',
+   741→    description: 'Detects DCSync-style replication requests from non-domain-controller sources',
+   742→    author: 'SECURITI Platform',
+   743→    date: '2024-01-15',
+   744→    logsource: { category: 'directory_service', product: 'windows', service: 'security' },
+   745→    detection: {
+   746→      condition: 'EventID IN [4662, 4663] AND NOT (SourceHostName endsWith "$")',
+   747→      fields: ['EventID', 'SubjectUserName', 'SourceHostName', 'SubjectLogonTypeName']
+   748→    },
+   749→    falsepositives: ['Newly promoted DC replicating first time', 'RODC legitimate replication'],
+   750→    level: 'critical'
+   751→  },
+   752→  {
+   753→    id: 'detection-golden-ticket',
+   754→    title: 'Potential Golden Ticket Creation',
+   755→    status: 'experimental',
+   756→    description: 'Detects indicators of Golden Ticket forging (unusual TGT patterns)',
+   757→    author: 'SECURITI Platform',
+   758→    date: '2024-01-15',
+   759→    logsource: { category: 'process_creation', product: 'windows', service: 'security' },
+   760→    detection: {
+   761→      condition: '(ProcessCommandLine contains "krbtgt" AND ProcessCommandLine contains "/ticket") OR (ProcessCommandLine contains "golden")',
+   762→      fields: ['ProcessCommandLine', 'ProcessId', 'ParentProcessName']
+   763→    },
+   764→    falsepositives: ['Legitimate Kerberos troubleshooting', 'Penetration testing team activities'],
+   765→    level: 'critical'
+   766→  },
+   767→  {
+   768→    id: 'detection-pth-smb',
+   769→    title: 'Potential Pass-the-Hash over SMB',
+   770→    status: 'stable',
+   771→    description: 'Detects network logon (Type 3/9/10) patterns consistent with PtH attacks',
+   772→    author: 'SECURITI Platform',
+   773→    date: '2024-01-15',
+   774→    logsource: { category: 'authentication', product: 'windows', service: 'security' },
+   775→    detection: {
+   776→      condition: 'EventID=4624 AND LogonType IN [3, 9, 10] AND NOT (WorkstationName == ComputerName)',
+   777→      fields: ['EventID', 'LogonType', 'TargetUserName', 'WorkstationName', 'IpAddress']
+   778→    },
+   779→    falsepositives: ['Task Scheduler tasks', ' legitimate remote administration'],
+   780→    level: 'high'
+   781→  },
+   782→  {
+   783→    id: 'detection-bloodhound-enumeration',
+   784→    title: 'BloodHound/SharpHound Data Collection',
+   785→    status: 'stable',
+   786→    description: 'Detects LDAP queries characteristic of BloodHound data collection',
+   787→    author: 'SECURITI Platform',
+   788→    date: '2024-01-15',
+   789→    logsource: { category: 'directory_service', product: 'windows', service: 'security' },
+   790→    detection: {
+   791→      condition: 'EventID=5136 AND ObjectClass IN ["user", "computer", "group"] AND AttributeName CONTAINS "samaccountname"',
+   792→      fields: ['EventID', 'ObjectClass', 'AttributeName', 'SubjectUserName']
+   793→    },
+   794→    falsepositives: ['Administrative tools', 'Helpdesk automation'],
+   795→    level: 'low'
+   796→  }
+   797→];
+   798→
+   799→// ============================================================================
+   800→// SERVICE HANDLERS
+   801→// ============================================================================
+   802→
+   803→async function handleRequest(request: Request): Promise<Response> {
+   804→  const url = new URL(request.url);
+   805→  const path = url.pathname;
+   806→
+   807→  // Run middleware pipeline
+   808→  const pipeline = middleware.runPipeline(request);
+   809→  if (!pipeline.continue) {
+   810→    return pipeline.response!;
+   811→  }
+   812→
+   813→  logger.info(`Processing request: ${request.method} ${path}`);
+   814→
+   815→  try {
+   816→    // Health check
+   817→    if (path === '/' || path === '/health') {
+   818→      return middleware.createResponse({
+   819→        service: 'Active Directory Attack Suite',
+   820→        version: '2.0.0',
+   821→        status: 'operational',
+   822→        disclaimer: 'FOR AUTHORIZED PENETRATION TESTING ONLY',
+   823→        endpoints: {
+   824→          attacks: '/api/attacks/*',
+   825→          kerberos: '/api/kerberos/*',
+   826→          paths: '/api/paths/*',
+   827→          enumerate: '/api/enumerate/*',
+   828→          detect: '/api/detect/*',
+   829→          mitre: '/api/mitre'
+   830→        }
+   831→      }, request);
+   832→    }
+   833→
+   834→    // Attack Techniques Database
+   835→    if (path === '/api/attacks') {
+   836→      const category = url.searchParams.get('category');
+   837→      const mitreId = url.searchParams.get('mitreId');
+   838→
+   839→      let results = ATTACK_TECHNIQUES;
+   840→      if (category) results = results.filter(a => a.category === category);
+   841→      if (mitreId) results = results.filter(a => a.mitreAttackId === mitreId);
+   842→
+   843→      return middleware.createResponse({
+   844→        total: results.length,
+   845→        categories: [...new Set(ATTACK_TECHNIQUES.map(a => a.category))],
+   846→        attacks: results.map(a => ({
+   847→          id: a.id,
+   848→          name: a.name,
+   849→          category: a.category,
+   850→          mitreAttackId: a.mitreAttackId,
+   851→          mitreAttackName: a.mitreAttackName,
+   852→          prerequisites: a.prerequisites.length,
+   853→          detectionDifficulty: a.detectionSignatures[0]?.falsePositiveRate || 'unknown'
+   854→        }))
+   855→      }, request);
+   856→    }
+   857→
+   858→    if (path.startsWith('/api/attacks/') && path !== '/api/attacks') {
+   859→      const attackId = path.split('/').pop();
+   860→      const attack = ATTACK_TECHNIQUES.find(a => a.id === attackId);
+   861→
+   862→      if (!attack) {
+   863→        return middleware.createResponse({ error: 'Attack technique not found' }, request, { status: 404 });
+   864→      }
+   865→
+   866→      return middleware.createResponse(attack, request);
+   867→    }
+   868→
+   869→    // Kerberos Protocol Info
+   870→    if (path === '/api/kerberos/messages') {
+   871→      return middleware.createResponse({
+   872→        messageTypes: KERBEROS_MSG_TYPES,
+   873→        paDataTypes: PA_DATA_TYPES
+   874→      }, request);
+   875→    }
+   876→
+   877→    if (path === '/api/kerberos/parse' && request.method === 'POST') {
+   878→      const body = await request.json() as { hexData: string };
+   879→      const parsed = parseKerberosMessage(body.hexData);
+   880→      return middleware.createResponse(parsed, request);
+   881→    }
+   882→
+   883→    // Attack Path Analysis
+   884→    if (path === '/api/paths') {
+   885→      return middleware.createResponse({
+   886→        paths: SAMPLE_ATTACK_PATHS,
+   887→        summary: {
+   888→          totalPaths: SAMPLE_ATTACK_PATHS.length,
+   889→          averageLength: Math.round(SAMPLE_ATTACK_PATHS.reduce((sum, p) => sum + p.totalLength, 0) / SAMPLE_ATTACK_PATHS.length),
+   890→          mostCommonTechniques: ['T1558.001 (Golden Ticket)', 'T1003.006 (DCSync)', 'T1550.002 (Pass-the-Hash)']
+   891→        }
+   892→      }, request);
+   893→    }
+   894→
+   895→    if (path === '/api/paths/visualize' && request.method === 'POST') {
+   896→      const body = await request.json() as {
+   897→        startNode: string;
+   898→        endNode: string;
+   899→        constraints?: { maxDepth?: number; avoidNodes?: string[] };
+   900→      };
+   901→
+   902→      // Find path using simple BFS (would be proper graph search in production)
+   903→      const pathResult = findAttackPath(body.startNode, body.endNode, body.constraints);
+   904→      return middleware.createResponse(pathResult, request);
+   905→    }
+   906→
+   907→    // Enumeration Commands Reference
+   908→    if (path === '/api/enumerate/commands') {
+   909→      const tool = url.searchParams.get('tool');
+   910→
+   911→      let results = ENUMERATION_COMMANDS;
+   912→      if (tool) results = results.filter(c => c.tool.toLowerCase().includes(tool.toLowerCase()));
+   913→
+   914→      return middleware.createResponse({
+   915→        total: results.length,
+   916→        tools: [...new Set(ENUMERATION_COMMANDS.map(c => c.tool))],
+   917→        commands: results
+   918→      }, request);
+   919→    }
+   920→
+   921→    // Detection Rules
+   922→    if (path === '/api/detect/rules') {
+   923→      return middleware.createResponse({ rules: DETECTION_RULES }, request);
+   924→    }
+   925→
+   926→    if (path === '/api/detect/check' && request.method === 'POST') {
+   927→      const body = await request.json() as {
+   928→        eventType: string;
+   929→        eventData: Record<string, unknown>;
+   930→      };
+   931→
+   932→      const matchedRules = matchDetectionRules(body.eventType, body.eventData);
+   933→      return middleware.createResponse({
+   934→        matched: matchedRules.length > 0,
+   935→        rules: matchedRules,
+   936→        recommendation: matchedRules.length > 0 ? 'Investigate alert immediately' : 'No matching detection rules'
+   937→      }, request);
+   938→    }
+   939→
+   940→    // MITRE ATT&CK Mapping
+   941→    if (path === '/api/mitre') {
+   942→      const techniqueId = url.searchParams.get('technique');
+   943→
+   944→      if (techniqueId) {
+   945→        const technique = ATTACK_TECHNIQUES.find(t => t.mitreAttackId === techniqueId);
+   946→        if (!technique) {
+   947→          return middleware.createResponse({ error: 'Technique not found in database' }, request, { status: 404 });
+   948→        }
+   949→        
+   950→        // Add full MITRE ATT&CK context
+   951→        return middleware.createResponse({
+   952→          ...technique,
+   953→          mitreContext: {
+   954→            tactic: technique.category.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase()),
+   955→            tactics: ['Initial Access', 'Execution', 'Persistence', 'Privilege Escaleration', 'Defense Evasion', 'Credential Access', 'Discovery', 'Lateral Movement', 'Collection', 'Command and Control', 'Exfiltration', 'Impact'],
+   956→            subtechniques: `${technique.mitreAttackName} (${technique.mitreAttackId})`
+   957→          }
+   958→        }, request);
+   959→      }
+   960→
+   961→      // Return mapping overview
+   962→      const mitreMapping = ATTACK_TECHNIQUES.reduce((acc, t) => {
+   963→        const tactic = t.category;
+   964→        if (!acc[tactic]) acc[tactic] = [];
+   965→        acc[tactic].push({
+   966→          id: t.mitreAttackId,
+   967→          name: t.mitreAttackName,
+   968→          techniqueId: t.id
+   969→        });
+   970→        return acc;
+   971→      }, {} as Record<string, Array<{id: string; name: string; techniqueId: string}>>);
+   972→
+   973→      return middleware.createResponse({
+   974→        mapping: mitreMapping,
+   975→        coverage: {
+   976→          totalTechniques: ATTACK_TECHNIQUES.length,
+   977→          tacticsCovered: Object.keys(mitreMapping).length
+   978→        }
+   979→      }, request);
+   980→    }
+   981→
+   982→    // Assessment Generator
+   983→    if (path === '/api/assess/domain' && request.method === 'POST') {
+   984→      const body = await request.json() as {
+   985→        domainInfo: {
+   986→          domainName: string;
+   987→          domainControllers: number;
+   988→          totalUsers: number;
+   989→          totalComputers: number;
+   990→          admins: number;
+   991→          functionalLevel: string;
+   992→        };
+   993→        configChecks: {
+   994→          lapsEnabled: boolean;
+   995→          protectedUsersEnabled: boolean;
+   996→          smbSigningRequired: boolean;
+   997→          ldapSigningRequired: boolean;
+   998→          advancedAuditLogging: boolean;
+   999→          defenderForIdentity: boolean;
+  1000→        };
+  1001→        knownIssues: string[];
+  1002→      };
+  1003→
+  1004→      const assessment = performDomainAssessment(body.domainInfo, body.configChecks, body.knownIssues);
+  1005→      return middleware.createResponse(assessment, request);
+  1006→    }
+  1007→
+  1008→    return middleware.createResponse({ error: 'Endpoint not found' }, request, { status: 404 });
+  1009→
+  1010→  } catch (error) {
+  1011→    logger.error('Request processing failed', error instanceof Error ? error : new Error(String(error)));
+  1012→    const errResp = middleware.errorHandler(error, request);
+  1013→    return new Response(JSON.stringify(errResp.body), {
+  1014→      status: errResp.status,
+  1015→      headers: errResp.headers
+  1016→    });
+  1017→  }
+  1018→}
+  1019→
+  1020→function findAttackPath(startNode: string, endNode: string, constraints?: { maxDepth?: number; avoidNodes?: string[] }): {
+  1021→  // Simplified path finding - would use actual graph algorithm in production
+  1022→  const maxDepth = constraints?.maxDepth || 10;
+  1023→  
+  1024→  // Find paths that contain our sample data
+  1025→  const matchingPaths = SAMPLE_ATTACK_PATHS.filter(p => 
+  1026→    p.startNode === startNode && p.endNode === endNode
+  1027→  );
+  1028→
+  1029→  if (matchingPaths.length > 0) {
+  1030→    return {
+  1031→      found: true,
+  1032→      path: matchingPaths[0],
+  1033→      alternatives: matchingPaths.slice(1),
+  1034→      recommendations: [
+  1035→        'Validate this path in your environment using BloodHound',
+  1036→        'Consider implementing detections for each edge/technique',
+  1037→        'Prioritize remediation of critical edges (delegation, unconstrained delegation)'
+  1038→      ]
+  1039→    };
+  1040→  }
+  1041→
+  1042→  return {
+  1043→    found: false,
+  1044→    path: null,
+  1045→    alternatives: [],
+  1046→    recommendations: [
+  1047→      'Run BloodHound collection to map your actual environment',
+  1048→      'Query for paths to high-value targets (Domain Admins, KRBTGT)',
+  1049→      'Review unconstrained delegation configurations'
+  1050→    ]
+  1051→  };
+  1052→}
+  1053→
+  1054→function matchDetectionRules(eventType: string, eventData: Record<string, unknown>): DetectionRule[] {
+  1055→  return DETECTION_RULES.filter(rule => {
+  1056→    // Simplified rule matching - would use Sigma engine in production
+  1057→    return rule.logsource.category.toLowerCase().includes(eventType.toLowerCase()) ||
+  1058→           rule.detection.condition.includes(eventType);
+  1059→  });
+  1060→}
+  1061→
+  1062→function performDomainAssessment(
+  1063→  domainInfo: {
+  1064→    domainName: string;
+  1065→    domainControllers: number;
+  1066→    totalUsers: number;
+  1067→    totalComputers: number;
+  1068→    admins: number;
+  1069→    functionalLevel: string;
+  1070→  },
+  1071→  configChecks: {
+  1072→    lapsEnabled: boolean;
+  1073→    protectedUsersEnabled: boolean;
+  1074→    smbSigningRequired: boolean;
+  1075→    ldapSigningRequired: boolean;
+  1076→    advancedAuditLogging: boolean;
+  1077→    defenderForIdentity: boolean;
+  1078→  },
+  1079→  knownIssues: string[]
+  1080→): {
+  1081→  overallScore: number;
+  1082→  grade: string;
+  1083→  findings: Array<{ area: string; status: string; points: number; recommendation: string }>;
+  1084→  prioritizedActions: string[];
+  1085→} {
+  1086→  const findings: Array<{ area: string; status: string; points: number; recommendation: string }> = [];
+  1087→  let score = 100;
+  1088→
+  1089→  // Check configurations
+  1090→  if (!configChecks.lapsEnabled) {
+  1091→    findings.push({ area: 'LAPS', status: 'NOT CONFIGURED', points: -15, recommendation: 'Implement LAPS to randomize local admin passwords' });
+  1092→    score -= 15;
+  1093→  } else {
+  1094→    findings.push({ area: 'LAPS', status: 'ENABLED', points: 0, recommendation: '' });
+  1095→  }
+  1096→
+  1097→  if (!configChecks.protectedUsersEnabled) {
+  1098→    findings.push({ area: 'Protected Users', status: 'NOT CONFIGURED', points: -20, recommendation: 'Add DA and Tier 0 accounts to Protected Users group' });
+  1099→    score -= 20;
+  1100→  } else {
+  1101→    findings.push({ area: 'Protected Users', status: 'ENABLED', points: 0, recommendation: '' });
+  1102→  }
+  1103→
+  1104→  if (!configChecks.smbSigningRequired) {
+  1105→    findings.push({ area: 'SMB Signing', status: 'NOT REQUIRED', points: -15, recommendation: 'Require SMB signing to mitigate Pass-the-Hash' });
+  1106→    score -= 15;
+  1107→  } else {
+  1108→    findings.push({ area: 'SMB Signing', status: 'REQUIRED', points: 0, recommendation: '' });
+  1109→  }
+  1110→
+  1111→  if (!configChecks.ldapSigningRequired) {
+  1112→    findings.push({ area: 'LDAP Signing', status: 'NOT REQUIRED', points: -15, recommendation: 'Require LDAP signing and channel binding' });
+  1113→    score -= 15;
+  1114→  } else {
+  1115→    findings.push({ area: 'LDAP Signing', status: 'REQUIRED', points: 0, recommendation: '' });
+  1116→  }
+  1117→
+  1118→  if (!configChecks.advancedAuditLogging) {
+  1119→    findings.push({ area: 'Audit Logging', status: 'BASIC', points: -10, recommendation: 'Enable Advanced Audit Policy for critical events' });
+  1120→    score -= 10;
+  1121→  } else {
+  1122→    findings.push({ area: 'Audit Logging', status: 'ADVANCED', points: 0, recommendation: '' });
+  1123→  }
+  1124→
+  1125→  if (!configChecks.defenderForIdentity) {
+  1126→    findings.push({ area: 'Defender for Identity', status: 'NOT DEPLOYED', points: -10, recommendation: 'Consider Azure AD Identity Protection for anomaly detection' });
+  1127→    score -= 10;
+  1128→  } else {
+  1129→    findings.push({ area: 'Defender for Identity', status: 'DEPLOYED', points: 0, recommendation: '' });
+  1130→  }
+  1131→
+  1132→  // Domain health factors
+  1133→  if (domainInfo.functionalLevel >= '2016') {
+  1134→    findings.push({ area: 'Functional Level', status: domainInfo.functionalLevel, points: 0, recommendation: '' });
+  1135→  } else {
+  1136→    findings.push({ area: 'Functional Level', status: `OUTDATED (${domainInfo.functionalLevel})`, points: -10, recommendation: 'Raise domain functional level to at least 2016' });
+  1137→    score -= 10;
+  1138→  }
+  1139→
+  1140→  // Known issues penalty
+  1141→  knownIssues.forEach(issue => {
+  1142→    findings.push({ area: 'Known Issue', status: issue, points: -5, recommendation: 'Remediate reported vulnerability' });
+  1143→    score -= 5;
+  1144→  });
+  1145→
+  1146→  score = Math.max(0, Math.min(100, score));
+  1147→
+  1148→  let grade: string;
+  1149→  if (score >= 90) grade = 'A (Excellent)';
+  1150→  else if (score >= 80) grade = 'B (Good)';
+  1151→  else if (score >= 70) grade: 'C (Acceptable)';
+  1152→  else if (score >= 60) grade: 'D (Needs Improvement)';
+  1153→  else grade: 'F (Critical Issues)';
+  1154→
+  1155→  const prioritizedActions = findings
+  1156→    .filter(f => f.points < 0)
+  1157→    .sort((a, b) => a.points - b.points)
+  1158→    .map(f => f.recommendation)
+  1159→    .filter(Boolean);
+  1160→
+  1161→  return {
+  1162→    overallScore: score,
+  1163→    grade,
+  1164→    findings,
+  1165→    prioritizedActions
+  1166→  };
+  1167→}
+  1168→
+  1169→// ============================================================================
+  1170→// SERVER STARTUP
+  1171→// ============================================================================
+  1172→
+  1173→logger.info(`Starting Active Directory Attack Suite on port ${PORT}`);
+  1174→
+  1175→const server = serve({
+  1176→  port: PORT,
+  1177→  fetch: handleRequest
+  1178→});
+  1179→
+  1180→logger.info(`Active Directory Attack Suite started successfully on http://localhost:${PORT}`);
+  1181→console.log(`🛡️  Active Directory Attack Suite running on http://localhost:${PORT}`);
+  1182→

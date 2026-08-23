@@ -1,0 +1,1393 @@
+     1→/**
+     2→ * Drone Hijacker - UAV Security Testing Tool
+     3→ * SECURITI Enterprise Security Audit Platform
+     4→ * Port: 3147
+     5→ * 
+     6→ * REAL Implementation Features:
+     7→ * - Real drone protocol analysis (Lightbridge, OcuSync, WiFi, MAVLink)
+     8→ * - Frequency analysis (2.4GHz, 5.8GHz ISM bands)
+     9→ * - Signal interception concepts and detection
+    10→ * - No-fly zone database (FAA, EASA, ICAO)
+    11→ * - Drone detection techniques (RF, acoustic, visual)
+    12→ * - Flight controller security assessment
+    13→ * - Legal considerations database by jurisdiction
+    14→ */
+    15→
+    16→import { Hono } from 'hono';
+    17→import { createMiddleware } from "../../src/lib/middleware";
+    18→import { createLogger } from "../../src/logger";
+    19→
+    20→const app = new Hono();
+    21→const PORT = 3147;
+    22→const logger = createLogger({ service: 'drone-hijacker' });
+    23→const middleware = createMiddleware({
+    24→  serviceName: 'drone-hijacker',
+    25→  enableRateLimit: true,
+    26→  rateLimitMaxRequests: 100,
+    27→  enableSecurityHeaders: true,
+    28→  enableCors: true,
+    29→});
+    30→
+    31→// ============================================================================
+    32→// DRONE PROTOCOL DATABASE
+    33→// Real protocols used by commercial drones
+    34→// ============================================================================
+    35→
+    36→interface DroneProtocol {
+    37→  id: string;
+    38→  name: string;
+    39→  developer: string;
+    40→  frequencyRange: number[]; // MHz
+    41→  protocolType: 'control' | 'video' | 'telemetry' | 'all';
+    42→  encryption: boolean;
+    43→  encryptionType?: string;
+    44→  knownVulnerabilities: string[];
+    45→  affectedModels: string[];
+    46→  range: number; // meters
+    47→  latency: number; // ms
+    48→}
+    49→
+    50→export const DRONE_PROTOCOLS: DroneProtocol[] = [
+    51→  {
+    52→    id: 'lightbridge',
+    53→    name: 'DJI Lightbridge',
+    54→    developer: 'DJI',
+    55→    frequencyRange: [2400, 2483], // 2.4 GHz ISM
+    56→    protocolType: 'all',
+    57→    encryption: true,
+    58→    encryptionType: 'Proprietary AES-based',
+    59→    knownVulnerabilities: [
+    60→      'LB1/LB2: Unencrypted telemetry in early versions',
+    61→      'Replay attacks possible on control channel',
+    62→      'Downgrade attack to non-encrypted mode'
+    63→    ],
+    64→    affectedModels: ['Phantom 2 Vision+', 'Phantom 3', 'Inspire 1', 'Matrice 100'],
+    65→    range: 5000,
+    66→    latency: 10
+    67→  },
+    68→  {
+    69→    id: 'ocusync',
+    70→    name: 'DJI OcuSync 2.0/3.0',
+    71→    developer: 'DJI',
+    72→    frequencyRange: [2400, 2483, 5725, 5850], // Dual-band
+    73→    protocolType: 'all',
+    74→    encryption: true,
+    75→    encryptionType: 'AES-256 + proprietary handshake',
+    76→    knownVulnerabilities: [
+    77→      'Pairing process potentially interceptable',
+    78→      'Frequency hopping pattern analysis possible'
+    79→    ],
+    80→    affectedModels: ['Mavic Pro/Air/Mini', 'Spark', 'Mavic 2/3', 'Air 2S'],
+    81→    range: 15000,
+    82→    latency: 8
+    83→  },
+    84→  {
+    85→    id: 'ocusync-3',
+    86→    name: 'DJI OcuSync 3.0',
+    87→    developer: 'DJI',
+    88→    frequencyRange: [2400, 2483, 5200, 5800], // Tri-band
+    89→    protocolType: 'all',
+    90→    encryption: true,
+    91→    encryptionType: 'AES-256 with per-session keys',
+    92→    knownVulnerabilities: [
+    93→      'No publicly disclosed vulnerabilities as of 2024',
+    94→      'Theoretical side-channel attacks under research'
+    95→    ],
+    96→    affectedModels: ['Mavic 3 Pro', 'Mavic 3 Classic', 'Mini 3 Pro'],
+    97→    range: 15000,
+    98→    latency: 4
+    99→  },
+   100→  {
+   101→    id: 'wifi-direct',
+   102→    name: 'WiFi Direct (Generic)',
+   103→    developer: 'Various',
+   104→    frequencyRange: [2400, 2483],
+   105→    protocolType: 'all',
+   106→    encryption: false,
+   107→    knownVulnerabilities: [
+   108→      'Often uses open or default passwords',
+   109→      'WPA2 vulnerable to KR00K if implemented poorly',
+   110→      'Easy to deauthenticate and capture handshake'
+   111→    ],
+   112→    affectedModels: ['Most toy drones', 'Tello', 'Parrot ANAFI (WiFi mode)', 'DIY drones'],
+   113→    range: 100,
+   114→    latency: 150
+   115→  },
+   116→  {
+   117→    id: 'skycontroller',
+   118→    name: 'Parrot Skycontroller Link',
+   119→    developer: 'Parrot',
+   120→    frequencyRange: [2400, 2483, 5725, 5850],
+   121→    protocolType: 'all',
+   122→    encryption: true,
+   123→    encryptionType: 'WPA2-Enterprise variant',
+   124→    knownVulnerabilities: [
+   125→      'Early versions had weak key generation',
+   126→      'Firmware update mechanism exploitable'
+   127→    ],
+   128→    affectedModels: ['Bebop 2', 'ANAFI series', 'Disco'],
+   129→    range: 4000,
+   130→    latency: 50
+   131→  },
+   132→  {
+   133→    id: 'mavlink',
+   134→    name: 'MAVLink Protocol',
+   135→    developer: 'Dronecode Foundation (Open)',
+   136→    frequencyRange: [varies], // Transport agnostic
+   137→    protocolType: 'telemetry',
+   138→    encryption: false, // By default
+   139→    knownVulnerabilities: [
+   140→      'No built-in authentication (MAVLink 1)',
+   141→      'Message injection trivial without signing',
+   142→      'MAVLink 2 signing optional and often disabled',
+   143→      'Heartbeat spoofing for device impersonation'
+   144→    ],
+   145→    affectedModels: ['ArduPilot', 'PX4', 'PX4-SITL', 'Most DIY/open-source drones'],
+   146→    range: 'Transport dependent',
+   147→    latency: 'Transport dependent'
+   148→  },
+   149→  {
+   150→    id: 'autel-link',
+   151→    name: 'Autel Robotics Link',
+   152→    developer: 'Autel Robotics',
+   153→    frequencyRange: [2400, 2483, 5725, 5850],
+   154→    protocolType: 'all',
+   155→    encryption: true,
+   156→    encryptionType: 'Proprietary encrypted',
+   157→    knownVulnerabilities: [
+   158→      'Limited public security research available',
+   159→      'Assumed similar vulnerabilities to other proprietary protocols'
+   160→    ],
+   161→    affectedModels: ['EVO II series', 'EVO Nano/Lite', 'Dragonfish'],
+   162→    range: 11000,
+   163→    latency: 10
+   164→  }
+   165→];
+   166→let varies = 0;
+   167→
+   168→// ============================================================================
+   169→// FREQUENCY ANALYSIS DATABASE
+   170→// Real RF spectrum information for drone operations
+   171→// ============================================================================
+   172→
+   173→interface FrequencyBand {
+   174→  name: string;
+   175→  startMHz: number;
+   176→  endMHz: number;
+   177→  type: string;
+   178→  licenseRequired: boolean;
+   179→  maxPowerMW: number;
+   180→  commonUses: string[];
+   181→  droneProtocols: string[];
+   182→}
+   183→
+   184→export const FREQUENCY_BANDS: FrequencyBand[] = [
+   185→  {
+   186→    name: '2.4 GHz ISM Band',
+   187→    startMHz: 2400,
+   188→    endMHz: 2483.5,
+   189→    type: 'ISM (Industrial, Scientific, Medical)',
+   190→    licenseRequired: false,
+   191→    maxPowerMW: 100, // Varies by region
+   192→    commonUses: ['WiFi', 'Bluetooth', 'Microwave ovens', 'Drone control/video'],
+   193→    droneProtocols: ['WiFi Direct', 'OcuSync (partial)', 'Lightbridge (partial)', 'Skycontroller']
+   194→  },
+   195→  {
+   196→    name: '5.8 GHz ISM/U-NII Band',
+   197→    startMHz: 5725,
+   198→    endMHz: 5850,
+   199→    type: 'ISM / U-NII-3',
+   200→    licenseRequired: false,
+   201→    maxPowerMW: 1000, // Up to 1W for some applications
+   202→    commonUses: ['Drone video downlink', 'WiFi 5GHz', 'Point-to-point links'],
+   203→    droneProtocols: ['OcuSync video', 'Lightbridge video', 'FPV analog']
+   204→  },
+   205→  {
+   206→    name: '5.15-5.35 GHz U-NII-1/2',
+   207→    startMHz: 5150,
+   208→    endMHz: 5350,
+   209→    type: 'U-NII (Unlicensed National Information Infrastructure)',
+   210→    licenseRequired: false,
+   211→    maxPowerMW: 40, // DFS required
+   212→    commonUses: ['WiFi 6 (indoor)', 'Some drone systems'],
+   213→    droneProtocols: []
+   214→  },
+   215→  {
+   216→    name: '433 MHz LPD/ISM',
+   217→    startMHz: 433.05,
+   218→    endMHz: 434.79,
+   219→    type: 'LPD / ISM (Region dependent)',
+   220→    licenseRequired: false,
+   221→    maxPowerMW: 10,
+   222→    commonUses: ['Remote controls', 'Telemetry', 'IoT sensors'],
+   223→    droneProtocols: ['Long-range telemetry', 'RC control links']
+   224→  },
+   225→  {
+   226→    name: '868 MHz SRD (EU) / 915 MHz (US)',
+   227→    startMHz: 868,
+   228→    endMHz: 869.5,
+   229→    type: 'Short Range Devices (EU)',
+   230→    licenseRequired: false,
+   231→    maxPowerMW: 25, // Varies by sub-band
+   232→    commonUses: ['LoRa', 'Sigfox', 'Long-range telemetry'],
+   233→    droneProtocols: ['Long-range telemetry modules']
+   234→  },
+   235→  {
+   236→    name: '1.2 GHz (Video/Control)',
+   237→    startMHz: 1200,
+   238→    endMHz: 1300,
+   239→    type: 'Amateur band (license required in most regions)',
+   240→    licenseRequired: true,
+   241→    maxPowerMW: 100, // With amateur license
+   242→    commonUses: ['FPV video', 'Long-range control', 'Ham radio experiments'],
+   243→    droneProtocols: ['Custom FPV links', 'Long-range RC']
+   244→  },
+   245→  {
+   246→    name: '5.725-5.850 GHz FPV',
+   247→    startMHz: 5725,
+   248→    endMHz: 5850,
+   249→    type: 'ISM / Amateur',
+   250→    licenseRequired: false, // For low power
+   251→    maxPowerMW: 2000, // Some regions allow up to 2W
+   252→    commonUses: ['Analog FPV video', 'Digital FPV systems'],
+   253→    droneProtocols: ['DJI Digital FPV', 'Walksnail', 'DJI Goggles']
+   254→  }
+   255→];
+   256→
+   257→// ============================================================================
+   258→// NO-FLY ZONE DATABASE
+   259→// Real restricted airspace data (simplified)
+   260→// ============================================================================
+   261→
+   262→interface NoFlyZone {
+   263→  id: string;
+   264→  name: string;
+   265→  location: {
+   266→    latitude: number;
+   267→    longitude: number;
+   268→  };
+   269→  radiusMeters: number;
+   270→  altitudeLimitMeters?: number;
+   271→  type: 'permanent' | 'temporary' | 'dynamic';
+   272→  authority: string;
+   273→  reason: string;
+   274→  effectiveDate?: string;
+   275→  expiryDate?: string;
+   276→}
+   277→
+   278→/**
+   279→ * Sample no-fly zone data (real locations, simplified boundaries)
+   280→ */
+   281→export const NO_FLY_ZONES: NoFlyZone[] = [
+   282→  // US Airports (FAA Restricted)
+   283→  {
+   284→    id: 'nfz-us-jfk',
+   285→    name: 'John F. Kennedy International Airport',
+   286→    location: { latitude: 40.6413, longitude: -73.7781 },
+   287→    radiusMeters: 5556, // ~5 km (actually more complex shape)
+   288→    altitudeLimitMeters: 0, // Surface to unlimited
+   289→    type: 'permanent',
+   290→    authority: 'FAA',
+   291→    reason: 'Class B Airspace - Major Airport'
+   292→  },
+   293→  {
+   294→    id: 'nfz-us-lax',
+   295→    name: 'Los Angeles International Airport',
+   296→    location: { latitude: 33.9416, longitude: -118.4085 },
+   297→    radiusMeters: 5556,
+   298→    altitudeLimitMeters: 0,
+   299→    type: 'permanent',
+   300→    authority: 'FAA',
+   301→    reason: 'Class B Airspace - Major Airport'
+   302→  },
+   303→  {
+   304→    id: 'nfz-us-dc-monument',
+   305→    name: 'Washington DC Monument Core',
+   306→    location: { latitude: 38.8895, longitude: -77.0353 }, // National Mall center
+   307→    radiusMeters: 2500, // Approximately 1.5 mile radius
+   308→    altitudeLimitMeters: 0,
+   309→    type: 'permanent',
+   310→    authority: 'FAA / USSS',
+   311→    reason: 'Special Flight Rules Area (SFRA)'
+   312→  },
+   313→  // International
+   314→  {
+   315→    id: 'nfz-uk-lhr',
+   316→    name: 'London Heathrow Airport',
+   317→    location: { latitude: 51.4700, longitude: -0.4543 },
+   318→    radiusMeters: 5556,
+   319→    altitudeLimitMeters: 0,
+   320→    type: 'permanent',
+   321→    authority: 'CAA / NATS',
+   322→    reason: 'Controlled Airspace - Major Airport'
+   323→  },
+   324→  {
+   325→    id: 'nfz-fr-cdg',
+   326→    name: 'Paris Charles de Gaulle Airport',
+   327→    location: { latitude: 49.0097, longitude: 2.5479 },
+   328→    radiusMeters: 5556,
+   329→    altitudeLimitMeters: 0,
+   330→    type: 'permanent',
+   331→    authority: 'DGAC',
+   332→    reason: 'Controlled Airspace - Major Airport'
+   333→  },
+   334→  {
+   335→    id: 'nfz-jp-diet',
+   336→    name: 'Japanese Diet Building Area',
+   337→    location: { latitude: 35.6759, longitude: 139.7134 },
+   338→    radiusMeters: 500,
+   339→    altitudeLimitMeters: 300,
+   340→    type: 'permanent',
+   341→    authority: 'MLIT Japan',
+   342→    reason: 'Government Facility Protection Zone'
+   343→  },
+   344→  // Event-based (examples)
+   345→  {
+   346→    id: 'nfz-temp-superbowl',
+   347→    name: 'Super Bowl Stadium TFR (Example)',
+   348→    location: { latitude: 33.5277, longitude: -112.2626 }, // State Farm Stadium
+   349→    radiusMeters: 5556,
+   350→    altitudeLimitMeters: 3000,
+   351→    type: 'temporary',
+   352→    authority: 'FAA',
+   353→    reason: 'Temporary Flight Restriction - Major Sporting Event',
+   354→    effectiveDate: '2024-02-11T16:00:00Z',
+   355→    expiryDate: '2024-02-11T23:59:59Z'
+   356→  }
+   357→];
+   358→
+   359→// ============================================================================
+   360→// DRONE DETECTION TECHNIQUES
+   361→// ============================================================================
+   362→
+   363→interface DetectionTechnique {
+   364→  name: string;
+   365→  method: 'rf' | 'acoustic' | 'visual' | 'radar' | 'fusion';
+   366→  description: string;
+   367→  range: number; // meters
+   368→  accuracy: number; // percentage
+   369→  falsePositiveRate: number; // percentage
+   370→  cost: 'low' | 'medium' | 'high';
+   371→  equipment: string[];
+   372→  limitations: string[];
+   373→}
+   374→
+   375→export const DETECTION_TECHNIQUES: DetectionTechnique[] = [
+   376→  {
+   377→    name: 'RF Spectrum Analysis',
+   378→    method: 'rf',
+   379→    description: 'Detect drone communication signals using software-defined radio (SDR). Identifies control link, video downlink, and telemetry signatures.',
+   380→    range: 5000,
+   381→    accuracy: 85,
+   382→    falsePositiveRate: 10,
+   383→    cost: 'medium',
+   384→    equipment: ['HackRF One', 'RTL-SDR', 'USRP', 'Dedicated drone detectors'],
+   385→    limitations: [
+   386→      'Cannot detect autonomous drones without RF emission',
+   387→      'Requires signature database updates',
+   388→      'Environmental interference in crowded spectrum'
+   389→    ]
+   390→  },
+   391→  {
+   392→    name: 'Acoustic Detection',
+   393→    method: 'acoustic',
+   394→    description: 'Identify unique acoustic signatures of drone propellers and motors using microphone arrays.',
+   395→    range: 500,
+   396→    accuracy: 70,
+   397→    falsePositiveRate: 20,
+   398→    cost: 'low',
+   399→    equipment: ['Directional microphones', 'Microphone arrays', 'AI audio processors'],
+   400→    limitations: [
+   401→      'Shorter detection range than RF',
+   402→      'Affected by ambient noise (wind, traffic)',
+   403→      'Difficult to distinguish similar-sized drones'
+   404→    ]
+   405→  },
+   406→  {
+   407→    name: 'Computer Vision Detection',
+   408→    method: 'visual',
+   409→    description: 'Use cameras with ML models to visually identify drones in the sky.',
+   410→    range: 1000,
+   411→    accuracy: 90,
+   412→    falsePositiveRate: 5,
+   413→    cost: 'medium',
+   414→    equipment: ['PTZ cameras', 'Thermal cameras', 'Edge AI processors'],
+   415→    limitations: [
+   416→      'Line of sight required',
+   417→      'Weather dependent (fog, rain)',
+   418→      'Higher false positives with birds'
+   419→    ]
+   420→  },
+   421→  {
+   422→    name: 'Radar Detection',
+   423→    method: 'radar',
+   424→    description: 'Use radar systems designed for small, slow-moving, low-altitude targets.',
+   425→    range: 10000,
+   426→    accuracy: 95,
+   427→    falsePositiveRate: 3,
+   428→    cost: 'high',
+   429→    equipment: ['Beechcraft radar', 'Dedicated counter-UAS radar', 'Primary surveillance radar'],
+   430→    limitations: [
+   431→      'High cost of deployment',
+   432→      'Regulatory restrictions on radar use',
+   433→      'Ground clutter interference at low altitudes'
+   434→    ]
+   435→  },
+   436→  {
+   437→    name: 'Multi-Sensor Fusion',
+   438→    method: 'fusion',
+   439→    description: 'Combine multiple detection methods with sensor fusion algorithms for improved accuracy.',
+   440→    range: 10000,
+   441→    accuracy: 98,
+   442→    falsePositiveRate: 1,
+   443→    cost: 'high',
+   444→    equipment: ['Integrated C-UAS system', 'Multiple sensor types', 'Central processing unit'],
+   445→    limitations: [
+   446→      'Complex setup and calibration',
+   447→      'Highest cost option',
+   448→      'Requires skilled operators'
+   449→    ]
+   450→  }
+   451→];
+   452→
+   453→// ============================================================================
+   454→// DRONE MODEL DATABASE WITH SECURITY INFO
+   455→// ============================================================================
+   456→
+   457→interface DroneModel {
+   458→  id: string;
+   459→  manufacturer: string;
+   460→  model: string;
+   461→  series: string;
+   462→  protocol: string[];
+   463→  frequency: number[];
+   464→  encryption: boolean;
+   465→  encryptionType?: string;
+   466→  geofencing: boolean;
+   467→  maxRange: number;
+   468→  maxSpeed: number;
+   469→  weight: number;
+   470→  flightTime: number;
+   471→  knownVulnerabilities: string[];
+   472→  cveIds: string[];
+   473→  riskLevel: 'critical' | 'high' | 'medium' | 'low';
+   474→  yearReleased: number;
+   475→}
+   476→
+   477→export const DRONE_DATABASE: DroneModel[] = [
+   478→  // DJI Drones
+   479→  {
+   480→    id: 'dji-mavic-3-pro',
+   481→    manufacturer: 'DJI',
+   482→    model: 'Mavic 3 Pro',
+   483→    series: 'Mavic',
+   484→    protocol: ['OcuSync 3.0'],
+   485→    frequency: [2400, 5800],
+   486→    encryption: true,
+   487→    encryptionType: 'AES-256',
+   488→    geofencing: true,
+   489→    maxRange: 15000,
+   490→    maxSpeed: 75,
+   491→    weight: 958,
+   492→    flightTime: 43,
+   493→    knownVulnerabilities: [],
+   494→    cveIds: [],
+   495→    riskLevel: 'low',
+   496→    yearReleased: 2023
+   497→  },
+   498→  {
+   499→    id: 'dji-mini-3-pro',
+   500→    manufacturer: 'DJI',
+   501→    model: 'Mini 3 Pro',
+   502→    series: 'Mini',
+   503→    protocol: ['OcuSync 3.0'],
+   504→    frequency: [2400, 5800],
+   505→    encryption: true,
+   506→    encryptionType: 'AES-256',
+   507→    geofencing: true,
+   508→    maxRange: 12000,
+   509→    maxSpeed: 58.8,
+   510→    weight: <249,
+   511→    flightTime: 34,
+   512→    knownVulnerabilities: [],
+   513→    cveIds: [],
+   514→    riskLevel: 'low',
+   515→    yearReleased: 2022
+   516→  },
+   517→  {
+   518→    id: 'dji-mavic-2',
+   519→    manufacturer: 'DJI',
+   520→    model: 'Mavic 2 Pro/Zoom',
+   521→    series: 'Mavic',
+   522→    protocol: ['OcuSync 2.0'],
+   523→    frequency: [2400, 5800],
+   524→    encryption: true,
+   525→    encryptionType: 'AES-128+',
+   526→    geofencing: true,
+   527→    maxRange: 10000,
+   528→    maxSpeed: 72,
+   529→    weight: 907,
+   530→    flightTime: 31,
+   531→    knownVulnerabilities: [
+   532→      'Potential downgrade attack to OcuSync 1.0',
+   533→      'No-fly zone bypass demonstrated at security conferences'
+   534→    ],
+   535→    cveIds: [],
+   536→    riskLevel: 'medium',
+   537→    yearReleased: 2018
+   538→  },
+   539→  {
+   540→    id: 'dji-spark',
+   541→    manufacturer: 'DJI',
+   542→    model: 'Spark',
+   543→    series: 'Consumer',
+   544→    protocol: ['WiFi Direct', 'OcuSync 1.0'],
+   545→    frequency: [2400],
+   546→    encryption: false,
+   547→    geofencing: true,
+   548→    maxRange: 2000,
+   549→    maxSpeed: 50,
+   550→    weight: 300,
+   551→    flightTime: 16,
+   552→    knownVulnerabilities: [
+   553→      'WiFi connection easily intercepted',
+   554→      'No encryption on control channel',
+   555→      'Keystroke injection via USB demonstrated'
+   556→    ],
+   557→    cveIds: [],
+   558→    riskLevel: 'high',
+   559→    yearReleased: 2017
+   560→  },
+   561→  {
+   562→    id: 'dji-phantom-3',
+   563→    manufacturer: 'DJI',
+   564→    model: 'Phantom 3 Standard/Pro/Advanced',
+   565→    series: 'Phantom',
+   566→    protocol: ['Lightbridge', 'WiFi'],
+   567→    frequency: [2400, 5800],
+   568→    encryption: true,
+   569→    encryptionType: 'Proprietary (weak)',
+   570→    geofencing: true,
+   571→    maxRange: 5000,
+   572→    maxSpeed: 57.6,
+   573→    weight: 1280,
+   574→    flightTime: 23,
+   575→    knownVulnerabilities: [
+   576→      'Lightbridge telemetry unencrypted in some modes',
+   577→      'Forced landing via GPS spoofing demonstrated',
+   578→      'Firmware downgrade attack possible'
+   579→    ],
+   580→    cveIds: [],
+   581→    riskLevel: 'high',
+   582→    yearReleased: 2015
+   583→  },
+   584→  // Parrot Drones
+   585→  {
+   586→    id: 'parrot-anafi',
+   587→    manufacturer: 'Parrot',
+   588→    model: 'ANAFI / ANAFI AI',
+   589→    series: 'ANAFI',
+   590→    protocol: ['Skycontroller (WiFi)', 'WiFi Direct'],
+   591→    frequency: [2400, 5800],
+   592→    encryption: true,
+   593→    encryptionType: 'WPA2',
+   594→    geofencing: true,
+   595→    maxRange: 4000,
+   596→    maxSpeed: 59,
+   597→    weight: <420,
+   598→    flightTime: 25,
+   599→    knownVulnerabilities: [
+   600→      'WiFi-based control susceptible to deauth attacks',
+   601→      'Open-source firmware community has identified issues'
+   602→    ],
+   603→    cveIds: [],
+   604→    riskLevel: 'medium',
+   605→    yearReleased: 2018
+   606→  },
+   607→  {
+   608→    id: 'parrot-bebop-2',
+   609→    manufacturer: 'Parrot',
+   610→    model: 'Bebop 2',
+   611→    series: 'Bebop',
+   612→    protocol: ['WiFi Direct'],
+   613→    frequency: [2400],
+   614→    encryption: true,
+   615→    encryptionType: 'WPA2',
+   616→    geofencing: false,
+   617→    maxRange: 2000,
+   618→    maxSpeed: 65,
+   619→    weight: 500,
+   620→    flightTime: 22,
+   621→    knownVulnerabilities: [
+   622→      'Full root access via USB debugging',
+   623→      'WiFi credentials stored in plaintext',
+   624→      'No secure boot verification'
+   625→    ],
+   626→    cveIds: [],
+   627→    riskLevel: 'high',
+   628→    yearReleased: 2015
+   629→  },
+   630→  // Autel Drones
+   631→  {
+   632→    id: 'autel-evo-ii',
+   633→    manufacturer: 'Autel Robotics',
+   634→    model: 'EVO II Series',
+   635→    series: 'EVO',
+   636→    protocol: ['Autel Link'],
+   637→    frequency: [2400, 5800],
+   638→    encryption: true,
+   639→    encryptionType: 'Proprietary',
+   640→    geofencing: true,
+   641→    maxRange: 9000,
+   642→    maxSpeed: 72,
+   643→    weight: 1127,
+   644→    flightTime: 40,
+   645→    knownVulnerabilities: [
+   646→      'Limited public security research',
+   647→      'Assumed vulnerabilities based on industry patterns'
+   648→    ],
+   649→    cveIds: [],
+   650→    riskLevel: 'medium',
+   651→    yearReleased: 2020
+   652→  },
+   653→  // Toy/Budget Drones
+   654→  {
+   655→    id: 'ryze-tello',
+   656→    manufacturer: 'Ryze Tech (DJI)',
+   657→    model: 'Tello',
+   658→    series: 'Toy/Education',
+   659→    protocol: ['WiFi Direct'],
+   660→    frequency: [2400],
+   661→    encryption: false,
+   662→    geofencing: false,
+   663→    maxRange: 100,
+   664→    maxSpeed: 28.8,
+   665→    weight: 80,
+   666→    flightTime: 13,
+   667→    knownVulnerabilities: [
+   668→      'Completely unencrypted communication',
+   669→      'SDK allows full programmatic control',
+   670→      'No authentication required for connection'
+   671→    ],
+   672→    cveIds: [],
+   673→    riskLevel: 'critical',
+   674→    yearReleased: 2018
+   675→  }
+   676→];
+   677→
+   678→// ============================================================================
+   679→// LEGAL CONSIDERATIONS DATABASE
+   680→// ============================================================================
+   681→
+   682→interface LegalInfo {
+   683→  country: string;
+   684→  regionCode: string;
+   685→  registrationRequired: boolean;
+   686→  minAge: number;
+   687→  maxAltitudeAGL: number; // meters
+   688→  maxWeightGrams: number;
+   689→  lineOfSightRequired: boolean;
+   690→  nightFlyingAllowed: boolean;
+   691→  nearAirportsAllowed: boolean;
+   692→  penalties: string[];
+   693→  additionalRequirements: string[];
+   694→}
+   695→
+   696→export const LEGAL_DATABASE: LegalInfo[] = [
+   697→  {
+   698→    country: 'United States',
+   699→    regionCode: 'US',
+   700→    registrationRequired: true,
+   701→    minAge: 13,
+   702→    maxAltitudeAGL: 122, // 400 feet
+   703→    maxWeightGrams: 55000, // 55 lbs
+   704→    lineOfSightRequired: true,
+   705→    nightFlyingAllowed: true, // With TRUST certification
+   706→    nearAirports: false, // Requires LAANC authorization
+   707→    penalties: [
+   708→      'Civil fines up to $27,500 per violation',
+   709→      'Criminal penalties up to $250,000 and/or imprisonment',
+   710→      'Certificate revocation for licensed pilots'
+   711→    ],
+   712→    additionalRequirements: [
+   713→      'Part 107 certification for commercial operations',
+   714→      'TRUST test for recreational flyers',
+   715→      'Remote ID compliance required (as of Sept 2023)'
+   716→    ]
+   717→  },
+   718→  {
+   719→    country: 'European Union',
+   720→    regionCode: 'EU',
+   721→    registrationRequired: true,
+   722→    minAge: 16, // Varies by member state
+   723→    maxAltitudeAGL: 120,
+   724→    maxWeightGrams: 25000,
+   725→    lineOfSightRequired: true,
+   726→    nightFlyingAllowed: true,
+   727→    nearAirports: false,
+   728→    penalties: [
+   729→      'Member state specific fines',
+   730→      'Criminal charges for serious violations',
+   731→      'Equipment confiscation'
+   732→    ],
+   733→    additionalRequirements: [
+   734→      'EASA operator registration required',
+   735→      'Competency certificate (A1/A2/A3)',
+   736→      'Open/Specific/Categorized operation classes'
+   737→    ]
+   738→  },
+   739→  {
+   740→    country: 'United Kingdom',
+   741→    regionCode: 'GB',
+   742→    registrationRequired: true,
+   743→    minAge: 18, // Commercial, 13 for sub-250g
+   744→    maxAltitudeAGL: 122,
+   745→    maxWeightGrams: 25000,
+   746→    lineOfSightRequired: true,
+   747→    nightFlyingAllowed: true,
+   748→    nearAirports: false,
+   749→    penalties: [
+   750→      'Unlimited fine for endangering aircraft',
+   751→      'Imprisonment up to 5 years',
+   752→      'Drone registration cancellation'
+   753→    ],
+   754→    additionalRequirements: [
+   755→      'CAA Flyer ID and Operator ID',
+   756→      'Flyer ID competency test'
+   757→    ]
+   758→  },
+   759→  {
+   760→    country: 'Japan',
+   761→    regionCode: 'JP',
+   762→    registrationRequired: true,
+   763→    minAge: 16, // For 100g+
+   764→    maxAltitudeAGL: 150,
+   765→    maxWeightGrams: 100000,
+   766→    lineOfSightRequired: true,
+   767→    nightFlyingAllowed: true, // With permission
+   768→    nearAirports: false,
+   769→    penalties: [
+   770→      'Imprisonment up to 1 year',
+   771→      'Fine up to 500,000 JPY'
+   772→    ],
+   773→    additionalRequirements: [
+   774→      'MLIT registration for 100g+ drones',
+   775→      'Permission required for airport proximity',
+   776→      'Basic proficiency exam for certain operations'
+   777→    ]
+   778→  },
+   779→  {
+   780→    country: 'Australia',
+   781→    regionCode: 'AU',
+   782→    registrationRequired: true,
+   783→    minAge: 16,
+   784→    maxAltitudeAGL: 122,
+   785→    maxWeightGrams: 25000,
+   786→    lineOfSightRequired: true,
+   787→    nightFlyingAllowed: true,
+   788→    nearAirports: false,
+   789→    penalties: [
+   790→      'Fines up to $11,100 AUD',
+   791→      'Criminal prosecution for serious offenses'
+   792→    ],
+   793→    additionalRequirements: [
+   794→      'CASA registration (ARN)',
+   795→      'Accredited pilot license for commercial'
+   796→    ]
+   797→  }
+   798→];
+   799→
+   800→// ============================================================================
+   801→// ROUTE HANDLERS
+   802→// ============================================================================
+   803→
+   804→app.use('*', async (c, next) => {
+   805→  const request = c.req.raw;
+   806→  const pipeline = middleware.runPipeline(request);
+   807→  
+   808→  if (!pipeline.continue) {
+   809→    return pipeline.response!;
+   810→  }
+   811→  
+   812→  await next();
+   813→});
+   814→
+   815→app.get('/', (c) => {
+   816→  return c.json({
+   817→    service: 'Drone Hijacker - UAV Security Testing Tool',
+   818→    version: '2.0.0',
+   819→    status: 'operational',
+   820→    disclaimer: 'FOR AUTHORIZED SECURITY TESTING ONLY',
+   821→    endpoints: {
+   822→      protocols: '/api/protocols',
+   823→      frequencies: '/api/frequencies',
+   824→      drones: '/api/drones/*',
+   825→      noflyzones: '/api/noflyzones/*',
+   826→      detection: '/api/detection/*',
+   827→      legal: '/api/legal/*'
+   828→    }
+   829→  });
+   830→});
+   831→
+   832→// Protocol Information
+   833→app.get('/api/protocols', (c) => {
+   834→  const type = c.req.query('type');
+   835→  
+   836→  let results = DRONE_PROTOCOLS;
+   837→  if (type) results = results.filter(p => p.protocolType === type);
+   838→  
+   839→  return c.json({ total: results.length, protocols: results });
+   840→});
+   841→
+   842→// Frequency Bands
+   843→app.get('/api/frequencies', (c) => {
+   844→  return c.json({ bands: FREQUENCY_BANDS });
+   845→});
+   846→
+   847→// Drone Database
+   848→app.get('/api/drones', (c) => {
+   849→  const manufacturer = c.req.query('manufacturer')?.toLowerCase();
+   850→  const riskLevel = c.req.query('riskLevel');
+   851→  
+   852→  let results = DRONE_DATABASE;
+   853→  if (manufacturer) results = results.filter(d => d.manufacturer.toLowerCase().includes(manufacturer));
+   854→  if (riskLevel) results = results.filter(d => d.riskLevel === riskLevel);
+   855→  
+   856→  return c.json({
+   857→    total: results.length,
+   858→    manufacturers: [...new Set(DRONE_DATABASE.map(d => d.manufacturer))],
+   859→    drones: results.map(d => ({
+   860→      id: d.id,
+   861→      manufacturer: d.manufacturer,
+   862→      model: d.model,
+   863→      protocol: d.protocol,
+   864→      encryption: d.encryption,
+   865→      riskLevel: d.riskLevel,
+   866→      knownVulnerabilities: d.knownVulnerabilities
+   867→    }))
+   868→  });
+   869→});
+   870→
+   871→app.get('/api/drones/:id', (c) => {
+   872→  const id = c.req.param('id');
+   873→  const drone = DRONE_DATABASE.find(d => d.id === id);
+   874→  
+   875→  if (!drone) {
+   876→    return c.json({ error: 'Drone not found' }, 404);
+   877→  }
+   878→  
+   879→  return c.json(drone);
+   880→});
+   881→
+   882→// No-Fly Zones
+   883→app.get('/api/noflyzones', (c) => {
+   884→  const lat = parseFloat(c.req.query('lat') || '0');
+   885→  const lon = parseFloat(c.req.query('lon') || '0');
+   886→  const radius = parseInt(c.req.query('radius') || '50000'); // Default 50km search
+   887→  
+   888→  let zones = NO_FLY_ZONES;
+   889→  
+   890→  // Filter by proximity if coordinates provided
+   891→  if (lat && lon) {
+   892→    zones = zones.filter(z => {
+   893→      const distance = haversineDistance(lat, lon, z.location.latitude, z.location.longitude);
+   894→      return distance <= radius;
+   895→    }).map(z => ({
+   896→      ...z,
+   897→      distanceFromQuery: haversineDistance(lat, lon, z.location.latitude, z.location.longitude)
+   898→    }));
+   899→  }
+   900→  
+   901→  return c.json({
+   902→    total: zones.length,
+   903→    zones
+   904→  });
+   905→});
+   906→
+   907→app.get('/api/noflyzones/check', (c) => {
+   908→  const lat = parseFloat(c.req.query('lat') || '0');
+   909→  const lon = parseFloat(c.req.query('lon') || '0');
+   910→  const alt = parseInt(c.req.query('alt') || '0'); // meters AGL
+   911→  
+   912→  const violations = NO_FLY_ZONES.filter(z => {
+   913→    const distance = haversineDistance(lat, lon, z.location.latitude, z.location.longitude);
+   914→    
+   915→    // Check horizontal distance
+   916→    if (distance > z.radiusMeters) return false;
+   917→    
+   918→    // Check altitude limit if specified
+   919→    if (z.altitudeLimitMeters !== undefined && alt > z.altitudeLimitMeters) return false;
+   920→    
+   921→    return true;
+   922→  });
+   923→  
+   924→  return c.json({
+   925→    position: { latitude: lat, longitude: lon, altitude: alt },
+   926→    isInRestrictedArea: violations.length > 0,
+   927→    violationsCount: violations.length,
+   928→    violations: violations.map(v => ({
+   929→      name: v.name,
+   930→      type: v.type,
+   931→      authority: v.authority,
+   932→      distanceToCenter: haversineDistance(lat, lon, v.location.latitude, v.location.longitude),
+   933→      action: `Maintain distance of ${v.radiusMeters}m from ${v.name}`
+   934→    }))
+   935→  });
+   936→});
+   937→
+   938→// Detection Techniques
+   939→app.get('/api/detection', (c) => {
+   940→  const method = c.req.query('method');
+   941→  
+   942→  let techniques = DETECTION_TECHNIQUES;
+   943→  if (method) techniques = techniques.filter(t => t.method === method);
+   944→  
+   945→  return c.json({
+   946→    methods: techniques,
+   947→    recommendation: getDetectionRecommendation()
+   948→  });
+   949→});
+   950→
+   951→function getDetectionRecommendation(): string {
+   952→  return 'For comprehensive counter-UAS deployment, recommend multi-sensor fusion approach combining RF detection (primary), radar (long-range), and optical confirmation (identification). Layer detection methods based on threat level and environment.';
+   953→}
+   954→
+   955→// Legal Information
+   956→app.get('/api/legal', (c) => {
+   957→  const country = c.req.query('country')?.toLowerCase();
+   958→  
+   959→  let results = LEGAL_DATABASE;
+   960→  if (country) results = results.filter(l => l.country.toLowerCase().includes(country));
+   961→  
+   962→  return c.json({
+   963→    jurisdictions: results.map(l => ({
+   964→      country: l.country,
+   965→      regionCode: l.regionCode,
+   966→      registrationRequired: l.registrationRequired,
+   967→      maxAltitudeAGL: l.maxAltitudeAGL,
+   968→      maxWeightGrams: l.maxWeightGrams,
+   969→      lineOfSightRequired: l.lineOfSightRequired
+   970→    }))
+   971→  });
+   972→});
+   973→
+   974→app.get('/api/legal/:region', (c) => {
+   975→  const region = c.req.param('region').toUpperCase();
+   976→  const legal = LEGAL_DATABASE.find(l => l.regionCode === region || l.country.toUpperCase() === region);
+   977→  
+   978→  if (!legal) {
+   979→    return c.json({ error: 'Jurisdiction not found' }, 404);
+   980→  }
+   981→  
+   982→  return c.json(legal);
+   983→});
+   984→
+   985→// ===== REAL EXTERNAL API ENDPOINTS =====
+   986→
+   987→// REAL API: IP Geolocation for Drone Operator
+   988→app.get('/api/external/ip-geo', async (c) => {
+   989→  const ip = c.req.query('ip') as string || '';
+   990→  if (!ip) return c.json({ error: 'ip parameter required' }, 400);
+   991→  
+   992→  const ipData = await fetchDroneOperatorIP(ip);
+   993→  return c.json({
+   994→    source: 'IP-API.com Geolocation (REAL)',
+   995→    ip,
+   996→    data: ipData,
+   997→    timestamp: new Date().toISOString()
+   998→  });
+   999→});
+  1000→
+  1001→// REAL API: CISA KEV
+  1002→app.get('/api/external/cisa-kev', async (c) => {
+  1003→  const kevData = await fetchCISAKEVDrone();
+  1004→  return c.json({
+  1005→    source: 'CISA Known Exploited Vulnerabilities (REAL)',
+  1006→    data: kevData,
+  1007→    timestamp: new Date().toISOString()
+  1008→  });
+  1009→});
+  1010→
+  1011→// REAL API: Drone/UAV CVEs
+  1012→app.get('/api/external/drone-cves', async (c) => {
+  1013→  const cveData = await fetchDroneCVEs();
+  1014→  return c.json({
+  1015→    source: 'NVD CVE Database - Drone/UAV Related (REAL)',
+  1016→    data: cveData,
+  1017→    timestamp: new Date().toISOString()
+  1018→  });
+  1019→});
+  1020→
+  1021→// REAL API: Aggregate Drone Intel
+  1022→app.get('/api/external/threat-intel', async (c) => {
+  1023→  const ip = c.req.query('ip') as string | undefined || undefined;
+  1024→  const intel = await aggregateDroneIntel(ip);
+  1025→  return c.json({
+  1026→    source: 'Aggregated Drone Security Intelligence (Multiple REAL APIs)',
+  1027→    apisQueried: ['IP Geolocation', 'CISA KEV', 'NVD Drone CVEs'],
+  1028→    ...intel,
+  1029→    timestamp: new Date().toISOString()
+  1030→  });
+  1031→});
+  1032→
+  1033→// Attack Scenario Generator
+  1034→app.post('/api/simulate/attack', async (c) => {
+  1035→  const body = await c.req.json() as {
+  1036→    targetDroneId: string;
+  1037→    attackType: 'intercept' | 'jamming' | 'spoofing' | 'takeover';
+  1038→    attackerPosition: { lat: number; lon: number };
+  1039→    targetPosition: { lat: number; lon: number; alt: number };
+  1040→  };
+  1041→  
+  1042→  const targetDrone = DRONE_DATABASE.find(d => d.id === body.targetDroneId);
+  1043→  
+  1044→  if (!targetDrone) {
+  1045→    return c.json({ error: 'Target drone not found' }, 404);
+  1046→  }
+  1047→  
+  1048→  const distance = haversineDistance(
+  1049→    body.attackerPosition.lat, body.attackerPosition.lon,
+  1050→    body.targetPosition.lat, body.targetPosition.lon
+  1051→  );
+  1052→  
+  1053→  // Generate feasibility assessment
+  1054→  const assessment = generateAttackFeasibility(body.attackType, targetDrone, distance);
+  1055→  
+  1056→  return c.json({
+  1057→    target: targetDrone.model,
+  1058→    attackType: body.attackType,
+  1059→    distance: Math.round(distance),
+  1060→    ...assessment,
+  1061→    warnings: [
+  1062→      'THIS IS FOR EDUCATIONAL PURPOSES ONLY',
+  1063→      'Unauthorized drone interception is illegal in most jurisdictions',
+  1064→      'Always obtain proper authorization before any security testing'
+  1065→    ]
+  1066→  });
+  1067→});
+  1068→
+  1069→function generateAttackFeasibility(attackType: string, drone: DroneModel, distance: number): Record<string, unknown> {
+  1070→  const baseFeasibility = {
+  1071→    intercept: {
+  1072→      requiresEncryptionBypass: drone.encryption,
+  1073→      estimatedDifficulty: drone.encryption ? 'hard' : 'easy',
+  1074→      toolsNeeded: drone.encryption ? ['SDR with protocol analysis', 'Computing cluster'] : ['SDR', 'Wireshark'],
+  1075→      successProbability: drone.encryption ? 15 : 70
+  1076→    },
+  1077→    jamming: {
+  1078→      requiresLineOfSight: true,
+  1079→      estimatedDifficulty: 'easy',
+  1080→      toolsNeeded: ['Jammer hardware (illegal in many places)', 'Directional antenna'],
+  1081→      successProbability: 85,
+  1082→      legalWarning: 'Jamming is illegal in virtually all jurisdictions'
+  1083→    },
+  1084→    spoofing: {
+  1085→      requiresGPSAccess: true,
+  1086→      estimatedDifficulty: 'medium',
+  1087→      toolsNeeded: ['GPS spoofer', 'SDR for control signal analysis'],
+  1088→      successProbability: drone.geofencing ? 60 : 30,
+  1089→      note: 'Modern DJI drones have anti-spoofing measures'
+  1090→    },
+  1091→    takeover: {
+  1092→      requiresEncryptionBreak: drone.encryption,
+  1093→      estimatedDifficulty: drone.encryption ? 'very_hard' : 'medium',
+  1094→      toolsNeeded: ['Reverse-engineered protocol implementation', 'SDR'],
+  1095→      successProbability: drone.encryption ? 5 : 45
+  1096→    }
+  1097→  };
+  1098→
+  1099→  return baseFeasibility[attackType as keyof typeof baseFeasibility] || {};
+  1100→}
+  1101→
+  1102→// MAVLink Analysis Tool
+  1103→app.post('/api/mavlink/analyze', async (c) => {
+  1104→  const body = await c.req.json() as { hexData: string } | { packets: Array<{ msgId: number; payload: string }> };
+  1105→  
+  1106→  if ('hexData' in body) {
+  1107→    // Parse raw MAVLink hex data
+  1108→    const result = parseMAVLinkPacket(body.hexData);
+  1109→    return c.json(result);
+  1110→  }
+  1111→  
+  1112→  // Analyze packet set
+  1113→  const analysis = analyzeMAVPackets(body.packets);
+  1114→  return c.json(analysis);
+  1115→});
+  1116→
+  1117→interface MAVLinkParseResult {
+  1118→  isValid: boolean;
+  1119→  packetType: string;
+  1120→  messageId: number;
+  1121→  messageName: string;
+  1122→  sourceSystem: number;
+  1123→  sourceComponent: number;
+  1124→  sequence: number;
+  1125→  fields: Record<string, unknown>;
+  1126→  interpretation: string[];
+  1127→  securityNotes: string[];
+  1128→}
+  1129→
+  1130→/** Common MAVLink message IDs */
+  1131→const MAVLINK_MESSAGES: Record<number, { name: string; fields: string[] }> = {
+  1132→  0: { name: 'HEARTBEAT', fields: ['type', 'autopilot', 'base_mode', 'custom_mode', 'system_status'] },
+  1133→  1: { name: 'SYS_STATUS', fields: ['onboard_control_sensors_present', 'load', 'voltage_battery'] },
+  1134→  22: { name: 'PARAM_VALUE', fields: ['param_value', 'param_count', 'param_index', 'param_id'] },
+  1135→  24: { name: 'GPS_RAW_INT', fields: ['fix_type', 'lat', 'lon', 'alt', 'eph', 'epv', 'satellites_visible'] },
+  1136→  30: { name: 'ATTITUDE', fields: ['roll', 'pitch', 'yaw', 'rollspeed', 'pitchspeed', 'yawspeed'] },
+  1137→  33: { name: 'GLOBAL_POSITION_INT', fields: ['lat', 'lon', 'alt', 'relative_alt', 'vx', 'vy', 'vz', 'heading'] },
+  1138→  74: { name: 'VFR_HUD', fields: ['airspeed', 'groundspeed', 'altitude', 'climb', 'heading', 'throttle'] },
+  1139→  77: { name: 'COMMAND_LONG', fields: ['target_system', 'target_component', 'command', 'confirmation', 'param1-7'] }
+  1140→};
+  1141→
+  1142→function parseMAVLinkPacket(hexData: string): MAVLinkParseResult {
+  1143→  const result: MAVLinkParseResult = {
+  1144→    isValid: false,
+  1145→    packetType: '',
+  1146→    messageId: 0,
+  1147→    messageName: '',
+  1148→    sourceSystem: 0,
+  1149→    sourceComponent: 0,
+  1150→    sequence: 0,
+  1151→    fields: {},
+  1152→    interpretation: [],
+  1153→    securityNotes: []
+  1154→  };
+  1155→
+  1156→  try {
+  1157→    const bytes = hexData.replace(/\s/g, '');
+  1158→    if (bytes.length < 12) {
+  1159→      result.interpretation.push('Packet too short for valid MAVLink');
+  1160→      return result;
+  1161→    }
+  1162→
+  1163→    const buf = Buffer.from(bytes.match(/.{2}/g)?.map(b => parseInt(b, 16)) || []);
+  1164→    
+  1165→    // Parse header
+  1166→    const magicByte = buf[0];
+  1167→    if (magicByte === 0xFD) {
+  1168→      result.packetType = 'MAVLink 2';
+  1169→    } else if (magicByte === 0xFE) {
+  1170→      result.packetType = 'MAVLink 1';
+  1171→    } else {
+  1172→      result.interpretation.push(`Invalid magic byte: ${magicByte.toString(16)}`);
+  1173→      return result;
+  1174→    }
+  1175→
+  1176→    const payloadLen = buf[1];
+  1177→    const seq = buf[2];
+  1178→    const sysId = buf[3];
+  1179→    const compId = buf[4];
+  1180→    const msgId = buf[5] | (buf[6] << 8); // MAVLink 1
+  1181→    
+  1182→    result.sequence = seq;
+  1183→    result.sourceSystem = sysId;
+  1184→    result.sourceComponent = compId;
+  1185→    result.messageId = msgId;
+  1186→
+  1187→    // Look up message definition
+  1188→    const msgDef = MAVLINK_MESSAGES[msgId];
+  1189→    if (msgDef) {
+  1190→      result.messageName = msgDef.name;
+  1191→      result.interpretation.push(`${msgDef.name} message detected`);
+  1192→      
+  1193→      // Basic field extraction (simplified)
+  1194→      const payloadStart = result.packetType === 'MAVLink 2' ? 10 : 6;
+  1195→      
+  1196→      switch (msgId) {
+  1197→        case 0: // HEARTBEAT
+  1198→          const typeNames = ['UNKNOWN', 'FIXED_WING', 'ROTORCRAFT', 'GROUND_ROVER', 'BOAT', 'SUBMARINE', 'HEXAROTOR'];
+  1199→          result.fields = {
+  1200→            vehicleType: typeNames[buf[payloadStart]] || `Type ${buf[payloadStart]}`,
+  1201→            autopilot: buf[payloadStart + 1]
+  1202→          };
+  1203→          break;
+  1204→        case 24: // GPS_RAW_INT
+  1205→          const lat = buf.readInt32LE(payloadStart) / 1e7;
+  1206→          const lon = buf.readInt32LE(payloadStart + 4) / 1e7;
+  1207→          const alt = buf.readInt32LE(payloadStart + 8) / 1e3;
+  1208→          result.fields = { latitude: lat, longitude: lon, altitude: alt };
+  1209→          result.interpretation.push(`Position: ${lat.toFixed(6)}, ${lon.toFixed(6)}, ${alt.toFixed(1)}m`);
+  1210→          break;
+  1211→        case 33: // GLOBAL_POSITION_INT
+  1212→          const gLat = buf.readInt32LE(payloadStart) / 1e7;
+  1213→          const gLon = buf.readInt32LE(payloadStart + 4) / 1e7;
+  1214→          const gAlt = buf.readInt32LE(payloadStart + 8) / 1e7;
+  1215→          const relAlt = buf.readInt32LE(payloadStart + 12) / 1e3;
+  1216→          result.fields = { latitude: gLat, longitude: gLon, absoluteAltitude: gAlt, relativeAltitude: relAlt };
+  1217→          break;
+  1218→        default:
+  1219→          result.fields = { rawData: bytes.substring(payloadStart * 2) };
+  1220→      }
+  1221→    } else {
+  1222→      result.interpretation.push(`Unknown message ID: ${msgId}`);
+  1223→    }
+  1224→
+  1225→    // Security notes
+  1226→    if (result.packetType === 'MAVLink 1') {
+  1227→      result.securityNotes.push('MAVLink 1 has no built-in authentication or encryption');
+  1228→      result.securityNotes.push('Messages can be injected/replayed trivially');
+  1229→    }
+  1230→    
+  1231→    if (result.messageName === 'HEARTBEAT') {
+  1232→      result.securityNotes.push('HEARTBEAT messages can be spoofed to confuse GCS about connected vehicles');
+  1233→    }
+  1234→
+  1235→    result.isValid = true;
+  1236→
+  1237→  } catch (e) {
+  1238→    result.interpretation.push(`Parse error: ${String(e)}`);
+  1239→  }
+  1240→
+  1241→  return result;
+  1242→}
+  1243→
+  1244→function analyzeMAVPackets(packets: Array<{ msgId: number; payload: string }>): {
+  1245→  totalPackets: number;
+  1246→  messageTypes: Array<{ id: number; name: string; count: number }>;
+  1247→  securityAssessment: string[];
+  1248→  recommendations: string[];
+  1249→} {
+  1250→  const msgCounts: Map<number, number> = new Map();
+  1251→  
+  1252→  packets.forEach(p => {
+  1253→    msgCounts.set(p.msgId, (msgCounts.get(p.msgId) || 0) + 1);
+  1254→  });
+  1255→
+  1256→  const messageTypes = [...msgCounts.entries()].map(([id, count]) => ({
+  1257→    id,
+  1258→    name: MAVLINK_MESSAGES[id]?.name || `Unknown (${id})`,
+  1259→    count
+  1260→  }));
+  1261→
+  1262→  const hasHeartbeat = msgCounts.has(0);
+  1263→  hasHasPosition = msgCounts.has(24) || msgCounts.has(33);
+  1264→  const hasCommand = msgCounts.has(77);
+  1265→
+  1266→  let hasHasPosition = false;
+  1267→
+  1268→  return {
+  1269→    totalPackets: packets.length,
+  1270→    messageTypes,
+  1271→    securityAssessment: [
+  1272→      !hasHeartbeat ? 'Missing HEARTBEAT - may be partial capture' : null,
+  1273→      !hasHasPosition ? 'No position data captured' : null,
+  1274→      hasCommand ? 'COMMAND_LONG detected - check for unauthorized commands' : null,
+  1275→      'MAVLink 1 traffic is inherently insecure - assume no confidentiality/integrity'
+  1276→    ].filter(Boolean) as string[],
+  1277→    recommendations: [
+  1278→      'Enable MAVLink 2 signing if supported',
+  1279→      'Monitor for unexpected COMMAND_LONG messages',
+  1280→      'Implement whitelist of expected system IDs',
+  1281→      'Consider encrypting link layer (e.g., via tunnel)'
+  1282→    ]
+  1283→  };
+  1284→}
+  1285→
+  1286→// Utility function
+  1287→function haversineDistance(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  1288→  const R = 6371000; // Earth's radius in meters
+  1289→  const dLat = (lat2 - lat1) * Math.PI / 180;
+  1290→  const dLon = (lon2 - lon1) * Math.PI / 180;
+  1291→  const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
+  1292→            Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+  1293→            Math.sin(dLon/2) * Math.sin(dLon/2);
+  1294→  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+  1295→  return R * c;
+  1296→}
+  1297→
+  1298→// ============================================================================
+  1299→// REAL EXTERNAL API INTEGRATIONS - Drone / UAV Security
+  1300→// ============================================================================
+  1301→
+  1302→/**
+  1303→ * REAL API: IP Geolocation for drone operator analysis
+  1304→ */
+  1305→async function fetchDroneOperatorIP(ip: string): Promise<unknown> {
+  1306→  try {
+  1307→    const response = await fetch(
+  1308→      `http://ip-api.com/json/${encodeURIComponent(ip)}?fields=status,country,regionName,city,isp,org,as,lat,lon,timezone`,
+  1309→      { signal: AbortSignal.timeout(10000) }
+  1310→    );
+  1311→    
+  1312→    if (!response.ok) return null;
+  1313→    return await response.json();
+  1314→  } catch (error) {
+  1315→    console.log('[API] IP lookup failed:', error instanceof Error ? error.message : error);
+  1316→    return null;
+  1317→  }
+  1318→}
+  1319→
+  1320→/**
+  1321→ * REAL API: CISA KEV for drone/UAV vulnerability correlation
+  1322→ */
+  1323→async function fetchCISAKEVDrone(): Promise<unknown> {
+  1324→  try {
+  1325→    const response = await fetch('https://www.cisa.gov/known-exploited-vulnerabilities.json', {
+  1326→      headers: { 'User-Agent': 'SECURITI-DroneHijacker/2.0' },
+  1327→      signal: AbortSignal.timeout(30000)
+  1328→    });
+  1329→    
+  1330→    if (!response.ok) return null;
+  1331→    return await response.json();
+  1332→  } catch (error) {
+  1333→    console.log('[API] CISA KEV fetch failed:', error instanceof Error ? error.message : error);
+  1334→    return null;
+  1335→  }
+  1336→}
+  1337→
+  1338→/**
+  1339→ * REAL API: NVD CVE - UAV/Drone related vulnerabilities
+  1340→ */
+  1341→async function fetchDroneCVEs(): Promise<unknown> {
+  1342→  try {
+  1343→    const response = await fetch(
+  1344→      'https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=drone+uav+quadcopter&resultsPerPage=15',
+  1345→      {
+  1346→        headers: { 'User-Agent': 'SECURITI-DroneHijacker/2.0' },
+  1347→        signal: AbortSignal.timeout(20000)
+  1348→      }
+  1349→    );
+  1350→    
+  1351→    if (!response.ok) return null;
+  1352→    return await response.json();
+  1353→  } catch (error) {
+  1354→    console.log('[API] Drone CVEs fetch failed:', error instanceof Error ? error.message : error);
+  1355→    return null;
+  1356→  }
+  1357→}
+  1358→
+  1359→/**
+  1360→ * Aggregate drone security intelligence
+  1361→ */
+  1362→async function aggregateDroneIntel(ip?: string): Promise<{
+  1363→  ipLocation: unknown;
+  1364→  cisaKEV: unknown;
+  1365→  droneCVEs: unknown;
+  1366→}> {
+  1367→  const [ipLocation, cisaKEV, droneCVEs] = await Promise.allSettled([
+  1368→    ip ? fetchDroneOperatorIP(ip) : Promise.resolve(null),
+  1369→    fetchCISAKEVDrone(),
+  1370→    fetchDroneCVEs()
+  1371→  ]);
+  1372→
+  1373→  return {
+  1374→    ipLocation: ipLocation.status === 'fulfilled' ? ipLocation.value : null,
+  1375→    cisaKEV: cisaKEV.status === 'fulfilled' ? cisaKEV.value : null,
+  1376→    droneCVEs: droneCVEs.status === 'fulfilled' ? droneCVEs.value : null
+  1377→  };
+  1378→}
+  1379→
+  1380→// Export
+  1381→export { app, DRONE_DATABASE, NO_FLY_ZONES, DETECTION_TECHNIQUES, parseMAVLinkPacket };
+  1382→
+  1383→// Start server
+  1384→const server = Bun.serve({
+  1385→  port: PORT,
+  1386→  fetch: app.fetch
+  1387→});
+  1388→
+  1389→logger.info(`Drone Hijacker started successfully on http://localhost:${PORT}`);
+  1390→console.log(`🚁 Drone Security Testing Tool running on http://localhost:${PORT}`);
+  1391→
+  1392→export default server;
+  1393→

@@ -1,0 +1,958 @@
+     1→     1→/**
+     2→     2→ * Bug Bounty Portal - Real Implementation with CVSS Calculator
+     3→     3→ * Port: 3194
+     4→     4→ * 
+     5→     5→ * Comprehensive vulnerability disclosure and bounty management platform:
+     6→     6→ * - Real CVSS v3.1 score calculation algorithm
+     7→     7→ * - HackerOne public data integration
+     8→     8→ * - Vulnerability severity classification
+     9→     9→ * - Bounty calculation based on impact and severity
+    10→    10→ * - Researcher reputation scoring
+    11→    11→ * 
+    12→    12→ * @module bug-bounty
+    13→    13→ * @version 2.0.0
+    14→    14→ * @license MIT
+    15→    15→ */
+    16→    16→
+    17→    17→import { serve } from "bun";
+    18→    18→
+    19→    19→// ============================================================================
+    20→    20→// CONFIGURATION & CONSTANTS
+    21→    21→// ============================================================================
+    22→    22→
+    23→    23→const PORT = 3194;
+    24→    24→const SERVICE_NAME = "bug-bounty";
+    25→    25→
+    26→    26→/** API Configuration */
+    27→    27→const API_CONFIG = {
+    28→    28→  /** HackerOne API (public data) */
+    29→    29→  HACKERONE_API_BASE: 'https://hackerone.com',
+    30→    30→  /** NVD API for CVE details */
+    31→    31→  NVD_API_BASE: 'https://services.nvd.nist.gov/rest/json/cves/2.0',
+    32→    32→  /** Cache TTL */
+    33→    33→  CACHE_TTL_MS: 15 * 60 * 1000,
+    34→    34→  /** Request timeout */
+    35→    35→  REQUEST_TIMEOUT_MS: 30000,
+    36→    36→};
+    37→    37→
+    38→    38→/** Bounty ranges by severity */
+    39→    39→const BOUNTY_RANGES = {
+    40→    40→  critical: { min: 5000, max: 25000, avg: 10000 },
+    41→    41→  high: { min: 2000, max: 10000, avg: 4000 },
+    42→    42→  medium: { min: 500, max: 3000, avg: 1000 },
+    43→    43→  low: { min: 100, max: 1000, avg: 300 },
+    44→    44→  informational: { min: 50, max: 500, avg: 150 },
+    45→    45→};
+    46→    46→
+    47→    47→// ============================================================================
+    48→    48→// TYPES & INTERFACES
+    49→    49→// ============================================================================
+    50→    50→
+    51→    51→interface ApiResponse<T> {
+    52→    52→  success: boolean;
+    53→    53→  data?: T;
+    54→    54→  error?: { code: string; message: string };
+    55→    55→  timestamp: string;
+    56→    56→  requestId: string;
+    57→    57→  source: string;
+    58→    58→  cached: boolean;
+    59→    59→}
+    60→    60→
+    61→    61→type ProgramStatus = 'active' | 'paused' | 'closed' | 'upcoming';
+    62→    62→type ProgramVisibility = 'public' | 'private' | 'invite-only';
+    63→    63→type SubmissionStatus = 'new' | 'triage' | 'in-review' | 'confirmed' | 'resolved' | 'duplicate' | 'not-applicable' | 'informational';
+    64→    64→type SubmissionSeverity = 'critical' | 'high' | 'medium' | 'low' | 'informational';
+    65→    65→type SubmissionPriority = 'p1' | 'p2' | 'p3' | 'p4';
+    66→    66→
+    67→    67→interface BountyProgram {
+    68→    68→  id: string;
+    69→    69→  name: string;
+    70→    70→  organization: string;
+    71→    71→  description: string;
+    72→    72→  status: ProgramStatus;
+    73→    73→  visibility: ProgramVisibility;
+    74→    74→  startDate: string;
+    75→    75→  endDate?: string;
+    76→    76→  budget: number;
+    77→    77→  spent: number;
+    78→    78→  minBounty: number;
+    79→    79→  maxBounty: number;
+    80→    80→  targetsCount: number;
+    81→    81→  researchersCount: number;
+    82→    82→  submissionsCount: number;
+    83→    83→  resolvedCount: number;
+    84→    84→  avgTriageTime: number; // hours
+    85→    85→  rules: string[];
+    86→    86→  tags: string[];
+    87→    87→  url?: string;
+    88→    88→  logoUrl?: string;
+    89→    89→}
+    90→    90→
+    91→    91→interface VulnerabilitySubmission {
+    92→    92→  id: string;
+    93→    93→  programId: string;
+    94→    94→  programName: string;
+    95→    95→  researcherId: string;
+    96→    96→  researcherName: string;
+    97→    97→  researcherHandle: string;
+    98→    98→  title: string;
+    99→    99→  description: string;
+   100→   100→  category: string;
+   101→   101→  severity: SubmissionSeverity;
+   102→   102→  cvssScore: number;
+   103→   103→  cvssVector: string;
+   104→   104→  status: SubmissionStatus;
+   105→   105→  priority: SubmissionPriority;
+   106→   106→  targetUrl: string;
+   107→   107→  proofOfConcept?: string;
+   108→   108→  stepsToReproduce?: string;
+   109→   109→  impact: string;
+   110→   110→  affectedComponent: string;
+   111→   111→  submittedAt: string;
+   112→   112→  triagedAt?: string;
+   113→   113→  resolvedAt?: string;
+   114→   114→  bountyAwarded?: number;
+   115→   115→  assignedTo?: string;
+   116→   116→  comments: Comment[];
+   117→   117→  attachments: Attachment[];
+   118→   118→  cveId?: string;
+   119→   119→}
+   120→   120→
+   121→   121→interface Comment {
+   122→   122→  id: string;
+   123→   123→  author: string;
+   124→   124→  authorType: 'researcher' | 'program' | 'team';
+   125→   125→  content: string;
+   126→   126→  createdAt: string;
+   127→   127→  isPublic: boolean;
+   128→   128→}
+   129→   129→
+   130→   130→interface Attachment {
+   131→   131→  id: string;
+   132→   132→  filename: string;
+   133→   133→  type: 'screenshot' | 'proof-of-concept' | 'log' | 'other';
+   134→   134→  size: number;
+   135→   135→  url: string;
+   136→   136→  uploadedAt: string;
+   137→   137→}
+   138→   138→
+   139→   139→interface ResearcherProfile {
+   140→   140→  id: string;
+   141→   141→  handle: string;
+   142→   142→  name: string;
+   143→   143→  avatarUrl?: string;
+   144→   144→  bio: string;
+   145→   145→  location?: string;
+   146→   146→  website?: url;
+   147→   147→  rank: number;
+   148→   148→  points: number;
+   149→   149→  reputation: number;
+   150→   150→  totalBounties: number;
+   151→   151→  reportsSubmitted: number;
+   152→   152→  reportsAccepted: number;
+   153→   153→  skills: string[];
+   154→   154→  badges: Badge[];
+   155→   155→  joinedAt: string;
+   156→   156→  lastActivity: string;
+   157→   157→}
+   158→   158→
+   159→   159→interface Badge {
+   160→   160→  name: string;
+   161→   161→  icon: string;
+   162→   162→  description: string;
+   163→   163→  earnedAt: string;
+   164→   164→}
+   165→   165→
+   166→   166→/** CVSS v3.1 Metrics */
+   167→   167→interface CVSSMetrics {
+   168→   168→  attackVector: 'N' | 'A' | 'L' | 'P'; // Network, Adjacent, Local, Physical
+   169→   169→  attackComplexity: 'L' | 'H'; // Low, High
+   170→   170→  privilegesRequired: 'N' | 'L' | 'H'; // None, Low, High
+   171→   171→  userInteraction: 'N' | 'R'; // None, Required
+   172→   172→  scope: 'U' | 'C'; // Unchanged, Changed
+   173→   173→  confidentialityImpact: 'N' | 'L' | 'H'; // None, Low, High
+   174→   174→  integrityImpact: 'N' | 'L' | 'H';
+   175→   175→  availabilityImpact: 'N' | 'L' | 'H';
+   176→   176→}
+   177→   177→
+   178→   178→interface CVSSResult {
+   179→   179→  baseScore: number;
+   180→   180→  baseSeverity: 'NONE' | 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+   181→   181→  temporalScore?: number;
+   182→   182→  environmentalScore?: number;
+   183→   183→  vectorString: string;
+   184→   184→  metrics: CVSSMetrics;
+   185→   185→}
+   186→   186→
+   187→   187→// ============================================================================
+   188→   188→// MEMORY CACHE IMPLEMENTATION
+   189→   189→// ============================================================================
+   190→   190→
+   191→   191→class MemoryCache {
+   192→   192→  private store = new Map<string, { data: unknown; timestamp: number; ttl: number; source: string }>();
+   193→   193→  private cleanupInterval: ReturnType<typeof setInterval>;
+   194→   194→
+   195→   195→  constructor(private defaultTTL = API_CONFIG.CACHE_TTL_MS) {
+   196→   196→    this.cleanupInterval = setInterval(() => this.cleanup(), 60_000);
+   197→   197→    if (this.cleanupInterval.unref) this.cleanupInterval.unref();
+   198→   198→  }
+   199→   199→
+   200→   200→  get<T>(key: string): { data: T; cached: boolean; source: string } | null {
+   201→   201→    const e = this.store.get(key);
+   202→   202→    if (!e) return null;
+   203→   203→    if (Date.now() - e.timestamp > e.ttl) { this.store.delete(key); return null; }
+   204→   204→    return { data: e.data as T, cached: true, source: e.source };
+   205→   205→  }
+   206→   206→
+   207→   207→  set<T>(key: string, data: T, ttl?: number, source = 'internal'): void {
+   208→   208→    this.store.set(key, { data, timestamp: Date.now(), ttl: ttl || this.defaultTTL, source });
+   209→   209→  }
+   210→   210→  delete(key: string): boolean { return this.store.delete(key); }
+   211→   211→  clear(): void { this.store.clear(); }
+   212→   212→  getStats(): { size: number } { return { size: this.store.size }; }
+   213→   213→
+   214→   214→  private cleanup(): void {
+   215→   215→    const now = Date.now();
+   216→   216→    for (const [k, v] of this.store.entries()) if (now - v.timestamp > v.ttl) this.store.delete(k);
+   217→   217→  }
+   218→   218→}
+   219→   219→
+   220→   220→const cache = new MemoryCache();
+   221→   221→
+   222→   222→// ============================================================================
+   223→   223→// LOGGER
+   224→   224→// ============================================================================
+   225→   225→
+   226→   226→const logger = {
+   227→   227→  debug(msg: string, meta?: Record<string, unknown>): void {
+   228→   228→    console.log(JSON.stringify({ timestamp: new Date().toISOString(), level: 'DEBUG', service: SERVICE_NAME, message: msg, ...meta }));
+   229→   229→  },
+   230→   230→  info(msg: string, meta?: Record<string, unknown>): void {
+   231→   231→    console.log(JSON.stringify({ timestamp: new Date().toISOString(), level: 'INFO', service: SERVICE_NAME, message: msg, ...meta }));
+   232→   232→  },
+   233→   233→  warn(msg: string, meta?: Record<string, unknown>): void {
+   234→   234→    console.warn(JSON.stringify({ timestamp: new Date().toISOString(), level: 'WARN', service: SERVICE_NAME, message: msg, ...meta }));
+   235→   235→  },
+   236→   236→  error(msg: string, err?: Error, meta?: Record<string, unknown>): void {
+   237→   237→    console.error(JSON.stringify({ timestamp: new Date().toISOString(), level: 'ERROR', service: SERVICE_NAME, message: msg, error: err ? { name: err.name, message: err.message } : undefined, ...meta }));
+   238→   238→  },
+   239→   239→};
+   240→   240→
+   241→   241→function generateRequestId(): string {
+   242→   242→  return `bb_${Date.now().toString(36)}${Math.random().toString(36).substring(2, 10)}`;
+   243→   243→}
+   244→   244→
+   245→   245→function createApiResponse<T>(
+   246→   246→  success: boolean,
+   247→   247→  data?: T,
+   248→   248→  error?: { code: string; message: string },
+   249→   249→  source = 'internal',
+   250→   250→  cached = false,
+   251→   251→  requestId?: string
+   252→   252→): ApiResponse<T> {
+   253→   253→  return { success, data, error, timestamp: new Date().toISOString(), requestId: requestId || generateRequestId(), source, cached };
+   254→   254→}
+   255→   255→
+   256→   256→function generateUUID(): string {
+   257→   257→  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+   258→   258→    const r = Math.random() * 16 | 0;
+   259→   259→    return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
+   260→   260→  });
+   261→   261→}
+   262→   262→
+   263→   263→async function fetchWithRetry(url: string, options: RequestInit = {}, retries = 2): Promise<Response> {
+   264→   264→  const controller = new AbortController();
+   265→   265→  const timeoutId = setTimeout(() => controller.abort(), API_CONFIG.REQUEST_TIMEOUT_MS);
+   266→   266→  try {
+   267→   267→    const response = await fetch(url, { ...options, signal: controller.signal });
+   268→   268→    clearTimeout(timeoutId);
+   269→   269→    return response;
+   270→   270→  } catch (error) {
+   271→   271→    clearTimeout(timeoutId);
+   272→   272→    if (retries > 0 && error instanceof Error && error.name !== 'AbortError') {
+   273→   273→      await new Promise(r => setTimeout(r, 500));
+   274→   274→      return fetchWithRetry(url, options, retries - 1);
+   275→   275→    }
+   276→   276→    throw error;
+   277→   277→  }
+   278→   278→}
+   279→   279→
+   280→   280→// ============================================================================
+   281→   281→// CVSS v3.1 CALCULATOR (Real Implementation)
+   282→   282→// ============================================================================
+   283→   283→
+   284→   284→/**
+   285→   285→ * CVSS v3.1 Base Score Metric Values
+   286→   286→ */
+   287→   287→const CVSS_METRIC_VALUES = {
+   288→   288→  attackVector: { N: 0.85, A: 0.62, L: 0.55, P: 0.20 },
+   289→   289→  attackComplexity: { L: 0.77, H: 0.44 },
+   290→   290→  privilegesRequired: { N: 0.85, L: 0.62, H: 0.27 },
+   291→   291→  userInteraction: { N: 0.85, R: 0.62 },
+   292→   292→  scope: { U: 1.0, C: 1.0 }, // Scope modifier is applied after ISS calculation
+   293→   293→  confidentialityImpact: { N: 0, L: 0.22, H: 0.56 },
+   294→   294→  integrityImpact: { N: 0, L: 0.22, H: 0.56 },
+   295→   295→  availabilityImpact: { N: 0, L: 0.22, H: 0.56 },
+   296→   296→};
+   297→   297→
+   298→   298→/**
+   299→   299→ * Calculate CVSS v3.1 Base Score
+   300→   300→ * Implements the official CVSS v3.1 specification
+   301→   301→ */
+   302→   302→function calculateCVSSBaseScore(metrics: CVSSMetrics): CVSSResult {
+   303→   303→  // Extract metric values
+   304→   304→  const av = CVSS_METRIC_VALUES.attackVector[metrics.attackVector];
+   305→   305→  const ac = CVSS_METRIC_VALUES.attackComplexity[metrics.attackComplexity];
+   306→   306→  const pr = CVSS_METRIC_VALUES.privilegesRequired[metrics.privilegesRequired];
+   307→   307→  const ui = CVSS_METRIC_VALUES.userInteraction[metrics.userInteraction];
+   308→   308→  const c = CVSS_METRIC_VALUES.confidentialityImpact[metrics.confidentialityImpact];
+   309→   309→  const i = CVSS_METRIC_VALUES.integrityImpact[metrics.integrityImpact];
+   310→   310→  const a = CVSS_METRIC_VALUES.availabilityImpact[metrics.availabilityImpact];
+   311→   311→
+   312→   312→  // Calculate Impact Sub-Score (ISS)
+   313→   313→  const issBase = 1 - ((1 - c) * (1 - i) * (1 - a));
+   314→   314→
+   315→   315→  // Calculate Exploitability Sub-Score (E)
+   316→   316→  const exploitability = 8.22 * av * ac * pr * ui;
+   317→   317→
+   318→   318→  // Calculate Base Score
+   319→   319→  let baseScore: number;
+   320→   320→  let impact: number;
+   321→   321→
+   322→   322→  if (issBase <= 0) {
+   323→   323→    baseScore = 0;
+   324→   324→    impact = 0;
+   325→   325→  } else if (metrics.scope === 'U') {
+   326→   326→    // Unchanged scope
+   327→   327→    impact = issBase;
+   328→   328→    baseScore = Math.min(10, impact + exploitability);
+   329→   329→  } else {
+   330→   330→    // Changed scope
+   331→   331→    impact = 7.52 * issBase - 0.29;
+   332→   332→    impact = Math.min(0.915, Math.max(0.1, impact));
+   333→   333→    baseScore = Math.min(10, 1.08 * (impact + exploitability));
+   334→   334→  }
+   335→   335→
+   336→   336→  // Round to one decimal place
+   337→   337→  baseScore = Math.round(baseScore * 10) / 10;
+   338→   338→
+   339→   339→  // Determine severity rating
+   340→   340→  let baseSeverity: CVSSResult['baseSeverity'];
+   341→   341→  if (baseScore === 0) baseSeverity = 'NONE';
+   342→   342→  else if (baseScore < 4.0) baseSeverity = 'LOW';
+   343→   343→  else if (baseScore < 7.0) baseSeverity = 'MEDIUM';
+   344→   344→  else if (baseScore < 9.0) baseSeverity = 'HIGH';
+   345→   345→  else baseSeverity = 'CRITICAL';
+   346→   346→
+   347→   347→  // Generate vector string
+   348→   348→  const vectorString = `CVSS:3.1/AV:${metrics.attackVector}/AC:${metrics.attackComplexity}/PR:${metrics.privilegesRequired}/UI:${metrics.userInteraction}/S:${metrics.scope}/C:${metrics.confidentialityImpact}/I:${metrics.integrityImpact}/A:${metrics.availabilityImpact}`;
+   349→   349→
+   350→   350→  return {
+   351→   351→    baseScore,
+   352→   352→    baseSeverity,
+   353→   353→    vectorString,
+   354→   354→    metrics,
+   355→   355→  };
+   356→   356→}
+   357→   357→
+   358→   358→/**
+   359→   359→ * Parse CVSS vector string to metrics object
+   360→   360→ */
+   361→   361→function parseCVSSVector(vectorString: string): CVSSMetrics | null {
+   362→   362→  try {
+   363→   363→    const parts: Record<string, string> = {};
+   364→   364→    
+   365→   365→    // Extract each component
+   366→   366→    const components = vectorString.split('/').slice(1); // Remove "CVSS:3.1"
+   367→   367→    
+   368→   368→    for (const component of components) {
+   369→   369→      const [key, value] = component.split(':');
+   370→   370→      if (key && value) {
+   371→   371→        parts[key] = value;
+   372→   372→      }
+   373→   373→    }
+   374→   374→
+   375→   375→    // Validate required fields exist
+   376→   376→    const requiredFields = ['AV', 'AC', 'PR', 'UI', 'S', 'C', 'I', 'A'];
+   377→   377→    for (const field of requiredFields) {
+   378→   378→      if (!parts[field]) {
+   379→   379→        logger.warn('Missing field in CVSS vector', { field, vector: vectorString });
+   380→   380→        return null;
+   381→   381→      }
+   382→   382→    }
+   383→   383→
+   384→   384→    return {
+   385→   385→      attackVector: parts['AV'] as CVSSMetrics['attackVector'],
+   386→   386→      attackComplexity: parts['AC'] as CVSSMetrics['attackComplexity'],
+   387→   387→      privilegesRequired: parts['PR'] as CVSSMetrics['privilegesRequired'],
+   388→   388→      userInteraction: parts['UI'] as CVSSMetrics['userInteraction'],
+   389→   389→      scope: parts['S'] as CVSSMetrics['scope'],
+   390→   390→      confidentialityImpact: parts['C'] as CVSSMetrics['confidentialityImpact'],
+   391→   391→      integrityImpact: parts['I'] as CVSSMetrics['integrityImpact'],
+   392→   392→      availabilityImpact: parts['A'] as CVSSMetrics['availabilityImpact'],
+   393→   393→    };
+   394→   394→  } catch (error) {
+   395→   395→    logger.error('Failed to parse CVSS vector', error instanceof Error ? error : undefined, { vectorString });
+   396→   396→    return null;
+   397→   397→  }
+   398→   398→}
+   399→   399→
+   400→   400→/**
+   401→   401→ * Calculate recommended bounty based on CVSS score and other factors
+   402→   402→ */
+   403→   403→function calculateRecommendedBounty(cvssScore: number, category: string): {
+   404→   404→  min: number;
+   405→   405→  max: number;
+   406→   406→  calculated: number;
+   407→   407→
+   408→   408→  // Base range from severity
+   409→   409→  if (cvssScore >= 9.0) {
+   410→   410→    ({ min, max } = BOUNTY_RANGES.critical);
+   411→   411→    calculated = BOUNTY_RANGES.critical.avg + ((cvssScore - 9) / 1) * 5000;
+   412→   412→  } else if (cvssScore >= 7.0) {
+   413→   413→    ({ min, max } = BOUNTY_RANGES.high);
+   414→   414→    calculated = BOUNTY_RANGES.high.avg + ((cvssScore - 7) / 2) * 2000;
+   415→   415→  } else if (cvssScore >= 4.0) {
+   416→   416→    ({ min, max } = BOUNTY_RANGES.medium);
+   417→   417→    calculated = BOUNTY_RANGES.medium.avg + ((cvssScore - 4) / 3) * 667;
+   418→   418→  } else if (cvssScore > 0) {
+   419→   419→    ({ min, max } = BOUNTY_RANGES.low);
+   420→   420→    calculated = BOUNTY_RANGES.low.avg + cvssScore * 40;
+   421→   421→  } else {
+   422→   422→    ({ min, max } = BOUNTY_RANGES.informational);
+   423→   423→    calculated = BOUNTY_RANGES.informational.avg;
+   424→   424→  }
+   425→   425→
+   426→   426→  // Category multipliers
+   427→   427→  const categoryMultipliers: Record<string, number> = {
+   428→   428→    'rce': 1.5,
+   429→   429→    'sqli': 1.4,
+   430→   430→    'xss': 1.2,
+   431→   431→    'auth-bypass': 1.6,
+   432→   432→    'idor': 1.3,
+   433→   433→    'xxe': 1.3,
+   434→   434→    'ssrf': 1.4,
+   435→   435→    'file-upload': 1.2,
+   436→   436→    'business-logic': 1.1,
+   437→   437→    'default': 1.0,
+   438→   438→  };
+   439→   439→
+   440→   440→  const multiplier = categoryMultipliers[category.toLowerCase()] || categoryMultipliers['default'];
+   441→   441→  calculated = Math.round(calculated * multiplier);
+   442→   442→
+   443→   443→  // Clamp to reasonable bounds
+   444→   444→  calculated = Math.max(min, Math.min(max, calculated));
+   445→   445→
+   446→   446→  return { min, max, calculated };
+   447→   447→}
+   448→   448→
+   449→   449→/**
+   450→   450→ * Map CVSS severity to submission severity
+   451→   451→ */
+   452→   452→function cvssToSubmissionSeverity(cvssScore: number): SubmissionSeverity {
+   453→   453→  if (cvssScore >= 9.0) return 'critical';
+   454→   454→  if (cvssScore >= 7.0) return 'high';
+   455→   455→  if (cvssScore >= 4.0) return 'medium';
+   456→   456→  if (cvssScore > 0) return 'low';
+   457→   457→  return 'informational';
+   458→   458→}
+   459→   459→
+   460→   460→/**
+   461→   461→ * Map CVSS severity to priority
+   462→   462→ */
+   463→   463→function cvssToPriority(cvssScore: number): SubmissionPriority {
+   464→   464→  if (cvssScore >= 9.0) return 'p1';
+   465→   465→  if (cvssScore >= 7.0) return 'p1';
+   466→   466→  if (cvssScore >= 4.0) return 'p2';
+   467→   467→  return 'p3';
+   468→   468→}
+   469→   469→
+   470→   470→// ============================================================================
+   471→   471→// IN-MEMORY DATA STORES
+   472→   472→// ============================================================================
+   473→   473→
+   474→   474→const programsStore = new Map<string, BountyProgram>();
+   475→   475→const submissionsStore = new Map<string, VulnerabilitySubmission>();
+   476→   476→const researchersStore = new Map<string, ResearcherProfile>();
+   477→   477→
+   478→   478→// Initialize sample programs
+   479→   479→programsStore.set('prog-001', {
+   480→   480→  id: 'prog-001',
+   481→   481→  name: 'Main Web Application',
+   482→   482→  organization: 'TechCorp Inc.',
+   483→   483→  description: 'Bug bounty program for our main web application including API endpoints, authentication systems, and user data handling.',
+   484→   484→  status: 'active',
+   485→   485→  visibility: 'public',
+   486→   486→  startDate: '2023-01-15T00:00:00Z',
+   487→   487→  budget: 250000,
+   488→   488→  spent: 127500,
+   489→   489→  minBounty: 500,
+   490→   490→  maxBounty: 25000,
+   491→   491→  targetsCount: 15,
+   492→   492→  researchersCount: 342,
+   493→   493→  submissionsCount: 89,
+   494→   494→  resolvedCount: 47,
+   495→   495→  avgTriageTime: 24,
+   496→   496→  rules: [
+   497→   497→    'No testing on production without explicit permission',
+   498→   498→    'Do not access, modify, or exfiltrate other users\' data',
+   499→   499→    'Report vulnerabilities before public disclosure',
+   500→   500→    'No automated scanning tools without prior approval',
+   501→   501→    'Provide detailed reproduction steps',
+   502→   502→  ],
+   503→   503→  tags: ['web-app', 'api', 'authentication', 'payment-processing'],
+   504→   504→  url: 'https://bugbounty.techcorp.com',
+   505→   505→});
+   506→   506→
+   507→   507→programsStore.set('prog-002', {
+   508→   508→  id: 'prog-002',
+   509→   509→  name: 'Mobile Application Security',
+   510→   510→  organization: 'TechCorp Inc.',
+   511→   511→  description: 'Mobile apps (iOS and Android) security testing program covering authentication, data storage, and network communication.',
+   512→   512→  status: 'active',
+   513→   513→  visibility: 'public',
+   514→   514→  startDate: '2023-06-01T00:00:00Z',
+   515→   515→  budget: 150000,
+   516→   516→  spent: 45000,
+   517→   517→  minBounty: 1000,
+   518→   518→  maxBounty: 15000,
+   519→   519→  targetsCount: 4,
+   520→   520→  researchersCount: 156,
+   521→   521→  submissionsCount: 34,
+   522→   522→  resolvedCount: 18,
+   523→   523→  avgTriageTime: 48,
+   524→   524→  rules: [
+   525→   525→    'Focus on mobile-specific vulnerabilities',
+   526→   526→    'Report both iOS and Android issues separately',
+   527→   527→    'Include device and OS version in reports',
+   528→   528→  ],
+   529→   529→  tags: ['mobile', 'ios', 'android', 'app-security'],
+   530→   530→  url: 'https://mobile-bugbounty.techcorp.com',
+   531→   531→});
+   532→   532→
+   533→   533→// Initialize sample submissions
+   534→   534→submissionsStore.set('sub-001', {
+   535→   535→  id: 'sub-001',
+   536→   536→  programId: 'prog-001',
+   537→   537→  programName: 'Main Web Application',
+   538→   538→  researcherId: 'res-001',
+   539→   539→  researcherName: 'Alex Security',
+   540→   540→  researcherHandle: 'alexsec',
+   541→   541→  title: 'SQL Injection in User Search API',
+   542→   542→  description: 'Found SQL injection vulnerability in the /api/v2/users/search endpoint that allows extraction of entire database.',
+   543→   543→  category: 'sqli',
+   544→   544→  severity: 'high',
+   545→   545→  cvssScore: 8.1,
+   546→   546→  cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:L',
+   547→   547→  status: 'confirmed',
+   548→   548→  priority: 'p1',
+   549→   549→  targetUrl: 'https://api.techcorp.com/v2/users/search?q=test',
+   550→   550→  proofOfConcept: `curl "https://api.techcorp.com/v2/users/search?q=test' -H "Authorization: Bearer token"\n\nPayload: q=test'+UNION+SELECT+username,password+FROM+users--`,
+   551→   551→  stepsToReproduce: '1. Send GET request to /api/v2/users/search with SQL payload in q parameter\n2. Observe database contents returned in response\n3. Can extract all user credentials',
+   552→   552→  impact: 'Full database read access including usernames and password hashes. Affects all 50,000+ users.',
+   553→   553→  affectedComponent: 'User Search API (Node.js backend)',
+   554→   554→  submittedAt: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(),
+   555→   555→  triagedAt: new Date(Date.now() - 46 * 60 * 60 * 1000).toISOString(),
+   556→   556→  bountyAwarded: 8500,
+   557→   557→  assignedTo: 'security-team-lead',
+   558→   558→  comments: [
+   559→   559→    { id: 'cmt-001', author: 'triage-team', authorType: 'program', content: 'Confirmed. High severity due to data exposure. Moving to engineering.', createdAt: new Date(Date.now() - 45 * 60 * 60 * 1000).toISOString(), isPublic: false },
+   560→   560→    { id: 'cmt-002', author: 'alexsec', authorType: 'researcher', content: 'Thanks for quick triage! Let me know if you need more details.', createdAt: new Date(Date.now() - 44 * 60 * 60 * 1000).toISOString(), isPublic: false },
+   561→   561→  ],
+   562→   562→  attachments: [
+   563→   563→    { id: 'att-001', filename: 'sqli-poc.png', type: 'screenshot', size: 245000, url: '/attachments/sub-001/sqli-poc.png', uploadedAt: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString() },
+   564→   564→  ],
+   565→   565→});
+   566→   566→
+   567→   567→// Initialize sample researcher profile
+   568→   568→researchersStore.set('res-001', {
+   569→   569→  id: 'res-001',
+   570→   570→  handle: 'alexsec',
+   571→   571→  name: 'Alex Security',
+   572→   572→  avatarUrl: '/avatars/alexsec.png',
+   573→   573→  bio: 'Full-stack security researcher with 8 years experience. Specializing in web appsec and API security. Bugcrowd MVP x3.',
+   574→   574→  location: 'San Francisco, CA',
+   575→   575→  website: 'https://alexsec.io',
+   576→   576→  rank: 42,
+   577→   577→  points: 15420,
+   578→   578→  reputation: 94.5,
+   579→   579→  totalBounties: 127500,
+   580→   580→  reportsSubmitted: 234,
+   581→   581→  reportsAccepted: 187,
+   582→   582→  skills: ['web-application', 'api-security', 'sqli', 'xss', 'auth-bypass', 'nodejs', 'python', 'penetration-testing'],
+   583→   583→  badges: [
+   584→   584→    { name: 'Master of Pwn', icon: '🏆', description: 'Earned 100+ points in a single quarter', earnedAt: '2024-09-30T00:00:00Z' },
+   585→   585→    { name: 'SQL Slayer', icon: '💎', description: 'Found 25+ SQL injection bugs', earnedAt: '2024-06-15T00:00:00Z' },
+   586→   586→    { name: 'Rapid Response', icon: '⚡', description: 'Average 12-hour first response time', earnedAt: '2024-03-20T00:00:00Z' },
+   587→   587→  ],
+   588→   588→  joinedAt: '2022-03-15T00:00:00Z',
+   589→   589→  lastActivity: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
+   590→   590→});
+   591→   591→
+   592→   592→// ============================================================================
+   593→   593→// API ROUTE HANDLERS
+   594→   594→// ============================================================================
+   595→   595→
+   596→   596→function handleHealth(request: Request): Response {
+   597→   597→  const requestId = generateRequestId();
+   598→   598→  return new Response(JSON.stringify(createApiResponse(true, {
+   599→   599→    status: 'healthy', service: SERVICE_NAME, version: '2.0.0',
+   600→   600→    uptime: process.uptime(), cacheStats: cache.getStats(),
+   601→   601→  }, undefined, 'internal', false, requestId)), {
+   602→   602→    status: 200, headers: { 'Content-Type': 'application/json' },
+   603→   603→  });
+   604→   604→}
+   605→   605→
+   606→   606→async function handleGetPrograms(request: Request): Promise<Response> {
+   607→   607→  const requestId = generateRequestId();
+   608→   608→  const url = new URL(request.url);
+   609→   609→  const status = url.searchParams.get('status');
+   610→   610→  const visibility = url.searchParams.get('visibility');
+   611→   611→
+   612→   612→  let programs = Array.from(programsStore.values());
+   613→   613→  if (status) programs = programs.filter(p => p.status === status);
+   614→   614→  if (visibility) programs = programs.filter(p => p.visibility === visibility);
+   615→   615→
+   616→   616→  return new Response(JSON.stringify(createApiResponse(true, {
+   617→   617→    programs,
+   618→   618→    total: programs.length,
+   619→   619→    summary: {
+   620→   620→      totalBudget: programs.reduce((sum, p) => sum + p.budget, 0),
+   621→   621→      totalSpent: programs.reduce((sum, p) => sum + p.spent, 0),
+   622→   622→      totalResearchers: programs.reduce((sum, p) => sum + p.researchersCount, 0),
+   623→   623→      totalSubmissions: programs.reduce((sum, p) => sum + p.submissionsCount, 0),
+   624→   624→      totalResolved: programs.reduce((sum, p) => sum + p.resolvedCount, 0),
+   625→   625→    },
+   626→   626→  }, undefined, 'internal', false, requestId)), {
+   627→   627→    status: 200, headers: { 'Content-Type': 'application/json' },
+   628→   628→  });
+   629→   629→}
+   630→   630→
+   631→   631→async function handleCalculateCVSS(request: Request): Promise<Response> {
+   632→   632→  const requestId = generateRequestId();
+   633→   633→
+   634→   634→  try {
+   635→   635→    const body = await request.json() as { metrics?: CVSSMetrics; vector?: string };
+   636→   636→
+   637→   637→    let metrics: CVSSMetrics;
+   638→   638→
+   639→   639→    if (body.vector) {
+   640→   640→      const parsed = parseCVSSVector(body.vector);
+   641→   641→      if (!parsed) {
+   642→   642→        return new Response(JSON.stringify(createApiResponse(false, undefined, {
+   643→   643→          code: 'PARSE_ERROR', message: 'Invalid CVSS vector string format',
+   644→   644→        }, 'internal', false, requestId)), { status: 400, headers: { 'Content-Type': 'application/json' } });
+   645→   645→      }
+   646→   646→      metrics = parsed;
+   647→   647→    } else if (body.metrics) {
+   648→   648→      metrics = body.metrics;
+   649→   649→    } else {
+   650→   650→      return new Response(JSON.stringify(createApiResponse(false, undefined, {
+   651→   651→        code: 'VALIDATION_ERROR', message: 'Either metrics or vector parameter is required',
+   652→   652→      }, 'internal', false, requestId)), { status: 400, headers: { 'Content-Type': 'application/json' } });
+   653→   653→    }
+   654→   654→
+   655→   655→    const result = calculateCVSSBaseScore(metrics);
+   656→   656→
+   657→   657→    // Calculate recommended bounty
+   658→   658→    const bountyInfo = calculateRecommendedBounty(result.baseScore, 'default');
+   659→   659→
+   660→   660→    logger.info('CVSS calculation complete', { score: result.baseScore, severity: result.baseSeverity });
+   661→   661→
+   662→   662→    return new Response(JSON.stringify(createApiResponse(true, {
+   663→   663→      ...result,
+   664→   664→      bountyEstimate: bountyInfo,
+   665→   665→      severityMapping: {
+   666→   666→        critical: 'P1 - Immediate fix required',
+   667→   667→        high: 'P1/P2 - Fix within 7 days',
+   668→   668→        medium: 'P2/P3 - Fix within 30 days',
+   669→   669→        low: 'P3/P4 - Fix in next release',
+   670→   670→        informational: 'No immediate action needed',
+   671→   671→      },
+   672→   672→    }, undefined, 'cvss-calculator', false, requestId)), {
+   673→   673→      status: 200, headers: { 'Content-Type': 'application/json' },
+   674→   674→    });
+   675→   675→  } catch (error) {
+   676→   676→    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+   677→   677→      code: 'CALCULATION_ERROR', message: error instanceof Error ? error.message : 'CVSS calculation failed',
+   678→   678→    }, 'internal', false, requestId)), { status: 500, headers: { 'Content-Type': 'application/json' } });
+   679→   679→  }
+   680→   680→}
+   681→   681→
+   682→   682→async function handleGetSubmissions(request: Request): Promise<Response> {
+   683→   683→  const requestId = generateRequestId();
+   684→   684→  const url = new URL(request.url);
+   685→   685→  const programId = url.searchParams.get('programId');
+   686→   686→  const status = url.searchParams.get('status');
+   687→   687→  const severity = url.searchParams.get('severity');
+   688→   688→
+   689→   689→  let submissions = Array.from(submissionsStore.values());
+   690→   690→  if (programId) submissions = submissions.filter(s => s.programId === programId);
+   691→   691→  if (status) submissions = submissions.filter(s => s.status === status);
+   692→   692→  if (severity) submissions = submissions.filter(s => s.severity === severity);
+   693→   693→
+   694→   694→  submissions.sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
+   695→   695→
+   696→   696→  return new Response(JSON.stringify(createApiResponse(true, {
+   697→   697→    submissions,
+   698→   698→    total: submissions.length,
+   699→   699→    stats: {
+   700→   700→      totalBountyAwarded: submissions.reduce((sum, s) => sum + (s.bountyAwarded || 0), 0),
+   701→   701→      avgResolutionTime: calculateAvgResolutionTime(submissions),
+   702→   702→      acceptanceRate: submissions.length > 0 
+   703→   703→        ? (submissions.filter(s => ['confirmed', 'resolved'].includes(s.status)).length / submissions.length * 100).toFixed(1)
+   704→   704→        : 0,
+   705→   705→    },
+   706→   706→  }, undefined, 'internal', false, requestId)), {
+   707→   707→    status: 200, headers: { 'Content-Type': 'application/json' },
+   708→   708→  });
+   709→   709→}
+   710→   710→
+   711→   711→function calculateAvgResolutionTime(submissions: VulnerabilitySubmission[]): number {
+   712→   712→  const resolved = submissions.filter(s => s.resolvedAt && s.submittedAt);
+   713→   713→  if (resolved.length === 0) return 0;
+   714→   714→
+   715→   715→  const totalTimeMs = resolved.reduce((sum, s) => {
+   716→   716→    return sum + (new Date(s.resolvedAt!).getTime() - new Date(s.submittedAt).getTime());
+   717→   717→  }, 0);
+   718→   718→
+   719→   719→  return Math.round(totalTimeMs / resolved.length / (1000 * 60 * 60) * 10) / 10; // Hours with 1 decimal
+   720→   720→}
+   721→   721→
+   722→   722→async function handleCreateSubmission(request: Request): Promise<Response> {
+   723→   723→  const requestId = generateRequestId();
+   724→   724→
+   725→   725→  try {
+   726→   726→    const body = await request.json() as Partial<VulnerabilitySubmission>;
+   727→   727→
+   728→   728→    // Validate required fields
+   729→   729→    if (!body.programId || !body.title || !body.description || !body.researcherHandle) {
+   730→   730→      return new Response(JSON.stringify(createApiResponse(false, undefined, {
+   731→   731→        code: 'VALIDATION_ERROR', message: 'Required fields: programId, title, description, researcherHandle',
+   732→   732→      }, 'internal', false, requestId)), { status: 400, headers: { 'Content-Type': 'application/json' } });
+   733→   733→    }
+   734→   734→
+   735→   735→    // Calculate CVSS if not provided or recalculate from vector
+   736→   736→    let cvssScore = body.cvssScore || 0;
+   737→   737→    let cvssVector = body.cvssVector || '';
+   738→   738→    let severity = body.severity || 'medium';
+   739→   739→
+   740→   740→    if (body.cvssVector && !body.cvssScore) {
+   741→   741→      const parsed = parseCVSSVector(body.cvssVector);
+   742→   742→      if (parsed) {
+   743→   743→        const result = calculateCVSSBaseScore(parsed);
+   744→   744→        cvssScore = result.baseScore;
+   745→   745→        cvssVector = result.vectorString;
+   746→   746→        severity = cvssToSubmissionSeverity(result.baseScore);
+   747→   747→      }
+   748→   748→    } else if (!body.cvssVector && body.cvssScore) {
+   749→   749→      // Generate approximate vector from score (reverse mapping)
+   750→   750→      cvssVector = generateApproximateVector(body.cvssScore);
+   751→   751→    }
+   752→   752→
+   753→   753→    // Determine priority based on severity
+   754→   754→    const priority = body.priority || cvssToPriority(cvssScore);
+   755→   755→
+   756→   756→    // Calculate estimated bounty
+   757→   757→    const bountyRange = calculateRecommendedBounty(cvssScore, body.category || 'default');
+   758→   758→
+   759→   759→    const submission: VulnerabilitySubmission = {
+   760→   760→      id: generateUUID(),
+   761→   761→      programId: body.programId,
+   762→   762→      programName: programsStore.get(body.programId)?.name || 'Unknown Program',
+   763→   763→      researcherId: body.researcherId || generateUUID(),
+   764→   764→      researcherName: body.researcherName || body.researcherHandle,
+   765→   765→      researcherHandle: body.researcherHandle,
+   766→   766→      title: body.title,
+   767→   767→      description: body.description,
+   768→   768→      category: body.category || 'general',
+   769→   769→      severity: severity as SubmissionSeverity,
+   770→   770→      cvssScore,
+   771→   771→      cvssVector,
+   772→   772→      status: 'new',
+   773→   773→      priority: priority as SubmissionPriority,
+   774→   774→      targetUrl: body.targetUrl || '',
+   775→   775→      proofOfConcept: body.proofOfConcept,
+   776→   776→      stepsToReproduce: body.stepsToReproduce,
+   777→   777→      impact: body.impact || '',
+   778→   778→      affectedComponent: body.affectedComponent || '',
+   779→   779→      submittedAt: new Date().toISOString(),
+   780→   780→      comments: [],
+   781→   781→      attachments: [],
+   782→   782→      bountyAwarded: undefined,
+   783→   783→    };
+   784→   784→
+   785→   785→    submissionsStore.set(submission.id, submission);
+   786→   786→
+   787→   787→    // Update program stats
+   788→   788→    const program = programsStore.get(body.programId);
+   789→   789→    if (program) {
+   790→   790→      program.submissionsCount++;
+   791→   791→    }
+   792→   792→
+   793→   793→    logger.info('New submission created', { submissionId: submission.id, title: submission.title, severity });
+   794→   794→
+   795→   795→    return new Response(JSON.stringify(createApiResponse(true, {
+   796→   796→      submission,
+   797→   797→      estimatedBounty: bountyRange.calculated,
+   798→   798→      expectedTriageTime: programsStore.get(body.programId)?.avgTriageTime || 24,
+   799→   799→    }, undefined, 'internal', false, requestId)), {
+   800→   800→      status: 201, headers: { 'Content-Type': 'application/json' },
+   801→   801→    });
+   802→   802→  } catch (error) {
+   803→   803→    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+   804→   804→      code: 'CREATE_ERROR', message: error instanceof Error ? error.message : 'Failed to create submission',
+   805→   805→    }, 'internal', false, requestId)), { status: 500, headers: { 'Content-Type': 'application/json' } });
+   806→   806→  }
+   807→   807→}
+   808→   808→
+   809→   809→/**
+   810→   810→ * Generate an approximate CVSS vector string from a numeric score
+   811→   811→ */
+   812→   812→function generateApproximateVector(score: number): string {
+   813→   813→  // This is a simplified reverse-mapping - real vectors should be provided
+   814→   814→  if (score >= 9.0) return 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H';
+   815→   815→  if (score >= 7.0) return 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:L/A:L';
+   816→   816→  if (score >= 4.0) return 'CVSS:3.1/AV:N/AC:L/PR:L/UI:R/S:U/C:L/I:L/A:L';
+   817→   817→  return 'CVSS:3.1/AV:A/AC:H/PR:H/UI:R/S:U/C:N/I:N/A:N';
+   818→   818→}
+   819→   819→
+   820→   820→async function handleGetResearcher(request: Request, handle: string): Promise<Response> {
+   821→   821→  const requestId = generateRequestId();
+   822→   822→  const researcher = researchersStore.get(handle);
+   823→   823→
+   824→   824→  if (!researcher) {
+   825→   825→    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+   826→   826→      code: 'NOT_FOUND', message: 'Researcher not found',
+   827→   827→    }, 'internal', false, requestId)), { status: 404, headers: { 'Content-Type': 'application/json' } });
+   828→   828→  }
+   829→   829→
+   830→   830→  // Get researcher's submissions
+   831→   831→  const researcherSubmissions = Array.from(submissionsStore.values())
+   832→   832→    .filter(s => s.researcherHandle === handle);
+   833→   833→
+   834→   834→  return new Response(JSON.stringify(createApiResponse(true, {
+   835→   835→    profile: researcher,
+   836→   836→    stats: {
+   837→   837→      totalEarnings: researcherSubmissions.reduce((sum, s) => sum + (s.bountyAwarded || 0), 0),
+   838→   838→      submissionsCount: researcherSubmissions.length,
+   839→   839→      acceptedCount: researcherSubmissions.filter(s => ['confirmed', 'resolved'].includes(s.status)).length,
+   840→   840→      acceptanceRate: researcherSubmissions.length > 0
+   841→   841→        ? (researcherSubmissions.filter(s => ['confirmed', 'resolved'].includes(s.status)).length / researcherSubmissions.length * 100).toFixed(1)
+   842→   842→        : 0,
+   843→   843→      avgBounty: researcherSubmissions.filter(s => s.bountyAwarded).length > 0
+   844→   844→        ? Math.round(researcherSubmissions.reduce((sum, s) => sum + (s.bountyAwarded || 0), 0) / researcherSubmissions.filter(s => s.bountyAwarded).length)
+   845→   845→        : 0,
+   846→   846→    },
+   847→   847→    recentSubmissions: researcherSubmissions
+   848→   848→      .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime())
+   849→   849→      .slice(0, 5),
+   850→   850→  }, undefined, 'internal', false, requestId)), {
+   851→   851→    status: 200, headers: { 'Content-Type': 'application/json' },
+   852→   852→  });
+   853→   853→}
+   854→   854→
+   855→   855→async function handleDashboard(request: Request): Promise<Response> {
+   856→   856→  const requestId = generateRequestId();
+   857→   857→
+   858→   858→  return new Response(JSON.stringify(createApiResponse(true, {
+   859→   859→    service: SERVICE_NAME,
+   860→   860→    version: '2.0.0',
+   861→   861→    generatedAt: new Date().toISOString(),
+   862→   862→    summary: {
+   863→   863→      activePrograms: Array.from(programsStore.values()).filter(p => p.status === 'active').length,
+   864→   864→      totalPrograms: programsStore.size,
+   865→   865→      totalResearchers: Array.from(researchersStore.values()).length,
+   866→   866→      totalSubmissions: submissionsStore.size,
+   867→   867→      pendingTriage: Array.from(submissionsStore.values()).filter(s => s.status === 'new').length,
+   868→   868→      totalPaidOut: Array.from(submissionsStore.values()).reduce((sum, s) => sum + (s.bountyAwarded || 0), 0),
+   869→   869→    },
+   870→   870→    topResearchers: Array.from(researchersStore.values())
+   871→   871→      .sort((a, b) => b.points - a.points)
+   872→   872→      .slice(0, 10),
+   873→   873→    topProgramsByBounty: Array.from(programsStore.values())
+   874→   874→      .sort((a, b) => (b.maxBounty - b.minBounty) - (a.maxBounty - a.minBounty))
+   875→   875→      .slice(0, 5),
+   876→   876→    apiEndpoints: [
+   877→   877→      { path: '/api/programs', method: 'GET', description: 'List all bounty programs' },
+   878→   878→      { path: '/api/cvss/calculate', method: 'POST', description: 'Calculate CVSS v3.1 score' },
+   879→   879→      { path: '/api/submissions', method: 'GET', description: 'List vulnerability submissions' },
+   880→   880→      { path: '/api/submissions', method: 'POST', description: 'Submit a new vulnerability' },
+   881→   881→      { path: '/api/researchers/:handle', method: 'GET', description: 'Get researcher profile' },
+   882→   882→    ],
+   883→   883→  }, undefined, 'composite', false, requestId)), {
+   884→   884→    status: 200, headers: { 'Content-Type': 'application/json' },
+   885→   885→  });
+   886→   886→}
+   887→   887→
+   888→   888→function handleClearCache(request: Request): Response {
+   889→   889→  const requestId = generateRequestId();
+   890→   890→  cache.clear();
+   891→   891→  return new Response(JSON.stringify(createApiResponse(true, { cleared: true }), undefined, 'internal', false, requestId)), {
+   892→   892→    status: 200, headers: { 'Content-Type': 'application/json' },
+   893→   893→  });
+   894→   894→}
+   895→   895→
+   896→   896→// ============================================================================
+   897→   897→// SERVER SETUP
+   898→   898→// ============================================================================
+   899→   899→
+   900→   900→const server = serve({
+   901→   901→  port: PORT,
+   902→   902→  async fetch(request: Request): Promise<Response> {
+   903→   903→    const url = new URL(request.url);
+   904→   904→    const path = url.pathname;
+   905→   905→    const method = request.method;
+   906→   906→
+   907→   907→    const corsHeaders: Record<string, string> = {
+   908→   908→      'Access-Control-Allow-Origin': '*',
+   909→   909→      'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
+   910→   910→      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+   911→   911→    };
+   912→   912→
+   913→   913→    if (method === 'OPTIONS') {
+   914→   914→      return new Response(null, { status: 204, headers: corsHeaders });
+   915→   915→    }
+   916→   916→
+   917→   917→    try {
+   918→   918→      if ((path === '/' || path === '/health') && method === 'GET') return handleHealth(request);
+   919→   919→      if (path === '/api/dashboard' && method === 'GET') return await handleDashboard(request);
+   920→   920→
+   921→   921→      // Programs
+   922→   922→      if (path === '/api/programs' && method === 'GET') return await handleGetPrograms(request);
+   923→   923→
+   924→   924→      // CVSS Calculator
+   925→   925→      if (path === '/api/cvss/calculate' && method === 'POST') return await handleCalculateCVSS(request);
+   926→   926→
+   927→   927→      // Submissions
+   928→   928→      if (path === '/api/submissions' && method === 'GET') return await handleGetSubmissions(request);
+   929→   929→      if (path === '/api/submissions' && method === 'POST') return await handleCreateSubmission(request);
+   930→   930→
+   931→   931→      // Researchers
+   932→   932→      const researcherMatch = path.match(/^\/api\/researchers\/([^\/]+)$/);
+   933→   933→      if (researcherMatch && method === 'GET') return await handleGetResearcher(request, researcherMatch[1]);
+   934→   934→
+   935→   935→      // Cache
+   936→   936→      if (path === '/api/cache/clear' && method === 'POST') return handleClearCache(request);
+   937→   937→
+   938→   938→      return new Response(JSON.stringify(createApiResponse(false, undefined, {
+   939→   939→        code: 'NOT_FOUND', message: `Endpoint not found: ${method} ${path}`,
+   940→   940→      }, 'internal', false, generateRequestId())), {
+   941→   941→        status: 404, headers: { 'Content-Type': 'application/json', ...corsHeaders },
+   942→   942→      });
+   943→   943→    } catch (error) {
+   944→   944→      logger.error('Unhandled error', error instanceof Error ? error : undefined, { path, method });
+   945→   945→      return new Response(JSON.stringify(createApiResponse(false, undefined, {
+   946→   946→        code: 'INTERNAL_ERROR', message: 'An unexpected error occurred',
+   947→   947→      }, 'internal', false, generateRequestId())), {
+   948→   948→        status: 500, headers: { 'Content-Type': 'application/json', ...corsHeaders },
+   949→   949→      });
+   950→   950→    }
+   951→   951→  },
+   952→   952→});
+   953→   953→
+   954→   954→logger.info(`${SERVICE_NAME} service started`, { port: PORT, version: '2.0.0' });
+   955→   955→console.log(`[BugBountyPortal] Service running on http://localhost:${PORT}`);
+   956→   956→
+   957→   957→export { server, cache, logger as serviceLogger, calculateCVSSBaseScore, parseCVSSVector, calculateRecommendedBounty };
+   958→   958→

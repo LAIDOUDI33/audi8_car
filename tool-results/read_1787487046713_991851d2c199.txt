@@ -1,0 +1,2002 @@
+     1→/**
+     2→ * SECURITI Tunneling Suite
+     3→ * Port: 3121
+     4→ * Purpose: DNS/ICMP Covert Channels & Exfiltration Simulation for Security Audit
+     5→ */
+     6→
+     7→const PORT = 3121;
+     8→
+     9→// ============================================================================
+    10→// TYPES & INTERFACES
+    11→// ============================================================================
+    12→
+    13→interface DNSTunnelConfig {
+    14→  domain: string;
+    15→  encoding: 'base32' | 'base64' | 'hex' | 'binary' | 'txt';
+    16→  maxLabelLength: number;
+    17→  chunkSize: number;
+    18→  prefix?: string;
+    19→}
+    20→
+    21→interface ICMPTunnelConfig {
+    22→  payloadSize: number;
+    23→  encoding: 'raw' | 'base64' | 'xor';
+    24→  xorKey?: number;
+    25→  interval: number;
+    26→}
+    27→
+    28→interface HTTPTunnelConfig {
+    29→  method: 'header' | 'cookie' | 'parameter' | 'user-agent' | 'timestamp';
+    30→  headerName?: string;
+    31→  encoding: 'base64' | 'url' | 'hex' | 'gzip';
+    32→}
+    33→
+    34→interface DetectionResult {
+    35→  type: string;
+    36→  severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
+    37→  confidence: number;
+    38→  description: string;
+    39→  indicators: string[];
+    40→  recommendation: string;
+    41→}
+    42→
+    43→interface TrafficPattern {
+    44→  timestamp: number;
+    45→  protocol: string;
+    46→  sourceIP: string;
+    47→  destIP: string;
+    48→  dataSize: number;
+    49→  flags: string[];
+    50→  metadata: Record<string, any>;
+    51→}
+    52→
+    53→interface TunnelStatistics {
+    54→  totalSimulations: number;
+    55→  dnsTunnelsDetected: number;
+    56→  icmpTunnelsDetected: number;
+    57→  httpTunnelsDetected: number;
+    58→  dgaDomainsDetected: number;
+    59→  averageDetectionConfidence: number;
+    60→  topIndicators: Array<{ name: string; count: number }>;
+    61→  bandwidthEstimates: {
+    62→    dns: { min: number; max: number; avg: number };
+    63→    icmp: { min: number; max: number; avg: number };
+    64→    http: { min: number; max: number; avg: number };
+    65→  };
+    66→}
+    67→
+    68→// ============================================================================
+    69→// DNS TUNNELING MODULE
+    70→// ============================================================================
+    71→
+    72→class DNSTunnelingModule {
+    73→  private static readonly MAX_LABEL_LENGTH = 63;
+    74→  private static readonly MAX_DOMAIN_LENGTH = 253;
+    75→  
+    76→  // Base32 alphabet (DNS-safe)
+    77→  private static readonly BASE32_ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567';
+    78→
+    79→  /**
+    80→   * Encode data for DNS exfiltration using subdomain encoding
+    81→   */
+    82→  static encode(data: string, config: DNSTunnelConfig): { queries: string[]; totalChunks: number; encodedSize: number } {
+    83→    let encoded: string;
+    84→    
+    85→    switch (config.encoding) {
+    86→      case 'base32':
+    87→        encoded = this.toBase32(data);
+    88→        break;
+    89→      case 'base64':
+    90→        encoded = Buffer.from(data).toString('base64').replace(/[=+/]/g, c => 
+    91→          c === '=' ? '' : c === '+' ? '-' : '_'
+    92→        );
+    93→        break;
+    94→      case 'hex':
+    95→        encoded = Buffer.from(data).toString('hex');
+    96→        break;
+    97→      case 'binary':
+    98→        encoded = data.split('').map(c => c.charCodeAt(0).toString(2).padStart(8, '0')).join('');
+    99→        break;
+   100→      case 'txt':
+   101→        encoded = data;
+   102→        break;
+   103→      default:
+   104→        encoded = this.toBase32(data);
+   105→    }
+   106→
+   107→    const chunkSize = config.chunkSize || this.MAX_LABEL_LENGTH - 10;
+   108→    const chunks: string[] = [];
+   109→    
+   110→    for (let i = 0; i < encoded.length; i += chunkSize) {
+   111→      const chunk = encoded.substring(i, i + chunkSize);
+   112→      const seqNum = String(i / chunkSize).padStart(4, '0');
+   113→      const prefix = config.prefix || 'exfil';
+   114→      const subdomain = `${prefix}.${seqNum}.${chunk}`;
+   115→      
+   116→      if (subdomain.length > this.MAX_LABEL_LENGTH) {
+   117→        // Split further if needed
+   118→        const subChunks = this.splitLabel(subdomain);
+   119→        chunks.push(...subChunks.map(s => `${s}.${config.domain}`));
+   120→      } else {
+   121→        chunks.push(`${subdomain}.${config.domain}`);
+   122→      }
+   123→    }
+   124→
+   125→    return {
+   126→      queries: chunks,
+   127→      totalChunks: chunks.length,
+   128→      encodedSize: encoded.length
+   129→    };
+   130→  }
+   131→
+   132→  /**
+   133→   * Decode DNS exfiltration data from subdomain queries
+   134→   */
+   135→  static decode(queries: string[], config: DNSTunnelConfig): { data: string; decodedSize: number; errors: string[] } {
+   136→    const errors: string[] = [];
+   137→    const chunks: Array<{ seq: number; data: string }> = [];
+   138→    const prefix = config.prefix || 'exfil';
+   139→    const domainParts = config.domain.split('.').length;
+   140→
+   141→    for (const query of queries) {
+   142→      try {
+   143→        const parts = query.toLowerCase().split('.');
+   144→        // Remove domain suffix
+   145→        const subdomainParts = parts.slice(0, -domainParts);
+   146→        
+   147→        // Expected format: prefix.seq.data
+   148→        if (subdomainParts[0] !== prefix) {
+   149→          errors.push(`Invalid prefix in query: ${query}`);
+   150→          continue;
+   151→        }
+   152→        
+   153→        const seq = parseInt(subdomainParts[1], 10);
+   154→        if (isNaN(seq)) {
+   155→          errors.push(`Invalid sequence number in query: ${query}`);
+   156→          continue;
+   157→        }
+   158→        
+   159→        const data = subdomainParts.slice(2).join('');
+   160→        chunks.push({ seq, data });
+   161→      } catch (e) {
+   162→        errors.push(`Failed to parse query: ${query}`);
+   163→      }
+   164→    }
+   165→
+   166→    // Sort by sequence and concatenate
+   167→    chunks.sort((a, b) => a.seq - b.seq);
+   168→    let encoded = chunks.map(c => c.data).join('');
+   169→
+   170→    // Decode based on encoding type
+   171→    let decoded: string;
+   172→    try {
+   173→      switch (config.encoding) {
+   174→        case 'base32':
+   175→          decoded = this.fromBase32(encoded);
+   176→          break;
+   177→        case 'base64':
+   178→          // Reverse URL-safe base64
+   179→          encoded = encoded.replace(/[-_]/g, c => c === '-' ? '+' : '/');
+   180→          // Add padding
+   181→          while (encoded.length % 4 !== 0) encoded += '=';
+   182→          decoded = Buffer.from(encoded, 'base64').toString('utf-8');
+   183→          break;
+   184→        case 'hex':
+   185→          decoded = Buffer.from(encoded, 'hex').toString('utf-8');
+   186→          break;
+   187→        case 'binary':
+   188→          decoded = encoded.match(/.{8}/g)?.map(b => String.fromCharCode(parseInt(b, 2))).join('') || '';
+   189→          break;
+   190→        case 'txt':
+   191→          decoded = encoded;
+   192→          break;
+   193→        default:
+   194→          decoded = this.fromBase32(encoded);
+   195→      }
+   196→    } catch (e) {
+   197→      errors.push(`Decoding error: ${e instanceof Error ? e.message : 'Unknown error'}`);
+   198→      decoded = encoded;
+   199→    }
+   200→
+   201→    return {
+   202→      data: decoded,
+   203→      decodedSize: decoded.length,
+   204→      errors
+   205→    };
+   206→  }
+   207→
+   208→  /**
+   209→   * Simulate DNS tunnel with realistic traffic patterns
+   210→   */
+   211→  static simulate(config: {
+   212→    dataSize: number;
+   213→    domain: string;
+   214→    encoding: string;
+   215→    interval?: number;
+   216→    noiseRatio?: number;
+   217→  }): {
+   218→    simulationId: string;
+   219→    duration: number;
+   220→    totalQueries: number;
+   221→    estimatedBandwidth: number;
+   222→    trafficPattern: TrafficPattern[];
+   223→    detectionRisk: string;
+   224→    indicators: string[];
+   225→  } {
+   226→    const testData = this.generateTestData(config.dataSize);
+   227→    const tunnelConfig: DNSTunnelConfig = {
+   228→      domain: config.domain,
+   229→      encoding: config.encoding as DNSTunnelConfig['encoding'],
+   230→      maxLabelLength: 63,
+   231→      chunkSize: 50
+   232→    };
+   233→
+   234→    const encoded = this.encode(testData, tunnelConfig);
+   235→    const interval = config.interval || 100; // ms between queries
+   236→    const duration = (encoded.totalChunks * interval) / 1000; // seconds
+   237→    
+   238→    // Generate traffic pattern
+   239→    const trafficPattern: TrafficPattern[] = [];
+   240→    const baseTime = Date.now();
+   241→    
+   242→    for (let i = 0; i < Math.min(encoded.totalChunks, 100); i++) {
+   243→      const hasNoise = Math.random() < (config.noiseRatio || 0.2);
+   244→      trafficPattern.push({
+   245→        timestamp: baseTime + (i * interval),
+   246→        protocol: 'DNS',
+   247→        sourceIP: `192.168.1.${Math.floor(Math.random() * 254) + 1}`,
+   248→        destIP: config.domain.includes('evil') ? '93.184.216.34' : '8.8.8.8',
+   249→        dataSize: encoded.queries[i]?.length || 50,
+   250→        flags: hasNoise ? ['NOISE'] : ['TUNNEL'],
+   251→        metadata: {
+   252→          queryType: hasNoise ? 'A' : 'TXT',
+   253→          queryName: encoded.queries[i] || `chunk${i}.${config.domain}`,
+   254→          responseCode: hasNoise ? 'NXDOMAIN' : 'NOERROR'
+   255→        }
+   256→      });
+   257→    }
+   258→
+   259→    // Calculate detection risk based on patterns
+   260→    const avgQueryLength = encoded.queries.reduce((sum, q) => sum + q.length, 0) / encoded.queries.length;
+   261→    const detectionRisk = avgQueryLength > 40 ? 'HIGH' : avgQueryLength > 25 ? 'MEDIUM' : 'LOW';
+   262→
+   263→    return {
+   264→      simulationId: `DNS-SIM-${Date.now()}`,
+   265→      duration: Math.round(duration),
+   266→      totalQueries: encoded.totalQueries,
+   267→      estimatedBandwidth: Math.round((config.dataSize / duration) * 1000), // bytes/sec
+   268→      trafficPattern,
+   269→      detectionRisk,
+   270→      indicators: this.detectTunnelIndicators(trafficPattern)
+   271→    };
+   272→  }
+   273→
+   274→  /**
+   275→   * Detect DNS tunnel indicators in traffic
+   276→   */
+   277→  static detectTunnelIndicators(patterns: TrafficPattern[]): string[] {
+   278→    const indicators: string[] = [];
+   279→    
+   280→    // Check for long query names
+   281→    const longQueries = patterns.filter(p => p.dataSize > 50);
+   282→    if (longQueries.length > patterns.length * 0.3) {
+   283→      indicators.push(`High ratio of long queries (${longQueries.length}/${patterns.length})`);
+   284→    }
+   285→
+   286→    // Check for low entropy domains (DGA-like)
+   287→    const domains = patterns.map(p => p.metadata?.queryName || '');
+   288→    const uniqueDomains = new Set(domains);
+   289→    if (uniqueDomains.size > patterns.length * 0.8 && patterns.length > 20) {
+   290→      indicators.push('High uniqueness in query names (possible DGA or tunnel)');
+   291→    }
+   292→
+   293→    // Check for TXT record abuse
+   294→    const txtQueries = patterns.filter(p => p.metadata?.queryType === 'TXT');
+   295→    if (txtQueries.length > patterns.length * 0.2) {
+   296→      indicators.push(`Unusual TXT record usage (${txtQueries.length} queries)`);
+   297→    }
+   298→
+   299→    // Check for consistent timing
+   300→    if (patterns.length >= 5) {
+   301→      const intervals: number[] = [];
+   302→      for (let i = 1; i < patterns.length; i++) {
+   303→        intervals.push(patterns[i].timestamp - patterns[i-1].timestamp);
+   304→      }
+   305→      const avgInterval = intervals.reduce((a, b) => a + b, 0) / intervals.length;
+   306→      const variance = intervals.reduce((sum, i) => sum + Math.pow(i - avgInterval, 2), 0) / intervals.length;
+   307→      
+   308→      if (variance < avgInterval * 0.1) {
+   309→        indicators.push('Suspiciously consistent query timing (automated tunnel)');
+   310→      }
+   311→    }
+   312→
+   313→    // Check for base32/base64 patterns
+   314→    const basePatterns = patterns.filter(p => {
+   315→      const name = p.metadata?.queryName || '';
+   316→      return /^[a-z0-9]{20,}$/i.test(name.replace(/\./g, ''));
+   317→    });
+   318→    if (basePatterns.length > patterns.length * 0.5) {
+   319→      indicators.push('Encoded data patterns detected in queries');
+   320→    }
+   321→
+   322→    return indicators;
+   323→  }
+   324→
+   325→  /**
+   326→   * DNS over HTTPS (DoH) tunnel analysis
+   327→   */
+   328→  static analyzeDoH(request: {
+   329→    url: string;
+   330→    method: string;
+   331→    headers: Record<string, string>;
+   332→    body?: string;
+   333→  }): DetectionResult[] {
+   334→    const results: DetectionResult[] = [];
+   335→    const url = request.url.toLowerCase();
+   336→
+   337→    // Check for DoH endpoints
+   338→    const dohEndpoints = [
+   339→      'dns.google.com/resolve',
+   340→      'cloudflare-dns.com/dns-query',
+   341→      'dns.quad9.net:5053/dns-query'
+   342→    ];
+   343→    
+   344→    if (dohEndpoints.some(ep => url.includes(ep))) {
+   345→      // Analyze DoH request for tunnel indicators
+   346→      const body = request.body || '';
+   347→      
+   348→      if (body.length > 500) {
+   349→        results.push({
+   350→          type: 'doh-large-payload',
+   351→          severity: 'high',
+   352→          confidence: 75,
+   353→          description: 'Large payload in DoH request',
+   354→          indicators: [`Body size: ${body.length} bytes`],
+   355→          recommendation: 'Inspect DoH payloads for encoded data'
+   356→        });
+   357→      }
+   358→
+   359→      // Check for unusual DNS record types being requested
+   360→      if (url.includes('type=TXT') || url.includes('type=AAAA') || body.includes('"type":16')) {
+   361→        results.push({
+   362→          type: 'doh-unusual-record-type',
+   363→          severity: 'medium',
+   364→          confidence: 60,
+   365→          description: 'Unusual DNS record type via DoH',
+   366→          indicators: ['TXT or AAAA record requests over DoH'],
+   367→          recommendation: 'Monitor for data exfiltration via TXT records'
+   368→        });
+   369→      }
+   370→    }
+   371→
+   372→    return results;
+   373→  }
+   374→
+   375→  /**
+   376→   * Domain Generation Algorithm (DGA) Detection
+   377→   */
+   378→  static checkDGA(domain: string): {
+   379→    isDGA: boolean;
+   380→    confidence: number;
+   381→    algorithm?: string;
+   382→    characteristics: string[];
+   383→    score: number;
+   384→  } {
+   385→    const lowerDomain = domain.toLowerCase().split('.')[0];
+   386→    const characteristics: string[] = [];
+   387→    let score = 0;
+   388→
+   389→    // Length analysis
+   390→    if (lowerDomain.length > 15) {
+   391→      characteristics.push('Unusually long domain name');
+   392→      score += 15;
+   393→    }
+   394→    if (lowerDomain.length < 4) {
+   395→      characteristics.push('Very short domain name');
+   396→      score += 10;
+   397→    }
+   398→
+   399→    // Character distribution analysis
+   400→    const charFreq: Record<string, number> = {};
+   401→    for (const char of lowerDomain) {
+   402→      charFreq[char] = (charFreq[char] || 0) + 1;
+   403→    }
+   404→    const uniqueChars = Object.keys(charFreq).length;
+   405→    const totalChars = lowerDomain.length;
+   406→    const entropy = this.calculateEntropy(lowerDomain);
+   407→
+   408→    if (entropy > 4.0) {
+   409→      characteristics.push('High character entropy (random-looking)');
+   410→      score += 25;
+   411→    }
+   412→    if (uniqueChars / totalChars > 0.7) {
+   413→      characteristics.push('High character diversity');
+   414→      score += 15;
+   415→    }
+   416→
+   417→    // Vowel/consonant ratio analysis
+   418→    const vowels = (lowerDomain.match(/[aeiou]/g) || []).length;
+   419→    const consonants = lowerDomain.length - vowels;
+   420→    const vowelRatio = vowels / (consonants || 1);
+   421→
+   422→    if (vowelRatio < 0.2 || vowelRatio > 0.8) {
+   423→      characteristics.push('Abnormal vowel/consonant ratio');
+   424→      score += 20;
+   425→    }
+   426→
+   427→    // Common DGA pattern detection
+   428→    const dgaPatterns = [
+   429→      { pattern: /^[a-z]{12,20}\.(com|net|org|ru|tk)$/i, algo: 'Simple DGA', weight: 30 },
+   430→      { pattern: /^[a-z0-9]{16,30}\.[a-z]{2,3}$/i, algo: 'Alphanumeric DGA', weight: 35 },
+   431→      { pattern: /^([a-z])\1{3,}/i, algo: 'Repeating char DGA', weight: 25 },
+   432→      { pattern: /^[a-z]*[0-9]+[a-z]*[0-9]+[a-z]*$/i, algo: 'Embedded numbers DGA', weight: 20 }
+   433→    ];
+   434→
+   435→    let matchedAlgo: string | undefined;
+   436→    for (const dga of dgaPatterns) {
+   437→      if (dga.pattern.test(domain)) {
+   438→        characteristics.push(`Matches ${dga.algo} pattern`);
+   439→        score += dga.weight;
+   440→        matchedAlgo = dga.algo;
+   441→      }
+   442→    }
+   443→
+   444→    // Dictionary check (simplified - would use wordlist in production)
+   445→    const commonWords = ['the', 'and', 'for', 'are', 'but', 'not', 'you', 'all', 'can', 'her', 'was', 'one', 'our', 'out'];
+   446→    const containsWord = commonWords.some(word => lowerDomain.includes(word));
+   447→    if (!containsWord && lowerDomain.length > 6) {
+   448→      characteristics.push('No dictionary words found');
+   449→      score += 10;
+   450→    }
+   451→
+   452→    // TLD analysis
+   453→    const suspiciousTLDs = ['tk', 'ml', 'ga', 'cf', 'gq', 'pw', 'top', 'xyz', 'click', 'download'];
+   454→    const tld = domain.split('.').pop()?.toLowerCase() || '';
+   455→    if (suspiciousTLDs.includes(tld)) {
+   456→      characteristics.push(`Suspicious TLD: .${tld}`);
+   457→      score += 15;
+   458→    }
+   459→
+   460→    // Final determination
+   461→    const isDGA = score >= 50;
+   462→    const confidence = Math.min(95, Math.max(5, score));
+   463→
+   464→    return {
+   465→      isDGA,
+   466→      confidence,
+   467→      algorithm: matchedAlgo,
+   468→      characteristics,
+   469→      score
+   470→    };
+   471→  }
+   472→
+   473→  /**
+   474→   * Fast Flux Detection
+   475→   */
+   476→  static detectFastFlux(lookups: Array<{ domain: string; ips: string[]; timestamp: number }>): {
+   477→    isFastFlux: boolean;
+   478→    confidence: number;
+   479→    characteristics: string[];
+   480→    ipRotationRate: number;
+   481→    asnDiversity: number;
+   482→  } {
+   483→    if (lookups.length < 3) {
+   484→      return {
+   485→        isFastFlux: false,
+   486→        confidence: 0,
+   487→        characteristics: ['Insufficient data for analysis'],
+   488→        ipRotationRate: 0,
+   489→        asnDiversity: 0
+   490→      };
+   491→    }
+   492→
+   493→    const allIps = lookups.flatMap(l => l.ips);
+   494→    const uniqueIps = new Set(allIps);
+   495→    const characteristics: string[] = [];
+   496→    let score = 0;
+   497→
+   498→    // IP rotation rate
+   499→    const ipRotationRate = uniqueIps.size / lookups.length;
+   500→    if (ipRotationRate > 0.5) {
+   501→      characteristics.push(`High IP rotation (${uniqueIps.size} unique IPs across ${lookups.length} lookups)`);
+   502→      score += 30;
+   503→    }
+   504→
+   505→    // Time-based analysis
+   506→    const sortedLookups = [...lookups].sort((a, b) => a.timestamp - b.timestamp);
+   507→    const timeSpan = sortedLookups[sortedLookups.length - 1].timestamp - sortedLookups[0].timestamp;
+   508→    const ipsPerMinute = uniqueIps.size / (timeSpan / 60000 || 1);
+   509→
+   510→    if (ipsPerMinute > 2) {
+   511→      characteristics.push(`Rapid IP changes (${ipsPerMinute.toFixed(1)} new IPs/min)`);
+   512→      score += 25;
+   513→    }
+   514→
+   515→    // Geographic diversity (simulated by IP range analysis)
+   516→    const firstOctets = new Set(allIps.map(ip => ip.split('.')[0]));
+   517→    if (firstOctets.size > 3) {
+   518→      characteristics.push(`Multiple A-class networks involved (${firstOctets.size})`);
+   519→      score += 20;
+   520→    }
+   521→
+   522→    // ASN diversity (simulated)
+   523→    const asnDiversity = Math.min(firstOctets.size * 0.3, 1);
+   524→    if (asnDiversity > 0.5) {
+   525→      characteristics.push('High AS diversity (possible botnet)');
+   526→      score += 15;
+   527→    }
+   528→
+   529→    // Check for compromised host patterns (dynamic IPs)
+   530→    const ispPatterns = /(dsl|cable|dhcp|dynamic|pool|ppp)/i;
+   531→    const dynamicIps = allIps.filter(ip => ispPatterns.test(ip)); // Simplified
+   532→    if (dynamicIps.length > allIps.length * 0.3) {
+   533→      characteristics.push('Many IPs appear to be from dynamic/dhcp pools');
+   534→      score += 20;
+   535→    }
+   536→
+   537→    const isFastFlux = score >= 50;
+   538→    const confidence = Math.min(95, score);
+   539→
+   540→    return {
+   541→      isFastFlux,
+   542→      confidence,
+   543→      characteristics,
+   544→      ipRotationRate,
+   545→      asnDiversity
+   546→    };
+   547→  }
+   548→
+   549→  // Helper methods
+   550→  private static toBase32(data: string): string {
+   551→    const bytes = Buffer.from(data);
+   552→    const bits: string[] = [];
+   553→    
+   554→    for (const byte of bytes) {
+   555→      bits.push(byte.toString(2).padStart(8, '0'));
+   556→    }
+   557→    
+   558→    const allBits = bits.join('');
+   559→    const result: string[] = [];
+   560→    
+   561→    for (let i = 0; i < allBits.length; i += 5) {
+   562→      const chunk = allBits.substring(i, i + 5).padEnd(5, '0');
+   563→      result.push(this.BASE32_ALPHABET[parseInt(chunk, 2)]);
+   564→    }
+   565→    
+   566→    return result.join('');
+   567→  }
+   568→
+   569→  private static fromBase32(data: string): string {
+   570→    const bits: string[] = [];
+   571→    
+   572→    for (const char of data.toLowerCase()) {
+   573→      const index = this.BASE32_ALPHABET.indexOf(char);
+   574→      if (index !== -1) {
+   575→        bits.push(index.toString(2).padStart(5, '0'));
+   576→      }
+   577→    }
+   578→    
+   579→    const allBits = bits.join('');
+   580→    const bytes: number[] = [];
+   581→    
+   582→    for (let i = 0; i < allBits.length; i += 8) {
+   583→      const byte = allBits.substring(i, i + 8);
+   584→      if (byte.length === 8) {
+   585→        bytes.push(parseInt(byte, 2));
+   586→      }
+   587→    }
+   588→    
+   589→    return Buffer.from(bytes).toString('utf-8');
+   590→  }
+   591→
+   592→  private static splitLabel(label: string): string[] {
+   593→    const labels: string[] = [];
+   594→    while (label.length > 0) {
+   595→      labels.push(label.substring(0, this.MAX_LABEL_LENGTH));
+   596→      label = label.substring(this.MAX_LABEL_LENGTH);
+   597→    }
+   598→    return labels;
+   599→  }
+   600→
+   601→  private static generateTestData(size: number): string {
+   602→    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 !@#$%^&*()';
+   603→    let result = '';
+   604→    for (let i = 0; i < size; i++) {
+   605→      result += chars[Math.floor(Math.random() * chars.length)];
+   606→    }
+   607→    return result;
+   608→  }
+   609→
+   610→  private static calculateEntropy(str: string): number {
+   611→    const freq: Record<string, number> = {};
+   612→    for (const char of str) {
+   613→      freq[char] = (freq[char] || 0) + 1;
+   614→    }
+   615→    
+   616→    let entropy = 0;
+   617→    const len = str.length;
+   618→    for (const count of Object.values(freq)) {
+   619→      const p = count / len;
+   620→      entropy -= p * Math.log2(p);
+   621→    }
+   622→    
+   623→    return entropy;
+   624→  }
+   625→}
+   626→
+   627→// ============================================================================
+   628→// ICMP TUNNELING MODULE
+   629→// ============================================================================
+   630→
+   631→class ICMPTunnelingModule {
+   632→  private static readonly MAX_ICMP_PAYLOAD = 1472; // Max payload for ICMP
+   633→
+   634→  /**
+   635→   * Encode data into ICMP payload format
+   636→   */
+   637→  static encode(data: string, config: ICMPTunnelConfig): {
+   638→    packets: Array<{
+   639→      sequence: number;
+   640→      payload: string;
+   641→      payloadHex: string;
+   642→      size: number;
+   643→    }>;
+   644→    totalPackets: number;
+   645→    overhead: number;
+   646→  } {
+   647→    let encoded: Buffer;
+   648→    
+   649→    switch (config.encoding) {
+   650→      case 'base64':
+   651→        encoded = Buffer.from(Buffer.from(data).toString('base64'));
+   652→        break;
+   653→      case 'xor': {
+   654→        const key = config.xorKey || 0x42;
+   655→        const buf = Buffer.from(data);
+   656→        encoded = Buffer.alloc(buf.length);
+   657→        for (let i = 0; i < buf.length; i++) {
+   658→          encoded[i] = buf[i] ^ key;
+   659→        }
+   660→        break;
+   661→      }
+   662→      case 'raw':
+   663→      default:
+   664→        encoded = Buffer.from(data);
+   665→    }
+   666→
+   667→    const payloadSize = Math.min(config.payloadSize, this.MAX_ICMP_PAYLOAD);
+   668→    const packets: Array<{
+   669→      sequence: number;
+   670→      payload: string;
+   671→      payloadHex: string;
+   672→      size: number;
+   673→    }> = [];
+   674→
+   675→    for (let i = 0; i < encoded.length; i += payloadSize) {
+   676→      const chunk = encoded.subarray(i, i + payloadSize);
+   677→      packets.push({
+   678→        sequence: Math.floor(i / payloadSize),
+   679→        payload: chunk.toString('latin1'),
+   680→        payloadHex: chunk.toString('hex'),
+   681→        size: chunk.length
+   682→      });
+   683→    }
+   684→
+   685→    return {
+   686→      packets,
+   687→      totalPackets: packets.length,
+   688→      overhead: packets.length * 8 + 28 // ICMP header per packet
+   689→    };
+   690→  }
+   691→
+   692→  /**
+   693→   * Analyze ICMP traffic for tunnel detection
+   694→   */
+   695→  static analyze(packets: Array<{
+   696→    type: number;
+   697→    code: number;
+   698→    payloadSize: number;
+   699→    payloadHex: string;
+   700→    timestamp: number;
+   701→    srcIp: string;
+   702→    dstIp: string;
+   703→  }>): {
+   704→    isTunnel: boolean;
+   705→    confidence: number;
+   706→    tunnelType: string;
+   707→    findings: DetectionResult[];
+   708→    statistics: {
+   709→      totalPackets: number;
+   710→      avgPayloadSize: number;
+   711→      maxPayloadSize: number;
+   712→      payloadSizeVariance: number;
+   713→      packetFrequency: number;
+   714→      uniqueDestinations: number;
+   715→      dataDensity: number;
+   716→    };
+   717→    recommendations: string[];
+   718→  } {
+   719→    const findings: DetectionResult[] = [];
+   720→    const recommendations: string[] = [];
+   721→    let tunnelScore = 0;
+   722→
+   723→    // Basic statistics
+   724→    const totalPackets = packets.length;
+   725→    const payloadSizes = packets.map(p => p.payloadSize);
+   726→    const avgPayloadSize = payloadSizes.reduce((a, b) => a + b, 0) / totalPackets;
+   727→    const maxPayloadSize = Math.max(...payloadSizes);
+   728→    const variance = payloadSizes.reduce((sum, s) => sum + Math.pow(s - avgPayloadSize, 2), 0) / totalPackets;
+   729→
+   730→    // Packet frequency analysis
+   731→    const timestamps = packets.map(p => p.timestamp).sort((a, b) => a - b);
+   732→    let packetFrequency = 0;
+   733→    if (timestamps.length > 1) {
+   734→      const intervals: number[] = [];
+   735→      for (let i = 1; i < timestamps.length; i++) {
+   736→        intervals.push(timestamps[i] - timestamps[i-1]);
+   737→      }
+   738→      packetFrequency = 1000 / (intervals.reduce((a, b) => a + b, 0) / intervals.length);
+   739→    }
+   740→
+   741→    const uniqueDestinations = new Set(packets.map(p => p.dstIp)).size;
+   742→
+   743→    // Data density (ratio of non-zero bytes)
+   744→    const dataDensity = packets.reduce((sum, p) => {
+   745→      const hex = p.payloadHex;
+   746→      const nonZero = (hex.match(/[^00]/g) || []).length;
+   747→      return sum + (nonZero / hex.length);
+   748→    }, 0) / totalPackets;
+   749→
+   750→    // Detection checks
+   751→
+   752→    // 1. Payload size anomaly detection
+   753→    if (avgPayloadSize > 100) {
+   754→      findings.push({
+   755→        type: 'icmp-large-payload',
+   756→        severity: 'high',
+   757→        confidence: Math.min(90, 50 + avgPayloadSize / 10),
+   758→        description: 'Unusually large ICMP payloads detected',
+   759→        indicators: [`Average payload: ${avgPayloadSize.toFixed(1)} bytes`, `Max payload: ${maxPayloadSize} bytes`],
+   760→        recommendation: 'Normal ping payloads are typically under 100 bytes'
+   761→      });
+   762→      tunnelScore += 30;
+   763→    }
+   764→
+   765→    // 2. Consistent large payloads (ptunnel-style)
+   766→    const largePackets = packets.filter(p => p.payloadSize > 500).length;
+   767→    if (largePackets > totalPackets * 0.5) {
+   768→      findings.push({
+   769→        type: 'icmp-ptunnel-pattern',
+   770→        severity: 'critical',
+   771→        confidence: 85,
+   772→        description: 'ptunnel-style tunneling pattern detected',
+   773→        indicators: [`${largePackets}/${totalPackets} packets with large payloads`, 'Consistent payload sizes suggest tunneling'],
+   774→        recommendation: 'This pattern is characteristic of ICMP tunnel tools like ptunnel or icmptunnel'
+   775→      });
+   776→      tunnelScore += 40;
+   777→    }
+   778→
+   779→    // 3. Frequency analysis (regular intervals suggest automation)
+   780→    if (packetFrequency > 5 && totalPackets > 10) {
+   781→      findings.push({
+   782→        type: 'icmp-high-frequency',
+   783→        severity: 'medium',
+   784→        confidence: 65,
+   785→        description: 'High-frequency ICMP traffic detected',
+   786→        indicators: [`~${packetFrequency.toFixed(1)} packets/second`, `${totalPackets} total packets`],
+   787→        recommendation: 'Automated tunneling tools often send packets at regular intervals'
+   788→      });
+   789→      tunnelScore += 20;
+   790→    }
+   791→
+   792→    // 4. Bidirectional traffic check (echo request + reply)
+   793→    const echoRequests = packets.filter(p => p.type === 8).length;
+   794→    const echoReplies = packets.filter(p => p.type === 0).length;
+   795→    if (echoRequests > 0 && echoReplies > 0 && Math.abs(echoRequests - echoReplies) < 5) {
+   796→      findings.push({
+   797→        type: 'icmp-bidirectional',
+   798→        severity: 'high',
+   799→        confidence: 75,
+   800→        description: 'Bidirectional ICMP traffic pattern',
+   801→        indicators: [`${echoRequests} echo requests`, `${echoReplies} echo replies`],
+   802→        recommendation: 'Bidirectional ICMP with data suggests tunnel handshake'
+   803→      });
+   804→      tunnelScore += 25;
+   805→    }
+   806→
+   807→    // 5. Data density analysis
+   808→    if (dataDensity > 0.6) {
+   809→      findings.push({
+   810→        type: 'icmp-data-density',
+   811→        severity: 'medium',
+   812→        confidence: 60,
+   813→        description: 'High data density in ICMP payloads',
+   814→        indicators: [`Data density: ${(dataDensity * 100).toFixed(1)}%`],
+   815→        recommendation: 'Normal ICMP packets have mostly zero-filled payloads'
+   816→      });
+   817→      tunnelScore += 15;
+   818→    }
+   819→
+   820→    // 6. Encrypted payload detection (high entropy)
+   821→    const avgEntropy = packets.reduce((sum, p) => {
+   822→      return sum + this.calculateEntropy(p.payloadHex);
+   823→    }, 0) / totalPackets;
+   824→
+   825→    if (avgEntropy > 5.5) {
+   826→      findings.push({
+   827→        type: 'icmp-encrypted-payload',
+   828→        severity: 'high',
+   829→        confidence: 70,
+   830→        description: 'Possible encrypted data in ICMP payloads',
+   831→        indicators: [`Average entropy: ${avgEntropy.toFixed(2)} bits/byte`],
+   832→        recommendation: 'High entropy suggests encrypted or compressed data'
+   833→      });
+   834→      tunnelScore += 25;
+   835→    }
+   836→
+   837→    // 7. ICMP redirect detection
+   838→    const redirects = packets.filter(p => p.type === 5).length;
+   839→    if (redirects > 0) {
+   840→      findings.push({
+   841→        type: 'icmp-redirect',
+   842→        severity: 'critical',
+   843→        confidence: 80,
+   844→        description: 'ICMP redirect messages detected',
+   845→        indicators: [`${redirects} redirect messages`],
+   846→        recommendation: 'ICMP redirects can be used for MITM attacks or routing manipulation'
+   847→      });
+   848→      tunnelScore += 20;
+   849→      recommendations.push('Block ICMP redirects at firewall level');
+   850→    }
+   851→
+   852→    // Determine tunnel type
+   853→    let tunnelType = 'none';
+   854→    if (tunnelScore >= 70) {
+   855→      tunnelType = avgEntropy > 5.5 ? 'encrypted-tunnel' : 'plaintext-tunnel';
+   856→    } else if (tunnelScore >= 40) {
+   857→      tunnelType = 'suspected-exfil';
+   858→    }
+   859→
+   860→    // Generate recommendations
+   861→    if (tunnelScore >= 40) {
+   862→      recommendations.push('Implement deep packet inspection for ICMP');
+   863→      recommendations.push('Consider blocking ICMP except for essential diagnostics');
+   864→      recommendations.push('Set up alerts for large ICMP payloads (>100 bytes)');
+   865→      if (avgEntropy > 5.5) {
+   866→        recommendations.push('Investigate high-entropy ICMP payloads as potential encrypted tunnels');
+   867→      }
+   868→    }
+   869→
+   870→    return {
+   871→      isTunnel: tunnelScore >= 50,
+   872→      confidence: Math.min(95, tunnelScore),
+   873→      tunnelType,
+   874→      findings,
+   875→      statistics: {
+   876→        totalPackets,
+   877→        avgPayloadSize: Math.round(avgPayloadSize),
+   878→        maxPayloadSize,
+   879→        payloadSizeVariance: Math.round(variance),
+   880→        packetFrequency: Math.round(packetFrequency),
+   881→        uniqueDestinations,
+   882→        dataDensity: Math.round(dataDensity * 100) / 100
+   883→      },
+   884→      recommendations
+   885→    };
+   886→  }
+   887→
+   888→  /**
+   889→   * Generate test ICMP payload
+   890→   */
+   891→  static generateTestPayload(config: {
+   892→    size: number;
+   893→    pattern: 'random' | 'sequential' | 'repeat' | 'ascii';
+   894→    fillByte?: number;
+   895→  }): string {
+   896→    const size = Math.min(config.size, this.MAX_ICMP_PAYLOAD);
+   897→    let payload: Buffer;
+   898→
+   899→    switch (config.pattern) {
+   900→      case 'random':
+   901→        payload = Buffer.from(Array(size).fill(0).map(() => Math.floor(Math.random() * 256)));
+   902→        break;
+   903→      case 'sequential':
+   904→        payload = Buffer.from(Array(size).fill(0).map((_, i) => i % 256));
+   905→        break;
+   906→      case 'repeat':
+   907→        payload = Buffer.alloc(size, config.fillByte || 0x41);
+   908→        break;
+   909→      case 'ascii':
+   910→        payload = Buffer.from(''.padStart(size, 'A').split('').map((_, i) => 
+   911→          ((i % 26) + 65) // A-Z repeating
+   912→        ));
+   913→        break;
+   914→      default:
+   915→        payload = Buffer.alloc(size);
+   916→    }
+   917→
+   918→    return payload.toString('hex');
+   919→  }
+   920→
+   921→  private static calculateEntropy(hexStr: string): number {
+   922→    const bytes: number[] = [];
+   923→    for (let i = 0; i < hexStr.length; i += 2) {
+   924→      bytes.push(parseInt(hexStr.substring(i, i + 2), 16));
+   925→    }
+   926→
+   927→    const freq: Record<number, number> = {};
+   928→    for (const byte of bytes) {
+   929→      freq[byte] = (freq[byte] || 0) + 1;
+   930→    }
+   931→
+   932→    let entropy = 0;
+   933→    const len = bytes.length;
+   934→    if (len === 0) return 0;
+   935→
+   936→    for (const count of Object.values(freq)) {
+   937→      const p = count / len;
+   938→      if (p > 0) {
+   939→        entropy -= p * Math.log2(p);
+   940→      }
+   941→    }
+   942→
+   943→    return entropy;
+   944→  }
+   945→}
+   946→
+   947→// ============================================================================
+   948→// HTTP COVERT CHANNEL MODULE
+   949→// ============================================================================
+   950→
+   951→class HTTPCovertChannelModule {
+   952→  /**
+   953→   * Simulate HTTP header exfiltration
+   954→   */
+   955→  static encodeInHeaders(data: string, config: HTTPTunnelConfig): {
+   956→    headers: Record<string, string>;
+   957→    requests: number;
+   958→    method: string;
+   959→  } {
+   960→    let encoded: string;
+   961→    
+   962→    switch (config.encoding) {
+   963→      case 'base64':
+   964→        encoded = Buffer.from(data).toString('base64');
+   965→        break;
+   966→      case 'url':
+   967→        encoded = encodeURIComponent(data);
+   968→        break;
+   969→      case 'hex':
+   970→        encoded = Buffer.from(data).toString('hex');
+   971→        break;
+   972→      case 'gzip':
+   973→        // Simulate gzip (in real implementation would compress)
+   974→        encoded = Buffer.from(data).toString('base64');
+   975→        break;
+   976→      default:
+   977→        encoded = Buffer.from(data).toString('base64');
+   978→    }
+   979→
+   980→    const headers: Record<string, string> = {};
+   981→    const maxHeaderSize = 4000; // Typical max header value size
+   982→    const headerName = config.headerName || 'X-Requested-With';
+   983→    
+   984→    if (encoded.length <= maxHeaderSize) {
+   985→      headers[headerName] = encoded;
+   986→      return { headers, requests: 1, method: config.method };
+   987→    }
+   988→
+   989→    // Split across multiple headers/requests
+   990→    const chunks = Math.ceil(encoded.length / maxHeaderSize);
+   991→    const resultHeaders: Record<string, string> = {};
+   992→    
+   993→    for (let i = 0; i < chunks; i++) {
+   994→      const chunk = encoded.substring(i * maxHeaderSize, (i + 1) * maxHeaderSize);
+   995→      resultHeaders[`${headerName}-${i}`] = chunk;
+   996→    }
+   997→
+   998→    return { headers: resultHeaders, requests: chunks, method: config.method };
+   999→  }
+  1000→
+  1001→  /**
+  1002→   * Cookie-based data hiding simulation
+  1003→   */
+  1004→  static encodeInCookies(data: string, options: {
+  1005→    domain: string;
+  1006→    cookieNames?: string[];
+  1007→    maxCookieSize?: number;
+  1008→  }): {
+  1009→    cookies: Array<{ name: string; value: string; domain: string }>;
+  1010→    totalSize: number;
+  1011→    cookieCount: number;
+  1012→  } {
+  1013→    const encoded = Buffer.from(data).toString('base64');
+  1014→    const maxSize = options.maxCookieSize || 4000;
+  1015→    const cookieNames = options.cookieNames || [
+  1016→      '__utma', '__utmz', '_ga', '_gid', 'session_id', 
+  1017→      'csrf_token', 'pref', 'tracking_id'
+  1018→    ];
+  1019→
+  1020→    const cookies: Array<{ name: string; value: string; domain: string }> = [];
+  1021→    let remaining = encoded;
+  1022→    let cookieIndex = 0;
+  1023→
+  1024→    while (remaining.length > 0) {
+  1025→      const name = cookieNames[cookieIndex % cookieNames.length];
+  1026→      const chunk = remaining.substring(0, maxSize);
+  1027→      cookies.push({
+  1028→        name: `${name}_${Math.floor(cookieIndex / cookieNames.length)}`,
+  1029→        value: chunk,
+  1030→        domain: options.domain
+  1031→      });
+  1032→      remaining = remaining.substring(maxSize);
+  1033→      cookieIndex++;
+  1034→    }
+  1035→
+  1036→    return {
+  1037→      cookies,
+  1038→      totalSize: encoded.length,
+  1039→      cookieCount: cookies.length
+  1040→    };
+  1041→  }
+  1042→
+  1043→  /**
+  1044→   * User-Agent encoding
+  1045→   */
+  1046→  static encodeInUserAgent(data: string): {
+  1047→    userAgents: string[];
+  1048→    technique: string;
+  1049→  } {
+  1050→    const encoded = Buffer.from(data).toString('base64');
+  1051→    const maxUALength = 200; // Reasonable UA length
+  1052→    const chunks: string[] = [];
+  1053→    
+  1054→    // Use various legitimate-looking UA prefixes
+  1055→    const uaPrefixes = [
+  1056→      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ',
+  1057→      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 ',
+  1058→      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 ',
+  1059→      'Mozilla/5.0 (iPhone; CPU iPhone OS 14_0 like Mac OS X) ',
+  1060→      'Mozilla/5.0 (Android 11; Mobile; rv:68.0) '
+  1061→    ];
+  1062→
+  1063→    for (let i = 0; i < encoded.length; i += maxUALength - 50) {
+  1064→      const prefix = uaPrefixes[i % uaPrefixes.length];
+  1065→      const chunk = encoded.substring(i, i + (maxUALength - prefix.length));
+  1066→      chunks.push(`${prefix}(data:${chunk})`);
+  1067→    }
+  1068→
+  1069→    return {
+  1070→      userAgents: chunks,
+  1071→      technique: 'Base64-encoded data embedded in User-Agent strings'
+  1072→    };
+  1073→  }
+  1074→
+  1075→  /**
+  1076→   * Timestamp-based covert channel
+  1077→   */
+  1078→  static encodeInTimestamps(data: string): {
+  1079→    timestamps: number[];
+  1080→    technique: string;
+  1081→    decodingKey: string;
+  1082→  } {
+  1083→    // Encode each byte as a timestamp offset
+  1084→    const timestamps: number[] = [];
+  1085→    const baseTimestamp = Date.now();
+  1086→    const decodingKey = `base_ts=${baseTimestamp};encoding=offset;unit=ms`;
+  1087→
+  1088→    for (let i = 0; i < data.length; i++) {
+  1089→      const charCode = data.charCodeAt(i);
+  1090→      // Each byte encoded as millisecond offset
+  1091→      timestamps.push(baseTimestamp + (i * 1000) + charCode);
+  1092→    }
+  1093→
+  1094→    return {
+  1095→      timestamps,
+  1096→      technique: 'Character codes encoded as timestamp offsets',
+  1097→      decodingKey
+  1098→    };
+  1099→  }
+  1100→
+  1101→  /**
+  1102→   * Detect HTTP covert channels
+  1103→   */
+  1104→  static detectCovertChannels(requests: Array<{
+  1105→    url: string;
+  1106→    method: string;
+  1107→    headers: Record<string, string>;
+  1108→    cookies?: Record<string, string>;
+  1109→    timestamp: number;
+  1110→  }>): DetectionResult[] {
+  1111→    const results: DetectionResult[] = [];
+  1112→
+  1113→    for (const req of requests) {
+  1114→      // Check for unusually long custom headers
+  1115→      for (const [key, value] of Object.entries(req.headers)) {
+  1116→        if (value.length > 500 && !['referer', 'cookie', 'authorization'].includes(key.toLowerCase())) {
+  1117→          results.push({
+  1118→            type: 'http-header-exfil',
+  1119→            severity: 'medium',
+  1120→            confidence: Math.min(80, 50 + value.length / 50),
+  1121→            description: `Unusually long ${key} header`,
+  1122→            indicators: [`Header length: ${value.length} characters`],
+  1123→            recommendation: 'Inspect header values for encoded data'
+  1124→          });
+  1125→        }
+  1126→
+  1127→        // Check for base64 patterns in header values
+  1128→        if (/^[A-Za-z0-9+/=]{50,}$/.test(value)) {
+  1129→          results.push({
+  1130→            type: 'http-base64-header',
+  1131→            severity: 'high',
+  1132→            confidence: 70,
+  1133→            description: `Base64-encoded data detected in ${key} header`,
+  1134→            indicators: [`Value matches base64 pattern`, `Length: ${value.length}`],
+  1135→            recommendation: 'Decode and inspect base64 content'
+  1136→          });
+  1137→        }
+  1138→      }
+  1139→
+  1140→      // Check cookie exfiltration
+  1141→      if (req.cookies) {
+  1142→        const totalCookieSize = Object.values(req.cookies).reduce((sum, v) => sum + v.length, 0);
+  1143→        if (totalCookieSize > 3000) {
+  1144→          results.push({
+  1145→            type: 'http-cookie-exfil',
+  1146→            severity: 'medium',
+  1147→            confidence: 60,
+  1148→            description: 'Large cookie payload detected',
+  1149→            indicators: [`Total cookie size: ${totalCookieSize} bytes`, `${Object.keys(req.cookies).length} cookies`],
+  1150→            recommendation: 'Analyze cookie contents for hidden data'
+  1151→          });
+  1152→        }
+  1153→      }
+  1154→
+  1155→      // Check User-Agent anomalies
+  1156→      const ua = req.headers['user-agent'] || '';
+  1157→      if (ua.length > 300 || ua.includes('(data:')) {
+  1158→        results.push({
+  1159→          type: 'http-ua-exfil',
+  1160→          severity: 'high',
+  1161→          confidence: 75,
+  1162→          description: 'Suspicious User-Agent string',
+  1163→          indicators: [`UA length: ${ua.length}`, ua.includes('(data:') ? 'Contains embedded data marker' : 'Unusual length'],
+  1164→          recommendation: 'User-Agent should not contain encoded data'
+  1165→        });
+  1166→      }
+  1167→
+  1168→      // Check URL parameter exfiltration
+  1169→      try {
+  1170→        const urlObj = new URL(req.url);
+  1171→        const params = urlObj.searchParams;
+  1172→        let totalParamSize = 0;
+  1173→        
+  1174→        for (const [key, value] of params.entries()) {
+  1175→          totalParamSize += key.length + value.length;
+  1176→          
+  1177→          if (value.length > 200) {
+  1178→            results.push({
+  1179→              type: 'http-param-exfil',
+  1180→              severity: 'low',
+  1181→              confidence: 50,
+  1182→              description: `Long parameter value in ${key}`,
+  1183→              indicators: [`Parameter length: ${value.length}`],
+  1184→              recommendation: 'Review URL parameters for data leakage'
+  1185→            });
+  1186→          }
+  1187→        }
+  1188→        
+  1189→        if (totalParamSize > 2000) {
+  1190→          results.push({
+  1191→            type: 'http-url-exfil',
+  1192→            severity: 'medium',
+  1193→            confidence: 65,
+  1194→            description: 'Large amount of data in URL parameters',
+  1195→            indicators: [`Total param data: ${totalParamSize} characters`],
+  1196→            recommendation: 'URLs should not contain large amounts of data'
+  1197→          });
+  1198→        }
+  1199→      } catch {}
+  1200→    }
+  1201→
+  1202→    return results;
+  1203→  }
+  1204→}
+  1205→
+  1206→// ============================================================================
+  1207→// DETECTION & ANALYSIS ENGINE
+  1208→// ============================================================================
+  1209→
+  1210→class DetectionEngine {
+  1211→  private static statistics: TunnelStatistics = {
+  1212→    totalSimulations: 0,
+  1213→    dnsTunnelsDetected: 0,
+  1214→    icmpTunnelsDetected: 0,
+  1215→    httpTunnelsDetected: 0,
+  1216→    dgaDomainsDetected: 0,
+  1217→    averageDetectionConfidence: 0,
+  1218→    topIndicators: [],
+  1219→    bandwidthEstimates: {
+  1220→      dns: { min: Infinity, max: 0, avg: 0 },
+  1221→      icmp: { min: Infinity, max: 0, avg: 0 },
+  1222→      http: { min: Infinity, max: 0, avg: 0 }
+  1223→    }
+  1224→  };
+  1225→
+  1226→  /**
+  1227→   * Comprehensive covert channel analysis
+  1228→   */
+  1229→  static analyzeTraffic(traffic: {
+  1230→    dnsQueries?: TrafficPattern[];
+  1231→    icmpPackets?: any[];
+  1232→    httpRequest?: any[];
+  1233→  }): {
+  1234→    overallRisk: 'critical' | 'high' | 'medium' | 'low' | 'safe';
+  1235→    riskScore: number;
+  1236→    findings: DetectionResult[];
+  1237→    summary: {
+  1238→      dnsFindings: number;
+  1239→      icmpFindings: number;
+  1240→      httpFindings: number;
+  1241→      totalIndicators: number;
+  1242→    };
+  1243→    recommendations: string[];
+  1244→  } {
+  1245→    const allFindings: DetectionResult[] = [];
+  1246→    let riskScore = 0;
+  1247→
+  1248→    // DNS Analysis
+  1249→    if (traffic.dnsQueries && traffic.dnsQueries.length > 0) {
+  1250→      const dnsIndicators = DNSTunnelingModule.detectTunnelIndicators(traffic.dnsQueries);
+  1251→      
+  1252→      if (dnsIndicators.length > 0) {
+  1253→        allFindings.push({
+  1254→          type: 'dns-tunnel-indicators',
+  1255→          severity: dnsIndicators.length > 3 ? 'high' : 'medium',
+  1256→          confidence: 60 + dnsIndicators.length * 5,
+  1257→          description: 'DNS tunnel indicators detected',
+  1258→          indicators: dnsIndicators,
+  1259→          recommendation: 'Implement DNS monitoring and query logging'
+  1260→        });
+  1261→        riskScore += dnsIndicators.length * 15;
+  1262→        this.statistics.dnsTunnelsDetected++;
+  1263→      }
+  1264→    }
+  1265→
+  1266→    // ICMP Analysis
+  1267→    if (traffic.icmpPackets && traffic.icmpPackets.length > 0) {
+  1268→      const icmpAnalysis = ICMPTunnelingModule.analyze(traffic.icmpPackets);
+  1269→      
+  1270→      if (icmpAnalysis.isTunnel) {
+  1271→        allFindings.push(...icmpAnalysis.findings);
+  1272→        riskScore += icmpAnalysis.confidence;
+  1273→        this.statistics.icmpTunnelsDetected++;
+  1274→      }
+  1275→    }
+  1276→
+  1277→    // HTTP Analysis
+  1278→    if (traffic.httpRequest && traffic.httpRequest.length > 0) {
+  1279→      const httpFindings = HTTPCovertChannelModule.detectCovertChannels(traffic.httpRequest);
+  1280→      
+  1281→      if (httpFindings.length > 0) {
+  1282→        allFindings.push(...httpFindings);
+  1283→        riskScore += httpFindings.length * 10;
+  1284→        this.statistics.httpTunnelsDetected++;
+  1285→      }
+  1286→    }
+  1287→
+  1288→    // Determine overall risk
+  1289→    let overallRisk: 'critical' | 'high' | 'medium' | 'low' | 'safe' = 'safe';
+  1290→    if (riskScore >= 100) overallRisk = 'critical';
+  1291→    else if (riskScore >= 70) overallRisk = 'high';
+  1292→    else if (riskScore >= 40) overallRisk = 'medium';
+  1293→    else if (riskScore >= 15) overallRisk = 'low';
+  1294→
+  1295→    // Update statistics
+  1296→    this.statistics.totalSimulations++;
+  1297→    this.statistics.averageDetectionConfidence = 
+  1298→      (this.statistics.averageDetectionConfidence * (this.statistics.totalSimulations - 1) + 
+  1299→       (allFindings.length > 0 ? allFindings.reduce((sum, f) => sum + f.confidence, 0) / allFindings.length : 0)) /
+  1300→      this.statistics.totalSimulations;
+  1301→
+  1302→    // Generate recommendations
+  1303→    const recommendations: string[] = [];
+  1304→    if (allFindings.some(f => f.type.includes('dns'))) {
+  1305→      recommendations.push('Deploy DNS security monitoring (DNS-layer security)');
+  1306→      recommendations.push('Enable DNS query logging and analysis');
+  1307→    }
+  1308→    if (allFindings.some(f => f.type.includes('icmp'))) {
+  1309→      recommendations.push('Configure firewall to block unnecessary ICMP types');
+  1310→      recommendations.push('Implement IDS rules for ICMP anomaly detection');
+  1311→    }
+  1312→    if (allFindings.some(f => f.type.includes('http'))) {
+  1313→      recommendations.push('Deploy WAF with custom rule inspection');
+  1314→      recommendations.push('Enable egress filtering for HTTP/S traffic');
+  1315→    }
+  1316→    if (recommendations.length === 0) {
+  1317→      recommendations.push('Continue monitoring for anomalous patterns');
+  1318→    }
+  1319→
+  1320→    return {
+  1321→      overallRisk,
+  1322→      riskScore: Math.min(100, riskScore),
+  1323→      findings: allFindings,
+  1324→      summary: {
+  1325→        dnsFindings: allFindings.filter(f => f.type.includes('dns')).length,
+  1326→        icmpFindings: allFindings.filter(f => f.type.includes('icmp')).length,
+  1327→        httpFindings: allFindings.filter(f => f.type.includes('http')).length,
+  1328→        totalIndicators: allFindings.reduce((sum, f) => sum + f.indicators.length, 0)
+  1329→      },
+  1330→      recommendations
+  1331→    };
+  1332→  }
+  1333→
+  1334→  /**
+  1335→   * Get detection patterns library
+  1336→   */
+  1337→  static getDetectionPatterns(): {
+  1338→    categories: Array<{
+  1339→      name: string;
+  1340→      description: string;
+  1341→      patterns: Array<{
+  1342→        id: string;
+  1343→        name: string;
+  1344→        severity: string;
+  1345→        description: string;
+  1346→        detectionMethod: string;
+  1347→        falsePositiveRate: string;
+  1348→        mitigation: string;
+  1349→      }>;
+  1350→    }>;
+  1351→  } {
+  1352→    return {
+  1353→      categories: [
+  1354→        {
+  1355→          name: 'DNS Tunneling',
+  1356→          description: 'Patterns indicating DNS-based covert channels',
+  1357→          patterns: [
+  1358→            {
+  1359→              id: 'DNS-001',
+  1360→              name: 'Long Query Names',
+  1361→              severity: 'high',
+  1362→              description: 'DNS queries with unusually long names (>50 chars)',
+  1363→              detectionMethod: 'Query length analysis',
+  1364→              falsePositiveRate: 'Low',
+  1365→              mitigation: 'Query length monitoring and alerting'
+  1366→            },
+  1367→            {
+  1368→              id: 'DNS-002',
+  1369→              name: 'High Query Volume to Single Domain',
+  1370→              severity: 'high',
+  1371→              description: 'Abnormal number of queries to specific domain',
+  1372→              detectionMethod: 'Volume threshold analysis',
+  1373→              falsePositiveRate: 'Medium',
+  1374→              mitigation: 'Rate limiting per domain'
+  1375→            },
+  1376→            {
+  1377→              id: 'DNS-003',
+  1378→              name: 'TXT Record Abuse',
+  1379→              severity: 'medium',
+  1380→              description: 'Excessive TXT record lookups',
+  1381→              detectionMethod: 'Record type counting',
+  1382→              falsePositiveRate: 'Medium',
+  1383→              mitigation: 'TXT query monitoring'
+  1384→            },
+  1385→            {
+  1386→              id: 'DNS-004',
+  1387→              name: 'Encoded Subdomain Patterns',
+  1388→              severity: 'high',
+  1389→              description: 'Base32/Base64 patterns in subdomains',
+  1390→              detectionMethod: 'Regex pattern matching',
+  1391→              falsePositiveRate: 'Low',
+  1392→              mitigation: 'Subdomain pattern analysis'
+  1393→            },
+  1394→            {
+  1395→              id: 'DNS-005',
+  1396→              name: 'Consistent Query Timing',
+  1397→              severity: 'medium',
+  1398→              description: 'Regular intervals between queries',
+  1399→              detectionMethod: 'Timing analysis',
+  1400→              falsePositiveRate: 'Medium',
+  1401→              mitigation: 'Behavioral analysis'
+  1402→            },
+  1403→            {
+  1404→              id: 'DNS-006',
+  1405→              name: 'DGA Domain Patterns',
+  1406→              severity: 'critical',
+  1407→              description: 'Domain generation algorithm characteristics',
+  1408→              detectionMethod: 'Statistical analysis + ML',
+  1409→              falsePositiveRate: 'Low',
+  1410→              mitigation: 'DGA detection systems'
+  1411→            }
+  1412→          ]
+  1413→        },
+  1414→        {
+  1415→          name: 'ICMP Tunneling',
+  1416→          description: 'Patterns indicating ICMP-based covert channels',
+  1417→          patterns: [
+  1418→            {
+  1419→              id: 'ICMP-001',
+  1420→              name: 'Large ICMP Payloads',
+  1421→              severity: 'high',
+  1422→              description: 'ICMP packets with payloads >100 bytes',
+  1423→              detectionMethod: 'Payload size threshold',
+  1424→              falsePositiveRate: 'Low',
+  1425→              mitigation: 'Payload size limits'
+  1426→            },
+  1427→            {
+  1428→              id: 'ICMP-002',
+  1429→              name: 'ptunnel Signatures',
+  1430→              severity: 'critical',
+  1431→              description: 'Packet structure matches ptunnel tool',
+  1432→              detectionMethod: 'Signature matching',
+  1433→              falsePositiveRate: 'Very Low',
+  1434→              mitigation: 'IDS signature deployment'
+  1435→            },
+  1436→            {
+  1437→              id: 'ICMP-003',
+  1438→              name: 'High-Frequency ICMP',
+  1439→              severity: 'medium',
+  1440→              description: 'Unusual rate of ICMP traffic',
+  1441→              detectionMethod: 'Rate analysis',
+  1442→              falsePositiveRate: 'Medium',
+  1443→              mitigation: 'ICMP rate limiting'
+  1444→            },
+  1445→            {
+  1446→              id: 'ICMP-004',
+  1447→              name: 'Encrypted Payload Detection',
+  1448→              severity: 'high',
+  1449→              description: 'High entropy in ICMP payloads',
+  1450→              detectionMethod: 'Entropy calculation',
+  1451→              falsePositiveRate: 'Low',
+  1452→              mitigation: 'Deep packet inspection'
+  1453→            },
+  1454→            {
+  1455→              id: 'ICMP-005',
+  1456→              name: 'ICMP Redirect Messages',
+  1457→              severity: 'critical',
+  1458→              description: 'ICMP type 5 (redirect) packets',
+  1459→              detectionMethod: 'Type code inspection',
+  1460→              falsePositiveRate: 'Very Low',
+  1461→              mitigation: 'Block ICMP redirects'
+  1462→            }
+  1463→          ]
+  1464→        },
+  1465→        {
+  1466→          name: 'HTTP Covert Channels',
+  1467→          description: 'Patterns indicating HTTP-based data exfiltration',
+  1468→          patterns: [
+  1469→            {
+  1470→              id: 'HTTP-001',
+  1471→              name: 'Large Custom Headers',
+  1472→              severity: 'medium',
+  1473→              description: 'Unusually long header values',
+  1474→              detectionMethod: 'Header size analysis',
+  1475→              falsePositiveRate: 'Medium',
+  1476→              mitigation: 'Header inspection WAF rules'
+  1477→            },
+  1478→            {
+  1479→              id: 'HTTP-002',
+  1480→              name: 'Cookie Exfiltration',
+  1481→              severity: 'medium',
+  1482→              description: 'Excessive data in cookies',
+  1483→              detectionMethod: 'Cookie size monitoring',
+  1484→              falsePositiveRate: 'Medium',
+  1485→              mitigation: 'Cookie size limits'
+  1486→            },
+  1487→            {
+  1488→              id: 'HTTP-003',
+  1489→              name: 'User-Agent Encoding',
+  1490→              severity: 'high',
+  1491→              description: 'Data hidden in User-Agent field',
+  1492→              detectionMethod: 'UA pattern analysis',
+  1493→              falsePositiveRate: 'Low',
+  1494→              mitigation: 'UA validation rules'
+  1495→            },
+  1496→            {
+  1497→              id: 'HTTP-004',
+  1498→              name: 'URL Parameter Exfil',
+  1499→              severity: 'low',
+  1500→              description: 'Large amounts of data in URLs',
+  1501→              detectionMethod: 'URL length monitoring',
+  1502→              falsePositiveRate: 'High',
+  1503→              mitigation: 'URL length restrictions'
+  1504→            },
+  1505→            {
+  1506→              id: 'HTTP-005',
+  1507→              name: 'Timestamp Channel',
+  1508→              severity: 'medium',
+  1509→              description: 'Data encoded in request timing',
+  1510→              detectionMethod: 'Timing correlation analysis',
+  1511→              falsePositiveRate: 'High',
+  1512→              mitigation: 'Request timing analysis'
+  1513→            }
+  1514→          ]
+  1515→        },
+  1516→        {
+  1517→          name: 'Protocol Anomalies',
+  1518→          description: 'General protocol-level anomalies',
+  1519→          patterns: [
+  1520→            {
+  1521→              id: 'PROTO-001',
+  1522→              name: 'Unusual Protocol Combinations',
+  1523→              severity: 'medium',
+  1524→              description: 'Unexpected protocol sequences',
+  1525→              detectionMethod: 'State machine analysis',
+  1526→              falsePositiveRate: 'Medium',
+  1527→              mitigation: 'Protocol verification'
+  1528→            },
+  1529→            {
+  1530→              id: 'PROTO-002',
+  1531→              name: 'Encrypted Tunnel Identification',
+  1532→              severity: 'high',
+  1533→              description: 'TLS to suspicious endpoints',
+  1534→              detectionMethod: 'SNI/JA3 fingerprinting',
+  1535→              falsePositiveRate: 'Low',
+  1536→              mitigation: 'TLS inspection'
+  1537→            },
+  1538→            {
+  1539→              id: 'PROTO-003',
+  1540→              name: 'Bandwidth Anomalies',
+  1541→              severity: 'medium',
+  1542→              description: 'Unusual data transfer volumes',
+  1543→              detectionMethod: 'Baseline comparison',
+  1544→              falsePositiveRate: 'Medium',
+  1545→              mitigation: 'Quota management'
+  1546→            }
+  1547→          ]
+  1548→        }
+  1549→      ]
+  1550→    };
+  1551→  }
+  1552→
+  1553→  /**
+  1554→   * Get current statistics
+  1555→   */
+  1556→  static getStatistics(): TunnelStatistics {
+  1557→    return { ...this.statistics };
+  1558→  }
+  1559→
+  1560→  /**
+  1561→   * Reset statistics
+  1562→   */
+  1563→  static resetStatistics(): void {
+  1564→    this.statistics = {
+  1565→      totalSimulations: 0,
+  1566→      dnsTunnelsDetected: 0,
+  1567→      icmpTunnelsDetected: 0,
+  1568→      httpTunnelsDetected: 0,
+  1569→      dgaDomainsDetected: 0,
+  1570→      averageDetectionConfidence: 0,
+  1571→      topIndicators: [],
+  1572→      bandwidthEstimates: {
+  1573→        dns: { min: Infinity, max: 0, avg: 0 },
+  1574→        icmp: { min: Infinity, max: 0, avg: 0 },
+  1575→        http: { min: Infinity, max: 0, avg: 0 }
+  1576→      }
+  1577→    };
+  1578→  }
+  1579→}
+  1580→
+  1581→// ============================================================================
+  1582→// PAYLOAD GENERATOR
+  1583→// ============================================================================
+  1584→
+  1585→class PayloadGenerator {
+  1586→  static generate(options: {
+  1587→    type: 'dns' | 'icmp' | 'http' | 'mixed';
+  1588→    size: number;
+  1589→    encoding?: string;
+  1590→    includeNoise?: boolean;
+  1591→  }): {
+  1592→    payload: string;
+  1593→    metadata: {
+  1594→      type: string;
+  1595→      size: number;
+  1596→      encoding: string;
+  1597→      entropy: number;
+  1598→      containsFlag: boolean;
+  1599→    };
+  1600→  } {
+  1601→    const { type, size, encoding = 'base64', includeNoise = true } = options;
+  1602→    
+  1603→    // Generate realistic test data
+  1604→    let data: string;
+  1605→    const flag = 'FLAG{covert_channel_test_payload}';
+  1606→    
+  1607→    if (includeNoise) {
+  1608→      // Mix flag with random data
+  1609→      const noiseSize = size - flag.length;
+  1610→      const noise = Array(noiseSize).fill(0).map(() => 
+  1611→        String.fromCharCode(Math.floor(Math.random() * 95) + 32)
+  1612→      ).join('');
+  1613→      
+  1614→      // Insert flag at random position
+  1615→      const insertPos = Math.floor(Math.random() * (noiseSize - 10));
+  1616→      data = noise.substring(0, insertPos) + flag + noise.substring(insertPos);
+  1617→    } else {
+  1618→      data = flag.padEnd(size, 'A');
+  1619→    }
+  1620→
+  1621→    // Calculate entropy
+  1622→    const freq: Record<string, number> = {};
+  1623→    for (const char of data) {
+  1624→      freq[char] = (freq[char] || 0) + 1;
+  1625→    }
+  1626→    let entropy = 0;
+  1627→    for (const count of Object.values(freq)) {
+  1628→      const p = count / data.length;
+  1629→      entropy -= p * Math.log2(p);
+  1630→    }
+  1631→
+  1632→    return {
+  1633→      payload: data,
+  1634→      metadata: {
+  1635→        type,
+  1636→        size: data.length,
+  1637→        encoding,
+  1638→        entropy: Math.round(entropy * 100) / 100,
+  1639→        containsFlag: data.includes(flag)
+  1640→      }
+  1641→    };
+  1642→  }
+  1643→}
+  1644→
+  1645→// ============================================================================
+  1646→// HTTP SERVER
+  1647→// ============================================================================
+  1648→
+  1649→const server = Bun.serve({
+  1650→  port: PORT,
+  1651→  async fetch(req: Request): Promise<Response> {
+  1652→    const url = new URL(req.url);
+  1653→    const path = url.pathname;
+  1654→    
+  1655→    const corsHeaders = {
+  1656→      'Access-Control-Allow-Origin': '*',
+  1657→      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  1658→      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  1659→      'Content-Type': 'application/json'
+  1660→    };
+  1661→
+  1662→    if (req.method === 'OPTIONS') {
+  1663→      return new Response(null, { status: 204, headers: corsHeaders });
+  1664→    }
+  1665→
+  1666→    try {
+  1667→      // Health check
+  1668→      if (path === '/api/health' || path === '/') {
+  1669→        return Response.json({
+  1670→          status: 'ok',
+  1671→          service: 'SECURITI Tunneling Suite',
+  1672→          version: '1.0.0',
+  1673→          port: PORT,
+  1674→          modules: ['dns-tunneling', 'icmp-tunneling', 'http-covert-channels', 'detection-engine'],
+  1675→          uptime: process.uptime()
+  1676→        }, { headers: corsHeaders });
+  1677→      }
+  1678→
+  1679→      // ========================================
+  1680→      // DNS TUNNELING ENDPOINTS
+  1681→      // ========================================
+  1682→
+  1683→      // POST /api/dns-tunnel/encode - Encode data for DNS exfiltration
+  1684→      if (path === '/api/dns-tunnel/encode' && req.method === 'POST') {
+  1685→        const body = await req.json();
+  1686→        const config: DNSTunnelConfig = {
+  1687→          domain: body.domain || 'evil.com',
+  1688→          encoding: body.encoding || 'base32',
+  1689→          maxLabelLength: body.maxLabelLength || 63,
+  1690→          chunkSize: body.chunkSize || 50,
+  1691→          prefix: body.prefix || 'exfil'
+  1692→        };
+  1693→        
+  1694→        const result = DNSTunnelingModule.encode(body.data || '', config);
+  1695→        return Response.json({
+  1696→          success: true,
+  1697→          ...result,
+  1698→          config
+  1699→        }, { headers: corsHeaders });
+  1700→      }
+  1701→
+  1702→      // POST /api/dns-tunnel/decode - Decode DNS exfiltration data
+  1703→      if (path === '/api/dns-tunnel/decode' && req.method === 'POST') {
+  1704→        const body = await req.json();
+  1705→        const config: DNSTunnelConfig = {
+  1706→          domain: body.domain || 'evil.com',
+  1707→          encoding: body.encoding || 'base32',
+  1708→          maxLabelLength: 63,
+  1709→          chunkSize: 50,
+  1710→          prefix: body.prefix || 'exfil'
+  1711→        };
+  1712→        
+  1713→        const result = DNSTunnelingModule.decode(body.queries || [], config);
+  1714→        return Response.json({
+  1715→          success: true,
+  1716→          ...result
+  1717→        }, { headers: corsHeaders });
+  1718→      }
+  1719→
+  1720→      // POST /api/dns-tunnel/simulate - Simulate DNS tunnel
+  1721→      if (path === '/api/dns-tunnel/simulate' && req.method === 'POST') {
+  1722→        const body = await req.json();
+  1723→        const result = DNSTunnelingModule.simulate({
+  1724→          dataSize: body.dataSize || 1024,
+  1725→          domain: body.domain || 'tunnel.evil.com',
+  1726→          encoding: body.encoding || 'base32',
+  1727→          interval: body.interval || 100,
+  1728→          noiseRatio: body.noiseRatio || 0.2
+  1729→        });
+  1730→        return Response.json(result, { headers: corsHeaders });
+  1731→      }
+  1732→
+  1733→      // POST /api/dns-tunnel/doh-analyze - DoH tunnel analysis
+  1734→      if (path === '/api/dns-tunnel/doh-analyze' && req.method === 'POST') {
+  1735→        const body = await req.json();
+  1736→        const result = DNSTunnelingModule.analyzeDoH(body.request || {});
+  1737→        return Response.json({
+  1738→          findings: result,
+  1739→          requestAnalyzed: body.request?.url || 'unknown'
+  1740→        }, { headers: corsHeaders });
+  1741→      }
+  1742→
+  1743→      // GET /api/dga/check?domain=X - DGA check
+  1744→      if (path === '/api/dga/check' && req.method === 'GET') {
+  1745→        const domain = url.searchParams.get('domain');
+  1746→        if (!domain) {
+  1747→          return Response.json({ error: 'Domain parameter required' }, { status: 400, headers: corsHeaders });
+  1748→        }
+  1749→        
+  1750→        const result = DNSTunnelingModule.checkDGA(domain);
+  1751→        return Response.json({
+  1752→          domain,
+  1753→          ...result,
+  1754→          checkedAt: new Date().toISOString()
+  1755→        }, { headers: corsHeaders });
+  1756→      }
+  1757→
+  1758→      // POST /api/dga/bulk-check - Bulk DGA check
+  1759→      if (path === '/api/dga/bulk-check' && req.method === 'POST') {
+  1760→        const body = await req.json();
+  1761→        const domains: string[] = body.domains || [];
+  1762→        const results = domains.map(domain => ({
+  1763→          domain,
+  1764→          ...DNSTunnelingModule.checkDGA(domain)
+  1765→        }));
+  1766→        
+  1767→        const summary = {
+  1768→          total: domains.length,
+  1769→          dgaDetected: results.filter(r => r.isDGA).length,
+  1770→          clean: results.filter(r => !r.isDGA).length
+  1771→        };
+  1772→        
+  1773→        return Response.json({ results, summary }, { headers: corsHeaders });
+  1774→      }
+  1775→
+  1776→      // POST /api/fast-flux/check - Fast flux detection
+  1777→      if (path === '/api/fast-flux/check' && req.method === 'POST') {
+  1778→        const body = await req.json();
+  1779→        const result = DNSTunnelingModule.detectFastFlux(body.lookups || []);
+  1780→        return Response.json(result, { headers: corsHeaders });
+  1781→      }
+  1782→
+  1783→      // ========================================
+  1784→      // ICMP TUNNELING ENDPOINTS
+  1785→      // ========================================
+  1786→
+  1787→      // POST /api/icmp-tunnel/encode - Encode data in ICMP
+  1788→      if (path === '/api/icmp-tunnel/encode' && req.method === 'POST') {
+  1789→        const body = await req.json();
+  1790→        const config: ICMPTunnelConfig = {
+  1791→          payloadSize: body.payloadSize || 500,
+  1792→          encoding: body.encoding || 'raw',
+  1793→          xorKey: body.xorKey,
+  1794→          interval: body.interval || 100
+  1795→        };
+  1796→        
+  1797→        const result = ICMPTunnelingModule.encode(body.data || '', config);
+  1798→        return Response.json({
+  1799→          success: true,
+  1800→          ...result,
+  1801→          config
+  1802→        }, { headers: corsHeaders });
+  1803→      }
+  1804→
+  1805→      // POST /api/icmp-tunnel/analyze - Analyze ICMP traffic
+  1806→      if (path === '/api/icmp-tunnel/analyze' && req.method === 'POST') {
+  1807→        const body = await req.json();
+  1808→        const result = ICMPTunnelingModule.analyze(body.packets || []);
+  1809→        return Response.json(result, { headers: corsHeaders });
+  1810→      }
+  1811→
+  1812→      // GET /api/icmp-tunnel/generate-payload - Generate test ICMP payload
+  1813→      if (path === '/api/icmp-tunnel/generate-payload' && req.method === 'GET') {
+  1814→        const size = parseInt(url.searchParams.get('size') || '100');
+  1815→        const pattern = (url.searchParams.get('pattern') || 'random') as 'random' | 'sequential' | 'repeat' | 'ascii';
+  1816→        const fillByte = parseInt(url.searchParams.get('fillByte') || '65');
+  1817→        
+  1818→        const payload = ICMPTunnelingModule.generateTestPayload({ size, pattern, fillByte });
+  1819→        return Response.json({
+  1820→          payload,
+  1821→          size: payload.length / 2, // hex string
+  1822→          pattern
+  1823→        }, { headers: corsHeaders });
+  1824→      }
+  1825→
+  1826→      // ========================================
+  1827→      // HTTP COVERT CHANNEL ENDPOINTS
+  1828→      // ========================================
+  1829→
+  1830→      // POST /api/http-tunnel/header - HTTP header exfil sim
+  1831→      if (path === '/api/http-tunnel/header' && req.method === 'POST') {
+  1832→        const body = await req.json();
+  1833→        const config: HTTPTunnelConfig = {
+  1834→          method: 'header',
+  1835→          headerName: body.headerName || 'X-Custom-Data',
+  1836→          encoding: body.encoding || 'base64'
+  1837→        };
+  1838→        
+  1839→        const result = HTTPCovertChannelModule.encodeInHeaders(body.data || '', config);
+  1840→        return Response.json({
+  1841→          success: true,
+  1842→          ...result,
+  1843→          config
+  1844→        }, { headers: corsHeaders });
+  1845→      }
+  1846→
+  1847→      // POST /api/http-tunnel/cookie - Cookie exfil sim
+  1848→      if (path === '/api/http-tunnel/cookie' && req.method === 'POST') {
+  1849→        const body = await req.json();
+  1850→        const result = HTTPCovertChannelModule.encodeInCookies(body.data || '', {
+  1851→          domain: body.domain || 'attacker.com',
+  1852→          cookieNames: body.cookieNames,
+  1853→          maxCookieSize: body.maxCookieSize
+  1854→        });
+  1855→        return Response.json(result, { headers: corsHeaders });
+  1856→      }
+  1857→
+  1858→      // POST /api/http-tunnel/user-agent - UA encoding
+  1859→      if (path === '/api/http-tunnel/user-agent' && req.method === 'POST') {
+  1860→        const body = await req.json();
+  1861→        const result = HTTPCovertChannelModule.encodeInUserAgent(body.data || '');
+  1862→        return Response.json(result, { headers: corsHeaders });
+  1863→      }
+  1864→
+  1865→      // POST /api/http-tunnel/timestamp - Timestamp channel
+  1866→      if (path === '/api/http-tunnel/timestamp' && req.method === 'POST') {
+  1867→        const body = await req.json();
+  1868→        const result = HTTPCovertChannelModule.encodeInTimestamps(body.data || '');
+  1869→        return Response.json(result, { headers: corsHeaders });
+  1870→      }
+  1871→
+  1872→      // POST /api/http-tunnel/detect - Detect HTTP covert channels
+  1873→      if (path === '/api/http-tunnel/detect' && req.method === 'POST') {
+  1874→        const body = await req.json();
+  1875→        const results = HTTPCovertChannelModule.detectCovertChannels(body.requests || []);
+  1876→        return Response.json({ findings: results }, { headers: corsHeaders });
+  1877→      }
+  1878→
+  1879→      // ========================================
+  1880→      // DETECTION & ANALYSIS ENDPOINTS
+  1881→      // ========================================
+  1882→
+  1883→      // POST /api/detect/analyze - Detect covert channels
+  1884→      if (path === '/api/detect/analyze' && req.method === 'POST') {
+  1885→        const body = await req.json();
+  1886→        const result = DetectionEngine.analyzeTraffic(body.traffic || {});
+  1887→        return Response.json(result, { headers: corsHeaders });
+  1888→      }
+  1889→
+  1890→      // GET /api/detect/patterns - Get detection patterns
+  1891→      if (path === '/api/detect/patterns' && req.method === 'GET') {
+  1892→        const category = url.searchParams.get('category');
+  1893→        const patterns = DetectionEngine.getDetectionPatterns();
+  1894→        
+  1895→        if (category) {
+  1896→          const filtered = patterns.categories.find(c => c.name.toLowerCase() === category.toLowerCase());
+  1897→          return Response.json(filtered || { error: 'Category not found' }, { headers: corsHeaders });
+  1898→        }
+  1899→        
+  1900→        return Response.json(patterns, { headers: corsHeaders });
+  1901→      }
+  1902→
+  1903→      // ========================================
+  1904→      // PAYLOAD GENERATION
+  1905→      // ========================================
+  1906→
+  1907→      // POST /api/generate/payload - Generate test payload
+  1908→      if (path === '/api/generate/payload' && req.method === 'POST') {
+  1909→        const body = await req.json();
+  1910→        const result = PayloadGenerator.generate({
+  1911→          type: body.type || 'dns',
+  1912→          size: body.size || 1024,
+  1913→          encoding: body.encoding || 'base64',
+  1914→          includeNoise: body.includeNoise !== false
+  1915→        });
+  1916→        return Response.json(result, { headers: corsHeaders });
+  1917→      }
+  1918→
+  1919→      // ========================================
+  1920→      // STATISTICS
+  1921→      // ========================================
+  1922→
+  1923→      // GET /api/statistics - Tunnel statistics
+  1924→      if (path === '/api/statistics' && req.method === 'GET') {
+  1925→        return Response.json(DetectionEngine.getStatistics(), { headers: corsHeaders });
+  1926→      }
+  1927→
+  1928→      // POST /api/statistics/reset - Reset statistics
+  1929→      if (path === '/api/statistics/reset' && req.method === 'POST') {
+  1930→        DetectionEngine.resetStatistics();
+  1931→        return Response.json({ message: 'Statistics reset successfully' }, { headers: corsHeaders });
+  1932→      }
+  1933→
+  1934→      // ========================================
+  1935→      // BANDWIDTH ESTIMATION
+  1936→      // ========================================
+  1937→
+  1938→      // GET /api/bandwidth/estimate - Estimate tunnel bandwidth
+  1939→      if (path === '/api/bandwidth/estimate' && req.method === 'GET') {
+  1940→        const tunnelType = url.searchParams.get('type') || 'dns';
+  1941→        
+  1942→        const estimates: Record<string, { min: number; max: number; avg: number; unit: string }> = {
+  1943→          dns: { min: 1, max: 10, avg: 5, unit: 'KB/s' },
+  1944→          icmp: { min: 0.5, max: 2, avg: 1, unit: 'KB/s' },
+  1945→          http: { min: 50, max: 500, avg: 200, unit: 'KB/s' },
+  1946→          https: { min: 100, max: 1000, avg: 500, unit: 'KB/s' }
+  1947→        };
+  1948→        
+  1949→        return Response.json({
+  1950→          type: tunnelType,
+  1951→          estimate: estimates[tunnelType] || estimates.dns,
+  1952→          note: 'Estimated bandwidth varies based on encoding, network conditions, and evasion techniques'
+  1953→        }, { headers: corsHeaders });
+  1954→      }
+  1955→
+  1956→      // Default: 404
+  1957→      return Response.json({
+  1958→        error: 'Endpoint not found',
+  1959→        availableEndpoints: {
+  1960→          dnsTunneling: [
+  1961→            'POST /api/dns-tunnel/encode',
+  1962→            'POST /api/dns-tunnel/decode',
+  1963→            'POST /api/dns-tunnel/simulate',
+  1964→            'POST /api/dns-tunnel/doh-analyze'
+  1965→          ],
+  1966→          dga: [
+  1967→            'GET /api/dga/check?domain=X',
+  1968→            'POST /api/dga/bulk-check'
+  1969→          ],
+  1970→          fastFlux: ['POST /api/fast-flux/check'],
+  1971→          icmpTunneling: [
+  1972→            'POST /api/icmp-tunnel/encode',
+  1973→            'POST /api/icmp-tunnel/analyze',
+  1974→            'GET /api/icmp-tunnel/generate-payload'
+  1975→          ],
+  1976→          httpTunnel: [
+  1977→            'POST /api/http-tunnel/header',
+  1978→            'POST /api/http-tunnel/cookie',
+  1979→            'POST /api/http-tunnel/user-agent',
+  1980→            'POST /api/http-tunnel/timestamp',
+  1981→            'POST /api/http-tunnel/detect'
+  1982→          ],
+  1983→          detection: [
+  1984→            'POST /api/detect/analyze',
+  1985→            'GET /api/detect/patterns'
+  1986→          ],
+  1987→          generation: ['POST /api/generate/payload'],
+  1988→          stats: ['GET /api/statistics', 'POST /api/statistics/reset'],
+  1989→          other: ['GET /api/bandwidth/estimate', 'GET /api/health']
+  1990→        }
+  1991→      }, { status: 404, headers: corsHeaders });
+  1992→
+  1993→    } catch (error: any) {
+  1994→      console.error('[Tunneling Suite] Error:', error.message);
+  1995→      return Response.json(
+  1996→        { error: error.message || 'Internal server error' },
+  1997→        { status: 500, headers: corsHeaders }
+  1998→      );
+  1999→    }
+  2000→  }
+
+[showing lines 1-2000 of 2028; use offset=2001 with limit to continue reading]

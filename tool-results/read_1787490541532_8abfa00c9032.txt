@@ -1,0 +1,1136 @@
+     1→     1→/**
+     2→     2→ * ============================================================================
+     3→     3→ * NATIVE ATTACK PATH MAPPER ENGINE
+     4→     4→ * ============================================================================
+     5→     5→ * 
+     6→     6→ * 100% Self-Contained Implementation
+     7→     7→ * Purpose: Correlate network findings and web vulnerabilities to map attack chains
+     8→     8→ * 
+     9→     9→ * Features:
+    10→    10→ * - Graph-based attack path analysis
+    11→    11→ * - Asset vulnerability correlation
+    12→    12→ * - Attack chain identification (e.g., Open Port -> Default Creds -> RCE)
+    13→    13→ - Risk scoring based on path criticality
+    14→    14→ - MITRE ATT&CK framework mapping
+    15→    15→ - Visual graph data generation for frontend rendering
+    16→    16→ * 
+    17→    17→ * Author: Enterprise Security Audit Platform
+    18→    18→ * Version: 1.0.0
+    19→    19→ * ============================================================================
+    20→    20→ */
+    21→    21→
+    22→    22→import { EventEmitter } from 'events';
+    23→    23→
+    24→    24→// ============================================================================
+    25→    25→// TYPE DEFINITIONS
+    26→    26→// ============================================================================
+    27→    27→
+    28→    28→/** Represents a discovered asset in the target network */
+    29→    29→export interface AssetNode {
+    30→    30→  id: string;
+    31→    31→  ipAddress?: string;
+    32→    32→  hostname?: string;
+    33→    33→  assetType: 'host' | 'subdomain' | 'url' | 'network_zone';
+    34→    34→  osGuess?: string;
+    35→    35→  
+    36→    36→  // Discovered services
+    37→    37→  services: ServiceInfo[];
+    38→    38→  
+    39→    39→  // Vulnerabilities found
+    40→    40→  vulnerabilities: VulnerabilitySummary[];
+    41→    41→  
+    42→    42→  // Computed risk score
+    43→    43→  riskScore: number;
+    44→    44→  
+    45→    45→  // Position for visualization
+    46→    46→  position?: { x: number; y: number };
+    47→    47→}
+    48→    48→
+    49→    49→export interface ServiceInfo {
+    50→    50→  port: number;
+    51→    51→  protocol: 'tcp' | 'udp';
+    52→    52→  service: string;
+    53→    53→  product: string;
+    54→    54→  version: string;
+    55→    55→  isSsl: boolean;
+    56→    56→}
+    57→    57→
+    58→    58→export interface VulnerabilitySummary {
+    59→    59→  id: string;
+    60→    60→  type: string;
+    61→    61→  severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
+    62→    62→  title: string;
+    63→    63→  category: string;
+    64→    64→  cvssScore?: number;
+    65→    65→  cweId?: string;
+    66→    66→  attackPattern?: string; // MITRE ATT&CK ID
+    67→    67→  verified: boolean;
+    68→    68→}
+    69→    69→
+    70→    70→/** Edge connecting two nodes in the attack graph */
+    71→    71→export interface AttackEdge {
+    72→    72→  id: string;
+    73→    73→  sourceId: string;
+    74→    74→  targetId: string;
+    75→    75→  edgeType: AttackEdgeType;
+    76→    76→  label: string;
+    77→    77→  description: string;
+    78→    78→  
+    79→    79→  // Vulnerability that enables this edge
+    80→    80→  vulnerabilityId?: string;
+    81→    81→  
+    82→    82→  // Probability of successful exploitation (0-1)
+    83→    83→  exploitability: number;
+    84→    84→  
+    85→    85→  // Impact if successfully exploited (0-10)
+    86→    86→  impact: number;
+    87→    87→  
+    88→    88→  // Combined risk score
+    89→    89→  riskScore: number;
+    90→    90→}
+    91→    91→
+    92→    92→export type AttackEdgeType = 
+    93→    93→  | 'network_access'
+    94→    94→  | 'service_exploit'
+    95→    95→  | 'credential_theft'
+    96→    96→  | 'lateral_movement'
+    97→    97→  | 'privilege_escalation'
+    98→    98→  | 'data_exfiltration'
+    99→    99→  | 'persistence'
+   100→   100→  | 'defense_evasion'
+   101→   101→  | 'initial_access';
+   102→   102→
+   103→   103→/** Complete attack path from entry point to objective */
+   104→   104→export interface AttackPath {
+   105→   105→  id: string;
+   106→   106→  name: string;
+   107→   107→  description: string;
+   108→   108→  
+   109→   109→  // Ordered list of edges forming this path
+   110→   110→  edges: AttackEdge[];
+   111→   111→  
+   112→   112→  // Total risk score for this path
+   113→   113→  totalRiskScore: number;
+   114→   114→  
+   115→   115→  // Estimated time to execute (in minutes, rough estimate)
+   116→   116→  estimatedTimeMinutes: number;
+   117→   117→  
+   118→   118→  // Skill level required
+   119→   119→  skillLevel: 'low' | 'medium' | 'high' | 'expert';
+   120→   120→  
+   121→   121→  // MITRE tactics used
+   122→   122→  mitreTactics: string[];
+   123→   123→  
+   124→   124→  // Prerequisites for this attack
+   125→   125→  prerequisites: string[];
+   126→   126→  
+   127→   127→  // Recommended mitigations
+   128→   128→  mitigations: string[];
+   129→   129→}
+   130→   130→
+   131→   131→/** Complete attack graph */
+   132→   132→export interface AttackGraph {
+   133→   133→  nodes: AssetNode[];
+   134→   134→  edges: AttackEdge[];
+   135→   135→  paths: AttackPath[];
+   136→   136→  
+   137→   137→  // Summary statistics
+   138→   138→  summary: {
+   139→   139→    totalNodes: number;
+   140→   140→    totalEdges: number;
+   141→   141→    totalPaths: number;
+   142→   142→    criticalPaths: number;
+   143→   143→    averagePathLength: number;
+   144→   144→    highestRiskScore: number;
+   145→   145→    
+   146→   146→    // Breakdown by severity
+   147→   147→    criticalVulns: number;
+   148→   148→    highVulns: number;
+   149→   149→    mediumVulns: number;
+   150→   150→    lowVulns: number;
+   151→   151→    
+   152→   152→    // Entry points identified
+   153→   153→    entryPoints: string[];
+   154→   154→    
+   155→   155→    // High-value targets
+   156→   156→    highValueTargets: string[];
+   157→   157→  };
+   158→   158→}
+   159→   159→
+   160→   160→/** Input data for building the attack graph */
+   161→   161→export interface ScanDataForMapping {
+   162→   162→  assets: Array<{
+   163→   163→    id: string;
+   164→   164→    ipAddress?: string;
+   165→   165→    hostname?: string;
+   166→   166→    assetType: string;
+   167→   167→    services: Array<{
+   168→   168→      port: number;
+   169→   169→      protocol: string;
+   170→   170→      service: string;
+   171→   171→      product: string;
+   172→   172→      version: string;
+   173→   173→      banner?: string;
+   174→   174→    }>;
+   175→   175→    vulnerabilities: Array<{
+   176→   176→      id: string;
+   177→   177→      type: string;
+   178→   178→      severity: string;
+   179→   179→      title: string;
+   180→   180→      category: string;
+   181→   181→      cvssScore?: number;
+   182→   182→      cweId?: string;
+   183→   183→      location?: string;
+   184→   184→      payloadUsed?: string;
+   185→   185→      verified: boolean;
+   186→   186→    }>;
+   187→   187→  }>;
+   188→   188→}
+   189→   189→
+   190→   190→// ============================================================================
+   191→   191→// ATTACK PATTERN RULES DATABASE
+   192→   192→// ============================================================================
+   193→   193→
+   194→   194→/**
+   195→   195→ * Rules for identifying attack patterns and chains
+   196→   196→ * Maps service/vulnerability combinations to possible next steps
+   197→   197→ */
+   198→   198→const ATTACK_PATTERNS = [
+   199→   199→  // ===== INITIAL ACCESS PATTERNS =====
+   200→   200→  {
+   201→   201→    sourceService: { service: 'http', product: '*' },
+   202→   202→    vulnTypes: ['xss_reflected', 'xss_stored'],
+   203→   203→    possibleNextSteps: [
+   204→   204→      { edgeType: 'initial_access' as const, targetService: '*', description: 'Phishing via XSS to gain credentials' },
+   205→   205→      { edgeType: 'credential_theft' as const, targetService: '*', description: 'Session hijacking via stolen cookies' },
+   206→   206→    ],
+   207→   207→    mitreTactic: 'Initial Access (TA0001)',
+   208→   208→    mitreTechnique: 'T1566.001 (Spearphishing Attachment)',
+   209→   209→  },
+   210→   210→  {
+   211→   211→    sourceService: { service: 'http', product: '*' },
+   212→   212→    vulnTypes: ['sqli_error', 'sqli_boolean', 'sqli_time'],
+   213→   213→    possibleNextSteps: [
+   214→   214→      { edgeType: 'initial_access' as const, targetService: '*', description: 'SQL Injection leads to authentication bypass' },
+   215→   215→      { edgeType: 'credential_theft' as const, targetService: '*', description: 'Extract credentials from database' },
+   216→   216→      { edgeType: 'data_exfiltration' as const, targetService: '*', description: 'Dump sensitive data from database' },
+   217→   217→    ],
+   218→   218→    mitreTactic: 'Initial Access (TA0001)',
+   219→   219→    mitreTechnique: 'T1190 (Exploit Public-Facing Application)',
+   220→   220→  },
+   221→   221→  {
+   222→   222→    sourceService: { service: 'http', product: '*' },
+   223→   223→    vulnTypes: ['ssrf', 'path_traversal', 'lfi'],
+   224→   224→    possibleNextSteps: [
+   225→   225→      { edgeType: 'initial_access' as const, targetService: '*', description: 'Access internal services via SSRF/LFI' },
+   226→   226→      { edgeType: 'lateral_movement' as const, targetService: '*', description: 'Pivot to internal network' },
+   227→   227→      { edgeType: 'credential_theft' as const, targetService: '*', description: 'Read local config files with credentials' },
+   228→   228→    ],
+   229→   229→    mitreTactic: 'Initial Access (TA0001)',
+   230→   230→    mitreTechnique: 'T1190 (Exploit Public-Facing Application)',
+   231→   231→  },
+   232→   232→
+   233→   233→  // ===== SERVICE EXPLOITATION PATTERNS =====
+   234→   234→  {
+   235→   235→    sourceService: { service: 'ssh', product: '*' },
+   236→   236→    vulnTypes: ['default_credentials', 'weak_password', 'command_injection'],
+   237→   237→    possibleNextSteps: [
+   238→   238→      { edgeType: 'service_exploit' as const, targetService: '*', description: 'Gain shell access via SSH' },
+   239→   239→      { edgeType: 'lateral_movement' as const, targetService: '*', description: 'Use SSH access to pivot' },
+   240→   240→    ],
+   241→   241→    mitreTactic: 'Execution (TA0002)',
+   242→   242→    mitreTechnique: 'T1021.004 (Remote Services: SSH)',
+   243→   243→  },
+   244→   244→  {
+   245→   245→    sourceService: { service: 'ftp', product: '*' },
+   246→   246→    vulnTypes: ['default_credentials', 'anonymous_access', 'command_injection'],
+   247→   247→    possibleNextSteps: [
+   248→   248→      { edgeType: 'service_exploit' as const, targetService: '*', description: 'Access files via FTP' },
+   249→   249→      { edgeType: 'credential_theft' as const, targetService: '*', description: 'Download config files with credentials' },
+   250→   250→    ],
+   251→   251→    mitreTactic: 'Collection (TA0009)',
+   252→   252→    mitreTechnique: 'T1005 (Data from Local System)',
+   253→   253→  },
+   254→   254→  {
+   255→   255→    sourceService: { service: 'rdp', product: '*' },
+   256→   256→    vulnTypes: ['default_credentials', 'bluekeep', 'weak_auth'],
+   257→   257→    possibleNextSteps: [
+   258→   258→      { edgeType: 'service_exploit' as const, targetService: '*', description: 'Gain GUI access via RDP' },
+   259→   259→      { edgeType: 'privilege_escalation' as const, targetService: '*', description: 'Escalate privileges on Windows host' },
+   260→   260→    ],
+   261→   261→    mitreTactic: 'Lateral Movement (TA0008)',
+   262→   262→    mitreTechnique: 'T1021.001 (Remote Services: RDP)',
+   263→   263→  },
+   264→   264→  {
+   265→   265→    sourceService: { service: 'mysql', product: '*' },
+   266→   266→    vulnTypes: ['default_credentials', 'sqli_error', 'unauthenticated'],
+   267→   267→    possibleNextSteps: [
+   268→   268→      { edgeType: 'service_exploit' as const, targetService: '*', description: 'Access MySQL database' },
+   269→   269→      { edgeType: 'credential_theft' as const, targetService: '*', description: 'Extract hashed passwords from users table' },
+   270→   270→      { edgeType: 'data_exfiltration' as const, targetService: '*', description: 'Dump sensitive database contents' },
+   271→   271→    ],
+   272→   272→    mitreTactic: 'Collection (TA0009)',
+   273→   273→    mitreTechnique: 'T1005 (Data from Local System)',
+   274→   274→  },
+   275→   275→  {
+   276→   276→    sourceService: { service: 'redis', product: '*' },
+   277→   277→    vulnTypes: ['default_credentials', 'unauthenticated', 'command_injection'],
+   278→   278→    possibleNextSteps: [
+   279→   279→      { edgeType: 'service_exploit' as const, targetService: '*', description: 'Access Redis instance' },
+   280→   280→      { edgeType: 'privilege_escalation' as const, targetService: '*', description: 'Write SSH keys via Redis' },
+   281→   281→      { edgeType: 'persistence' as const, targetService: '*', description: 'Establish persistence via cron/webshell' },
+   282→   282→    ],
+   283→   283→    mitreTactic: 'Execution (TA0002)',
+   284→   284→    mitreTechnique: 'T1059.003 (Command and Scripting Interpreter: Windows Command Shell)',
+   285→   285→  },
+   286→   286→  {
+   287→   287→    sourceService: { service: 'mongodb', product: '*' },
+   288→   288→    vulnTypes: ['default_credentials', 'unauthenticated'],
+   289→   289→    possibleNextSteps: [
+   290→   290→      { edgeType: 'service_exploit' as const, targetService: '*', description: 'Access MongoDB database' },
+   291→   291→      { edgeType: 'data_exfiltration' as const, targetService: '*', description: 'Extract documents from collections' },
+   292→   292→    ],
+   293→   293→    mitreTactic: 'Collection (TA0009)',
+   294→   294→    mitreTechnique: 'T1005 (Data from Local System)',
+   295→   295→  },
+   296→   296→  {
+   297→   297→    sourceService: { service: 'vnc', product: '*' },
+   298→   298→    vulnTypes: ['no_authentication', 'weak_password'],
+   299→   299→    possibleNextSteps: [
+   300→   300→      { edgeType: 'service_exploit' as const, targetService: '*', description: 'Gain desktop access via VNC' },
+   301→   301→    ],
+   302→   302→    mitreTactic: 'Lateral Movement (TA0008)',
+   303→   303→    mitreTechnique: 'T1021.005 (Remote Services: VNC)',
+   304→   304→  },
+   305→   305→
+   306→   306→  // ===== LATERAL MOVEMENT PATTERNS =====
+   307→   307→  {
+   308→   308→    sourceService: { service: 'smb', product: '*' },
+   309→   309→    vulnTypes: ['eternalblue', 'default_credentials', 'smb_leak'],
+   310→   310→    possibleNextSteps: [
+   311→   311→      { edgeType: 'lateral_movement' as const, targetService: '*', description: 'Move laterally via SMB exploitation' },
+   312→   312→      { edgeType: 'privilege_escalation' as const, targetService: '*', description: 'Execute code with SYSTEM privileges' },
+   313→   313→    ],
+   314→   314→    mitreTactic: 'Lateral Movement (TA0008)',
+   315→   315→    mitreTechnique: 'T1021.002 (Remote Services: SMB/Windows Admin Shares)',
+   316→   316→  },
+   317→   317→  {
+   318→   318→    sourceService: { service: 'winrm', product: '*' },
+   319→   319→    vulnTypes: ['default_credentials', 'weak_auth'],
+   320→   320→    possibleNextSteps: [
+   321→   321→      { edgeType: 'lateral_movement' as const, targetService: '*', description: 'Execute commands remotely via WinRM' },
+   322→   322→    ],
+   323→   323→    mitreTactic: 'Lateral Movement (TA0008)',
+   324→   324→    mitreTechnique: 'T1021.006 (Remote Services: WinRM)',
+   325→   325→  },
+   326→   326→
+   327→   327→  // ===== PRIVILEGE ESCALATION PATTERNS =====
+   328→   328→  {
+   329→   329→    sourceService: { service: '*', product: '*' },
+   330→   330→    vulnTypes: ['kernel_exploit', 'misconfiguration', 'cron_job', 'suid_binary'],
+   331→   331→    possibleNextSteps: [
+   332→   332→      { edgeType: 'privilege_escalation' as const, targetService: '*', description: 'Escalate to root/admin privileges' },
+   333→   333→      { edgeType: 'defense_evasion' as const, targetService: '*', description: 'Disable security controls with elevated access' },
+   334→   334→    ],
+   335→   335→    mitreTactic: 'Privilege Escalation (TA0004)',
+   336→   336→    mitreTechnique: 'T1068 (Exploitation for Privilege Escalation)',
+   337→   337→  },
+   338→   338→];
+   339→   339→
+   340→   340→// ============================================================================
+   341→   341→// SEVERITY WEIGHTS AND SCORING
+   342→   342→// ============================================================================
+   343→   343→
+   344→   344→const SEVERITY_WEIGHTS = {
+   345→   345→  critical: 10,
+   346→   346→  high: 7,
+   347→   347→  medium: 4,
+   348→   348→  low: 1,
+   349→   349→  info: 0,
+   350→   350→};
+   351→   351→
+   352→   352→const EDGE_TYPE_WEIGHTS: Record<AttackEdgeType, number> = {
+   353→   353→  initial_access: 3,
+   354→   354→  service_exploit: 4,
+   355→   355→  credential_theft: 4,
+   356→   356→  lateral_movement: 5,
+   357→   357→  privilege_escalation: 5,
+   358→   358→  data_exfiltration: 6,
+   359→   359→  persistence: 4,
+   360→   360→  defense_evasion: 3,
+   361→   361→};
+   362→   362→
+   363→   363→const SKILL_LEVEL_COMPLEXITY: Record<string, number> = {
+   364→   364→  low: 1,
+   365→   365→  medium: 2,
+   366→   366→  high: 3,
+   367→   367→  expert: 4,
+   368→   368→};
+   369→   369→
+   370→   370→// ============================================================================
+   371→   371→// MAIN ATTACK PATH MAPPER CLASS
+   372→   372→// ============================================================================
+   373→   373→
+   374→   374→export class NativeAttackMapper extends EventEmitter {
+   375→   375→  private graph: AttackGraph | null = null;
+   376→   376→
+   377→   377→  /**
+   378→   378→   * Build complete attack graph from scan data
+   379→   379→   */
+   380→   380→  public buildGraph(scanData: ScanDataForMapping): AttackGraph {
+   381→   381→    this.emit('build-start', { assetCount: scanData.assets.length });
+   382→   382→
+   383→   383→    // Step 1: Build asset nodes
+   384→   384→    const nodes = this.buildNodes(scanData.assets);
+   385→   385→    this.emit('nodes-built', { count: nodes.length });
+   386→   386→
+   387→   387→    // Step 2: Build attack edges
+   388→   388→    const edges = this.buildEdges(nodes);
+   389→   389→    this.emit('edges-built', { count: edges.length });
+   390→   390→
+   391→   391→    // Step 3: Identify attack paths
+   392→   392→    const paths = this.findAttackPaths(nodes, edges);
+   393→   393→    this.emit('paths-found', { count: paths.length });
+   394→   394→
+   395→   395→    // Step 4: Calculate positions for visualization
+   396→   396→    this.calculatePositions(nodes);
+   397→   397→
+   398→   398→    // Step 5: Compile summary
+   399→   399→    const summary = this.calculateSummary(nodes, edges, paths);
+   400→   400→
+   401→   401→    this.graph = { nodes, edges, paths, summary };
+   402→   402→    this.emit('graph-complete', this.graph);
+   403→   403→
+   404→   404→    return this.graph;
+   405→   405→  }
+   406→   406→
+   407→   407→  /**
+   408→   408→   * Build asset nodes from scan data
+   409→   409→   */
+   410→   410→  private buildNodes(assets: ScanDataForMapping['assets']): AssetNode[] {
+   411→   411→    return assets.map(asset => {
+   412→   412→      const services: ServiceInfo[] = asset.services.map(s => ({
+   413→   413→        port: s.port,
+   414→   414→        protocol: s.protocol as 'tcp' | 'udp',
+   415→   415→        service: s.service || 'unknown',
+   416→   416→        product: s.product || 'unknown',
+   417→   417→        version: s.version || 'unknown',
+   418→   418→        isSsl: [443, 8443, 9443, 465, 993, 995].includes(s.port),
+   419→   419→      }));
+   420→   420→
+   421→   421→      const vulnerabilities: VulnerabilitySummary[] = asset.vulnerabilities.map(v => ({
+   422→   422→        id: v.id,
+   423→   423→        type: v.type,
+   424→   424→        severity: v.severity as VulnerabilitySummary['severity'],
+   425→   425→        title: v.title,
+   426→   426→        category: v.category,
+   427→   427→        cvssScore: v.cvssScore,
+   428→   428→        cweId: v.cweId,
+   429→   429→        attackPattern: this.getMitreTechnique(v.cweId, v.type),
+   430→   430→        verified: v.verified,
+   431→   431→      }));
+   432→   432→
+   433→   433→      // Calculate node risk score
+   434→   434→      const riskScore = this.calculateNodeRiskScore(vulnerabilities, services);
+   435→   435→
+   436→   436→      return {
+   437→   437→        id: asset.id,
+   438→   438→        ipAddress: asset.ipAddress,
+   439→   439→        hostname: asset.hostname,
+   440→   440→        assetType: asset.assetType as AssetNode['assetType'],
+   441→   441→        services,
+   442→   442→        vulnerabilities,
+   443→   443→        riskScore,
+   444→   444→      };
+   445→   445→    });
+   446→   446→  }
+   447→   447→
+   448→   448→  /**
+   449→   449→   * Build attack edges between nodes
+   450→   450→   */
+   451→   451→  private buildEdges(nodes: AssetNode[]): AttackEdge[] {
+   452→   452→    const edges: AttackEdge[] = [];
+   453→   453→    let edgeCounter = 0;
+   454→   454→
+   455→   455→    for (const sourceNode of nodes) {
+   456→   456→      // Find vulnerabilities that could lead to other nodes
+   457→   457→      for (const vuln of sourceNode.vulnerabilities) {
+   458→   458→        // Look up attack patterns for this vulnerability type
+   459→   459→        const patterns = ATTACK_PATTERNS.filter(p => 
+   460→   460→          p.vulnTypes.includes(vuln.type) ||
+   461→   461→          (p.sourceService.service === '*' || 
+   462→   462→           sourceNode.services.some(s => s.service === p.sourceService.service))
+   463→   463→        );
+   464→   464→
+   465→   465→        for (const pattern of patterns) {
+   466→   466→          for (const step of pattern.possibleNextSteps) {
+   467→   467→            // Determine potential targets
+   468→   468→            const potentialTargets = this.findPotentialTargets(sourceNode, nodes, step.edgeType);
+   469→   469→
+   470→   470→            for (const targetNode of potentialTargets) {
+   471→   471→              if (targetNode.id === sourceNode.id) continue;
+   472→   472→
+   473→   473→              const exploitability = this.calculateExploitability(vuln, sourceNode, targetNode);
+   474→   474→              const impact = this.calculateImpact(step.edgeType, targetNode);
+   475→   475→
+   476→   476→              edges.push({
+   477→   477→                id: `edge-${++edgeCounter}`,
+   478→   478→                sourceId: sourceNode.id,
+   479→   479→                targetId: targetNode.id,
+   480→   480→                edgeType: step.edgeType,
+   481→   481→                label: step.description.substring(0, 50),
+   482→   482→                description: step.description,
+   483→   483→                vulnerabilityId: vuln.id,
+   484→   484→                exploitability,
+   485→   485→                impact,
+   486→   486→                riskScore: Math.round(exploitability * impact * 10) / 10,
+   487→   487→              });
+   488→   488→            }
+   489→   489→          }
+   490→   490→        }
+   491→   491→      }
+   492→   492→
+   493→   493→      // Add network connectivity edges (services that allow connection)
+   494→   494→      for (const service of sourceNode.services) {
+   495→   495→        // If a node has many open ports, it might be a gateway/router
+   496→   496→        if (sourceNode.services.length > 10) {
+   497→   497→          for (const targetNode of nodes) {
+   498→   498→            if (targetNode.id !== sourceNode.id && targetNode.ipAddress) {
+   499→   499→              // Check if target is in same subnet (simplified)
+   500→   500→              if (this.isSameSubnet(sourceNode.ipAddress, targetNode.ipAddress)) {
+   501→   501→                edges.push({
+   502→   502→                  id: `edge-${++edgeCounter}`,
+   503→   503→                  sourceId: sourceNode.id,
+   504→   504→                  targetId: targetNode.id,
+   505→   505→                  edgeType: 'network_access',
+   506→   506→                  label: 'Network reachable',
+   507→   507→                  description: `Direct network connectivity between hosts`,
+   508→   508→                  exploitability: 0.7,
+   509→   509→                  impact: 2,
+   510→   510→                  riskScore: 1.4,
+   511→   511→                });
+   512→   512→              }
+   513→   513→            }
+   514→   514→          }
+   515→   515→        }
+   516→   516→      }
+   517→   517→    }
+   518→   518→
+   519→   519→    return edges;
+   520→   520→  }
+   521→   521→
+   522→   522→  /**
+   523→   523→   * Find potential target nodes for an attack step
+   524→   524→   */
+   525→   525→  private findPotentialTargets(
+   526→   526→    sourceNode: AssetNode,
+   527→   527→    allNodes: AssetNode[],
+   528→   528→    edgeType: AttackEdgeType
+   529→   529→  ): AssetNode[] {
+   530→   530→    switch (edgeType) {
+   531→   531→      case 'lateral_movement':
+   532→   532→        // Lateral movement targets are typically other internal hosts
+   533→   533→        return allNodes.filter(n => 
+   534→   534→          n.id !== sourceNode.id && 
+   535→   535→          n.assetType === 'host' &&
+   536→   536→          n.ipAddress
+   537→   537→        );
+   538→   538→
+   539→   539→      case 'privilege_escalation':
+   540→   540→        // Privilege escalation stays on same node
+   541→   541→        return [sourceNode];
+   542→   542→
+   543→   543→      case 'data_exfiltration':
+   544→   544→        // Data exfiltration can go anywhere, prefer nodes with databases
+   545→   545→        return allNodes.filter(n => 
+   546→   546→          n.id !== sourceNode.id &&
+   547→   547→          n.services.some(s => ['mysql', 'postgresql', 'mongodb', 'redis'].includes(s.service))
+   548→   548→        );
+   549→   549→
+   550→   550→      case 'credential_theft':
+   551→   551→        // Credential theft often targets auth services
+   552→   552→        return allNodes.filter(n =>
+   553→   553→          n.services.some(s => ['ssh', 'rdp', 'winrm', 'ldap', 'ftp'].includes(s.service)) ||
+   554→   554→          n.vulnerabilities.some(v => ['xss_stored', 'sqli_error'].includes(v.type))
+   555→   555→        );
+   556→   556→
+   557→   557→      default:
+   558→   558→        // For other types, return all other nodes
+   559→   559→        return allNodes.filter(n => n.id !== sourceNode.id);
+   560→   560→    }
+   561→   561→  }
+   562→   562→
+   563→   563→  /**
+   564→   564→   * Calculate exploitability probability
+   565→   565→   */
+   566→   566→  private calculateExploitability(
+   567→   567→    vuln: VulnerabilitySummary,
+   568→   568→    source: AssetNode,
+   569→   569→    target: AssetNode
+   570→   570→  ): number {
+   571→   571→    let baseExploitability = 0.5;
+   572→   572→
+   573→   573→    // Adjust by verification status
+   574→   574→    if (vuln.verified) baseExploitability += 0.3;
+   575→   575→
+   576→   576→    // Adjust by severity
+   577→   577→    const severityFactor = SEVERITY_WEIGHTS[vuln.severity] / 10;
+   578→   578→    baseExploitability *= (0.5 + severityFactor);
+   579→   579→
+   580→   580→    // Adjust by CVSS score if available
+   581→   581→    if (vuln.cvssScore) {
+   582→   582→      baseExploitability = vuln.cvssScore / 10;
+   583→   583→    }
+   584→   584→
+   585→   585→    // Known exploits increase exploitability
+   586→   586→    if (vuln.type.includes('default') || vuln.type.includes('weak')) {
+   587→   587→      baseExploitability += 0.2;
+   588→   588→    }
+   589→   589→
+   590→   590→    // Target hardening (more services = potentially more hardened? or more attack surface?)
+   591→   591→    if (target.services.length > 20) {
+   592→   592→      baseExploitability -= 0.1; // Might be well-monitored
+   593→   593→    }
+   594→   594→
+   595→   595→    return Math.min(1, Math.max(0.1, baseExploitability));
+   596→   596→  }
+   597→   597→
+   598→   598→  /**
+   599→   599→   * Calculate impact of successful exploitation
+   600→   600→   */
+   601→   601→  private calculateImpact(edgeType: AttackEdgeType, target: AssetNode): number {
+   602→   602→    let baseImpact = EDGE_TYPE_WEIGHTS[edgeType];
+   603→   603→
+   604→   604→    // Increase impact if target has sensitive services
+   605→   605→    const sensitiveServices = ['mysql', 'postgresql', 'mongodb', 'redis', 'ldap', 'active directory'];
+   606→   606→    if (target.services.some(s => sensitiveServices.includes(s.service))) {
+   607→   607→      baseImpact += 2;
+   608→   608→    }
+   609→   609→
+   610→   610→    // Increase impact if target has critical vulns
+   611→   611→    if (target.vulnerabilities.some(v => v.severity === 'critical')) {
+   612→   612→      baseImpact += 1;
+   613→   613→    }
+   614→   614→
+   615→   615→    // Domain controller / AD has very high impact
+   616→   616→    if (target.services.some(s => s.service === 'ldap' || s.product.toLowerCase().includes('active'))) {
+   617→   617→      baseImpact += 3;
+   618→   618→    }
+   619→   619→
+   620→   620→    return Math.min(10, baseImpact);
+   621→   621→  }
+   622→   622→
+   623→   623→  /**
+   624→   624→   * Find attack paths through the graph using DFS
+   625→   625→   */
+   626→   626→  private findAttackPaths(nodes: AssetNode[], edges: AttackEdge[]): AttackPath[] {
+   627→   627→    const paths: AttackPath[] = [];
+   628→   628→    let pathCounter = 0;
+   629→   629→
+   630→   630→    // Find entry points (nodes with external-facing vulns)
+   631→   631→    const entryPoints = nodes.filter(n =>
+   632→   632→      n.vulnerabilities.some(v =>
+   633→   633→        ['xss_reflected', 'xss_stored', 'sqli_error', 'sqli_boolean', 'sqli_time', 
+   634→   634→         'ssrf', 'path_traversal', 'lfi', 'open_redirect', 'command_injection'].includes(v.type)
+   635→   635→      ) ||
+   636→   636→      n.services.some(s => [80, 443, 8080, 8443, 3000, 5000].includes(s.port))
+   637→   637→    );
+   638→   638→
+   639→   639→    // Find high-value targets
+   640→   640→    const highValueTargets = nodes.filter(n =>
+   641→   641→      n.services.some(s => 
+   642→   642→        ['mysql', 'postgresql', 'mongodb', 'redis', 'ldap', 'rdp', 'vnc', 'smb'].includes(s.service)
+   643→   643→      ) ||
+   644→   644→      n.riskScore > 7
+   645→   645→    );
+   646→   646→
+   647→   647→    // Generate paths from each entry point to each high-value target
+   648→   648→    for (const entryPoint of entryPoints) {
+   649→   649→      for (const target of highValueTargets) {
+   650→   650→        if (entryPoint.id === target.id) continue;
+   651→   651→
+   652→   652→        const foundPaths = this.dfsFindPaths(
+   653→   653→          entryPoint,
+   654→   654→          target,
+   655→   655→          nodes,
+   656→   656→          edges,
+   657→   657→          [],
+   658→   658→          new Set()
+   659→   659→        );
+   660→   660→
+   661→   661→        for (const pathEdges of foundPaths) {
+   662→   662→          if (pathEdges.length === 0) continue;
+   663→   663→
+   664→   664→          const totalRiskScore = pathEdges.reduce((sum, e) => sum + e.riskScore, 0) / pathEdges.length;
+   665→   665→          const maxSkillLevel = this.calculateRequiredSkillLevel(pathEdges);
+   666→   666→          
+   667→   667→          paths.push({
+   668→   668→            id: `path-${++pathCounter}`,
+   669→   669→            name: `${entryPoint.hostname || entryPoint.ipAddress} → ${target.hostname || target.ipAddress}`,
+   670→   670→            description: `Attack chain from ${entryPoint.hostname || entryPoint.ipAddress} to ${target.hostname || target.ipAddress}`,
+   671→   671→            edges: pathEdges,
+   672→   672→            totalRiskScore: Math.round(totalRiskScore * 10) / 10,
+   673→   673→            estimatedTimeMinutes: pathEdges.length * 30, // Rough estimate: 30 min per step
+   674→   674→            skillLevel: maxSkillLevel,
+   675→   675→            mitreTactics: [...new Set(pathEdges.flatMap(e => 
+   676→   676→              this.getEdgeMitreTactic(e.edgeType)
+   677→   677→            ))],
+   678→   678→            prerequisites: this.generatePrerequisites(pathEdges),
+   679→   679→            mitigations: this.generateMitigations(pathEdges),
+   680→   680→          });
+   681→   681→        }
+   682→   682→      }
+   683→   683→    }
+   684→   684→
+   685→   685→    // Sort by risk score descending
+   686→   686→    return paths.sort((a, b) => b.totalRiskScore - a.totalRiskScore);
+   687→   687→  }
+   688→   688→
+   689→   689→  /**
+   690→   690→   * Depth-first search to find paths between nodes
+   691→   691→   */
+   692→   692→  private dfsFindPaths(
+   693→   693→    current: AssetNode,
+   694→   694→    target: AssetNode,
+   695→   695→    nodes: AssetNode[],
+   696→   696→    edges: AttackEdge[],
+   697→   697→    currentPath: AttackEdge[],
+   698→   698→    visited: Set<string>
+   699→   699→  ): AttackEdge[][] {
+   700→   700→    const results: AttackEdge[][] = [];
+   701→   701→
+   702→   702→    if (current.id === target.id && currentPath.length > 0) {
+   703→   703→      return [currentPath];
+   704→   704→    }
+   705→   705→
+   706→   706→    // Limit path length to prevent infinite loops
+   707→   707→    if (currentPath.length >= 5) return results;
+   708→   708→
+   709→   709→    visited.add(current.id);
+   710→   710→
+   711→   711→    // Find outgoing edges from current node
+   712→   712→    const outgoingEdges = edges.filter(e => e.sourceId === current.id);
+   713→   713→
+   714→   714→    for (const edge of outgoingEdges) {
+   715→   715→      if (visited.has(edge.targetId)) continue;
+   716→   716→
+   717→   717→      const targetNode = nodes.find(n => n.id === edge.targetId);
+   718→   718→      if (!targetNode) continue;
+   719→   719→
+   720→   720→      const newPath = [...currentPath, edge];
+   721→   721→      const subPaths = this.dfsFindPaths(targetNode, target, nodes, edges, newPath, new Set(visited));
+   722→   722→      
+   723→   723→      results.push(...subPaths);
+   724→   724→    }
+   725→   725→
+   726→   726→    return results;
+   727→   727→  }
+   728→   728→
+   729→   729→  /**
+   730→   730→   * Calculate positions for graph visualization (force-directed-like layout)
+   731→   731→   */
+   732→   732→  private calculatePositions(nodes: AssetNode[]): void {
+   733→   733→    const centerX = 500;
+   734→   734→    const centerY = 400;
+   735→   735→    const radiusX = 450;
+   736→   736→    const radiusY = 350;
+   737→   737→
+   738→   738→    nodes.forEach((node, index) => {
+   739→   739→      const angle = (2 * Math.PI * index) / nodes.length;
+   740→   740→      node.position = {
+   741→   741→        x: centerX + radiusX * Math.cos(angle),
+   742→   742→        y: centerY + radiusY * Math.sin(angle),
+   743→   743→      };
+   744→   744→    });
+   745→   745→  }
+   746→   746→
+   747→   747→  /**
+   748→   748→   * Calculate comprehensive summary statistics
+   749→   749→   */
+   750→   750→  private calculateSummary(
+   751→   751→    nodes: AssetNode[],
+   752→   752→    edges: AttackEdge[],
+   753→   753→    paths: AttackPath[]
+   754→   754→  ): AttackGraph['summary'] {
+   755→   755→    const allVulns = nodes.flatMap(n => n.vulnerabilities);
+   756→   756→    
+   757→   757→    return {
+   758→   758→      totalNodes: nodes.length,
+   759→   759→      totalEdges: edges.length,
+   760→   760→      totalPaths: paths.length,
+   761→   761→      criticalPaths: paths.filter(p => p.totalRiskScore >= 7).length,
+   762→   762→      averagePathLength: paths.length > 0 
+   763→   763→        ? paths.reduce((sum, p) => sum + p.edges.length, 0) / paths.length 
+   764→   764→        : 0,
+   765→   765→      highestRiskScore: paths.length > 0 
+   766→   766→        ? Math.max(...paths.map(p => p.totalRiskScore)) 
+   767→   767→        : 0,
+   768→   768→
+   769→   769→      criticalVulns: allVulns.filter(v => v.severity === 'critical').length,
+   770→   770→      highVulns: allVulns.filter(v => v.severity === 'high').length,
+   771→   771→      mediumVulns: allVulns.filter(v => v.severity === 'medium').length,
+   772→   772→      lowVulns: allVulns.filter(v => v.severity === 'low').length,
+   773→   773→
+   774→   774→      entryPoints: nodes
+   775→   775→        .filter(n => n.vulnerabilities.some(v => 
+   776→   776→          ['xss_reflected', 'xss_stored', 'sqli_error', 'ssrf', 'path_traversal'].includes(v.type)
+   777→   777→        ))
+   778→   778→        .map(n => n.hostname || n.ipAddress || n.id),
+   779→   779→
+   780→   780→      highValueTargets: nodes
+   781→   781→        .filter(n => n.riskScore > 6 || n.services.some(s => 
+   782→   782→          ['mysql', 'postgresql', 'redis', 'ldap', 'rdp'].includes(s.service)
+   783→   783→        ))
+   784→   784→        .map(n => n.hostname || n.ipAddress || n.id),
+   785→   785→    };
+   786→   786→  }
+   787→   787→
+   788→   788→  // ==========================================================================
+   789→   789→  // HELPER METHODS
+   790→   790→  // ==========================================================================
+   791→   791→
+   792→   792→  private calculateNodeRiskScore(vulns: VulnerabilitySummary[], services: ServiceInfo[]): number {
+   793→   793→    if (vulns.length === 0) return 0;
+   794→   794→
+   795→   795→    const vulnScore = vulns.reduce((sum, v) => sum + SEVERITY_WEIGHTS[v.severity], 0);
+   796→   796→    const serviceRisk = services.length * 0.5;
+   797→   797→    const sensitiveServices = services.filter(s => 
+   798→   798→      [22, 3389, 3306, 5432, 27017, 6379, 389].includes(s.port)
+   799→   799→    ).length * 2;
+   800→   800→
+   801→   801→    const rawScore = (vulnScore + serviceRisk + sensitiveServices) / vulns.length;
+   802→   802→    return Math.min(10, Math.round(rawScore * 10) / 10);
+   803→   803→  }
+   804→   804→
+   805→   805→  private getMitreTechnique(cweId?: string, vulnType?: string): string | undefined {
+   806→   806→    const mapping: Record<string, string> = {
+   807→   807→      'CWE-89': 'T1190',
+   808→   808→      'CWE-79': 'T1059.007',
+   809→   809→      'CWE-918': 'T1190',
+   810→   810→      'CWE-22': 'T1005',
+   811→   811→      'CWE-98': 'T1005',
+   812→   812→      'CWE-78': 'T1059.004',
+   813→   813→      'CWE-306': 'T1110',
+   814→   814→      'CWE-862': 'T1221',
+   815→   815→      'CWE-200': 'T1083',
+   816→   816→      'CWE-16': 'T1565',
+   817→   817→      'CWE-1021': 'T1188',
+   818→   818→      'CWE-434': 'T1190',
+   819→   819→      sqli_error: 'T1190',
+   820→   820→      sqli_time: 'T1190',
+   821→   821→      xss_reflected: 'T1059.007',
+   822→   822→      xss_stored: 'T1057',
+   823→   823→      ssrf: 'T1190',
+   824→   824→      path_traversal: 'T1005',
+   825→   825→      lfi: 'T1005',
+   826→   826→      command_injection: 'T1059.004',
+   827→   827→      default_credentials: 'T1078',
+   828→   828→      open_redirect: 'T1204.001',
+   829→   829→    };
+   830→   830→
+   831→   831→    if (cweId && mapping[cweId]) return mapping[cweId];
+   832→   832→    if (vulnType && mapping[vulnType]) return mapping[vulnType];
+   833→   833→    return undefined;
+   834→   834→  }
+   835→   835→
+   836→   836→  private getEdgeMitreTactic(edgeType: AttackEdgeType): string[] {
+   837→   837→    const tacticMap: Record<AttackEdgeType, string[]> = {
+   838→   838→      initial_access: ['Initial Access (TA0001)'],
+   839→   839→      service_exploit: ['Execution (TA0002)', 'Persistence (TA0003)'],
+   840→   840→      credential_theft: ['Credential Access (TA0006)', 'Collection (TA0009)'],
+   841→   841→      lateral_movement: ['Lateral Movement (TA0008)'],
+   842→   842→      privilege_escalation: ['Privilege Escalation (TA0004)'],
+   843→   843→      data_exfiltration: ['Exfiltration (TA0010)'],
+   844→   844→      persistence: ['Persistence (TA0003)'],
+   845→   845→      defense_evasion: ['Defense Evasion (TA0005)'],
+   846→   846→    };
+   847→   847→
+   848→   848→    return tacticMap[edgeType] || ['Unknown'];
+   849→   849→  }
+   850→   850→
+   851→   851→  private calculateRequiredSkillLevel(edges: AttackEdge[]): 'low' | 'medium' | 'high' | 'expert' {
+   852→   852→    let maxComplexity = 0;
+   853→   853→
+   854→   854→    for (const edge of edges) {
+   855→   855→      if (edge.exploitability < 0.4) maxComplexity = Math.max(maxComplexity, 3);
+   856→   856→      else if (edge.exploitability < 0.7) maxComplexity = Math.max(maxComplexity, 2);
+   857→   857→      else maxComplexity = Math.max(maxComplexity, 1);
+   858→   858→    }
+   859→   859→
+   860→   860→    if (maxComplexity >= 3) return 'expert';
+   861→   861→    if (maxComplexity >= 2) return 'high';
+   862→   862→    if (maxComplexity >= 1.5) return 'medium';
+   863→   863→    return 'low';
+   864→   864→  }
+   865→   865→
+   866→   866→  private generatePrerequisites(edges: AttackEdge[]): string[] {
+   867→   867→    const prereqs: string[] = [];
+   868→   868→
+   869→   869→    for (const edge of edges) {
+   870→   870→      if (edge.edgeType === 'credential_theft') {
+   871→   871→        prereqs.push('Valid user credentials or session token');
+   872→   872→      }
+   873→   873→      if (edge.edgeType === 'lateral_movement') {
+   874→   874→        prereqs.push('Access to internal network');
+   875→   875→      }
+   876→   876→      if (edge.edgeType === 'privilege_escalation') {
+   877→   877→        prereqs.push('Shell access on target system');
+   878→   878→      }
+   879→   879→    }
+   880→   880→
+   881→   881→    return [...new Set(prereqs)];
+   882→   882→  }
+   883→   883→
+   884→   884→  private generateMitigations(edges: AttackEdge[]): string[] {
+   885→   885→    const mitigations = new Set<string>();
+   886→   886→
+   887→   887→    for (const edge of edges) {
+   888→   888→      switch (edge.edgeType) {
+   889→   889→        case 'initial_access':
+   890→   890→          mitigations.add('Implement WAF rules');
+   891→   891→          mitigations.add('Keep software patched');
+   892→   892→          mitigations.add('Input validation');
+   893→   893→          break;
+   894→   894→        case 'service_exploit':
+   895→   895→          mitigations.add('Disable unused services');
+   896→   896→          mitigations.add('Change default credentials');
+   897→   897→          mitigations.add('Network segmentation');
+   898→   898→          break;
+   899→   899→        case 'credential_theft':
+   900→   900→          mitigations.add('Enable MFA everywhere');
+   901→   901→          mitigations.add('Use password manager');
+   902→   902→          mitigations.add('Implement credential rotation');
+   903→   903→          break;
+   904→   904→        case 'lateral_movement':
+   905→   905→          mitigations.add('Network segmentation');
+   906→   906→          mitigations.add('Zero-trust architecture');
+   907→   907→          mitigations.add('Monitor lateral connections');
+   908→   908→          break;
+   909→   909→        case 'privilege_escalation':
+   910→   910→          mitigations.add('Principle of least privilege');
+   911→   911→          mitigations.add('Patch kernel promptly');
+   912→   912→          mitigations.add('Audit SUID binaries');
+   913→   913→          break;
+   914→   914→        case 'data_exfiltration':
+   915→   915→          mitigations.add('DLP solution');
+   916→   916→          mitigations.add('Encrypt sensitive data');
+   917→   917→          mitigations.add('Monitor data flows');
+   918→   918→          break;
+   919→   919→        case 'persistence':
+   920→   920→          mitigations.add('File integrity monitoring');
+   921→   921→          mitigations.add('EDR solution');
+   922→   922→          mitigations.add('Audit startup items');
+   923→   923→          break;
+   924→   924→      }
+   925→   925→    }
+   926→   926→
+   927→   927→    return Array.from(mitigations);
+   928→   928→  }
+   929→   929→
+   930→   930→  private isSameSubnet(ip1?: string, ip2?: string): boolean {
+   931→   931→    if (!ip1 || !ip2) return false;
+   932→   932→    
+   933→   933→    const parts1 = ip1.split('.').slice(0, 3).join('.');
+   934→   934→    const parts2 = ip2.split('.').slice(0, 3).join('.');
+   935→   935→    
+   936→   936→    return parts1 === parts2;
+   937→   937→  }
+   938→   938→
+   939→   939→  /**
+   940→   940→   * Get the built graph
+   941→   941→   */
+   942→   942→  public getGraph(): AttackGraph | null {
+   943→   943→    return this.graph;
+   944→   944→  }
+   945→   945→
+   946→   946→  /**
+   947→   947→   * Export graph as JSON-serializable object
+   948→   948→   */
+   949→   949→  public exportGraph(): object | null {
+   950→   950→    if (!this.graph) return null;
+   951→   951→    
+   952→   952→    return JSON.parse(JSON.stringify(this.graph, (key, value) => {
+   953→   953→      // Convert Map/Set to arrays if needed
+   954→   954→      return value;
+   955→   955→    }));
+   956→   956→  }
+   957→   957→
+   958→   958→  /**
+   959→   959→   * Get critical attack paths (risk score >= 7)
+   960→   960→   */
+   961→   961→  public getCriticalPaths(): AttackPath[] {
+   962→   962→    if (!this.graph) return [];
+   963→   963→    return this.graph.paths.filter(p => p.totalRiskScore >= 7);
+   964→   964→  }
+   965→   965→
+   966→   966→  /**
+   967→   967→   * Get recommended immediate actions based on graph analysis
+   968→   968→   */
+   969→   969→  public getRecommendations(): Array<{
+   970→   970→    priority: 'immediate' | 'short-term' | 'long-term';
+   971→   971→    action: string;
+   972→   972→    rationale: string;
+   973→   973→    affectedAssets: string[];
+   974→   974→  }> {
+   975→   975→    if (!this.graph) return [];
+   976→   976→
+   977→   977→    const recommendations: ReturnType<typeof this.getRecommendations> = [];
+   978→   978→
+   979→   979→    // Critical vulnerabilities should be addressed immediately
+   980→   980→    const criticalVulns = this.graph.nodes
+   981→   981→      .flatMap(n => n.vulnerabilities.filter(v => v.severity === 'critical').map(v => ({ ...v, nodeId: n.id })));
+   982→   982→
+   983→   983→    if (criticalVulns.length > 0) {
+   984→   984→      recommendations.push({
+   985→   985→        priority: 'immediate',
+   986→   986→        action: `Patch ${criticalVulns.length} critical vulnerabilities`,
+   987→   987→        rationale: 'Critical vulnerabilities provide easy initial access for attackers',
+   988→   988→        affectedAssets: [...new Set(criticalVulns.map(v => v.nodeId))],
+   989→   989→      });
+   990→   990→    }
+   991→   991→
+   992→   992→    // Default credentials
+   993→   993→    const defaultCredIssues = this.graph.edges.filter(e => 
+   994→   994→      e.label.toLowerCase().includes('default')
+   995→   995→    );
+   996→   996→    if (defaultCredIssues.length > 0) {
+   997→   997→      recommendations.push({
+   998→   998→        priority: 'immediate',
+   999→   999→        action: 'Change all default credentials',
+  1000→  1000→        rationale: `${defaultCredIssues.length} services may use default credentials`,
+  1001→  1001→        affectedAssets: [...new Set(defaultCredIssues.map(e => e.targetId))],
+  1002→  1002→      });
+  1003→  1003→    }
+  1004→  1004→
+  1005→  1005→    // Network segmentation
+  1006→  1006→    const lateralMovementEdges = this.graph.edges.filter(e => e.edgeType === 'lateral_movement');
+  1007→  1007→    if (lateralMovementEdges.length > 3) {
+  1008→  1008→      recommendations.push({
+  1009→  1009→        priority: 'short-term',
+  1010→  1010→        action: 'Implement network segmentation',
+  1011→  1011→        rationale: `High lateral movement risk (${lateralMovementEdges.length} paths identified)`,
+  1012→  1012→        affectedAssets: [...new Set(lateralMovementEdges.flatMap(e => [e.sourceId, e.targetId]))],
+  1013→  1013→      });
+  1014→  1014→    }
+  1015→  1015→
+  1016→  1016→    // Missing security headers
+  1017→  1017→    const headerIssues = this.graph.nodes
+  1018→  1018→      .filter(n => n.vulnerabilities.some(v => v.type === 'missing_header'))
+  1019→  1019→      .map(n => n.id);
+  1020→  1020→    if (headerIssues.length > 0) {
+  1021→  1021→      recommendations.push({
+  1022→  1022→        priority: 'short-term',
+  1023→  1023→        action: 'Add security headers to web applications',
+  1024→  1024→        rationale: `${headerIssues.length} assets missing critical security headers`,
+  1025→  1025→        affectedAssets: headerIssues,
+  1026→  1026→      });
+  1027→  1027→    }
+  1028→  1028→
+  1029→  1029→    // Long-term recommendations
+  1030→  1030→    recommendations.push({
+  1031→  1031→      priority: 'long-term',
+  1032→  1032→      action: 'Implement continuous security monitoring',
+  1033→  1033→      rationale: 'Automated scanning and alerting reduces detection time',
+  1034→  1034→      affectedAssets: this.graph.nodes.map(n => n.id),
+  1035→  1035→    });
+  1036→  1036→
+  1037→  1037→    recommendations.push({
+  1038→  1038→      priority: 'long-term',
+  1039→  1039→      action: 'Conduct regular penetration testing',
+  1040→  1040→      rationale: 'Human expertise catches what automated tools miss',
+  1041→  1041→      affectedAssets: this.graph.nodes.map(n => n.id),
+  1042→  1042→    });
+  1043→  1043→
+  1044→  1044→    return recommendations;
+  1045→  1045→  }
+  1046→  1046→}
+  1047→  1047→
+  1048→  1048→// ============================================================================
+  1049→  1049→// EXPORTS
+  1050→  1050→// ============================================================================
+  1051→  1051→
+  1052→  1052→export default NativeAttackMapper;
+  1053→  1053→
+  1054→  1054→// ============================================================================
+  1055→  1055→// HTTP SERVER - Microservice Endpoint
+  1056→  1056→// ============================================================================
+  1057→  1057→
+  1058→  1058→const SERVER_PORT = parseInt(process.env.PORT || '3012', 10);
+  1059→  1059→
+  1060→  1060→const server = Bun.serve({
+  1061→  1061→  port: SERVER_PORT,
+  1062→  1062→  async fetch(req: Request): Promise<Response> {
+  1063→  1063→    const url = new URL(req.url);
+  1064→  1064→    
+  1065→  1065→    // CORS headers
+  1066→  1066→    const corsHeaders = {
+  1067→  1067→      'Access-Control-Allow-Origin': '*',
+  1068→  1068→      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  1069→  1069→      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  1070→  1070→    };
+  1071→  1071→    
+  1072→  1072→    if (req.method === 'OPTIONS') {
+  1073→  1073→      return new Response(null, { status: 204, headers: corsHeaders });
+  1074→  1074→    }
+  1075→  1075→    
+  1076→  1076→    // Health check
+  1077→  1077→    if (url.pathname === '/health' && req.method === 'GET') {
+  1078→  1078→      return Response.json({
+  1079→  1079→        status: 'ok',
+  1080→  1080→        service: 'attack-mapper',
+  1081→  1081→        version: '1.0.0',
+  1082→  1082→        timestamp: new Date().toISOString(),
+  1083→  1083→        endpoints: ['/health', '/api/execute'],
+  1084→  1084→      }, { headers: corsHeaders });
+  1085→  1085→    }
+  1086→  1086→    
+  1087→  1087→    // Execute endpoint
+  1088→  1088→    if (url.pathname === '/api/execute' && req.method === 'POST') {
+  1089→  1089→      try {
+  1090→  1090→        const body = await req.json();
+  1091→  1091→        const { scanData } = body;
+  1092→  1092→        
+  1093→  1093→        if (!scanData) {
+  1094→  1094→          return Response.json({ 
+  1095→  1095→            success: false, 
+  1096→  1096→            error: 'Missing required parameter: scanData' 
+  1097→  1097→          }, { status: 400, headers: corsHeaders });
+  1098→  1098→        }
+  1099→  1099→        
+  1100→  1100→        // Validate scanData structure
+  1101→  1101→        if (!scanData.assets || !Array.isArray(scanData.assets)) {
+  1102→  1102→          return Response.json({ 
+  1103→  1103→            success: false, 
+  1104→  1104→            error: 'scanData must contain an assets array' 
+  1105→  1105→          }, { status: 400, headers: corsHeaders });
+  1106→  1106→        }
+  1107→  1107→        
+  1108→  1108→        const mapper = new NativeAttackMapper();
+  1109→  1109→        
+  1110→  1110→        // Set a timeout for mapping (5 minutes max)
+  1111→  1111→        const mapPromise = Promise.resolve(mapper.buildGraph(scanData));
+  1112→  1112→        const timeoutPromise = new Promise((_, reject) => 
+  1113→  1113→          setTimeout(() => reject(new Error('Mapping timeout exceeded (5 minutes)')), 300000)
+  1114→  1114→        );
+  1115→  1115→        
+  1116→  1116→        const result = await Promise.race([mapPromise, timeoutPromise]);
+  1117→  1117→        
+  1118→  1118→        return Response.json({
+  1119→  1119→          success: true,
+  1120→  1120→          data: result,
+  1121→  1121→        }, { headers: corsHeaders });
+  1122→  1122→      } catch (error) {
+  1123→  1123→        return Response.json({ 
+  1124→  1124→          success: false, 
+  1125→  1125→          error: error instanceof Error ? error.message : String(error) 
+  1126→  1126→        }, { status: 500, headers: corsHeaders });
+  1127→  1127→      }
+  1128→  1128→    }
+  1129→  1129→    
+  1130→  1130→    return Response.json({ error: 'Not Found' }, { status: 404, headers: corsHeaders });
+  1131→  1131→  },
+  1132→  1132→});
+  1133→  1133→
+  1134→  1134→console.log(`[attack-mapper] Service running on port ${SERVER_PORT}`);
+  1135→  1135→export { server };
+  1136→  1136→

@@ -1,0 +1,760 @@
+  1501→          {
+  1502→            vulnerabilityId: 'MEM-CORR',
+  1503→            vulnerabilityName: availableVulns.find(v => v.toLowerCase().includes('overflow') || v.toLowerCase().includes('uaf')) || 'Memory Corruption',
+  1504→            purpose: 'Achieve code execution with known addresses',
+  1505→            prerequisites: ['Leaked addresses from step 1', 'Exploit primitive for vuln'],
+  1506→            outcome: 'Arbitrary code execution achieved'
+  1507→          }
+  1508→        ],
+  1509→        overallGoal: 'Remote Code Execution with full ASLR bypass',
+  1510→        estimatedComplexity: targetInfo.os.includes('32') ? '1 week' : '2-3 weeks'
+  1511→      });
+  1512→    }
+  1513→  }
+  1514→
+  1515→  // Auth Bypass -> Privilege Escalation
+  1516→  if (vulnSet.has('authentication bypass') || vulnSet.has('idor') || vulnSet.has('broken access control')) {
+  1517→    if (vulnSet.has('privilege escalation') || vulnSet.has('command injection') || vulnSet.has('sqli')) {
+  1518→      chains.push({
+  1519→        name: 'Auth Bypass + Command Execution',
+  1520→        feasibility: 'high',
+  1521→        steps: [
+  1522→          {
+  1523→            vulnerabilityId: 'AUTH-BYPASS',
+  1524→            vulnerabilityName: availableVulns.find(v => v.toLowerCase().includes('auth') || v.toLowerCase().includes('access')) || 'Authentication Bypass',
+  1525→            purpose: 'Gain authenticated access to protected functionality',
+  1526→            prerequisites: ['Valid session/cookie format', 'Known endpoint'],
+  1527→            outcome: 'Authenticated session obtained'
+  1528→          },
+  1529→          {
+  1530→            vulnerabilityId: 'CMD-INJ/RCE',
+  1531→            vulnerabilityName: availableVulns.find(v => v.toLowerCase().includes('injection') || v.toLowerCase().includes('sqli') || v.toLowerCase().includes('escalation')) || 'Code Execution',
+  1532→            purpose: 'Execute commands with elevated privileges',
+  1533→            prerequisites: ['Authenticated access from step 1', 'Injectable parameter'],
+  1534→            outcome: 'Full system compromise'
+  1535→          }
+  1536→        ],
+  1537→        overallGoal: 'Complete System Compromise',
+  1538→        estimatedComplexity: '1-3 days'
+  1539→      });
+  1540→    }
+  1541→  }
+  1542→
+  1543→  // XSS -> CSRF -> Account Takeover
+  1544→  if (vulnSet.has('xss') || vulnSet.has('cross-site scripting')) {
+  1545→    if (vulnSet.has('csrf') || vulnSet.has('session fixation')) {
+  1546→      chains.push({
+  1547→        name: 'XSS + Session Hijacking',
+  1548→        feasibility: 'high',
+  1549→        steps: [
+  1550→          {
+  1551→            vulnerabilityId: 'XSS',
+  1552→            vulnerabilityName: 'Cross-Site Scripting',
+  1553→            purpose: 'Inject JavaScript into victim\'s browser context',
+  1554→            prerequisites: ['Victim visits crafted link', 'No CSP or bypassable CSP'],
+  1555→            outcome: 'JavaScript execution in victim context'
+  1556→          },
+  1557→          {
+  1558→            vulnerabilityId: 'SESSION-HIJACK',
+  1559→            vulnerabilityName: 'Session Fixification/CSRF',
+  1560→            purpose: 'Steal session cookie or perform actions as victim',
+  1561→            prerequisites: ['XSS executing in step 1', 'Accessible session token'],
+  1562→            outcome: 'Account takeover as victim'
+  1563→          }
+  1564→        ],
+  1565→        overallGoal: 'Account Takeover',
+  1566→        estimatedComplexity: 'Hours to 1 day'
+  1567→      });
+  1568→    }
+  1569→  }
+  1570→
+  1571→  // Generate recommendations
+  1572→  const recommendations: string[] = [];
+  1573→  
+  1574→  if (chains.length === 0) {
+  1575→    recommendations.push('No obvious chaining opportunities identified');
+  1576→    recommendations.push('Focus on single-vulnerability exploitation');
+  1577→    if (availableVulns.length === 1) {
+  1578→      recommendations.push('Search for additional vulnerabilities to expand attack surface');
+  1579→    }
+  1580→  } else {
+  1581→    recommendations.push(`${chains.length} potential vulnerability chain(s) identified`);
+  1582→    recommendations.push('Prioritize chains with highest feasibility rating');
+  1583→    if (chains.some(c => c.feasibility === 'high')) {
+  1584→      recommendations.push('High-feasibility chain exists - prioritize development');
+  1585→    }
+  1586→  }
+  1587→
+  1588→  return { chains, recommendations };
+  1589→}
+  1590→
+  1591→// ============================================================================
+  1592→// EXPLOIT PATTERN MATCHING
+  1593→// ============================================================================
+  1594→
+  1595→interface PatternMatchResult {
+  1596→  matched: boolean;
+  1597→  patterns: PatternMatch[];
+  1598→  classification: string;
+  1599→  confidence: number;
+  1600→  details: string;
+  1601→  suggestedVulnerabilities: VulnerabilityType[];
+  1602→  severitySummary: {
+  1603→    critical: number;
+  1604→    high: number;
+  1605→    medium: number;
+  1606→    low: number;
+  1607→  };
+  1608→}
+  1609→
+  1610→interface PatternMatch {
+  1611→  patternName: string;
+  1612→  patternRegex: string;
+  1613→  matchedText: string;
+  1614→  location: number;
+  1615→  severity: 'info' | 'low' | 'medium' | 'high' | 'critical';
+  1616→  category: string;
+  1617→}
+  1618→
+  1619→/**
+  1620→ * Analyze input for exploit-related patterns
+  1621→ */
+  1622→function analyzeExploitPatterns(input: string): PatternMatchResult {
+  1623→  const matches: PatternMatch[] = [];
+  1624→  
+  1625→  // Define exploit patterns to detect
+  1626→  const patterns: Array<{
+  1627→    name: string;
+  1628→    regex: RegExp;
+  1629→    severity: PatternMatch['severity'];
+  1630→    category: string;
+  1631→  }> = [
+  1632→    // Buffer Overflow Patterns
+  1633→    { name: 'Stack Buffer Overflow Indicator', regex: /(gets\(|strcpy\(|sprintf\(|scanf\([^)]*\*|strcat\()/gi, severity: 'high', category: 'buffer_overflow' },
+  1634→    { name: 'Dangerous Memory Function', regex: /(memcpy\(|memmove\(|memset\(|read\(|recv\()/gi, severity: 'medium', category: 'buffer_overflow' },
+  1635→    { name: 'Potential Off-by-One', regex: /(for\s*\([^;]*<\s*(size|length|len)[^;]*;\s*\+\+[^)]*\)\s*\{[^}]*\[.*\]\s*=)/gi, severity: 'medium', category: 'buffer_overflow' },
+  1636→    
+  1637→    // SQL Injection Patterns
+  1638→    { name: 'SQL Injection - Union Based', regex: /(union\s+(all\s+)?select)/gi, severity: 'critical', category: 'sqli' },
+  1639→    { name: 'SQL Injection - Boolean Based', regex: /('|")\s*(or|and)\s+(['"]?\d+['"]?\s*=\s*['"]?[\d\w]+)?/gi, severity: 'critical', category: 'sqli' },
+  1640→    { name: 'SQL Injection - Comment Injection', regex: /(--|#|\/\*)\s*$/gm, severity: 'high', category: 'sqli' },
+  1641→    { name: 'SQL Injection - Stacked Query', regex: /;\s*(drop|insert|update|delete|alter|create)\s/gi, severity: 'critical', category: 'sqli' },
+  1642→    
+  1643→    // Command Injection Patterns
+  1644→    { name: 'Command Injection - Shell Metacharacters', regex: /[;&|`$]/g, severity: 'high', category: 'command_injection' },
+  1645→    { name: 'Command Injection - Subshell', regex: /\$\(|`[^`]+`/g, severity: 'critical', category: 'command_injection' },
+  1646→    { name: 'Dangerous System Call', regex: /(system\(|exec\(|popen\(|passthru\(|shell_exec\(|eval\())/gi, severity: 'high', category: 'command_injection' },
+  1647→    
+  1648→    // XSS Patterns
+  1649→    { name: 'XSS - Script Tag', regex: /<script[^>]*>.*?<\/script>/gis, severity: 'high', category: 'xss' },
+  1650→    { name: 'XSS - Event Handler', regex: /\bon\w+\s*=/gi, severity: 'medium', category: 'xss' },
+  1651→    { name: 'XSS - JavaScript Protocol', regex: /javascript:/gi, severity: 'high', category: 'xss' },
+  1652→    { name: 'XSS - DOM Source', regex: /(document\.write|innerHTML|outerHTML|document\.cookie|location\.href)/gi, severity: 'medium', category: 'xss' },
+  1653→    
+  1654→    // Path Traversal
+  1655→    { name: 'Path Traversal', regex: /(\.\.\/|\.\.\\|%2e%2e[%/\\])/gi, severity: 'high', category: 'path_traversal' },
+  1656→    
+  1657→    // Deserialization
+  1658→    { name: 'Unsafe Deserialization', regex: /(unserialize|readObject|yaml\.load|pickle\.loads|marshal\.load|ObjectInputStream)/gi, severity: 'critical', category: 'deserialization' },
+  1659→    
+  1660→    // XXE
+  1661→    { name: 'XXE - DOCTYPE Entity', regex: /<!DOCTYPE[^>]*\[/gi, severity: 'critical', category: 'xxe' },
+  1662→    { name: 'XXE - External Entity', regex: /<!ENTITY[^>]*SYSTEM/gi, severity: 'critical', category: 'xxe' },
+  1663→    
+  1664→    // Format String
+  1665→    { name: 'Format String Vulnerability', regex: /(printf|sprintf|fprintf|syslog)\s*\(\s*[^"]*%(?!s|[dp]|ld|lu|lld)/gi, severity: 'high', category: 'format_string' },
+  1666→    
+  1667→    // Race Condition Indicators
+  1668→    { name: 'TOCTOU Pattern', regex: /(access\(.*\)\s*.*\s fopen|stat\(.*\)\s*.*\s open)/gi, severity: 'medium', category: 'race_condition' },
+  1669→    
+  1670→    // Cryptographic Issues
+  1671→    { name: 'Weak Crypto Algorithm', regex: /(md5|sha1|des|rc4|ecb)/gi, severity: 'medium', category: 'crypto' },
+  1672→    { name: 'Hardcoded Secret', regex: /(password\s*=\s*["'][^"']+["']|secret\s*=\s*["'][^"']+["']|api_key\s*=\s*["'][^"']+["'])/gi, severity: 'high', category: 'credentials' },
+  1673→    
+  1674→    // Shellcode Indicators
+  1675→    { name: 'Shellcode Pattern - NOP Sled', regex: /(\x90{10,}|\\x90{10,})/gi, severity: 'critical', category: 'shellcode' },
+  1676→    { name: 'Shellcode Pattern - Return Address', regex: /(0xdeadbeef|0xcafebabe|0x41414141)/gi, severity: 'high', category: 'shellcode' }
+  1677→  ];
+  1678→  
+  1679→  // Run all pattern checks
+  1680→  for (const pattern of patterns) {
+  1681→    let match;
+  1682→    while ((match = pattern.regex.exec(input)) !== null) {
+  1683→      matches.push({
+  1684→        patternName: pattern.name,
+  1685→        patternRegex: pattern.regex.source,
+  1686→        matchedText: match[0].substring(0, 100),
+  1687→        location: match.index,
+  1688→        severity: pattern.severity,
+  1689→        category: pattern.category
+  1690→      });
+  1691→    }
+  1692→  }
+  1693→  
+  1694→  // Classify overall result
+  1695→  const criticalCount = matches.filter(m => m.severity === 'critical').length;
+  1696→  const highCount = matches.filter(m => m.severity === 'high').length;
+  1697→  const mediumCount = matches.filter(m => m.severity === 'medium').length;
+  1698→  const lowCount = matches.filter(m => m.severity === 'low').length;
+  1699→  
+  1700→  let confidence = 0;
+  1701→  if (matches.length > 0) {
+  1702→    confidence = Math.min(99, 30 + (matches.length * 5) + (criticalCount * 15) + (highCount * 10));
+  1703→  }
+  1704→  
+  1705→  let classification = 'benign';
+  1706→  if (confidence >= 75) classification = 'likely_exploit_payload';
+  1707→  else if (confidence >= 50) classification = 'potentially_vulnerable_code';
+  1708→  else if (confidence >= 25) classification = 'suspicious_patterns_detected';
+  1709→  
+  1710→  let details = `Found ${matches.length} pattern(s)`;
+  1711→  if (criticalCount > 0) details += `, ${criticalCount} critical`;
+  1712→  if (highCount > 0) details += `, ${highCount} high severity`;
+  1713→
+  1714→  // Suggest related vulnerability types
+  1715→  const categories = [...new Set(matches.map(m => m.category))];
+  1716→  const suggestedVulnerabilities = VULNERABILITY_TYPES.filter(v => 
+  1717→    categories.some(cat => 
+  1718→      v.category.includes(cat) || 
+  1719→      v.subcategory?.includes(cat)
+  1720→    )
+  1721→  ).slice(0, 5);
+  1722→  
+  1723→  return {
+  1724→    matched: matches.length > 0,
+  1725→    patterns: matches,
+  1726→    classification,
+  1727→    confidence,
+  1728→    details,
+  1729→    suggestedVulnerabilities,
+  1730→    severitySummary: {
+  1731→      critical: criticalCount,
+  1732→      high: highCount,
+  1733→      medium: mediumCount,
+  1734→      low: lowCount
+  1735→    }
+  1736→  };
+  1737→}
+  1738→
+  1739→// ============================================================================
+  1740→// TARGET ARCHITECTURE ANALYSIS
+  1741→// ============================================================================
+  1742→
+  1743→interface ArchitectureAnalysis {
+  1744→  detectedArchitectures: Array<{
+  1745→    arch: string;
+  1746→    confidence: number;
+  1747→    indicators: string[];
+  1748→  }>;
+  1749→  osDetection: Array<{
+  1750→    os: string;
+  1751→    confidence: number;
+  1752→    indicators: string[];
+  1753→  }>;
+  1754→  compilerHints: string[];
+  1755→  recommendedApproaches: string[];
+  1756→  protectionMechanisms: string[];
+  1757→}
+  1758→
+  1759→/**
+  1760→ * Analyze code to detect target architecture and OS
+  1761→ */
+  1762→function analyzeArchitecture(code: string): ArchitectureAnalysis {
+  1763→  const architectures: ArchitectureAnalysis['detectedArchitectures'] = [];
+  1764→  const osDetection: ArchitectureAnalysis['osDetection'] = [];
+  1765→  const compilerHints: string[] = [];
+  1766→  const protectionMechanisms: string[] = [];
+  1767→  
+  1768→  // Architecture Detection
+  1769→  const x86Indicators = ['eax', 'ebx', 'ecx', 'edx', 'int 0x80', 'push ebp', 'mov ebp,esp'];
+  1770→  const x64Indicators = ['rax', 'rbx', 'rcx', 'rdx', 'syscall', 'rip', 'rsp', 'rdi', 'rsi'];
+  1771→  const armIndicators = ['r0', 'r1', 'r7', 'svc #0', 'bx lr', 'mov pc, lr', 'swi'];
+  1772→  const mipsIndicators = ['$t0', '$t1', '$s0', '$v0', '$a0', 'syscall', 'li $v0'];
+  1773→  
+  1774→  let x86Score = 0, x64Score = 0, armScore = 0, mipsScore = 0;
+  1775→  
+  1776→  for (const ind of x86Indicators) {
+  1777→    if (code.includes(ind)) x86Score++;
+  1778→  }
+  1779→  for (const ind of x64Indicators) {
+  1780→    if (code.includes(ind)) x64Score++;
+  1781→  }
+  1782→  for (const ind of armIndicators) {
+  1783→    if (code.includes(ind)) armScore++;
+  1784→  }
+  1785→  for (const ind of mipsIndicators) {
+  1786→    if (code.includes(ind)) mipsScore++;
+  1787→  }
+  1788→  
+  1789→  if (x86Score > 0) {
+  1790→    architectures.push({
+  1791→      arch: 'x86 (32-bit)',
+  1792→      confidence: Math.min(95, 40 + x86Score * 10),
+  1793→      indicators: x86Indicators.filter(i => code.includes(i))
+  1794→    });
+  1795→  }
+  1796→  if (x64Score > 0) {
+  1797→    architectures.push({
+  1798→      arch: 'x64 (64-bit)',
+  1799→      confidence: Math.min(95, 40 + x64Score * 10),
+  1800→      indicators: x64Indicators.filter(i => code.includes(i))
+  1801→    });
+  1802→  }
+  1803→  if (armScore > 0) {
+  1804→    architectures.push({
+  1805→      arch: 'ARM',
+  1806→      confidence: Math.min(95, 40 + armScore * 12),
+  1807→      indicators: armIndicators.filter(i => code.includes(i))
+  1808→    });
+  1809→  }
+  1810→  if (mipsScore > 0) {
+  1811→    architectures.push({
+  1812→      arch: 'MIPS',
+  1813→      confidence: Math.min(95, 40 + mipsScore * 12),
+  1814→      indicators: mipsIndicators.filter(i => code.includes(i))
+  1815→    });
+  1816→  }
+  1817→  
+  1818→  // OS Detection
+  1819→  const linuxIndicators = ['/bin/', '/dev/', 'linux', 'elf', 'int 0x80', 'sys_', 'libc.so'];
+  1820→  const windowsIndicators = ['kernel32', 'user32', 'Windows', 'CreateFile', 'VirtualAlloc', 'LoadLibrary', '.dll'];
+  1821→  const macosIndicators = ['dylib', 'mach-o', 'CoreFoundation', 'darwin', 'NSApplication'];
+  1822→  
+  1823→  let linuxScore = 0, windowsScore = 0, macosScore = 0;
+  1824→  
+  1825→  for (const ind of linuxIndicators) {
+  1826→    if (code.toLowerCase().includes(ind.toLowerCase())) linuxScore++;
+  1827→  }
+  1828→  for (const ind of windowsIndicators) {
+  1829→    if (code.toLowerCase().includes(ind.toLowerCase())) windowsScore++;
+  1830→  }
+  1831→  for (const ind of macosIndicators) {
+  1832→    if (code.toLowerCase().includes(ind.toLowerCase())) macosScore++;
+  1833→  }
+  1834→  
+  1835→  if (linuxScore > 0) {
+  1836→    osDetection.push({ os: 'Linux', confidence: Math.min(90, 35 + linuxScore * 8), indicators: linuxIndicators.filter(i => code.toLowerCase().includes(i.toLowerCase())) });
+  1837→  }
+  1838→  if (windowsScore > 0) {
+  1839→    osDetection.push({ os: 'Windows', confidence: Math.min(90, 35 + windowsScore * 8), indicators: windowsIndicators.filter(i => code.toLowerCase().includes(i.toLowerCase())) });
+  1840→  }
+  1841→  if (macosScore > 0) {
+  1842→    osDetection.push({ os: 'macOS', confidence: Math.min(90, 35 + macosScore * 10), indicators: macosIndicators.filter(i => code.toLowerCase().includes(i.toLowerCase())) });
+  1843→  }
+  1844→  
+  1845→  // Compiler hints
+  1846→  if (code.includes('.gcc') || code.includes('__GNUC__')) compilerHints.push('Likely compiled with GCC/G++');
+  1847→  if (code.includes('_MSC_VER') || code.includes('__cdecl')) compilerHints.push('Likely compiled with MSVC');
+  1848→  if (code.includes('clang') || code.includes('__clang__')) compilerHints.push('Likely compiled with Clang/LLVM');
+  1849→  if (code.includes('frame pointer') || code.includes('ebp')) compilerHints.push('Frame pointers may be present');
+  1850→  
+  1851→  // Detect protection mechanisms mentioned
+  1852→  if (/canary|__stack_chk_fail/i.test(code)) protectionMechanisms.push('Stack Canaries likely present');
+  1853→  if (/NX|DEP|non-executable/i.test(code)) protectionMechanisms.push('DEP/NX likely enabled');
+  1854→  if (/ASLR|PIE|position.?independent/i.test(code)) protectionMechanisms.push('ASLR/PIE likely enabled');
+  1855→  if (/RELRO|_GLOBAL_OFFSET_TABLE_/i.test(code)) protectionMechanisms.push('RELRO likely enabled');
+  1856→  if (/CFG|Control Flow Guard/i.test(code)) protectionMechanisms.push('CFG likely enabled');
+  1857→  
+  1858→  // Recommendations
+  1859→  const approaches: string[] = [];
+  1860→  if (architectures.some(a => a.arch.includes('x86'))) {
+  1861→    approaches.push('Consider 32-bit exploitation techniques (classic stack overflow, ret2libc)');
+  1862→  }
+  1863→  if (architectures.some(a => a.arch.includes('x64'))) {
+  1864→    approaches.push('Consider 64-bit constraints (register-based calling conventions, address size)');
+  1865→  }
+  1866→  if (osDetection.some(o => o.os === 'Windows')) {
+  1867→    approaches.push('Research SEH exploitation, Windows-specific APIs, structured exception handling');
+  1868→  }
+  1869→  if (osDetection.some(o => o.os === 'Linux')) {
+  1870→    approaches.push('Research Linux syscalls, ELF format, GOT/PLT overwrites');
+  1871→  }
+  1872→  if (protectionMechanisms.length > 0) {
+  1873→    approaches.push(`Detected protections: ${protectionMechanisms.join(', ')}. Plan bypass strategies accordingly.`);
+  1874→  }
+  1875→  
+  1876→  return {
+  1877→    detectedArchitectures: architectures,
+  1878→    osDetection,
+  1879→    compilerHints,
+  1880→    recommendedApproaches: approaches,
+  1881→    protectionMechanisms
+  1882→  };
+  1883→}
+  1884→
+  1885→// ============================================================================
+  1886→// REQUEST HANDLERS
+  1887→// ============================================================================
+  1888→
+  1889→async function handleRequest(request: Request): Promise<Response> {
+  1890→  const url = new URL(request.url);
+  1891→  const path = url.pathname;
+  1892→  
+  1893→  logger.info(`${request.method} ${path}`);
+  1894→  
+  1895→  // Health check
+  1896→  if (path === '/health') {
+  1897→    return jsonResponse({ status: 'healthy', service: 'exploit-framework', port: PORT });
+  1898→  }
+  1899→  
+  1900→  // Info endpoint
+  1901→  if (path === '/' || path === '/info') {
+  1902→    return jsonResponse({
+  1903→      service: 'SECURITI Exploitation Framework',
+  1904→      version: '2.1.0',
+  1905→      port: PORT,
+  1906→      description: 'Real vulnerability analysis and exploit development framework',
+  1907→      endpoints: {
+  1908→        'GET /api/vuln/types': 'List all vulnerability types with classifications',
+  1909→        'POST /api/vuln/classify': 'Classify a vulnerability from description/code',
+  1910→        'POST /api/cvss/calculate': 'Calculate CVSS v3.1 score from metrics',
+  1911→        'POST /api/exploit/reliability': 'Calculate exploit reliability score',
+  1912→        'GET /api/shellcode/templates': 'List shellcode generation templates',
+  1913→        'POST /api/shellcode/encode': 'XOR encode shellcode',
+  1914→        'POST /api/pattern/analyze': 'Analyze code for exploit patterns',
+  1915→        'GET /api/rop/chains': 'List ROP chain templates',
+  1916→        'POST /api/rop/generate': 'Generate custom ROP chain',
+  1917→        'GET /api/mitigations': 'List mitigations and bypass techniques',
+  1918→        'POST /api/mitigations/assess': 'Assess mitigation posture',
+  1919→        'POST /api/vuln/chain': 'Analyze vulnerability chaining opportunities',
+  1920→        'POST /api/architecture/analyze': 'Analyze target architecture from code',
+  1921→        'GET /health': 'Health check'
+  1922→      },
+  1923→      stats: {
+  1924→        vulnerabilityTypes: VULNERABILITY_TYPES.length,
+  1925→        shellcodeTemplates: SHELLCODE_TEMPLATES.length,
+  1926→        ropChains: ROP_CHAIN_TEMPLATES.length,
+  1927→        mitigations: MITIGATIONS.length
+  1928→      }
+  1929→    });
+  1930→  }
+  1931→  
+  1932→  // List vulnerability types
+  1933→  if (path === '/api/vuln/types') {
+  1934→    const category = url.searchParams.get('category');
+  1935→    let filtered = VULNERABILITY_TYPES;
+  1936→    if (category) {
+  1937→      filtered = filtered.filter(v => v.category === category);
+  1938→    }
+  1939→    return jsonResponse({ 
+  1940→      types: filtered.map(v => ({
+  1941→        id: v.id,
+  1942→        name: v.name,
+  1943→        category: v.category,
+  1944→        cweId: v.cweId,
+  1945→        impact: v.impact,
+  1946→        cvssBaseScore: v.cvssBaseScore,
+  1947→        examples: v.realWorldExamples.slice(0, 3)
+  1948→      })),
+  1949→      total: filtered.length
+  1950→    });
+  1951→  }
+  1952→  
+  1953→  // Classify vulnerability
+  1954→  if (path === '/api/vuln/classify' && request.method === 'POST') {
+  1955→    const auth = checkAuth(request);
+  1956→    if (!auth.authorized) return errorResponse(auth.error!, 401);
+  1957→    
+  1958→    try {
+  1959→      const body = await request.json() as { description?: string; code?: string };
+  1960→      
+  1961→      if (!body.description && !body.code) {
+  1962→        return errorResponse('Description or code is required', 400);
+  1963→      }
+  1964→      
+  1965→      const text = (body.description || '') + ' ' + (body.code || '');
+  1966→      
+  1967→      // Match against vulnerability types
+  1968→      const scores: Array<{ type: VulnerabilityType; score: number }> = [];
+  1969→      
+  1970→      for (const vulnType of VULNERABILITY_TYPES) {
+  1971→        let score = 0;
+  1972→        
+  1973→        // Check common patterns
+  1974→        for (const pattern of vulnType.commonPatterns) {
+  1975→          if (text.toLowerCase().includes(pattern.toLowerCase())) {
+  1976→            score += 15;
+  1977→          }
+  1978→        }
+  1979→        
+  1980→        // Check CWE ID mention
+  1981→        if (text.includes(`CWE-${vulnType.cweId}`)) {
+  1982→          score += 30;
+  1983→        }
+  1984→        
+  1985→        // Check category keywords
+  1986→        const categoryKeywords: Record<string, string[]> = {
+  1987→          memory_corruption: ['overflow', 'corruption', 'buffer', 'heap', 'stack', 'crash', 'segfault'],
+  1988→          injection: ['inject', 'sql', 'command', 'xss', 'script', 'query'],
+  1989→          deserialization: ['deserialize', 'unserialize', 'pickle', 'xml', 'xxe'],
+  1990→          auth: ['auth', 'bypass', 'access control', 'permission', 'privilege']
+  1991→        };
+  1992→        
+  1993→        for (const keyword of (categoryKeywords[vulnType.category] || [])) {
+  1994→          if (text.toLowerCase().includes(keyword)) {
+  1995→            score += 5;
+  1996→          }
+  1997→        }
+  1998→        
+  1999→        if (score > 0) {
+  2000→          scores.push({ type: vulnType, score });
+  2001→        }
+  2002→      }
+  2003→      
+  2004→      // Sort by score
+  2005→      scores.sort((a, b) => b.score - a.score);
+  2006→      
+  2007→      return jsonResponse({
+  2008→        classifications: scores.slice(0, 5).map(s => ({
+  2009→          ...s.type,
+  2010→          matchScore: s.score,
+  2011→          confidence: Math.min(99, s.score)
+  2012→        })),
+  2013→        analyzedAt: new Date().toISOString()
+  2014→      });
+  2015→    } catch (e) {
+  2016→      logger.error('Classification failed', e);
+  2017→      return errorResponse('Classification failed', 500);
+  2018→    }
+  2019→  }
+  2020→  
+  2021→  // Calculate CVSS score
+  2022→  if (path === '/api/cvss/calculate' && request.method === 'POST') {
+  2023→    try {
+  2024→      const body = await request.json() as CVSSMetrics;
+  2025→      const result = calculateCVSSScore(body);
+  2026→      return jsonResponse(result);
+  2027→    } catch (e) {
+  2028→      logger.error('CVSS calculation failed', e);
+  2029→      return errorResponse('CVSS calculation failed', 500);
+  2030→    }
+  2031→  }
+  2032→  
+  2033→  // Calculate reliability score
+  2034→  if (path === '/api/exploit/reliability' && request.method === 'POST') {
+  2035→    const auth = checkAuth(request);
+  2036→    if (!auth.authorized) return errorResponse(auth.error!, 401);
+  2037→    
+  2038→    try {
+  2039→      const body = await request.json() as Partial<ReliabilityFactors>;
+  2040→      const result = calculateReliabilityScore(body);
+  2041→      return jsonResponse(result);
+  2042→    } catch (e) {
+  2043→      logger.error('Reliability calculation failed', e);
+  2044→      return errorResponse('Calculation failed', 500);
+  2045→    }
+  2046→  }
+  2047→  
+  2048→  // List shellcode templates
+  2049→  if (path === '/api/shellcode/templates') {
+  2050→    const arch = url.searchParams.get('architecture');
+  2051→    let filtered = SHELLCODE_TEMPLATES;
+  2052→    if (arch) {
+  2053→      filtered = filtered.filter(t => t.architecture === arch);
+  2054→    }
+  2055→    return jsonResponse({ templates: filtered.map(t => ({
+  2056→      architecture: t.architecture,
+  2057→      type: t.type,
+  2058→      platform: t.platform,
+  2059→      size: t.size,
+  2060→      nullByteFree: t.nullByteFree,
+  2061→      description: t.description,
+  2062→      requiredParameters: t.requiredParameters,
+  2063→      encodingOptions: t.encodingOptions
+  2064→    }))});
+  2065→  }
+  2066→  
+  2067→  // Encode shellcode
+  2068→  if (path === '/api/shellcode/encode' && request.method === 'POST') {
+  2069→    const auth = checkAuth(request);
+  2070→    if (!auth.authorized) return errorResponse(auth.error!, 401);
+  2071→    
+  2072→    try {
+  2073→      const body = await request.json() as { shellcode: string; key?: number };
+  2074→      if (!body.shellcode) return errorResponse('Shellcode hex string is required', 400);
+  2075→      
+  2076→      // Validate hex string
+  2077→      if (!/^[0-9a-fA-F]+$/.test(body.shellcode.replace(/\s/g, ''))) {
+  2078→        return errorResponse('Invalid hex string format', 400);
+  2079→      }
+  2080→      
+  2081→      const key = body.key ?? 0xAA;
+  2082→      const result = xorEncodeShellcode(body.shellcode.replace(/\s/g, ''), key);
+  2083→      return jsonResponse(result);
+  2084→    } catch (e) {
+  2085→      logger.error('Shellcode encoding failed', e);
+  2086→      return errorResponse('Encoding failed', 500);
+  2087→    }
+  2088→  }
+  2089→  
+  2090→  // Analyze patterns
+  2091→  if (path === '/api/pattern/analyze' && request.method === 'POST') {
+  2092→    const auth = checkAuth(request);
+  2093→    if (!auth.authorized) return errorResponse(auth.error!, 401);
+  2094→    
+  2095→    try {
+  2096→      const body = await request.json() as { code?: string };
+  2097→      if (!body.code) return errorResponse('Code is required', 400);
+  2098→      
+  2099→      if (body.code.length > 10 * 1024 * 1024) {
+  2100→        return errorResponse('Code too large (max 10MB)', 400);
+  2101→      }
+  2102→      
+  2103→      const result = analyzeExploitPatterns(body.code);
+  2104→      return jsonResponse(result);
+  2105→    } catch (e) {
+  2106→      logger.error('Pattern analysis failed', e);
+  2107→      return errorResponse('Analysis failed', 500);
+  2108→    }
+  2109→  }
+  2110→  
+  2111→  // List ROP chains
+  2112→  if (path === '/api/rop/chains') {
+  2113→    return jsonResponse({ chains: ROP_CHAIN_TEMPLATES });
+  2114→  }
+  2115→  
+  2116→  // Generate custom ROP chain
+  2117→  if (path === '/api/rop/generate' && request.method === 'POST') {
+  2118→    const auth = checkAuth(request);
+  2119→    if (!auth.authorized) return errorResponse(auth.error!, 401);
+  2120→    
+  2121→    try {
+  2122→      const body = await request.json() as {
+  2123→        architecture?: 'x86' | 'x64';
+  2124→        os?: 'linux' | 'windows';
+  2125→        goal?: 'mprotect' | 'virtualalloc' | 'system' | 'execve';
+  2126→        hasStackPivot?: boolean;
+  2127→        knownAddresses?: Record<string, string>;
+  2128→      };
+  2129→      
+  2130→      const result = generateCustomROPChain({
+  2131→        architecture: body.architecture || 'x64',
+  2132→        os: body.os || 'linux',
+  2133→        goal: body.goal || 'mprotect',
+  2134→        hasStackPivot: body.hasStackPivot || false,
+  2135→        knownAddresses: body.knownAddresses
+  2136→      });
+  2137→      return jsonResponse(result);
+  2138→    } catch (e) {
+  2139→      logger.error('ROP generation failed', e);
+  2140→      return errorResponse('Generation failed', 500);
+  2141→    }
+  2142→  }
+  2143→  
+  2144→  // List mitigations
+  2145→  if (path === '/api/mitigations') {
+  2146→    return jsonResponse({ mitigations: MITIGATIONS });
+  2147→  }
+  2148→  
+  2149→  // Assess mitigations
+  2150→  if (path === '/api/mitigations/assess' && request.method === 'POST') {
+  2151→    try {
+  2152→      const body = await request.json() as {
+  2153→        mitigations: string[];
+  2154→        targetOs?: string;
+  2155→      };
+  2156→      
+  2157→      if (!body.mitigations || !Array.isArray(body.mitigations)) {
+  2158→        return errorResponse('mitigations array is required', 400);
+  2159→      }
+  2160→      
+  2161→      const result = assessMitigations(body.mitigitations, body.targetOs || 'linux');
+  2162→      return jsonResponse(result);
+  2163→    } catch (e) {
+  2164→      logger.error('Mitigation assessment failed', e);
+  2165→      return errorResponse('Assessment failed', 500);
+  2166→    }
+  2167→  }
+  2168→  
+  2169→  // Analyze vulnerability chaining
+  2170→  if (path === '/api/vuln/chain' && request.method === 'POST') {
+  2171→    const auth = checkAuth(request);
+  2172→    if (!auth.authorized) return errorResponse(auth.error!, 401);
+  2173→    
+  2174→    try {
+  2175→      const body = await request.json() as {
+  2176→        vulnerabilities: string[];
+  2177→        targetInfo?: {
+  2178→          os?: string;
+  2179→          hasNetworkAccess?: boolean;
+  2180→          privilegeLevel?: string;
+  2181→        };
+  2182→      };
+  2183→      
+  2184→      if (!body.vulnerabilities || !Array.isArray(body.vulnerabilities)) {
+  2185→        return errorResponse('vulnerabilities array is required', 400);
+  2186→      }
+  2187→      
+  2188→      const result = analyzeVulnChaining(body.vulnerabilities, body.targetInfo || {
+  2189→        os: 'unknown',
+  2190→        hasNetworkAccess: true,
+  2191→        privilegeLevel: 'unknown'
+  2192→      });
+  2193→      return jsonResponse(result);
+  2194→    } catch (e) {
+  2195→      logger.error('Chaining analysis failed', e);
+  2196→      return errorResponse('Analysis failed', 500);
+  2197→    }
+  2198→  }
+  2199→  
+  2200→  // Analyze architecture
+  2201→  if (path === '/api/architecture/analyze' && request.method === 'POST') {
+  2202→    const auth = checkAuth(request);
+  2203→    if (!auth.authorized) return errorResponse(auth.error!, 401);
+  2204→    
+  2205→    try {
+  2206→      const body = await request.json() as { code?: string };
+  2207→      if (!body.code) return errorResponse('Code is required', 400);
+  2208→      
+  2209→      if (body.code.length > 10 * 1024 * 1024) {
+  2210→        return errorResponse('Code too large (max 10MB)', 400);
+  2211→      }
+  2212→      
+  2213→      const result = analyzeArchitecture(body.code);
+  2214→      return jsonResponse(result);
+  2215→    } catch (e) {
+  2216→      logger.error('Architecture analysis failed', e);
+  2217→      return errorResponse('Analysis failed', 500);
+  2218→    }
+  2219→  }
+  2220→  
+  2221→  return errorResponse('Not found', 404);
+  2222→}
+  2223→
+  2224→// ============================================================================
+  2225→// UTILITY FUNCTIONS
+  2226→// ============================================================================
+  2227→
+  2228→function jsonResponse(data: unknown, status = 200): Response {
+  2229→  return new Response(JSON.stringify(data, null, 2), {
+  2230→    status,
+  2231→    headers: {
+  2232→      'Content-Type': 'application/json',
+  2233→      'Access-Control-Allow-Origin': '*',
+  2234→      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  2235→      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-API-Key'
+  2236→    }
+  2237→  });
+  2238→}
+  2239→
+  2240→function errorResponse(message: string, status = 400): Response {
+  2241→  return jsonResponse({ error: message, status }, status);
+  2242→}
+  2243→
+  2244→// ============================================================================
+  2245→// SERVER STARTUP
+  2246→// ============================================================================
+  2247→
+  2248→console.log(`🎯 Starting SECURITI Exploitation Framework Service on port ${PORT}`);
+  2249→console.log(`   Vulnerability Types: ${VULNERABILITY_TYPES.length}`);
+  2250→console.log(`   Shellcode Templates: ${SHELLCODE_TEMPLATES.length}`);
+  2251→console.log(`   ROP Chains: ${ROP_CHAIN_TEMPLATES.length}`);
+  2252→console.log(`   Mitigations: ${MITIGATIONS.length}`);
+  2253→
+  2254→serve({
+  2255→  port: PORT,
+  2256→  fetch: (request) => middleware.applyMiddleware(request, handleRequest)
+  2257→});
+  2258→
+  2259→logger.info(`Exploitation Framework service started on port ${PORT}`);
+  2260→

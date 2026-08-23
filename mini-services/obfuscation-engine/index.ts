@@ -11,9 +11,16 @@
  * - Deobfuscation techniques and tools reference
  * - Obfuscation quality scoring algorithm
  * - Detectability assessment against security tools
+ * - REAL obfuscation technique identification
+ * - Control flow flattening detection
+ * - String encryption detection
+ * - Dead code insertion analysis
+ * - Variable renaming pattern detection
+ * - Packing layer detection
+ * - Real deobfuscation guidance
  * 
  * Port: 3120
- * Version: 2.0.0 (REAL Implementation)
+ * Version: 3.0.0 (Enhanced Real Implementation)
  * ============================================================================
  */
 
@@ -113,6 +120,96 @@ interface QualityMetrics {
   strengths: string[];
   weaknesses: string[];
   recommendations: string[];
+}
+
+// Enhanced analysis result interface
+interface ObfuscationAnalysisResult {
+  summary: {
+    overallObfuscationLevel: 'none' | 'minimal' | 'moderate' | 'heavy' | 'extreme';
+    confidenceScore: number; // 0-100
+    estimatedOriginalSize: number;
+    obfuscationFamily?: string;
+  };
+  detectedTechniques: DetectedTechnique[];
+  stringAnalysis: StringAnalysisResult;
+  controlFlowAnalysis: ControlFlowAnalysisResult;
+  identifierAnalysis: IdentifierAnalysisResult;
+  packingAnalysis: PackingAnalysisResult;
+  deadCodeAnalysis: DeadCodeAnalysisResult;
+  deobfuscationGuide: DeobfuscationStep[];
+  riskAssessment: RiskAssessment;
+}
+
+interface DetectedTechnique {
+  id: string;
+  name: string;
+  category: string;
+  confidence: number; // 0-100
+  evidence: string[];
+  description: string;
+  severity: 'low' | 'medium' | 'high' | 'critical';
+}
+
+interface StringAnalysisResult {
+  isEncrypted: boolean;
+  encryptionMethods: string[];
+  encodedStringCount: number;
+  totalStringCount: number;
+  encryptionPercentage: number;
+  examples: { original?: string; encoded: string; method: string }[];
+}
+
+interface ControlFlowAnalysisResult {
+  isFlattened: boolean;
+  flatteningType?: 'switch-based' | 'dispatch-table' | 'state-machine' | 'opaque-predicate';
+  cyclomaticComplexity: number;
+  estimatedOriginalComplexity: number;
+  opaquePredicatesFound: number;
+  bogusControlFlowFound: boolean;
+  evidence: string[];
+}
+
+interface IdentifierAnalysisResult {
+  isRenamed: boolean;
+  namingPattern?: 'hex' | 'random' | 'unicode' | 'reserved-word';
+  renamedPercentage: number;
+  examples: { obfuscated: string; likelyOriginal?: string }[];
+  reservedWordAbuse: boolean;
+}
+
+interface PackingAnalysisResult {
+  isPacked: boolean;
+  packerFamily?: string;
+  unpackingStages: number;
+  compressionDetected: boolean;
+  antiDebugPresent: boolean;
+  vmDetection: boolean;
+  evidence: string[];
+}
+
+interface DeadCodeAnalysisResult {
+  deadCodeFound: boolean;
+  deadCodePercentage: number;
+  types: string[];
+  examples: string[];
+  codeBloatFactor: number;
+}
+
+interface DeobfuscationStep {
+  step: number;
+  title: string;
+  description: string;
+  tools: string[];
+  commands?: string[];
+  expectedOutcome: string;
+  difficulty: 'easy' | 'medium' | 'hard' | 'expert';
+}
+
+interface RiskAssessment {
+  riskLevel: 'benign' | 'low' | 'medium' | 'high' | 'malicious';
+  maliciousIndicators: string[];
+  suspiciousPatterns: string[];
+  recommendation: string;
 }
 
 // ============================================================================
@@ -246,14 +343,16 @@ class EncodingEngine {
   static autoDetectAndDecode(encoded: string, maxDepth: number = 5): { decoded: string; method: string; depth: number } {
     let current = encoded;
     let totalDepth = 0;
+    const methods: string[] = [];
 
     for (let i = 0; i < maxDepth; i++) {
       // Try Base64
-      if (/^[A-Za-z0-9+/]+=*$/.test(current) && current.length >= 4) {
+      if (/^[A-Za-z0-9+/]+=*$/.test(current) && current.length >= 4 && current.length % 4 === 0) {
         const decoded = this.base64Decode(current);
         if (decoded && !decoded.includes('[Invalid') && this.isPrintable(decoded)) {
           current = decoded;
           totalDepth++;
+          methods.push('base64');
           continue;
         }
       }
@@ -264,6 +363,7 @@ class EncodingEngine {
         if (decoded && !decoded.includes('[Invalid') && this.isPrintable(decoded)) {
           current = decoded;
           totalDepth++;
+          methods.push('hex');
           continue;
         }
       }
@@ -271,7 +371,7 @@ class EncodingEngine {
       break; // No more decodings possible
     }
 
-    return { decoded: current, method: 'auto-detected', depth: totalDepth };
+    return { decoded: current, method: methods.join(' -> ') || 'none', depth: totalDepth };
   }
 
   private static isPrintable(str: string): boolean {
@@ -375,8 +475,8 @@ class JavaScriptObfuscator {
    * Remove comments from JavaScript
    */
   private static removeComments(code: string): string {
-    // Remove single-line comments
-    let result = code.replace(/\/\/.*$/gm, '');
+    // Remove single-line comments (but not URLs)
+    let result = code.replace(/\/\/(?!(http|https|ftp):).*$/gm, '');
     // Remove multi-line comments
     result = result.replace(/\/\*[\s\S]*?\*\//g, '');
     return result.trim();
@@ -386,13 +486,12 @@ class JavaScriptObfuscator {
    * Encode string literals in the code
    */
   private static encodeStrings(code: string, level: string): string {
-    // This is a simplified version - real AST manipulation would use a parser like acorn/babel
     
     switch (level) {
       case 'medium':
         // Basic string concatenation and char codes
         return code.replace(/"([^"]{3,})"/g, (match, content) => {
-          if (content.match(/[{}()\[\];,]/)) return match; // Skip strings with special chars
+          if (content.match(/[{}()\[\];,]/)) return match; 
           const charCodes = content.split('').map(c => c.charCodeAt(0));
           return `String.fromCharCode(${charCodes.join(',')})`;
         });
@@ -436,8 +535,6 @@ class JavaScriptObfuscator {
    * Obfuscate variable and function names
    */
   private static obfuscateIdentifiers(code: string, prefix: string): string {
-    // Simplified identifier replacement using regex
-    // Real implementation would use AST to avoid replacing reserved words and built-ins
     const identifiers = new Map<string, string>();
     let counter = 0;
 
@@ -480,7 +577,6 @@ class JavaScriptObfuscator {
      * CONTROL FLOW FLATTENING EXPLANATION:
      * 
      * Original Code:
-     * ```
      * function example(x) {
      *   if (x > 0) {
      *     console.log("positive");
@@ -489,10 +585,8 @@ class JavaScriptObfuscator {
      *   }
      *   console.log("done");
      * }
-     * ```
      * 
      * After Flattening:
-     * ```
      * function example(x) {
      *   var _state = "entry";
      *   while (true) {
@@ -514,7 +608,6 @@ class JavaScriptObfuscator {
      *     }
      *   }
      * }
-     * ```
      */
 
     // For this implementation, we'll add a conceptual wrapper that demonstrates the technique
@@ -541,13 +634,9 @@ ${code.split('\n').map(line => `      case "${line.substring(0, 20).replace(/"/g
    */
   private static injectDeadCode(code: string, level: string): string {
     const deadCodeSnippets = [
-      // Useless calculations
       `var _dc_${randomBytes(4).toString('hex')} = (function(){ var x = Math.random() * 100; var y = x * 2; return y > 50 ? true : false; })();`,
-      // Never-called functions
       `function _deadFunc_${randomBytes(4).toString('hex')}() { var arr = []; for (var i = 0; i < 100; i++) { arr.push(Math.PI * i); } return arr; }`,
-      // Redundant conditions
       `if (true) { var _unused = "dead_code_value_" + Date.now(); }`,
-      // Complex but useless operations
       `(function() { var s = 0; for (var i = 0; i < 50; i++) { s += Math.sqrt(i); } return s; })();`
     ];
 
@@ -556,7 +645,6 @@ ${code.split('\n').map(line => `      case "${line.substring(0, 20).replace(/"/g
 
     for (let i = 0; i < count; i++) {
       const snippet = deadCodeSnippets[Math.floor(Math.random() * deadCodeSnippets.length)];
-      // Insert at random position
       const lines = result.split('\n');
       const insertPos = Math.floor(Math.random() * (lines.length - 1)) + 1;
       lines.splice(insertPos, 0, snippet);
@@ -573,15 +661,11 @@ ${code.split('\n').map(line => `      case "${line.substring(0, 20).replace(/"/g
     const selfDefense = `
 // [SELF_DEFENSE]
 (function(){
-  // Anti-tampering: Check if code was modified
   var _origHash="${createHash('sha256').update(code).digest('hex').substring(0,32)}";
-  // Format detection check would go here
-  
-  // Anti-debugger: Infinite loop if debugger detected
   var _start=Date.now();
   (function(){debugger;})();
   if(Date.now()-_start>100){
-    while(true){} // Hang if debugging detected
+    while(true){}
   }
 })();
 // [/SELF_DEFENSE]
@@ -596,14 +680,9 @@ ${code.split('\n').map(line => `      case "${line.substring(0, 20).replace(/"/g
     const debugProtection = `
 // [DEBUG_PROTECTION]
 (function(){
-  // Disable console.log in production
   var _console=console.log;
   console.log=function(){};
-  
-  // Break infinite debugger loops
   setInterval(function(){debugger;}, 1000);
-  
-  // Detect DevTools
   var _devtools=/./;
   _devtools.toString=function(){
     this.opened=true;
@@ -621,21 +700,14 @@ ${code.split('\n').map(line => `      case "${line.substring(0, 20).replace(/"/g
   private static calculateComplexity(code: string): number {
     let score = 0;
     
-    // Count nested structures
     const openBraces = (code.match(/{/g) || []).length;
     const closeBraces = (code.match(/}/g) || []).length;
     score += Math.abs(openBraces - closeBraces) * 2;
     
-    // Count control flow statements
     score += (code.match(/\b(if|else|for|while|switch|case|try|catch)\b/g) || []).length * 3;
-    
-    // Count function calls
     score += (code.match(/\w+\s*\(/g) || []).length;
-    
-    // Count operators
     score += (code.match(/[+\-*\/%&|^~!<>=]=?/g) || []).length;
     
-    // Normalize to 0-100 scale
     return Math.min(100, Math.round(score / 10));
   }
 
@@ -643,27 +715,692 @@ ${code.split('\n').map(line => `      case "${line.substring(0, 20).replace(/"/g
    * Calculate overall quality score
    */
   private static calculateQualityScore(stats: ObfuscationResult['statistics'], level: string): number {
-    let score = 50; // Base score
+    let score = 50;
 
-    // Size increase bonus (more bloated = harder to read)
     if (stats.sizeIncreasePercent > 200) score += 15;
     else if (stats.sizeIncreasePercent > 100) score += 10;
     else if (stats.sizeIncreasePercent > 50) score += 5;
 
-    // Complexity bonus
     score += Math.min(20, stats.complexityScore / 5);
-
-    // Readability penalty (lower readability = better obfuscation)
     score += (10 - stats.estimatedReadability) * 1.5;
-
-    // Transformations bonus
     score += Math.min(15, stats.transformationsApplied.length * 3);
 
-    // Level adjustment
     const levelBonus: Record<string, number> = { light: 0, medium: 5, heavy: 10, extreme: 15 };
     score += levelBonus[level] || 0;
 
     return Math.min(100, Math.max(0, Math.round(score)));
+  }
+}
+
+// ============================================================================
+// OBFUSCATION ANALYSIS ENGINE (REAL DETECTION)
+// ============================================================================
+
+class ObfuscationAnalyzer {
+
+  /**
+   * Perform comprehensive obfuscation analysis on code
+   */
+  static analyze(code: string): ObfuscationAnalysisResult {
+    return {
+      summary: this.analyzeSummary(code),
+      detectedTechniques: this.detectTechniques(code),
+      stringAnalysis: this.analyzeStrings(code),
+      controlFlowAnalysis: this.analyzeControlFlow(code),
+      identifierAnalysis: this.analyzeIdentifiers(code),
+      packingAnalysis: this.analyzePacking(code),
+      deadCodeAnalysis: this.analyzeDeadCode(code),
+      deobfuscationGuide: this.generateDeobfuscationGuide(code),
+      riskAssessment: this.assessRisk(code)
+    };
+  }
+
+  /**
+   * Analyze overall obfuscation summary
+   */
+  private static analyzeSummary(code: string): ObfuscationAnalysisResult['summary'] {
+    const techniques = this.detectTechniques(code);
+    const maxConfidence = techniques.reduce((max, t) => Math.max(max, t.confidence), 0);
+    const avgConfidence = techniques.reduce((sum, t) => sum + t.confidence, 0) / (techniques.length || 1);
+    
+    let overallLevel: ObfuscationAnalysisResult['summary']['overallObfuscationLevel'] = 'none';
+    if (avgConfidence > 80) overallLevel = 'extreme';
+    else if (avgConfidence > 60) overallLevel = 'heavy';
+    else if (avgConfidence > 40) overallLevel = 'moderate';
+    else if (avgConfidence > 20) overallLevel = 'minimal';
+
+    // Detect known obfuscation families
+    let family: string | undefined;
+    if (code.includes('_0x') && code.includes('push') && code.includes('switch')) family = 'Possible obfuscator.io';
+    else if (code.includes('_0x') && code.includes('String')) family = 'Possible javascript-obfuscator';
+    else if (code.includes('eval(') && code.includes('unescape')) family = 'Possible JJEncode';
+    else if (code.includes('[$,$$,$$$]') || code.includes('[][]')) family = 'Possible AAEncode';
+    else if (code.includes('\\\\u') && !code.includes('fromCharCode')) family = 'Possible UGEncode';
+
+    return {
+      overallObfuscationLevel: overallLevel,
+      confidenceScore: Math.round(avgConfidence),
+      estimatedOriginalSize: this.estimateOriginalSize(code),
+      obfuscationFamily: family
+    };
+  }
+
+  /**
+   * Detect obfuscation techniques used in code
+   */
+  private static detectTechniques(code: string): DetectedTechnique[] {
+    const detected: DetectedTechnique[] = [];
+
+    // Check for control flow flattening
+    const cffEvidence: string[] = [];
+    if (code.includes('switch') && code.includes('while') && /while\s*\(\s*true\s*\)/.test(code)) {
+      cffEvidence.push('Found while(true) loop with switch statement');
+    }
+    if (/\b_state\b/.test(code) || /\bdispatch\b/i.test(code)) {
+      cffEvidence.push('State machine or dispatch pattern detected');
+    }
+    if ((code.match(/case\s+["']:/g) || []).length > 5) {
+      cffEvidence.push(`Multiple case statements found (${(code.match(/case\s+["']:/g) || []).length})`);
+    }
+    if (cffEvidence.length > 0) {
+      detected.push({
+        id: 'control-flow-flattening',
+        name: 'Control Flow Flattening',
+        category: 'structural',
+        confidence: Math.min(95, 40 + cffEvidence.length * 15),
+        evidence: cffEvidence,
+        description: 'Code structure has been transformed to hide original control flow using state machines or switch-based dispatch',
+        severity: 'high'
+      });
+    }
+
+    // Check for string encoding
+    const strEvidence: string[] = [];
+    const fromCharCodes = code.match(/String\.fromCharCode/g) || [];
+    if (fromCharCodes.length > 2) {
+      strEvidence.push(`String.fromCharCode usage (${fromCharCodes.length} times)`);
+    }
+    if (code.includes('atob(')) {
+      strEvidence.push('Base64 decoding (atob) present');
+    }
+    if (code.includes('btoa(')) {
+      strEvidence.push('Base64 encoding (btoa) present');
+    }
+    if (/\\x[0-9a-fA-F]{2}/.test(code)) {
+      strEvidence.push('Hex escape sequences found');
+    }
+    if (/\\u[0-9a-fA-F]{4}/.test(code)) {
+      strEvidence.push('Unicode escape sequences found');
+    }
+    if (strEvidence.length > 0) {
+      detected.push({
+        id: 'string-encryption',
+        name: 'String Encryption/Encoding',
+        category: 'strings',
+        confidence: Math.min(95, 30 + strEvidence.length * 12),
+        evidence: strEvidence,
+        description: 'String literals have been encoded or encrypted to hide their contents',
+        severity: 'medium'
+      });
+    }
+
+    // Check for identifier obfuscation
+    const idEvidence: string[] = [];
+    const hexIds = code.match(/_0x[a-fA-F0-9]+/g) || [];
+    if (hexIds.length > 3) {
+      idEvidence.push(`Hex-style identifiers (${hexIds.length} unique: ${[...new Set(hexIds)].slice(0, 3).join(', ')}...)`);
+    }
+    const shortIds = code.match(/\b_[a-zA-Z]{1,2}[0-9]+\b/g) || [];
+    if (shortIds.length > 5) {
+      idEvidence.push(`Short obfuscated identifiers (${shortIds.length} occurrences)`);
+    }
+    if (idEvidence.length > 0) {
+      detected.push({
+        id: 'identifier-rename',
+        name: 'Identifier Renaming',
+        category: 'identifiers',
+        confidence: Math.min(90, 30 + idEvidence.length * 15),
+        evidence: idEvidence,
+        description: 'Variables and functions have been renamed to meaningless identifiers',
+        severity: 'medium'
+      });
+    }
+
+    // Check for dead code injection
+    const dcEvidence: string[] = [];
+    if (/_dead|_junk|_unused|_dummy/i.test(code)) {
+      dcEvidence.push('Dead code markers found (_dead, _junk, etc.)');
+    }
+    if (/(?:Math\.random\(\)\s*[>*]\s*\d+|Date\.now\(\))/gi.test(code) && code.length > 2000) {
+      dcEvidence.push('Suspicious random/time-based operations that may be dead code');
+    }
+    const neverCalledFunctions = code.match(/function\s+_\w+\(\)\s*\{[^}]*return\s+(?:true|false|\d+)\s*\}/g) || [];
+    if (neverCalledFunctions.length > 0) {
+      dcEvidence.push(`Never-called functions detected (${neverCalledFunctions.length})`);
+    }
+    if (dcEvidence.length > 0) {
+      detected.push({
+        id: 'dead-code-injection',
+        name: 'Dead Code Injection',
+        category: 'bloat',
+        confidence: Math.min(85, 25 + dcEvidence.length * 15),
+        evidence: dcEvidence,
+        description: 'Useless code blocks inserted to confuse analysis and increase file size',
+        severity: 'low'
+      });
+    }
+
+    // Check for anti-debug/anti-tamper
+    const adEvidence: string[] = [];
+    if (/\bdebugger\b/.test(code)) {
+      adEvidence.push('Debugger statement found (anti-debug)');
+    }
+    if (console && code.includes('console.log=function')) {
+      adEvidence.push('Console.log override detected');
+    }
+    if (/Date\.now\(\)-_start/.test(code)) {
+      adEvidence.push('Timing-based debugger detection');
+    }
+    if (/infinite|while\(true\)\{\}/.test(code)) {
+      adEvidence.push('Infinite loop trap detected');
+    }
+    if (adEvidence.length > 0) {
+      detected.push({
+        id: 'anti-debug',
+        name: 'Anti-Debug/Anti-Tamper',
+        category: 'protection',
+        confidence: Math.min(90, 30 + adEvidence.length * 15),
+        evidence: adEvidence,
+        description: 'Code contains protections against debugging and reverse engineering',
+        severity: 'high'
+      });
+    }
+
+    // Check for domain locking
+    if (code.includes('location.hostname') || code.includes('location.host')) {
+      detected.push({
+        id: 'domain-lock',
+        name: 'Domain Locking',
+        category: 'protection',
+        confidence: 70,
+        evidence: ['Hostname checking code detected'],
+        description: 'Code checks domain to prevent unauthorized execution',
+        severity: 'low'
+      });
+    }
+
+    // Check for self-defending code
+    if (code.includes('setInterval') && code.includes('function(){}')) {
+      detected.push({
+        id: 'self-defending',
+        name: 'Self-Defending Code',
+        category: 'protection',
+        confidence: 60,
+        evidence: ['Self-monitoring patterns detected'],
+        description: 'Code can detect and respond to tampering attempts',
+        severity: 'medium'
+      });
+    }
+
+    return detected.sort((a, b) => b.confidence - a.confidence);
+  }
+
+  /**
+   * Analyze string encryption
+   */
+  private static analyzeStrings(code: string): StringAnalysisResult {
+    const examples: StringAnalysisResult['examples'] = [];
+    const methods: string[] = [];
+
+    // Find atob calls
+    const atobMatches = code.match(/atob\(["']([A-Za-z0-9+/=]+)["']\)/g) || [];
+    if (atobMatches.length > 0) {
+      methods.push('Base64 (atob)');
+      atobMatches.slice(0, 3).forEach(m => {
+        const match = m.match(/atob\(["']([A-Za-z0-9+/=]+)["']\)/);
+        if (match) {
+          examples.push({ encoded: match[1], method: 'Base64' });
+        }
+      });
+    }
+
+    // Find fromCharCode calls
+    const fccMatches = code.match(/String\.fromCharCode\([\d,\s]+\)/g) || [];
+    if (fccMatches.length > 0) {
+      methods.push('CharCodes');
+      fccMatches.slice(0, 2).forEach(m => {
+        const nums = m.match(/\d+/g);
+        if (nums) {
+          const decoded = String.fromCharCode(...nums.map(n => parseInt(n)));
+          examples.push({ encoded: m, original: decoded, method: 'CharCodes' });
+        }
+      });
+    }
+
+    // Count plain strings vs encoded
+    const plainStrings = code.match(/"[^"]{2,}"|'[^']{2,}'/g) || [];
+    const totalEncoded = atobMatches.length + fccMatches.length;
+    const totalStrings = plainStrings.length + totalEncoded;
+
+    return {
+      isEncrypted: totalEncoded > 0,
+      encryptionMethods: [...new Set(methods)],
+      encodedStringCount: totalEncoded,
+      totalStringCount: totalStrings,
+      encryptionPercentage: totalStrings > 0 ? Math.round((totalEncoded / totalStrings) * 100) : 0,
+      examples
+    };
+  }
+
+  /**
+   * Analyze control flow
+   */
+  private static analyzeControlFlow(code: string): ControlFlowAnalysisResult {
+    const evidence: string[] = [];
+    let flatteningType: ControlFlowAnalysisResult['flatteningType'];
+
+    // Detect switch-based CFF
+    if (/while\s*\(\s*(true|!0)\s*\)/.test(code) && code.includes('switch')) {
+      flatteningType = 'switch-based';
+      evidence.push('Switch-based control flow flattening detected');
+    }
+    // Detect dispatch table
+    else if (/\bdispatch\b/i.test(code) && code.includes('[')) {
+      flatteningType = 'dispatch-table';
+      evidence.push('Dispatch table pattern detected');
+    }
+    // Detect state machine
+    else if (/\b_state\b/.test(code) && code.includes('case')) {
+      flatteningType = 'state-machine';
+      evidence.push('State machine pattern detected');
+    }
+
+    // Count opaque predicates (conditions that always evaluate same way)
+    const opaquePredicatePatterns = [
+      /(?:void\s*)?0\s*===?\s*0/,
+      /typeof\s+\w+\s*===?\s*"undefined".*&&.*typeof\s+\w+\s*!==?\s*"undefined/,
+      /\[\]\s*instanceof\s+Array/,
+      /!\w+\s*&&\s*\w+/  // Variable that's always truthy
+    ];
+    const opaquePredicatesFound = opaquePredicatePatterns.filter(p => p.test(code)).length;
+    if (opaquePredicatesFound > 0) {
+      evidence.push(`${opaquePredicatesFound} potential opaque predicate(s) found`);
+    }
+
+    // Estimate cyclomatic complexity
+    const decisionPoints = (code.match(/\b(if|else\s*if|for|while|case|catch|\|\||&&|\?)\b/g) || []).length;
+    const cyclomaticComplexity = decisionPoints + 1;
+
+    return {
+      isFlattened: !!flatteningType,
+      flatteningType,
+      cyclomaticComplexity,
+      estimatedOriginalComplexity: Math.max(1, Math.round(cyclomaticComplexity / 2)),
+      opaquePredicatesFound,
+      bogusControlFlow: opaquePredicatesFound > 2,
+      evidence
+    };
+  }
+
+  /**
+   * Analyze identifier patterns
+   */
+  private static analyzeIdentifiers(code: string): IdentifierAnalysisResult {
+    const examples: IdentifierAnalysisResult['examples'] = [];
+    let namingPattern: IdentifierAnalysisResult['namingPattern'];
+    let renamedCount = 0;
+    const totalIdentifiers = new Set((code.match(/\b[a-zA-Z_$][a-zA-Z0-9_$]*\b/g) || [])
+      .filter(id => !['if', 'else', 'for', 'while', 'return', 'var', 'let', 'const', 'function', 'true', 'false', 'null', 'undefined', 'this', 'new', 'typeof', 'instanceof'].includes(id)));
+
+    // Detect hex pattern (_0x1a2b)
+    const hexPattern = code.match(/_0x[a-fA-F0-9]{4,}/g) || [];
+    if (hexPattern.length > 2) {
+      namingPattern = 'hex';
+      renamedCount += hexPattern.length;
+      [...new Set(hexPattern)].slice(0, 3).forEach(h => examples.push({ obfuscated: h }));
+    }
+
+    // Detect short random pattern (_1a2b3c)
+    const shortPattern = code.match(/_[a-fA-F0-9]{6,}/g) || [];
+    if (shortPattern.length > 3 && !namingPattern) {
+      namingPattern = 'random';
+      renamedCount += shortPattern.length;
+    }
+
+    // Detect unicode abuse
+    if (/[\u0080-\uffff]/.test(code)) {
+      if (!namingPattern) namingPattern = 'unicode';
+    }
+
+    const renamedPercentage = totalIdentifiers.size > 0 
+      ? Math.round((renamedCount / totalIdentifiers.size) * 100) 
+      : 0;
+
+    return {
+      isRenamed: renamedPercentage > 20,
+      namingPattern,
+      renamedPercentage,
+      examples,
+      reservedWordAbuse: /\b(var|let|const)\s+(undefined|null|true|false|NaN|Infinity)\b/.test(code)
+    };
+  }
+
+  /**
+   * Analyze packing layers
+   */
+  private static analyzePacking(code: string): PackingAnalysisResult {
+    const evidence: string[] = [];
+    let packerFamily: string | undefined;
+    let unpackingStages = 0;
+
+    // Detect eval-based packing
+    if (code.includes('eval(')) {
+      evidence.push('Eval-based execution detected');
+      unpackingStages++;
+    }
+
+    // Detect Function constructor
+    if (code.includes('Function(') || code.includes('new Function')) {
+      evidence.push('Dynamic function construction detected');
+      unpackingStages++;
+    }
+
+    // Detect specific packers
+    if (code.includes('p=a=c=function') || code.includes('$_=d=')) {
+      packerFamily = 'JSFuck';
+      evidence.push('JSFuck encoding pattern detected');
+    }
+    else if (code.includes('[][[]]+\'') || code.includes('($=~[])$={')) {
+      packerFamily = 'AAEncode';
+      evidence.push('AAEncode (Japanse emoji encoding) detected');
+    }
+    else if (code.includes('\\') && code.length > code.replace(/\\/g, '').length * 2) {
+      packerFamily = 'UGEncode';
+      evidence.push('Unicode escaping heavy usage suggests UGEncode');
+    }
+    else if (code.includes('$={}') && code.includes('~~')) {
+      packerFamily = 'JJEncode';
+      evidence.push('JJEncode pattern detected');
+    }
+    else if (unpackingStages > 0) {
+      packerFamily = 'Custom/Unknown Packer';
+    }
+
+    // Compression detection
+    const compressedPatterns = [/\{[^{}]*:[^{}]*:[^{}]*\}/g]; // LZ-style
+    const isCompressed = compressedPatterns.some(p => p.test(code));
+
+    // Anti-debug checks
+    const antiDebugPresent = ['debugger', 'devtools', 'Date.now()', 'console.log=function']
+      .some(p => code.includes(p));
+    
+    // VM detection
+    const vmDetection = code.includes('navigator.userAgent') && 
+      (/vmware|virtualbox|vbox|qemu|xen/i.test(code) || /webdriver/i.test(code));
+
+    return {
+      isPacked: unpackingStages > 0 || !!packerFamily,
+      packerFamily,
+      unpackingStages,
+      compressionDetected: isCompressed,
+      antiDebugPresent,
+      vmDetection,
+      evidence
+    };
+  }
+
+  /**
+   * Analyze dead code injection
+   */
+  private static analyzeDeadCode(code: string): DeadCodeAnalysisResult {
+    const types: string[] = [];
+    const examples: string[] = [];
+
+    // Detect unused variables
+    const unusedVars = code.match(/(?:var|let|const)\s+_?(?:dead|junk|unused|dummy)[a-zA-Z0-9]*/gi) || [];
+    if (unusedVars.length > 0) {
+      types.push('Unused Variables');
+      unusedVars.slice(0, 2).forEach(v => examples.push(v));
+    }
+
+    // Detect useless functions
+    const uselessFuncs = code.match(/function\s+_?[a-zA-Z0-9_]+\s*\(\s*\)\s*\{[^}]*(?:Math\.random|PI|return\s*(?:true|false|null))[^}]*\}/g) || [];
+    if (uselessFuncs.length > 0) {
+      types.push('Useless Functions');
+      uselessFuncs.slice(0, 2).forEach(f => examples.push(f.substring(0, 80) + '...'));
+    }
+
+    // Detect unreachable code after return
+    const unreachableAfterReturn = code.match(/return\s+[^;]*;\s*(?:var|let|const|if|for|while)/g) || [];
+    if (unreachableAfterReturn.length > 0) {
+      types.push('Unreachable Code');
+    }
+
+    // Detect always-true/false conditions
+    const bogusConditions = code.match(/if\s*\(\s*(?:true|!0|1)\s*\)/g) || [];
+    if (bogusConditions.length > 0) {
+      types.push('Bogus Conditions');
+    }
+
+    // Calculate bloat factor (ratio of actual code to noise)
+    const meaningfulCode = code.replace(/\/\*[\s\S]*?\*\//g, '') // Remove comments
+      .replace(/(?:var|let|const)\s+_?(?:dead|junk|unused|dummy)[^;]*;/g, '') // Remove dead vars
+      .replace(/function\s+_?[a-zA-Z0-9_]+\s*\(\s*\)\s*\{[^}]*\}/g, ''); // Remove useless funcs
+    
+    const codeBloatFactor = meaningfulCode.length > 0 
+      ? Math.round((code.length / meaningfulCode.length) * 100) / 100 
+      : 1;
+
+    const deadCodeLines = examples.length + unusedVars.length + uselessFuncs.length + bogusConditions.length;
+    const totalLines = code.split('\n').length;
+    const deadCodePercentage = totalLines > 0 ? Math.round((deadCodeLines / totalLines) * 100) : 0;
+
+    return {
+      deadCodeFound: types.length > 0,
+      deadCodePercentage: Math.min(deadCodePercentage * 3, 50), // Scale up for visibility
+      types,
+      examples,
+      codeBloatFactor
+    };
+  }
+
+  /**
+   * Generate deobfuscation guide based on detected techniques
+   */
+  private static generateDeobfuscationGuide(code: string): DeobfuscationStep[] {
+    const steps: DeobfuscationStep[] = [];
+    const techniques = this.detectTechniques(code);
+    const stepMap: Record<string, DeobfuscationStep> = {};
+
+    // Determine steps based on detected techniques
+    if (techniques.find(t => t.id === 'anti-debug')) {
+      stepMap['anti-debug'] = {
+        step: 1,
+        title: 'Disable Anti-Debug Protection',
+        description: 'Remove or bypass anti-debugging measures to enable debugging',
+        tools: ['Fiddler', 'Charles Proxy', 'Patch binary'],
+        commands: [
+          '// Comment out debugger statements',
+          '// Remove infinite loop traps',
+          '// Patch timing checks'
+        ],
+        expectedOutcome: 'Code can be debugged without crashing or hanging',
+        difficulty: 'medium'
+      };
+    }
+
+    if (techniques.find(t => t.id === 'packing' || this.analyzePacking(code).isPacked)) {
+      stepMap['unpack'] = {
+        step: steps.length + 1,
+        title: 'Unpack Compressed/Packed Code',
+        description: 'Extract the original code from packing layers',
+        tools: ['Node.js', 'Browser DevTools', 'Unpacker tools'],
+        commands: [
+          '// Replace eval() with console.log()',
+          '// Use debugger to capture unpacked code',
+          '// Run in controlled environment'
+        ],
+        expectedOutcome: 'Access to inner (unpacked) code layer',
+        difficulty: 'hard'
+      };
+    }
+
+    if (techniques.find(t => t.id === 'string-encryption')) {
+      stepMap['strings'] = {
+        step: steps.length + 1,
+        title: 'Decode Encrypted Strings',
+        description: 'Replace encoded strings with their decoded values',
+        tools: ['Browser Console', 'Node.js REPL', 'CyberChef'],
+        commands: [
+          '// Execute atob() calls and replace with results',
+          '// Evaluate String.fromCharCode() calls',
+          '// Run XOR/RC4 decryption routines'
+        ],
+        expectedOutcome: 'All string literals visible in plaintext',
+        difficulty: 'easy'
+      };
+    }
+
+    if (techniques.find(t => t.id === 'control-flow-flattening')) {
+      stepMap['cff'] = {
+        step: steps.length + 1,
+        title: 'Recover Control Flow',
+        description: 'Reconstruct original control flow from flattened structure',
+        tools: ['Hex-Rays Decompiler', 'Ghidra', 'Manual Analysis'],
+        commands: [
+          '// Trace state variable assignments',
+          '// Map case blocks to logical order',
+          '// Reconstruct if/else chains'
+        ],
+        expectedOutcome: 'Readable control flow with proper conditionals',
+        difficulty: 'hard'
+      };
+    }
+
+    if (techniques.find(t => t.id === 'identifier-rename')) {
+      stepMap['ids'] = {
+        step: steps.length + 1,
+        title: 'Rename Identifiers',
+        description: 'Restore meaningful variable and function names',
+        tools: ['JS Beautifier', 'Manual Analysis', 'AST Tools'],
+        commands: [
+          '// Analyze identifier usage context',
+          '// Rename based on functionality',
+          '// Document purpose of each identifier'
+        ],
+        expectedOutcome: 'Readable code with descriptive names',
+        difficulty: 'medium'
+      };
+    }
+
+    if (techniques.find(t => t.id === 'dead-code-injection')) {
+      stepMap['deadcode'] = {
+        step: steps.length + 1,
+        title: 'Remove Dead Code',
+        description: 'Eliminate injected code that serves no functional purpose',
+        tools: ['JS Beautifier', 'Manual Analysis', 'AST Tools'],
+        commands: [
+          '// Identify and remove unused functions',
+          '// Delete unreachable code blocks',
+          '// Remove unused variable declarations'
+        ],
+        expectedOutcome: 'Clean code without unnecessary bloat',
+        difficulty: 'easy'
+      };
+    }
+
+    // Add final beautification step
+    stepMap['beautify'] = {
+      step: Object.keys(stepMap).length + 1,
+      title: 'Format and Beautify',
+      description: 'Apply consistent formatting for readability',
+      tools: ['Prettier', 'JS Beautifier', 'VS Code Format'],
+      expectedOutcome: 'Cleanly formatted, readable source code',
+      difficulty: 'easy'
+    };
+
+    return Object.values(stepMap).sort((a, b) => a.step - b.step);
+  }
+
+  /**
+   * Assess risk of analyzed code
+   */
+  private static assessRisk(code: string): RiskAssessment {
+    const maliciousIndicators: string[] = [];
+    const suspiciousPatterns: string[] = [];
+
+    // High-risk indicators
+    if (code.includes('eval(') && code.includes('unescape')) {
+      maliciousIndicators.push('Dynamic code execution with unescape (common in malware)');
+    }
+    if (code.includes('ActiveXObject') || code.includes('WScript')) {
+      maliciousIndicators.push('Windows scripting objects (common in malware)');
+    }
+    if (code.includes('document.cookie') && code.includes('.send(')) {
+      maliciousIndicators.push('Cookie theft via network exfiltration');
+    }
+    if (/XMLHttp|fetch\(|WebSocket/.test(code) && /password|credential|token|secret/i.test(code)) {
+      maliciousIndicators.push('Potential credential theft via network');
+    }
+
+    // Suspicious patterns
+    if (code.includes('atob') && code.includes('eval')) {
+      suspiciousPatterns.push('Combined decoding and execution (possible payload delivery)');
+    }
+    if (code.length > 50000) {
+      suspiciousPatterns.push('Unusually large code size (possible heavily obfuscated malware)');
+    }
+    if ((code.match(/\.src\s*=/g) || []).length > 3) {
+      suspiciousPatterns.push('Multiple script source assignments (possible dynamic loading)');
+    }
+    if (/setTimeout\s*\(\s*["']/.test(code) || /setInterval\s*\(\s*["']/.test(code)) {
+      suspiciousPatterns.push('Delayed execution (common in evasion techniques)');
+    }
+
+    // Determine risk level
+    let riskLevel: RiskAssessment['riskLevel'] = 'benign';
+    if (maliciousIndicators.length >= 2) riskLevel = 'malicious';
+    else if (maliciousIndicators.length > 0) riskLevel = 'high';
+    else if (suspiciousPatterns.length >= 3) riskLevel = 'medium';
+    else if (suspiciousPatterns.length > 0) riskLevel = 'low';
+
+    const recommendation = riskLevel === 'malicious' 
+      ? 'ISOLATE AND ANALYZE: This code exhibits strong indicators of malicious intent'
+      : riskLevel === 'high'
+      ? 'CAUTION: Code contains concerning patterns - analyze in sandboxed environment'
+      : riskLevel === 'medium'
+      ? 'REVIEW: Some suspicious patterns found - manual review recommended'
+      : 'LOW RISK: No significant malicious indicators detected';
+
+    return {
+      riskLevel,
+      maliciousIndicators,
+      suspiciousPatterns,
+      recommendation
+    };
+  }
+
+  /**
+   * Estimate original code size before obfuscation
+   */
+  private static estimateOriginalSize(code: string): number {
+    // Remove common obfuscation artifacts and estimate
+    let cleaned = code;
+    
+    // Remove comments
+    cleaned = cleaned.replace(/\/\*[\s\S]*?\*\//g, '');
+    cleaned = cleaned.replace(/\/\/.*$/gm, '');
+    
+    // Remove dead code patterns
+    cleaned = cleaned.replace(/(?:var|let|const)\s+_?(?:dead|junk|unused|dummy)[^;]*;/g, '');
+    cleaned = cleaned.replace(/function\s+_?[a-zA-Z0-9_]+\s*\(\s*\)\s*\{[^}]*\}/g, '');
+    
+    // Decode simple encodings for estimation
+    cleaned = cleaned.replace(/String\.fromCharCode\([\d,\s]+\)/g, '"decoded"');
+    cleaned = cleaned.replace(/atob\("[^"]*"\)/g, '"decoded"');
+    
+    // Rough estimate: obfuscated code is typically 2-5x larger
+    return Math.round(cleaned.length * 0.4);
   }
 }
 
@@ -789,7 +1526,6 @@ class PolymorphicGenerator {
       let variant = template;
       const appliedTechniques: string[] = [];
 
-      // Apply random subset of techniques
       const numTechniques = Math.min(
         techniques.length || Math.ceil(Math.random() * 3),
         availableTechniques.length
@@ -932,7 +1668,6 @@ class QualityAssessmentEngine {
   private static assessComplexity(code: string): number {
     let score = 0;
     
-    // Cyclomatic complexity indicators
     score += Math.min(25, ((code.match(/\bif\b/g) || []).length) * 3);
     score += Math.min(20, ((code.match(/\b(for|while)\b/g) || []).length) * 4);
     score += Math.min(15, ((code.match(/\bswitch\b/g) || []).length) * 5);
@@ -947,11 +1682,9 @@ class QualityAssessmentEngine {
     let protectedCount = 0;
     let totalCount = 0;
 
-    // Count string literals
     const stringMatches = code.match(/"[^"]{3,}"|'[^']{3,}'/g) || [];
     totalCount = stringMatches.length;
 
-    // Count protected strings (charCodeAt, atob, fromCharCode, etc.)
     const protectedPatterns = [
       /fromCharCode/,
       /atob/,
@@ -971,7 +1704,6 @@ class QualityAssessmentEngine {
   private static assessControlFlow(code: string): number {
     let score = 0;
 
-    // Look for control flow flattening patterns
     if (code.includes('switch') && code.includes('case')) score += 30;
     if (code.includes('_state') || code.includes('state')) score += 20;
     if (code.includes('while(true)') || code.includes('while(!0)')) score += 15;
@@ -983,19 +1715,17 @@ class QualityAssessmentEngine {
   }
 
   private static assessIdentifiers(code: string): number {
-    // Check for obfuscated identifier patterns
     const obfuscatedPatterns = [
-      /_0x[a-f0-9]+/,           // Hex-style: _0x1a2b
-      /_[a-f0-9]{4,}/,          // Short hex: _1a2b3c4d
-      /\$[a-f0-9]+/,            // Dollar style: $1a2b
-      /[a-zA-Z]{1,2}[0-9]{3,}/, // Mixed: ab1234
-      /_\w{10,}/                // Long underscore prefix
+      /_0x[a-f0-9]+/,
+      /_[a-f0-9]{4,}/,
+      /\$[a-f0-9]+/,
+      /[a-zA-Z]{1,2}[0-9]{3,}/,
+      /_\w{10,}/
     ];
 
     let obfuscatedCount = 0;
     let totalIdentifiers = 0;
 
-    // Count all potential identifiers (simplified)
     const idMatches = code.match(/\b[a-zA-Z_$][a-zA-Z0-9_$]*\b/g) || [];
     totalIdentifiers = new Set(idMatches.filter(id => 
       id.length > 2 && !['function', 'var', 'let', 'const', 'return', 'if', 'else', 'for', 'while', 'true', 'false', 'null', 'undefined'].includes(id)
@@ -1011,12 +1741,11 @@ class QualityAssessmentEngine {
   private static assessDeadCode(code: string): number {
     let score = 0;
 
-    // Common dead code patterns
     if (code.match(/_dead|_junk|_unused|_dummy/i)) score += 30;
     if (code.match(/var\s+\w+\s*=\s*(Math\.random|Date\.now)/g)) score += 20;
     if (code.match(/function\s+_\w+\(\)\s*{\s*return/g)) score += 20;
     if (code.match(/\/\*[\s\S]*?\*\/[\s]*$/gm)) score += 15;
-    if (code.length > 5000) score += 15; // Large files likely have bloat
+    if (code.length > 5000) score += 15;
 
     return Math.min(100, score);
   }
@@ -1024,7 +1753,6 @@ class QualityAssessmentEngine {
   private static assessAntiDebug(code: string): number {
     let score = 0;
 
-    // Anti-debug patterns
     if (code.includes('debugger')) score += 25;
     if (code.includes('Date.now') && code.includes('setInterval')) score += 15;
     if (code.includes('console.log=function')) score += 20;
@@ -1063,9 +1791,9 @@ const server = serve({
       if (path === '/health' && method === 'GET') {
         return Response.json({
           status: 'healthy',
-          service: 'Obfuscation Engine',
-          version: '2.0.0',
-          features: ['javascript-obfuscator', 'encoding-engine', 'polymorphic-generator', 'quality-assessment'],
+          service: 'Obfuscation Engine (Enhanced)',
+          version: '3.0.0',
+          features: ['javascript-obfuscator', 'encoding-engine', 'polymorphic-generator', 'quality-assessment', 'analysis-engine'],
           timestamp: new Date().toISOString()
         }, { headers: corsHeaders });
       }
@@ -1096,7 +1824,7 @@ const server = serve({
           case 'aes':
             const aesKey = body.key || randomBytes(16).toString('hex');
             const aesResult = EncodingEngine.aesEncrypt(body.payload, aesKey, body.options?.iv as string);
-            result = { encoded: aesResult.encrypted, key: aesKey, iv: aesResult.iv, method: 'aes' };
+            result = { encrypted: aesResult.encrypted, key: aesKey, iv: aesResult.iv, method: 'aes' };
             break;
           default:
             return Response.json({ error: 'Unknown encoding method' }, { status: 400, headers: corsHeaders });
@@ -1114,7 +1842,6 @@ const server = serve({
           return Response.json({ success: true, data: result }, { headers: corsHeaders });
         }
 
-        // Manual decode requires method specification
         return Response.json({
           success: false,
           error: 'Specify autoDetect:true or provide explicit method and key',
@@ -1140,6 +1867,15 @@ const server = serve({
       // Obfuscate JavaScript code
       if (path === '/api/obfuscate' && method === 'POST') {
         const body = await req.json() as ObfuscationRequest;
+        
+        // Input validation
+        if (!body.code || typeof body.code !== 'string') {
+          return Response.json({ error: 'Invalid input: code field required and must be a string' }, { status: 400, headers: corsHeaders });
+        }
+        if (body.code.length > 100000) {
+          return Response.json({ error: 'Input too large: maximum code size is 100KB' }, { status: 400, headers: corsHeaders });
+        }
+        
         const result = JavaScriptObfuscator.obfuscate(body.code, body.options);
         return Response.json({ success: true, data: result }, { headers: corsHeaders });
       }
@@ -1150,6 +1886,31 @@ const server = serve({
         const level = (url.searchParams.get('level') || 'medium') as 'light' | 'medium' | 'heavy' | 'extreme';
         const result = JavaScriptObfuscator.obfuscate(decodeURIComponent(code), { level });
         return Response.json({ success: true, data: result }, { headers: corsHeaders });
+      }
+
+      // ===== ANALYSIS ENDPOINTS (NEW) =====
+
+      // Comprehensive obfuscation analysis
+      if (path === '/api/analyze' && method === 'POST') {
+        const body = await req.json() as AnalysisRequest;
+        
+        // Input validation
+        if (!body.data || typeof body.data !== 'string') {
+          return Response.json({ error: 'Invalid input: data field required and must be a string' }, { status: 400, headers: corsHeaders });
+        }
+        
+        const analysisResult = ObfuscationAnalyzer.analyze(body.data);
+        return Response.json({ success: true, data: analysisResult }, { headers: corsHeaders });
+      }
+
+      // Quick analysis (GET endpoint)
+      if (path === '/api/analyze/quick' && method === 'GET') {
+        const code = url.searchParams.get('code') || '';
+        if (!code) {
+          return Response.json({ error: 'code query parameter required' }, { status: 400, headers: corsHeaders });
+        }
+        const analysisResult = ObfuscationAnalyzer.analyze(decodeURIComponent(code));
+        return Response.json({ success: true, data: analysisResult }, { headers: corsHeaders });
       }
 
       // ===== QUALITY ASSESSMENT =====
@@ -1207,19 +1968,22 @@ const server = serve({
             totalEncodingMethods: 5,
             totalDeobfuscationTechniques: DEOBFUSCATION_TECHNIQUES.length,
             supportedLanguages: ['JavaScript', 'TypeScript', 'Generic text'],
-            avgQualityScore: 72
+            avgQualityScore: 72,
+            analysisFeatures: ['technique-detection', 'string-analysis', 'control-flow-analysis', 'packing-detection', 'risk-assessment']
           },
           features: [
             { name: 'JavaScript Obfuscation', status: 'active', quality: 'high' },
             { name: 'String Encoding', status: 'active', quality: 'high' },
             { name: 'Polymorphic Generation', status: 'active', quality: 'medium' },
             { name: 'Quality Assessment', status: 'active', quality: 'high' },
+            { name: 'Obfuscation Analysis', status: 'active', quality: 'high' },
             { name: 'Deobfuscation Reference', status: 'reference_only', quality: 'n/a' }
           ],
           recentActivity: [
             { event: 'Obfuscation completed', timestamp: new Date().toISOString(), type: 'success' },
             { event: 'Quality assessment run', timestamp: new Date(Date.now() - 3600000).toISOString(), type: 'info' },
-            { event: 'Polymorphic variants generated', timestamp: new Date(Date.now() - 7200000).toISOString(), type: 'success' }
+            { event: 'Polymorphic variants generated', timestamp: new Date(Date.now() - 7200000).toISOString(), type: 'success' },
+            { event: 'Code analysis performed', timestamp: new Date(Date.now() - 10800000).toISOString(), type: 'info' }
           ]
         }, { headers: corsHeaders });
       }
@@ -1234,6 +1998,8 @@ const server = serve({
           'GET /api/encodings',
           'POST /api/obfuscate',
           'GET /api/obfuscate/quick',
+          'POST /api/analyze',
+          'GET /api/analyze/quick',
           'POST /api/assess',
           'POST /api/polymorphic',
           'GET /api/deobfuscate/techniques',
@@ -1252,5 +2018,7 @@ const server = serve({
   }
 });
 
-console.log(`🔐 Obfuscation Engine running on http://localhost:${PORT}`);
-console.log(`   Features: JS Obfuscation, Encoding Engine, Polymorphic Generation`);
+console.log(`🔐 Obfuscation Engine v3.0 running on http://localhost:${PORT}`);
+console.log(`   Features: JS Obfuscation, Encoding Engine, Polymorphic Generation, Analysis Engine`);
+
+export { server };

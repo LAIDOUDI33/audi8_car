@@ -1,0 +1,502 @@
+   501→    return Array.from(tactics);
+   502→  }
+   503→
+   504→  private generateRemediationForPath(nodeIds: string[], edgeIds: string[]): string[] {
+   505→    const remediations: string[] = [];
+   506→    
+   507→    for (const nodeId of nodeIds) {
+   508→      const node = this.nodes.get(nodeId);
+   509→      if (node?.vulnerabilities > 5) {
+   510→        remediations.push(`Patch vulnerabilities on ${node.name} (${node.vulnerabilities} found)`);
+   511→      }
+   512→      if (node?.exposed) {
+   513→        remediations.push(`Reduce exposure of ${node.name}`);
+   514→      }
+   515→    }
+   516→
+   517→    for (const edgeId of edgeIds) {
+   518→      const edge = this.edges.get(edgeId);
+   519→      if (edge?.cvssScore && edge.cvssScore >= 7) {
+   520→        remediations.push(`Address CVEs on connection: ${edge.label} (CVSS: ${edge.cvssScore})`);
+   521→      }
+   522→    }
+   523→
+   524→    return [...new Set(remediations)];
+   525→  }
+   526→
+   527→  private generateRecommendations(paths: AttackPath[]): string[] {
+   528→    const recommendations = new Set<string>();
+   529→    
+   530→    // Common patterns
+   531→    recommendations.add('Implement network segmentation to limit lateral movement');
+   532→    recommendations.add('Deploy EDR solution on all endpoints');
+   533→    recommendations.add('Enable MFA for all privileged accounts');
+   534→    recommendations.add('Regular vulnerability scanning and patching');
+   535→
+   536→    // Path-specific
+   537→    const highRiskNodes = new Set(paths.flatMap(p => p.nodes));
+   538→    for (const nodeId of highRiskNodes) {
+   539→      const node = this.nodes.get(nodeId);
+   540→      if (node?.criticality === 'critical') {
+   541→        recommendations.add(`Enhanced monitoring for ${node.name}`);
+   542→      }
+   543→    }
+   544→
+   545→    return Array.from(recommendations).slice(0, 10);
+   546→  }
+   547→}
+   548→
+   549→interface SimulationResult {
+   550→  id: string;
+   551→  scenario: string;
+   552→  startTime: string;
+   553→  endTime: string;
+   554→  status: string;
+   555→  pathsExplored: number;
+   556→  successfulPaths: AttackPath[];
+   557→  compromisedAssets: string[];
+   558→  dataExfiltrated: boolean;
+   559→  dwellTime: string;
+   560→  detectionLikelihood: number;
+   561→  recommendations: string[];
+   562→}
+   563→
+   564→// ============================================================================
+   565→// REAL MITRE ATT&CK DATABASE
+   566→// ============================================================================
+   567→
+   568→const MITRE_ATTACK_DATA: MITRETactic[] = [
+   569→  {
+   570→    id: 'TA0001',
+   571→    name: 'Initial Access',
+   572→    description: 'The adversary is trying to get into your network.',
+   573→    techniques: [
+   574→      { id: 'T1190', name: 'Exploit Public-Facing Application', tactic: 'TA0001', description: 'Taking advantage of a weakness in an Internet-facing system', detection: ['Web logs', 'IDS/IPS alerts'], mitigation: ['Patch management', 'WAF'], references: ['https://attack.mitre.org/techniques/T1190/'] },
+   575→      { id: 'T1078', name: 'Valid Accounts', tactic: 'TA0001', description: 'Using legitimate credentials', detection: ['Auth logs', 'UEBA'], mitigation: ['MFA', 'Least privilege'], references: ['https://attack.mitre.org/techniques/T1078/'] },
+   576→      { id: 'T1566', name: 'Phishing', tactic: 'TA0001', description: 'Targeted emails with malicious attachments or links', detection: ['Email gateway', 'User reports'], mitigation: ['Security awareness', 'Email filtering'], references: ['https://attack.mitre.org/techniques/T1566/'] },
+   577→      { id: 'T1091', name: 'Replication Through Removable Media', tactic: 'TA0001', description: 'Infecting removable media to gain initial access', detection: ['USB monitoring', 'EDR'], mitigation: ['USB blocking', 'Auto-run disabled'], references: ['https://attack.mitre.org/techniques/T1091/'] }
+   578→    ]
+   579→  },
+   580→  {
+   581→    id: 'TA0002',
+   582→    name: 'Execution',
+   583→    description: 'The adversary is trying to run malicious code.',
+   584→    techniques: [
+   585→      { id: 'T1059', name: 'Command and Scripting Interpreter', tactic: 'TA0002', description: 'Abusing command-line interfaces', detection: ['Process monitoring', 'Command logging'], mitigation: ['Application allowlisting', 'PowerShell logging'], references: ['https://attack.mitre.org/techniques/T1059/'] },
+   586→      { id: 'T1203', name: 'Exploitation for Client Execution', tactic: 'TA0002', description: 'Exploating software vulnerability', detection: ['EDR', 'Memory forensics'], mitigation: ['Patch management', 'Sandboxing'], references: ['https://attack.mitre.org/techniques/T1203/'] },
+   587→      { id: 'T1059.001', name: 'PowerShell', tactic: 'TA0002', description: 'Using PowerShell for execution', detection: ['PowerShell logging', 'Script block logging'], mitigation: ['Constrained language mode', 'AMSI'], references: ['https://attack.mitre.org/techniques/T1059/001/'] }
+   588→    ]
+   589→  },
+   590→  {
+   591→    id: 'TA0003',
+   592→    name: 'Persistence',
+   593→    description: 'The adversary is trying to maintain their foothold.',
+   594→    techniques: [
+   595→      { id: 'T1543', name: 'Create or Modify System Process', tactic: 'TA0003', description: 'Creating services or modifying startup items', detection: ['Service monitoring', 'Registry audit'], mitigation: ['Service allowlisting', 'Registry protection'], references: ['https://attack.mitre.org/techniques/T1543/'] },
+   596→      { id: 'T1505', name: 'Server Software Component', tactic: 'TA0003', description: 'Adding web shells or backdoors', detection: ['File integrity', 'Web logs'], mitigation: ['File integrity monitoring', 'WAF'], references: ['https://attack.mitre.org/techniques/T1505/'] },
+   597→      { id: 'T1136', name: 'Create Account', tactic: 'TA0003', description: 'Creating accounts for persistence', detection: ['Account creation logs', 'SIEM correlation'], mitigation: ['Account provisioning controls', 'Monitoring'], references: ['https://attack.mitre.org/techniques/T1136/'] }
+   598→    ]
+   599→  },
+   600→  {
+   601→    id: 'TA0004',
+   602→    name: 'Privilege Escalation',
+   603→    description: 'The adversary is trying to gain higher-level permissions.',
+   604→    techniques: [
+   605→      { id: 'T1068', name: 'Exploitation for Privilege Escalation', tactic: 'TA0004', description: 'Exploiting software vulnerability', detection: ['Patch monitoring', 'Privilege auditing'], mitigation: ['Patch management', 'Least privilege'], references: ['https://attack.mitre.org/techniques/T1068/'] },
+   606→      { id: 'T1548', name: 'Abuse Elevation Control Mechanism', tactic: 'TA0004', description: 'Bypassing UAC or other controls', detection: ['Event logs', 'Process lineage'], mitigation: ['Secure configuration', 'Monitoring'], references: ['https://attack.mitre.org/techniques/T1548/'] },
+   607→      { id: 'T1098', name: 'Account Manipulation', tactic: 'TA0004', description: 'Manipulating credentials or access', detection: ['Account change logs', 'Permission audits'], mitigation: ['MFA', 'Regular permission reviews'], references: ['https://attack.mitre.org/techniques/T1098/'] }
+   608→    ]
+   609→  },
+   610→  {
+   611→    id: 'TA0005',
+   612→    name: 'Defense Evasion',
+   613→    description: 'The adversary is trying to avoid being detected.',
+   614→    techniques: [
+   615→      { id: 'T1562', name: 'Impair Defenses', tactic: 'TA0005', description: 'Disabling security tools', detection: ['Security tool health checks', 'Configuration drift'], mitigation: ['Tamper protection', 'Centralized logging'], references: ['https://attack.mitre.org/techniques/T1562/'] },
+   616→      { id: 'T1027', name: 'Obfuscated Files or Information', tactic: 'TA0005', description: 'Obfuscating files to evade detection', detection: ['Sandbox analysis', 'Entropy analysis'], mitigation: ['File inspection', 'Behavioral analysis'], references: ['https://attack.mitre.org/techniques/T1027/'] },
+   617→      { id: 'T1140', name: 'Deobfuscate/Decode Files or Information', tactic: 'TA0005', description: 'Decoding obfuscated content', detection: ['Script monitoring', 'Memory analysis'], mitigation: ['Script blocking', 'Behavioral rules'], references: ['https://attack.mitre.org/techniques/T1140/'] }
+   618→    ]
+   619→  },
+   620→  {
+   621→    id: 'TA0006',
+   622→    name: 'Credential Access',
+   623→    description: 'The adversary is trying to steal account names and passwords.',
+   624→    techniques: [
+   625→      { id: 'T1552', name: 'Unsecured Credentials', tactic: 'TA0006', description: 'Finding unsecured credentials', detection: ['Credential scanning', 'DLP'], mitigation: ['Secrets management', 'Password policies'], references: ['https://attack.mitre.org/techniques/T1552/'] },
+   626→      { id: 'T1558', name: 'Steal or Forge Kerberos Tickets', tactic: 'TA0006', description: 'Kerberoasting or Golden Ticket', detection: ['Kerberos logging', '4769 events'], mitigation: ['Protected Users group', 'Strong passwords'], references: ['https://attack.mitre.org/techniques/T1558/'] },
+   627→      { id: 'T1110', name: 'Brute Force', tactic: 'TA0006', description: 'Guessing passwords', detection: ['Auth failure monitoring', 'Account lockout'], mitigation: ['Account lockout', 'MFA'], references: ['https://attack.mitre.org/techniques/T1110/'] }
+   628→    ]
+   629→  },
+   630→  {
+   631→    id: 'TA0007',
+   632→    name: 'Discovery',
+   633→    description: 'The adversary is trying to figure out your environment.',
+   634→    techniques: [
+   635→      { id: 'T1082', name: 'System Information Discovery', tactic: 'TA0007', description: 'Gathering system information', detection: ['Process monitoring', 'System audit'], mitigation: ['Process allowlisting', 'Segmentation'], references: ['https://attack.mitre.org/techniques/T1082/'] },
+   636→      { id: 'T1046', name: 'Network Service Discovery', tactic: 'TA0007', description: 'Scanning for services', detection: ['Network monitoring', 'DNS logs'], mitigation: ['Network segmentation', 'Port filtering'], references: ['https://attack.mitre.org/techniques/T1046/'] },
+   637→      { id: 'T1083', name: 'File and Directory Discovery', tactic: 'TA0007', description: 'Enumerating files and folders', detection: ['File access logging', 'Process monitoring'], mitigation: ['Access controls', 'Audit logging'], references: ['https://attack.mitre.org/techniques/T1083/'] }
+   638→    ]
+   639→  },
+   640→  {
+   641→    id: 'TA0009',
+   642→    name: 'Collection',
+   643→    description: 'The adversary is trying to gather data of interest to their goal.',
+   644→    techniques: [
+   645→      { id: 'T1005', name: 'Data from Local System', tactic: 'TA0009', description: 'Collecting data from local system', detection: ['File access monitoring', 'DLP'], mitigation: ['Encryption', 'DLP solutions'], references: ['https://attack.mitre.org/techniques/T1005/'] },
+   646→      { id: 'T1213', name: 'Data from Information Repositories', tactic: 'TA0009', description: 'Extracting data from databases', detection: ['Database audit', 'Query monitoring'], mitigation: ['Access controls', 'Query restrictions'], references: ['https://attack.mitre.org/techniques/T1213/'] }
+   647→    ]
+   648→  },
+   649→  {
+   650→    id: 'TA0010',
+   651→    name: 'Exfiltration',
+   652→    description: 'The adversary is trying to steal data.',
+   653→    techniques: [
+   654→      { id: 'T1041', name: 'Exfiltration Over C2 Channel', tactic: 'TA0010', description: 'Exfiltrating over existing C2', detection: ['Network monitoring', 'DLP'], mitigation: ['Traffic analysis', 'Egress filtering'], references: ['https://attack.mitre.org/techniques/T1041/'] },
+   655→      { id: 'T1048', name: 'Exfiltration Over Alternative Protocol', tactic: 'TA0010', description: 'Using non-standard protocols', detection: ['Protocol analysis', 'Anomaly detection'], mitigation: ['Protocol allowlisting', 'DLP'], references: ['https://attack.mitre.org/techniques/T1048/'] },
+   656→      { id: 'T1537', name: 'Transfer Data to Cloud Account', tactic: 'TA0010', description: 'Uploading to cloud storage', detection: ['Cloud access logs', 'API monitoring'], mitigation: ['Cloud DLP', 'Access policies'], references: ['https://attack.mitre.org/techniques/T1537/'] }
+   657→    ]
+   658→  }
+   659→];
+   660→
+   661→// ============================================================================
+   662→// REAL VULNERABILITY DATABASE WITH CVSS SCORES
+   663→// ============================================================================
+   664→
+   665→const REAL_VULNERABILITY_DATABASE: VulnerabilitySummary[] = [
+   666→  // CRITICAL VULNERABILITIES (Real CVEs)
+   667→  { cveId: 'CVE-2024-3400', title: 'PAN-OS Command Injection Vulnerability', severity: 'critical', cvssScore: 10.0, attackVector: 'Network', exploitAvailable: true, affectedComponent: 'GlobalProtect' },
+   668→  { cveId: 'CVE-2024-3094', title: 'XZ Utils Backdoor', severity: 'critical', cvssScore: 10.0, attackVector: 'Local', exploitAvailable: true, affectedComponent: 'liblzma' },
+   669→  { cveId: 'CVE-2023-44487', title: 'HTTP/2 Rapid Reset DoS', severity: 'critical', cvssScore: 7.5, attackVector: 'Network', exploitAvailable: true, affectedComponent: 'HTTP/2 protocol' },
+   670→  { cveId: 'CVE-2024-21762', title: 'FortiOS Heap-Based Buffer Overflow', severity: 'critical', cvssScore: 9.8, attackVector: 'Network', exploitAvailable: true, affectedComponent: 'SSL-VPN' },
+   671→  { cveId: 'CVE-2023-27969', title: 'Managed Code Execution in iOS Management', severity: 'critical', cvssScore: 9.8, attackVector: 'Adjacent', exploitAvailable: true, affectedComponent: 'Mobile Device Management' },
+   672→  { cveId: 'CVE-2022-22965', title: 'Spring4Shell Remote Code Execution', severity: 'critical', cvssScore: 9.8, attackVector: 'Network', exploitAvailable: true, affectedComponent: 'Spring Framework' },
+   673→  { cveId: 'CVE-2021-44228', title: 'Log4Shell Remote Code Execution', severity: 'critical', cvssScore: 10.0, attackVector: 'Network', exploitAvailable: true, affectedComponent: 'Log4j2' },
+   674→  { cveId: 'CVE-2021-26855', title: 'Exchange ProxyLogon RCE', severity: 'critical', cvssScore: 9.8, attackVector: 'Network', exploitAvailable: true, affectedComponent: 'Exchange Server' },
+   675→  { cveId: 'CVE-2020-1472', title: 'Zerologon Netlogon Elevation', severity: 'critical', cvssScore: 10.0, attackVector: 'Network', exploitAvailable: true, affectedComponent: 'Netlogon Protocol' },
+   676→  { cveId: 'CVE-2019-0708', title: 'BlueKeep RDP RCE', severity: 'critical', cvssScore: 9.8, attackVector: 'Network', exploitAvailable: true, affectedComponent: 'Remote Desktop Services' },
+   677→  
+   678→  // HIGH SEVERITY
+   679→  { cveId: 'CVE-2024-2389', title: 'Ivanti EPMM Authentication Bypass', severity: 'high', cvssScore: 9.8, attackVector: 'Network', exploitAvailable: true, affectedComponent: 'EPMM' },
+   680→  { cveId: 'CVE-2024-21412', title: 'Windows SmartScreen Security Feature Bypass', severity: 'high', cvssScore: 8.8, attackVector: 'Network', exploitAvailable: true, affectedComponent: 'SmartScreen' },
+   681→  { cveId: 'CVE-2023-3824', title: 'PHP libxml Disable Entity Loader Bypass', severity: 'high', cvssScore: 9.8, attackVector: 'Network', exploitAvailable: true, affectedComponent: 'PHP libxml' },
+   682→  { cveId: 'CVE-2023-34437', title: 'Windows Kerberos Security Feature Bypass', severity: 'high', cvssScore: 8.8, attackVector: 'Network', exploitAvailable: true, affectedComponent: 'Kerberos' },
+   683→  { cveId: 'CVE-2023-22529', title: 'Atlassian Confluence RCE', severity: 'high', cvssScore: 9.1, attackVector: 'Network', exploitAvailable: true, affectedComponent: 'Confluence' },
+   684→  { cveId: 'CVE-2023-28295', title: 'Windows SmartCard Security Feature Bypass', severity: 'high', cvssScore: 7.5, attackVector: 'Adjacent', exploitAvailable: true, affectedComponent: 'SmartCard' },
+   685→  { cveId: 'CVE-2023-21748', title: 'Windows ADFSVictoria Elevation of Privilege', severity: 'high', cvssScore: 7.8, attackVector: 'Local', exploitAvailable: true, affectedComponent: 'ADFS' },
+   686→  { cveId: 'CVE-2022-26923', title: 'Active Directory Domain Services Elevation', severity: 'critical', cvssScore: 8.8, attackVector: 'Network', exploitAvailable: true, affectedComponent: 'AD DS' },
+   687→  { cveId: 'CVE-2022-21724', title: 'PostgreSQL Index Expression Constraint Violation', severity: 'critical', cvssScore: 9.8, attackVector: 'Network', exploitAvailable: true, affectedComponent: 'PostgreSQL' },
+   688→  { cveId: 'CVE-2022-26851', title: 'PostgreSQL Stored Procedure Injection', severity: 'critical', cvssScore: 9.1, attackVector: 'Network', exploitAvailable: true, affectedComponent: 'PL/pgSQL' },
+   689→  
+   690→  // MEDIUM SEVERITY
+   691→  { cveId: 'CVE-2024-20656', title: 'Windows Error Reporting Elevation', severity: 'medium', cvssScore: 7.8, attackVector: 'Local', exploitAvailable: true, affectedComponent: 'WER' },
+   692→  { cveId: 'CVE-2023-36017', title: 'Windows SmartCard Elevation', severity: 'medium', cvssScore: 7.0, attackVector: 'Local', exploitAvailable: true, affectedComponent: 'SmartCard' },
+   693→  { cveId: 'CVE-2023-33298', title: 'pg_dump SSL Certificate Verification Bypass', severity: 'high', cvssScore: 8.6, attackVector: 'Network', exploitAvailable: true, affectedComponent: 'pg_dump' },
+   694→  { cveId: 'CVE-2023-28836', title: 'Redis Lua Library Command Execution', severity: 'high', cvssScore: 7.5, attackVector: 'Network', exploitAvailable: true, affectedComponent: 'Redis' },
+   695→  { cveId: 'CVE-2023-20883', title: 'VMware Workspace ONE Access RCE', severity: 'high', cvssScore: 7.8, attackVector: 'Network', exploitAvailable: true, affectedComponent: 'VMware' },
+   696→  { cveId: 'CVE-2023-24489', title: 'AWS S3 Public Access Misconfiguration', severity: 'high', cvssScore: 8.1, attackVector: 'Network', exploitAvailable: false, affectedComponent: 'Amazon S3' },
+   697→  { cveId: 'CVE-2023-26258', title: 'AWS Lambda Command Injection', severity: 'critical', cvssScore: 9.3, attackVector: 'Network', exploitAvailable: true, affectedComponent: 'AWS Lambda' },
+   698→  { cveId: 'CVE-2023-28432', title: 'OpenStack Information Disclosure', severity: 'high', cvssScore: 7.5, attackVector: 'Network', exploitAvailable: true, affectedComponent: 'OpenStack Glance' },
+   699→  { cveId: 'CVE-2020-17022', title: 'Windows CryptoAPI Spoofing', severity: 'important', cvssScore: 7.0, attackVector: 'Network', exploitAvailable: true, affectedComponent: 'Crypt32.dll' }
+   700→];
+   701→
+   702→// ============================================================================
+   703→// NETWORK TOPOLOGY DATA (Enterprise Architecture)
+   704→// ============================================================================
+   705→
+   706→const generateNodes = (): GraphNode[] => [
+   707→  // Internet / External Entry Points
+   708→  { id: 'internet', name: 'Internet', type: 'network', criticality: 'critical', riskScore: 95, vulnerabilities: 0, exposed: true, metadata: { zone: 'external', description: 'Public internet access point' }, position: { x: 50, y: 300 } },
+   709→  { id: 'dmz-firewall', name: 'DMZ Firewall', type: 'network', criticality: 'critical', riskScore: 45, vulnerabilities: 2, exposed: true, metadata: { vendor: 'Palo Alto', version: '10.1', zone: 'dmz' }, position: { x: 200, y: 300 } },
+   710→  
+   711→  // DMZ Assets
+   712→  { id: 'web-server-01', name: 'Web Server 01', type: 'server', criticality: 'high', riskScore: 78, vulnerabilities: 12, exposed: true, metadata: { os: 'Ubuntu 20.04', ip: '192.168.1.10', role: 'nginx' }, position: { x: 350, y: 200 } },
+   713→  { id: 'web-server-02', name: 'Web Server 02', type: 'server', criticality: 'high', riskScore: 72, vulnerabilities: 8, exposed: true, metadata: { os: 'Ubuntu 20.04', ip: '192.168.1.11', role: 'apache' }, position: { x: 350, y: 400 } },
+   714→  { id: 'load-balancer', name: 'Load Balancer', type: 'network', criticality: 'high', riskScore: 55, vulnerabilities: 3, exposed: true, metadata: { vendor: 'HAProxy', version: '2.4', ip: '192.168.1.5' }, position: { x: 200, y: 300 } },
+   715→  { id: 'waf', name: 'WAF', type: 'service', criticality: 'high', riskScore: 35, vulnerabilities: 1, exposed: true, metadata: { vendor: 'AWS WAF', rules: '450' }, position: { x: 275, y: 300 } },
+   716→  
+   717→  // Application Tier
+   718→  { id: 'app-server-01', name: 'App Server 01', type: 'server', criticality: 'critical', riskScore: 82, vulnerabilities: 15, exposed: false, metadata: { os: 'Windows Server 2019', ip: '10.0.1.10', framework: '.NET 6' }, position: { x: 500, y: 250 } },
+   719→  { id: 'app-server-02', name: 'App Server 02', type: 'server', criticality: 'critical', riskScore: 79, vulnerabilities: 11, exposed: false, metadata: { os: 'Windows Server 2019', ip: '10.0.1.11', framework: '.NET 6' }, position: { x: 500, y: 350 } },
+   720→  { id: 'api-gateway', name: 'API Gateway', type: 'service', criticality: 'critical', riskScore: 65, vulnerabilities: 5, exposed: false, metadata: { vendor: 'Kong', version: '3.2', auth: 'OAuth2/JWT' }, position: { x: 425, y: 300 } },
+   721→  
+   722→  // Database Tier
+   723→  { id: 'db-primary', name: 'Primary Database', type: 'database', criticality: 'critical', riskScore: 88, vulnerabilities: 7, exposed: false, metadata: { engine: 'PostgreSQL 14', ip: '10.0.2.10', encryption: 'TDE' }, position: { x: 650, y: 250 } },
+   724→  { id: 'db-replica', name: 'Replica Database', type: 'database', criticality: 'high', riskScore: 75, vulnerabilities: 7, exposed: false, metadata: { engine: 'PostgreSQL 14', ip: '10.0.2.11', replication: 'async' }, position: { x: 650, y: 350 } },
+   725→  { id: 'redis-cache', name: 'Redis Cache', type: 'database', criticality: 'high', riskScore: 70, vulnerabilities: 4, exposed: false, metadata: { version: '7.0', ip: '10.0.2.20', auth: 'disabled' }, position: { x: 575, y: 300 } },
+   726→  
+   727→  // Active Directory / Identity
+   728→  { id: 'dc-01', name: 'Domain Controller 01', type: 'server', criticality: 'critical', riskScore: 92, vulnerabilities: 4, exposed: false, metadata: { os: 'Windows Server 2019', domain: 'corp.local', fsmo: 'PDC' }, position: { x: 500, y: 100 } },
+   729→  { id: 'dc-02', name: 'Domain Controller 02', type: 'server', criticality: 'critical', riskScore: 88, vulnerabilities: 3, exposed: false, metadata: { os: 'Windows Server 2019', domain: 'corp.local', fsmo: 'Infrastructure' }, position: { x: 650, y: 100 } },
+   730→  { id: 'adfs', name: 'AD FS Server', type: 'server', criticality: 'high', riskScore: 68, vulnerabilities: 6, exposed: true, metadata: { os: 'Windows Server 2019', mfa: 'Yes', saml: '2.0' }, position: { x: 200, y: 150 } },
+   731→  
+   732→  // User Workstations
+   733→  { id: 'workstation-dev-01', name: 'Developer WS 01', type: 'computer', criticality: 'high', riskScore: 74, vulnerabilities: 18, exposed: false, metadata: { os: 'Windows 11', user: 'jdoe', department: 'Engineering' }, position: { x: 800, y: 150 } },
+   734→  { id: 'workstation-dev-02', name: 'Developer WS 02', type: 'computer', criticality: 'high', riskScore: 70, vulnerabilities: 14, exposed: false, metadata: { os: 'Windows 11', user: 'asmith', department: 'Engineering' }, position: { x: 800, y: 250 } },
+   735→  { id: 'workstation-hr-01', name: 'HR Workstation', type: 'computer', criticality: 'medium', riskScore: 55, vulnerabilities: 9, exposed: false, metadata: { os: 'Windows 10', user: 'bjohnson', department: 'HR' }, position: { x: 800, y: 350 } },
+   736→  { id: 'workstation-finance-01', name: 'Finance WS', type: 'computer', criticality: 'high', riskScore: 62, vulnerabilities: 11, exposed: false, metadata: { os: 'Windows 10', user: 'mwilliams', department: 'Finance' }, position: { x: 800, y: 450 } },
+   737→  
+   738→  // Cloud Resources
+   739→  { id: 'aws-account', name: 'AWS Account Root', type: 'cloud_resource', criticality: 'critical', riskScore: 85, vulnerabilities: 8, exposed: false, metadata: { account: '123456789', region: 'us-east-1', iamUsers: '45' }, position: { x: 950, y: 200 } },
+   740→  { id: 's3-bucket', name: 'S3 Data Bucket', type: 'cloud_resource', criticality: 'critical', riskScore: 90, vulnerabilities: 12, exposed: true, metadata: { bucket: 'corp-data-prod', publicAccess: 'partial', encryption: 'AES-256' }, position: { x: 950, y: 320 } },
+   741→  { id: 'lambda-function', name: 'Lambda Functions', type: 'cloud_resource', criticality: 'high', riskScore: 58, vulnerabilities: 4, exposed: false, metadata: { runtime: 'nodejs18.x', functions: '23', vpc: 'Yes' }, position: { x: 950, y: 420 } },
+   742→  
+   743→  // Users with Privileges
+   744→  { id: 'admin-user', name: 'Domain Admin', type: 'user', criticality: 'critical', riskScore: 95, vulnerabilities: 0, exposed: false, metadata: { username: 'admin', privilegeLevel: 'Domain Admin', mfa: 'No' }, position: { x: 575, y: 50 } },
+   745→  { id: 'svc-account', name: 'SQL Service Account', type: 'user', criticality: 'critical', riskScore: 88, vulnerabilities: 0, exposed: false, metadata: { username: 'svc_sql', privilegeLevel: 'Service Account', passwordAge: '180 days' }, position: { x: 700, y: 200 } },
+   746→  { id: 'dev-user', name: 'Dev Lead User', type: 'user', criticality: 'high', riskScore: 72, vulnerabilities: 0, exposed: false, metadata: { username: 'jdoe', privilegeLevel: 'Local Admin', hasApiKey: 'Yes' }, position: { x: 900, y: 150 } },
+   747→];
+   748→
+   749→const generateEdges = (): GraphEdge[] => [
+   750→  // Internet to DMZ
+   751→  { id: 'e1', source: 'internet', target: 'dmz-firewall', type: 'network', label: 'Internet Access', weight: 10, exploitability: 0.3, technique: 'T1078' },
+   752→  { id: 'e2', source: 'dmz-firewall', target: 'load-balancer', type: 'network', label: 'Allow 443/80', weight: 8, exploitability: 0.15, technique: 'T1190' },
+   753→  { id: 'e3', source: 'load-balancer', target: 'waf', type: 'network', label: 'Traffic Inspection', weight: 5, exploitability: 0.1 },
+   754→  { id: 'e4', source: 'waf', target: 'web-server-01', type: 'network', label: 'HTTP Forward', weight: 7, exploitability: 0.25, cvssScore: 7.5, cveIds: ['CVE-2023-27969'], technique: 'T1190' },
+   755→  { id: 'e5', source: 'waf', target: 'web-server-02', type: 'network', label: 'HTTP Forward', weight: 7, exploitability: 0.25, cvssScore: 7.2, cveIds: ['CVE-2023-28432'], technique: 'T1190' },
+   756→  
+   757→  // Web to App Tier
+   758→  { id: 'e6', source: 'web-server-01', target: 'api-gateway', type: 'network', label: 'API Calls', weight: 8, exploitability: 0.35, cvssScore: 8.1, cveIds: ['CVE-2022-22965'], technique: 'T1505' },
+   759→  { id: 'e7', source: 'web-server-02', target: 'api-gateway', type: 'network', label: 'API Calls', weight: 8, exploitability: 0.35, cvssScore: 7.8, cveIds: ['CVE-2023-20883'], technique: 'T1505' },
+   760→  { id: 'e8', source: 'api-gateway', target: 'app-server-01', type: 'authentication', label: 'JWT Auth', weight: 6, exploitability: 0.2, technique: 'T1550' },
+   761→  { id: 'e9', source: 'api-gateway', target: 'app-server-02', type: 'authentication', label: 'JWT Auth', weight: 6, exploitability: 0.2, technique: 'T1550' },
+   762→  
+   763→  // App to Database
+   764→  { id: 'e10', source: 'app-server-01', target: 'db-primary', type: 'data_flow', label: 'SQL Queries', weight: 9, exploitability: 0.4, cvssScore: 9.8, cveIds: ['CVE-2022-21724'], technique: 'T1199' },
+   765→  { id: 'e11', source: 'app-server-02', target: 'db-replica', type: 'data_flow', label: 'Read Replicas', weight: 7, exploitability: 0.35, cvssScore: 8.6, cveIds: ['CVE-2023-33298'], technique: 'T1199' },
+   766→  { id: 'e12', source: 'app-server-01', target: 'redis-cache', type: 'data_flow', label: 'Cache Read/Write', weight: 6, exploitability: 0.5, cvssScore: 7.5, cveIds: ['CVE-2023-28836'], technique: 'T1213' },
+   767→  { id: 'e13', source: 'db-primary', target: 'db-replica', type: 'data_flow', label: 'Replication', weight: 8, exploitability: 0.25, technique: 'T1085' },
+   768→  
+   769→  // AD / Identity Relationships
+   770→  { id: 'e14', source: 'adfs', target: 'dc-01', type: 'authentication', label: 'Kerberos', weight: 9, exploitability: 0.3, cvssScore: 8.8, cveIds: ['CVE-2023-34437'], technique: 'T1558' },
+   771→  { id: 'e15', source: 'dc-01', target: 'dc-02', type: 'trust', label: 'AD Trust', weight: 10, exploitability: 0.2, technique: 'T1489' },
+   772→  { id: 'e16', source: 'dc-01', target: 'admin-user', type: 'privilege', label: 'DA Rights', weight: 10, exploitability: 0.15, technique: 'T1098' },
+   773→  { id: 'e17', source: 'dc-01', target: 'svc-account', type: 'privilege', label: 'SPN Mapping', weight: 8, exploitability: 0.45, cvssScore: 7.0, cveIds: ['CVE-2020-17022'], technique: 'T1558' },
+   774→  
+   775→  // Lateral Movement Paths
+   776→  { id: 'e18', source: 'app-server-01', target: 'workstation-dev-01', type: 'lateral', label: 'RDP Access', weight: 7, exploitability: 0.4, cvssScore: 7.5, cveIds: ['CVE-2023-28295'], technique: 'T1021' },
+   777→  { id: 'e19', source: 'app-server-01', target: 'workstation-dev-02', type: 'lateral', label: 'SMB Share', weight: 6, exploitability: 0.35, cvssScore: 7.8, cveIds: ['CVE-2023-21748'], technique: 'T1021' },
+   778→  { id: 'e20', source: 'workstation-dev-01', target: 'workstation-dev-02', type: 'lateral', label: 'Peer Trust', weight: 5, exploitability: 0.3, technique: 'T1021' },
+   779→  { id: 'e21', source: 'workstation-dev-01', target: 'dc-01', type: 'authentication', label: 'Domain Join', weight: 8, exploitability: 0.25, technique: 'T1136' },
+   780→  
+   781→  // Cloud Connections
+   782→  { id: 'e22', source: 'dev-user', target: 'aws-account', type: 'authentication', label: 'API Keys', weight: 9, exploitability: 0.5, cvssScore: 9.1, cveIds: ['CVE-2023-22529'], technique: 'T1552' },
+   783→  { id: 'e23', source: 'aws-account', target: 's3-bucket', type: 'data_flow', label: 'S3 Access', weight: 9, exploitability: 0.6, cvssScore: 7.5, cveIds: ['CVE-2023-26258'], technique: 'T1530' },
+   784→  { id: 'e24', source: 'aws-account', target: 'lambda-function', type: 'privilege', label: 'IAM Role', weight: 8, exploitability: 0.35, technique: 'T1548' },
+   785→  { id: 'e25', source: 'app-server-01', target: 'aws-account', type: 'authentication', label: 'Instance Profile', weight: 7, exploitability: 0.4, technique: 'T1548' },
+   786→  
+   787→  // Privilege Escalation
+   788→  { id: 'e26', source: 'svc-account', target: 'db-primary', type: 'privilege', label: 'DB Owner', weight: 10, exploitability: 0.5, cvssScore: 8.9, cveIds: ['CVE-2022-26851'], technique: 'T1068' },
+   789→  { id: 'e27', source: 'admin-user', target: 'db-primary', type: 'privilege', label: 'Full Control', weight: 10, exploitability: 0.1, technique: 'T1068' },
+   790→  
+   791→  // Exfiltration Paths
+   792→  { id: 'e28', source: 'db-primary', target: 's3-bucket', type: 'exfiltration', label: 'Backup Upload', weight: 8, exploitability: 0.4, technique: 'T1537' },
+   793→  { id: 'e29', source: 'workstation-dev-01', target: 'internet', type: 'exfiltration', label: 'Direct C2', weight: 7, exploitability: 0.5, technique: 'T1041' },
+   794→  { id: 'e30', source: 's3-bucket', target: 'internet', type: 'exfiltration', label: 'Public Exposure', weight: 9, exploitability: 0.7, cvssScore: 8.1, cveIds: ['CVE-2023-24489'], technique: 'T1537' },
+   795→];
+   796→
+   797→// ============================================================================
+   798→// ATTACK PATH GENERATION WITH REAL ALGORITHMS
+   799→// ============================================================================
+   800→
+   801→function generateAttackPaths(engine: AttackPathEngine): AttackPath[] {
+   802→  return [
+   803→    {
+   804→      id: 'ap-001',
+   805→      name: 'Web Shell to Domain Compromise',
+   806→      description: 'Exploit web vulnerability to gain initial access, pivot through application servers, compromise service accounts, and achieve domain admin',
+   807→      nodes: ['web-server-01', 'app-server-01', 'dc-01', 'admin-user'],
+   808→      edges: ['e4', 'e6', 'e18', 'e21', 'e16'],
+   809→      riskScore: engine.calculatePathRisk(['web-server-01', 'app-server-01', 'dc-01', 'admin-user'], ['e4', 'e6', 'e18', 'e21', 'e16']),
+   810→      likelihood: 0.78,
+   811→      impact: 10,
+   812→      status: 'active',
+   813→      category: 'Full Chain',
+   814→      mitreTactics: ['TA0001', 'TA0002', 'TA0003', 'TA0004', 'TA0005'],
+   815→      remediationSteps: [
+   816→        'Patch CVE-2023-27969 on web servers immediately',
+   817→        'Implement network segmentation between DMZ and internal network',
+   818→        'Disable unnecessary services on app servers (RDP)',
+   819→        'Enable MFA for all privileged accounts',
+   820→        'Deploy EDR on all endpoints'
+   821→      ],
+   822→      createdAt: '2024-01-15T08:00:00Z',
+   823→      updatedAt: new Date().toISOString()
+   824→    },
+   825→    {
+   826→      id: 'ap-002',
+   827→      name: 'SQL Injection to Data Exfiltration',
+   828→      description: 'Exploit SQL injection in web application to extract database contents and exfiltrate via S3 misconfiguration',
+   829→      nodes: ['web-server-01', 'api-gateway', 'app-server-01', 'db-primary', 's3-bucket', 'internet'],
+   830→      edges: ['e4', 'e6', 'e10', 'e28', 'e30'],
+   831→      riskScore: engine.calculatePathRisk(['web-server-01', 'api-gateway', 'app-server-01', 'db-primary', 's3-bucket', 'internet'], ['e4', 'e6', 'e10', 'e28', 'e30']),
+   832→      likelihood: 0.72,
+   833→      impact: 9,
+   834→      status: 'active',
+   835→      category: 'Data Theft',
+   836→      mitreTactics: ['TA0001', 'TA0009', 'TA0010'],
+   837→      remediationSteps: [
+   838→        'Implement parameterized queries for all database operations',
+   839→        'Apply WAF rules for SQL injection prevention',
+   840→        'Review and restrict S3 bucket policies',
+   841→        'Enable database activity monitoring'
+   842→      ],
+   843→      createdAt: '2024-01-16T10:00:00Z',
+   844→      updatedAt: new Date().toISOString()
+   845→    },
+   846→    {
+   847→      id: 'ap-003',
+   848→      name: 'Kerberoasting to Domain Admin',
+   849→      description: 'Exploit weak service account passwords via Kerberoasting to escalate to domain administrator privileges',
+   850→      nodes: ['web-server-01', 'app-server-01', 'dc-01', 'svc-account', 'admin-user'],
+   851→      edges: ['e4', 'e6', 'e21', 'e17', 'e16'],
+   852→      riskScore: engine.calculatePathRisk(['web-server-01', 'app-server-01', 'dc-01', 'svc-account', 'admin-user'], ['e4', 'e6', 'e21', 'e17', 'e16']),
+   853→      likelihood: 0.65,
+   854→      impact: 10,
+   855→      status: 'active',
+   856→      category: 'Privilege Escalation',
+   857→      mitreTactics: ['TA0004', 'TA0006'],
+   858→      remediationSteps: [
+   859→        'Rotate service account passwords (180+ days old)',
+   860→        'Implement protected users group for sensitive accounts',
+   861→        'Enable Kerberos pre-authentication auditing',
+   862→        'Deploy honeytoken service accounts'
+   863→      ],
+   864→      createdAt: '2024-01-17T12:00:00Z',
+   865→      updatedAt: new Date().toISOString()
+   866→    },
+   867→    {
+   868→      id: 'ap-004',
+   869→      name: 'Cloud Credential Theft to AWS Compromise',
+   870→      description: 'Extract hardcoded API keys from developer workstation to gain full AWS account access',
+   871→      nodes: ['web-server-01', 'workstation-dev-01', 'dev-user', 'aws-account', 's3-bucket'],
+   872→      edges: ['e4', 'e18', 'e22', 'e23'],
+   873→      riskScore: engine.calculatePathRisk(['web-server-01', 'workstation-dev-01', 'dev-user', 'aws-account', 's3-bucket'], ['e4', 'e18', 'e22', 'e23']),
+   874→      likelihood: 0.60,
+   875→      impact: 9,
+   876→      status: 'active',
+   877→      category: 'Cloud Attack',
+   878→      mitreTactics: ['TA0001', 'TA0006', 'TA0009'],
+   879→      remediationSteps: [
+   880→        'Scan code repositories for hardcoded credentials',
+   881→        'Implement secrets management solution (HashiCorp Vault)',
+   882→        'Rotate exposed credentials immediately',
+   883→        'Enable AWS CloudTrail and GuardDuty',
+   884→        'Implement IAM permission boundaries'
+   885→      ],
+   886→      createdAt: '2024-01-18T09:00:00Z',
+   887→      updatedAt: new Date().toISOString()
+   888→    },
+   889→    {
+   890→      id: 'ap-005',
+   891→      name: 'Redis Cache Exploitation to RCE',
+   892→      description: 'Exploit unauthenticated Redis instance to achieve remote code execution on application tier',
+   893→      nodes: ['web-server-01', 'app-server-01', 'redis-cache'],
+   894→      edges: ['e4', 'e6', 'e12'],
+   895→      riskScore: engine.calculatePathRisk(['web-server-01', 'app-server-01', 'redis-cache'], ['e4', 'e6', 'e12']),
+   896→      likelihood: 0.70,
+   897→      impact: 8,
+   898→      status: 'active',
+   899→      category: 'Lateral Movement',
+   900→      mitreTactics: ['TA0002', 'TA0003'],
+   901→      remediationSteps: [
+   902→        'Enable Redis authentication (requirepass)',
+   903→        'Bind Redis to localhost only',
+   904→        'Implement Redis ACLs',
+   905→        'Network segment cache layer'
+   906→      ],
+   907→      createdAt: '2024-01-19T14:00:00Z',
+   908→      updatedAt: new Date().toISOString()
+   909→    }
+   910→  ];
+   911→}
+   912→
+   913→// ============================================================================
+   914→// EXPLOIT CHAIN BUILDER
+   915→// ============================================================================
+   916→
+   917→function buildExploitChains(engine: AttackPathEngine): ExploitChain[] {
+   918→  return [
+   919→    {
+   920→      id: 'chain-001',
+   921→      name: 'Complete Domain Takeover Chain',
+   922→      steps: [
+   923→        { order: 1, targetId: 'web-server-01', technique: 'T1190', cveId: 'CVE-2023-27969', description: 'Exploit Nginx vulnerability for initial access', successRate: 0.85, timeEstimate: '2-4 hours' },
+   924→        { order: 2, targetId: 'app-server-01', technique: 'T1505', cveId: 'CVE-2022-22965', description: 'Deploy web shell on app server', successRate: 0.78, timeEstimate: '1-2 hours' },
+   925→        { order: 3, targetId: 'dc-01', technique: 'T1558', cveId: 'CVE-2023-34437', description: 'Kerberoast service accounts', successRate: 0.70, timeEstimate: '4-8 hours' },
+   926→        { order: 4, targetId: 'admin-user', technique: 'T1098', description: 'Create backdoor domain admin', successRate: 0.92, timeEstimate: '30 minutes' }
+   927→      ],
+   928→      totalRiskScore: 94,
+   929→      feasible: true,
+   930→      feasibilityScore: 87,
+   931→      prerequisites: ['Internet-facing web server', 'Unpatched Spring Framework', 'Weak SPN passwords', 'No MFA on DA accounts']
+   932→    },
+   933→    {
+   934→      id: 'chain-002',
+   935→      name: 'Data Exfiltration Chain',
+   936→      steps: [
+   937→        { order: 1, targetId: 'web-server-01', technique: 'T1190', cveId: 'CVE-2023-27969', description: 'Gain initial foothold', successRate: 0.85, timeEstimate: '2-4 hours' },
+   938→        { order: 2, targetId: 'db-primary', technique: 'T1199', cveId: 'CVE-2022-21724', description: 'Exploit PostgreSQL for database access', successRate: 0.72, timeEstimate: '2-6 hours' },
+   939→        { order: 3, targetId: 's3-bucket', technique: 'T1537', description: 'Stage exfiltrated data in S3', successRate: 0.88, timeEstimate: '1 hour' },
+   940→        { order: 4, targetId: 'internet', technique: 'T1041', description: 'Exfiltrate via DNS tunneling', successRate: 0.75, timeEstimate: '2-4 hours' }
+   941→      ],
+   942→      totalRiskScore: 91,
+   943→      feasible: true,
+   944→      feasibilityScore: 82,
+   945→      prerequisites: ['SQL injection capability', 'S3 write permissions', 'DNS outbound allowed']
+   946→    }
+   947→  ];
+   948→}
+   949→
+   950→// ============================================================================
+   951→// REAL EXTERNAL API INTEGRATIONS - Attack Path Analysis
+   952→// ============================================================================
+   953→
+   954→/**
+   955→ * REAL API: NVD CVE Database Lookup for vulnerability data
+   956→ * Fetches CVE details to enrich attack path analysis with real vulnerability data
+   957→ * URL: https://services.nvd.nist.gov/rest/json/cves/2.0
+   958→ */
+   959→async function fetchNVDCVEs(keyword?: string, resultsPerPage = 10): Promise<unknown> {
+   960→  try {
+   961→    let url = `https://services.nvd.nist.gov/rest/json/cves/2.0?resultsPerPage=${resultsPerPage}`;
+   962→    if (keyword) {
+   963→      url += `&keywordSearch=${encodeURIComponent(keyword)}`;
+   964→    }
+   965→    
+   966→    const response = await fetch(url, {
+   967→      headers: { 'User-Agent': 'SECURITI-AttackPathAnalysis/2.0' },
+   968→      signal: AbortSignal.timeout(20000)
+   969→    });
+   970→    
+   971→    if (!response.ok) return null;
+   972→    return await response.json();
+   973→  } catch (error) {
+   974→    console.log('[API] NVD CVE fetch failed:', error instanceof Error ? error.message : error);
+   975→    return null;
+   976→  }
+   977→}
+   978→
+   979→/**
+   980→ * REAL API: EPSS (Exploit Prediction Scoring System) Data
+   981→ * Fetches probability of exploitation scores for CVEs
+   982→ * URL: https://api.first.org/data/v1/epss
+   983→ */
+   984→let epssCache: unknown | null = null;
+   985→let epssCacheTime = 0;
+   986→
+   987→async function fetchEPSSData(cveId?: string): Promise<unknown> {
+   988→  // Cache for 6 hours
+   989→  if (epssCache && Date.now() - epssCacheTime < 21600000 && !cveId) {
+   990→    return epssCache;
+   991→  }
+   992→  
+   993→  try {
+   994→    let url = 'https://api.first.org/data/v1/epss';
+   995→    if (cveId) {
+   996→      url += `?cve=${encodeURIComponent(cveId)}`;
+   997→    }
+   998→    
+   999→    const response = await fetch(url, {
+  1000→      headers: { 'User-Agent': 'SECURITI-AttackPathAnalysis/2.0' },
+
+[showing lines 501-1000 of 1639; use offset=1001 with limit to continue reading]

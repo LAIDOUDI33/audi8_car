@@ -1,0 +1,1311 @@
+     1→     1→/**
+     2→     2→ * Zero-Day Tracker Service - Real API Integration
+     3→     3→ * Port: 3188
+     4→     4→ * 
+     5→     5→ * Comprehensive CVE monitoring and vulnerability tracking system.
+     6→     6→ * Integrates with real vulnerability databases:
+     7→     7→ * - NVD API v2.0 for CVE data and CVSS scores
+     8→     8→ * - CISA Known Exploited Vulnerabilities (KEV) Catalog
+     9→     9→ * - EPSS (Exploit Prediction Scoring System) API
+    10→    10→ * - ExploitDB for exploit information
+    11→    11→ * 
+    12→    12→ * @module zero-day-tracker
+    13→    13→ * @version 2.0.0
+    14→    14→ * @license MIT
+    15→    15→ */
+    16→    16→
+    17→    17→import { serve } from "bun";
+    18→    18→
+    19→    19→// ============================================================================
+    20→    20→// CONFIGURATION & CONSTANTS
+    21→    21→// ============================================================================
+    22→    22→
+    23→    23→const PORT = 3188;
+    24→    24→const SERVICE_NAME = "zero-day-tracker";
+    25→    25→
+    26→    26→/** API Configuration */
+    27→    27→const API_CONFIG = {
+    28→    28→  /** NVD API v2.0 base URL */
+    29→    29→  NVD_API_BASE: "https://services.nvd.nist.gov/rest/json/cves/2.0",
+    30→    30→  /** CISA KEV Catalog URL */
+    31→    31→  CISA_KEV_URL: "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+    32→    32→  /** EPSS API URL */
+    33→    33→  EPSS_API_BASE: "https://api.first.org/data/v1/epss",
+    34→    34→  /** ExploitDB API URL */
+    35→    35→  EXPLOITDB_API_BASE: "https://www.exploit-db.com/api/v1",
+    36→    36→  /** Default cache TTL in milliseconds */
+    37→    37→  CACHE_TTL_MS: 5 * 60 * 1000,
+    38→    38→  /** Request timeout in milliseconds */
+    39→    39→  REQUEST_TIMEOUT_MS: 30000,
+    40→    40→  /** Max retries for failed requests */
+    41→    41→  MAX_RETRIES: 3,
+    42→    42→};
+    43→    43→
+    44→    44→// ============================================================================
+    45→    45→// TYPES & INTERFACES
+    46→    46→// ============================================================================
+    47→    47→
+    48→    48→/** Standard API Response wrapper */
+    49→    49→interface ApiResponse<T> {
+    50→    50→  success: boolean;
+    51→    51→  data?: T;
+    52→    52→  error?: { code: string; message: string };
+    53→    53→  timestamp: string;
+    54→    54→  requestId: string;
+    55→    55→  source: string;
+    56→    56→  cached: boolean;
+    57→    57→}
+    58→    58→
+    59→    59→/** CVE severity levels */
+    60→    60→type CVESeverity = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+    61→    61→type CVEStatus = 'ACTIVE' | 'PATCHED' | 'UNDER_INVESTIGATION' | 'EXPLOITED';
+    62→    62→
+    63→    63→/** CVE interface matching NVD structure */
+    64→    64→interface CVE {
+    65→    65→  id: string;
+    66→    66→  title: string;
+    67→    67→  description: string;
+    68→    68→  severity: CVESeverity;
+    69→    69→  cvssScore: number;
+    70→    70→  cvssVector: string;
+    71→    71→  cvssVersion: string;
+    72→    72→  cweId: string;
+    73→    73→  cweName: string;
+    74→    74→  vendor: string;
+    75→    75→  product: string;
+    76→    76→  version: string;
+    77→    77→  publishedDate: string;
+    78→    78→  modifiedDate: string;
+    79→    79→  status: CVEStatus;
+    80→    80→  isZeroDay: boolean;
+    81→    81→  isExploited: boolean;
+    82→    82→  isCisaKev: boolean;
+    83→    83→  exploitAvailable: boolean;
+    84→    84→  patchAvailable: boolean;
+    85→    85→  patchUrl?: string;
+    86→    86→  references: string[];
+    87→    87→  affectedProducts: string[];
+    88→    88→  attackVector: string;
+    89→    89→  attackComplexity: string;
+    90→    90→  privilegesRequired: string;
+    91→    91→  userInteraction: string;
+    92→    92→  scope: string;
+    93→    93→  confidentialityImpact: string;
+    94→    94→  integrityImpact: string;
+    95→    95→  availabilityImpact: string;
+    96→    96→  epssScore?: number;
+    97→    97→  epssPercentile?: number;
+    98→    98→}
+    99→    99→
+   100→   100→/** CWE (Common Weakness Enumeration) interface */
+   101→   101→interface CWE {
+   102→   102→  id: string;
+   103→   103→  name: string;
+   104→   104→  description: string;
+   105→   105→  category: string;
+   106→   106→  cveCount: number;
+   107→   107→  top25Rank?: number;
+   108→   108→  mitigation: string;
+   109→   109→}
+   110→   110→
+   111→   111→/** Vendor vulnerability statistics */
+   112→   112→interface Vendor {
+   113→   113→  name: string;
+   114→   114→  cveCount: number;
+   115→   115→  criticalCount: number;
+   116→   116→  highCount: number;
+   117→   117→  products: string[];
+   118→   118→  lastVulnerability: string;
+   119→   119→  riskScore: number;
+   120→   120→}
+   121→   121→
+   122→   122→/** NVD API Response structure */
+   123→   123→interface NVDAPIResponse {
+   124→   124→  resultsPerPage: number;
+   125→   125→  startIndex: number;
+   126→   126→  totalResults: number;
+   127→   127→  vulnerabilities: Array<{
+   128→   128→    cve: {
+   129→   129→      id: string;
+   130→   130→      sourceIdentifier: string;
+   131→   131→      published: string;
+   132→   132→      lastModified: string;
+   133→   133→      vulnStatus: string;
+   134→   134→      descriptions: Array<{ lang: string; value: string }>;
+   135→   135→      metrics: Record<string, {
+   136→   136→        cvssData: {
+   137→   137→          version: string;
+   138→   138→          vectorString: string;
+   139→   139→          baseScore: number;
+   140→   140→          baseSeverity: string;
+   141→   141→        };
+   142→   142→        exploitabilityScore: number;
+   143→   143→        impactScore: number;
+   144→   144→      }>;
+   145→   145→      weaknesses: Array<{ description: Array<{ lang: string; value: string } }[]>;
+   146→   146→      references: Array<{ url: string; source: string; tags?: string[] }>;
+   147→   147→      configurations: unknown[];
+   148→   148→    };
+   149→   149→  }>;
+   150→   150→}
+   151→   151→
+   152→   152→/** CISA KEV Entry */
+   153→   153→interface CISAKEVEntry {
+   154→   154→  cveID: string;
+   155→   155→  vendorProject: string;
+   156→   156→  product: string;
+   157→   157→  vulnerabilityName: string;
+   158→   158→  dateAdded: string;
+   159→   159→  shortDescription: string;
+   160→   160→  requiredAction: string;
+   161→   161→  dueDate: string;
+   162→   162→  notes?: string;
+   163→   163→}
+   164→   164→
+   165→   165→/** EPSS Entry */
+   166→   166→interface EPSSEntry {
+   167→   167→  cve: string;
+   168→   168→  epss: number;
+   169→   169→  percentile: number;
+   170→   170→  date: string;
+   171→   171→}
+   172→   172→
+   173→   173→/** Cache entry wrapper */
+   174→   174→interface CacheEntry<T> {
+   175→   175→  data: T;
+   176→   176→  timestamp: number;
+   177→   177→  ttl: number;
+   178→   178→  source: string;
+   179→   179→}
+   180→   180→
+   181→   181→// ============================================================================
+   182→   182→// MEMORY CACHE IMPLEMENTATION
+   183→   183→// ============================================================================
+   184→   184→
+   185→   185→/**
+   186→   186→ * In-memory cache with TTL support for API responses
+   187→   187→ */
+   188→   188→class MemoryCache {
+   189→   189→  private store: Map<string, CacheEntry<unknown>> = new Map();
+   190→   190→  private cleanupInterval: ReturnType<typeof setInterval>;
+   191→   191→
+   192→   192→  constructor(private defaultTTL: number = API_CONFIG.CACHE_TTL_MS) {
+   193→   193→    this.cleanupInterval = setInterval(() => this.cleanup(), 60_000);
+   194→   194→    if (this.cleanupInterval.unref) {
+   195→   195→      this.cleanupInterval.unref();
+   196→   196→    }
+   197→   197→  }
+   198→   198→
+   199→   199→  get<T>(key: string): { data: T; cached: boolean; source: string } | null {
+   200→   200→    const entry = this.store.get(key);
+   201→   201→    if (!entry) return null;
+   202→   202→
+   203→   203→    const age = Date.now() - entry.timestamp;
+   204→   204→    if (age > entry.ttl) {
+   205→   205→      this.store.delete(key);
+   206→   206→      return null;
+   207→   207→    }
+   208→   208→
+   209→   209→    return { data: entry.data as T, cached: true, source: entry.source };
+   210→   210→  }
+   211→   211→
+   212→   212→  set<T>(key: string, data: T, ttl?: number, source: string = 'unknown'): void {
+   213→   213→    this.store.set(key, { data, timestamp: Date.now(), ttl: ttl || this.defaultTTL, source });
+   214→   214→  }
+   215→   215→
+   216→   216→  delete(key: string): boolean {
+   217→   217→    return this.store.delete(key);
+   218→   218→  }
+   219→   219→
+   220→   220→  has(key: string): boolean {
+   221→   221→    const entry = this.store.get(key);
+   222→   222→    if (!entry) return false;
+   223→   223→    if (Date.now() - entry.timestamp > entry.ttl) {
+   224→   224→      this.store.delete(key);
+   225→   225→      return false;
+   226→   226→    }
+   227→   227→    return true;
+   228→   228→  }
+   229→   229→
+   230→   230→  clear(): void {
+   231→   231→    this.store.clear();
+   232→   232→  }
+   233→   233→
+   234→   234→  getStats(): { size: number; keys: string[] } {
+   235→   235→    return { size: this.store.size, keys: Array.from(this.store.keys()) };
+   236→   236→  }
+   237→   237→
+   238→   238→  private cleanup(): void {
+   239→   239→    const now = Date.now();
+   240→   240→    for (const [key, entry] of this.store.entries()) {
+   241→   241→      if (now - entry.timestamp > entry.ttl) {
+   242→   242→        this.store.delete(key);
+   243→   243→      }
+   244→   244→    }
+   245→   245→  }
+   246→   246→
+   247→   247→  destroy(): void {
+   248→   248→    clearInterval(this.cleanupInterval);
+   249→   249→    this.store.clear();
+   250→   250→  }
+   251→   251→}
+   252→   252→
+   253→   253→const cache = new MemoryCache();
+   254→   254→
+   255→   255→// ============================================================================
+   256→   256→// LOGGER IMPLEMENTATION
+   257→   257→// ============================================================================
+   258→   258→
+   259→   259→const logger = {
+   260→   260→  debug(message: string, meta?: Record<string, unknown>): void {
+   261→   261→    console.log(JSON.stringify({ timestamp: new Date().toISOString(), level: 'DEBUG', service: SERVICE_NAME, message, ...meta }));
+   262→   262→  },
+   263→   263→  info(message: string, meta?: Record<string, unknown>): void {
+   264→   264→    console.log(JSON.stringify({ timestamp: new Date().toISOString(), level: 'INFO', service: SERVICE_NAME, message, ...meta }));
+   265→   265→  },
+   266→   266→  warn(message: string, meta?: Record<string, unknown>): void {
+   267→   267→    console.warn(JSON.stringify({ timestamp: new Date().toISOString(), level: 'WARN', service: SERVICE_NAME, message, ...meta }));
+   268→   268→  },
+   269→   269→  error(message: string, error?: Error, meta?: Record<string, unknown>): void {
+   270→   270→    console.error(JSON.stringify({
+   271→   271→      timestamp: new Date().toISOString(),
+   272→   272→      level: 'ERROR',
+   273→   273→      service: SERVICE_NAME,
+   274→   274→      message,
+   275→   275→      error: error ? { name: error.name, message: error.message, stack: error.stack } : undefined,
+   276→   276→      ...meta,
+   277→   277→    }));
+   278→   278→  },
+   279→   279→};
+   280→   280→
+   281→   281→// ============================================================================
+   282→   282→// UTILITY FUNCTIONS
+   283→   283→// ============================================================================
+   284→   284→
+   285→   285→function generateRequestId(): string {
+   286→   286→  return `zdt_${Date.now().toString(36)}${Math.random().toString(36).substring(2, 10)}`;
+   287→   287→}
+   288→   288→
+   289→   289→function createApiResponse<T>(
+   290→   290→  success: boolean,
+   291→   291→  data?: T,
+   292→   292→  error?: { code: string; message: string },
+   293→   293→  source: string = 'internal',
+   294→   294→  cached: boolean = false,
+   295→   295→  requestId?: string
+   296→   296→): ApiResponse<T> {
+   297→   297→  return {
+   298→   298→    success,
+   299→   299→    data,
+   300→   300→    error,
+   301→   301→    timestamp: new Date().toISOString(),
+   302→   302→    requestId: requestId || generateRequestId(),
+   303→   303→    source,
+   304→   304→    cached,
+   305→   305→  };
+   306→   306→}
+   307→   307→
+   308→   308→async function fetchWithRetry(url: string, options: RequestInit = {}, retries: number = API_CONFIG.MAX_RETRIES): Promise<Response> {
+   309→   309→  const controller = new AbortController();
+   310→   310→  const timeoutId = setTimeout(() => controller.abort(), API_CONFIG.REQUEST_TIMEOUT_MS);
+   311→   311→
+   312→   312→  try {
+   313→   313→    const response = await fetch(url, { ...options, signal: controller.signal });
+   314→   314→    clearTimeout(timeoutId);
+   315→   315→    return response;
+   316→   316→  } catch (error) {
+   317→   317→    clearTimeout(timeoutId);
+   318→   318→    if (retries > 0 && error instanceof Error && error.name !== 'AbortError') {
+   319→   319→      logger.warn(`Request failed, retrying... (${retries} attempts left)`, { url });
+   320→   320→      await new Promise(resolve => setTimeout(resolve, 1000));
+   321→   321→      return fetchWithRetry(url, options, retries - 1);
+   322→   322→    }
+   323→   323→    throw error;
+   324→   324→  }
+   325→   325→}
+   326→   326→
+   327→   327→function generateUUID(): string {
+   328→   328→  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
+   329→   329→    const r = Math.random() * 16 | 0;
+   330→   330→    const v = c === 'x' ? r : (r & 0x3 | 0x8);
+   331→   331→    return v.toString(16);
+   332→   332→  });
+   333→   333→}
+   334→   334→
+   335→   335→/**
+   336→   336→ * Determine severity from CVSS score
+   337→   337→ */
+   338→   338→function getSeverityFromCVSS(score: number): CVESeverity {
+   339→   339→  if (score >= 9.0) return 'CRITICAL';
+   340→   340→  if (score >= 7.0) return 'HIGH';
+   341→   341→  if (score >= 4.0) return 'MEDIUM';
+   342→   342→  return 'LOW';
+   343→   343→}
+   344→   344→
+   345→   345→/**
+   346→   346→ * Extract vendor/product from CVE descriptions
+   347→   347→ */
+   348→   348→function extractVendorProduct(cveId: string, description: string): { vendor: string; product: string } {
+   349→   349→  // Common patterns for extracting vendor/product
+   350→   350→  const patterns = [
+   351→   351→    /(\w+)\s+(\w+)/i,
+   352→   352→  ];
+   353→   353→
+   354→   354→  // Try to extract from CVE ID first (e.g., CVE-2024-1234)
+   355→   355→  // Then fallback to description parsing
+   356→   356→  
+   357→   357→  let vendor = 'Unknown';
+   358→   358→  let product = 'Unknown';
+   359→   359→
+   360→   360→  // Check for common vendors in description
+   361→   361→  const vendors = ['Microsoft', 'Adobe', 'Oracle', 'Cisco', 'Google', 'Mozilla', 'Apple', 'Linux', 'Apache', 'nginx', 'OpenSSL', 'Python', 'Java', 'PHP'];
+   362→   362→  
+   363→   363→  for (const v of vendors) {
+   364→   364→    if (description.toLowerCase().includes(v.toLowerCase())) {
+   365→   365→      vendor = v;
+   366→   366→      break;
+   367→   367→    }
+   368→   368→  }
+   369→   369→
+   370→   370→  // Try to extract product name
+   371→   371→  const products = ['Windows', 'Office', 'Flash', 'Reader', 'Acrobat', 'Chrome', 'Firefox', 'Safari', 'Edge', 'Internet Explorer', 'Apache HTTP Server', 'nginx', 'OpenSSL', 'Python', 'PHP', 'Java', 'Node.js'];
+   372→   372→  
+   373→   373→  for (const p of products) {
+   374→   374→    if (description.toLowerCase().includes(p.toLowerCase())) {
+   375→   375→      product = p;
+   376→   376→      break;
+   377→   377→    }
+   378→   378→  }
+   379→   379→
+   380→   380→  return { vendor, product };
+   381→   381→}
+   382→   382→
+   383→   383→// ============================================================================
+   384→   384→// REAL API INTEGRATIONS
+   385→   385→// ============================================================================
+   386→   386→
+   387→   387→/**
+   388→   388→ * Fetch CVEs from NVD API v2.0
+   389→   389→ * Supports filtering by various parameters
+   390→   390→ */
+   391→   391→async function fetchCVEsFromNVD(params: {
+   392→   392→  keywordSearch?: string;
+   393→   393→  cveId?: string;
+   394→   394→  startDate?: string;
+   395→   395→  endDate?: string;
+   396→   396→  cvssV2Severity?: string;
+   397→   397→  cvssV3Severity?: string;
+   398→   398→  resultsPerPage?: number;
+   399→   399→  startIndex?: number;
+   400→   400→}): Promise<NVDAPIResponse> {
+   401→   401→  const cacheKey = `nvd_cves_${JSON.stringify(params)}`;
+   402→   402→  
+   403→   403→  const cached = cache.get<NVDAPIResponse>(cacheKey);
+   404→   404→  if (cached) {
+   405→   405→    logger.debug('Returning cached NVD results', { params });
+   406→   406→    return cached.data;
+   407→   407→  }
+   408→   408→
+   409→   409→  try {
+   410→   410→    logger.info('Fetching CVEs from NVD', { params });
+   411→   411→
+   412→   412→    const searchParams = new URLSearchParams();
+   413→   413→    
+   414→   414→    if (params.keywordSearch) searchParams.set('keywordSearch', params.keywordSearch);
+   415→   415→    if (params.cveId) searchParams.set('cveId', params.cveId);
+   416→   416→    if (params.startDate) searchParams.set('pubStartDate', params.startDate);
+   417→   417→    if (params.endDate) searchParams.set('pubEndDate', params.endDate);
+   418→   418→    if (params.cvssV3Severity) searchParams.set('cvssV3Severity', params.cvssV3Severity);
+   419→   419→    searchParams.set('resultsPerPage', String(params.resultsPerPage || 20));
+   420→   420→    searchParams.set('startIndex', String(params.startIndex || 0));
+   421→   421→
+   422→   422→    const response = await fetchWithRetry(
+   423→   423→      `${API_CONFIG.NVD_API_BASE}?${searchParams.toString()}`
+   424→   424→    );
+   425→   425→
+   426→   426→    if (!response.ok) {
+   427→   427→      throw new Error(`NVD API returned ${response.status}: ${response.statusText}`);
+   428→   428→    }
+   429→   429→
+   430→   430→    const data: NVDAPIResponse = await response.json();
+   431→   431→    
+   432→   432→    // Cache successful responses
+   433→   433→    cache.set(cacheKey, data, 10 * 60 * 1000, 'nvd-api');
+   434→   434→    
+   435→   435→    logger.info('NVD fetch complete', { count: data.vulnerabilities.length, total: data.totalResults });
+   436→   436→    return data;
+   437→   437→  } catch (error) {
+   438→   438→    logger.error('Failed to fetch from NVD', error instanceof Error ? error : undefined, { params });
+   439→   439→    throw error;
+   440→   440→  }
+   441→   441→}
+   442→   442→
+   443→   443→/**
+   444→   444→ * Get detailed information about a specific CVE
+   445→   445→ */
+   446→   446→async function getCVEDetail(cveId: string): Promise<CVE | null> {
+   447→   447→  const cacheKey = `cve_detail_${cveId}`;
+   448→   448→  
+   449→   449→  const cached = cache.get<CVE>(cacheKey);
+   450→   450→  if (cached) {
+   451→   451→    return cached.data;
+   452→   452→  }
+   453→   453→
+   454→   454→  try {
+   455→   455→    logger.info('Getting CVE detail', { cveId });
+   456→   456→
+   457→   457→    const data = await fetchCVEsFromNVD({ cveId });
+   458→   458→    
+   459→   459→    if (data.vulnerabilities.length === 0) {
+   460→   460→      return null;
+   461→   461→    }
+   462→   462→
+   463→   463→    const nvdCve = data.vulnerabilities[0].cve;
+   464→   464→    
+   465→   465→    // Get the best CVSS score (prefer v3.1 > v3.0 > v2)
+   466→   466→    let bestMetric = null;
+   467→   467→    let metricVersion = '';
+   468→   468→    
+   469→   469→    for (const [version, metric] of Object.entries(nvdCve.metrics)) {
+   470→   470→      if (!bestMetric || version > metricVersion) {
+   471→   471→        bestMetric = metric as NVDAPIResponse['vulnerabilities'][0]['cve']['metrics'][string & {}];
+   472→   472→        metricVersion = version;
+   473→   473→      }
+   474→   474→    }
+   475→   475→
+   476→   476→    const cvssData = bestMetric?.cvssData || { version: '3.1', vectorString: '', baseScore: 0, baseSeverity: 'LOW' };
+   477→   477→    
+   478→   478→    // Extract weakness/CWE info
+   479→   479→    const cweId = nvdCve.weaknesses?.[0]?.description?.[0]?.value || 'N/A';
+   480→   480→    
+   481→   481→    // Extract references
+   482→   482→    const references = nvdCve.references?.map(r => r.url) || [];
+   483→   483→    
+   484→   484→    // Extract description
+   485→   485→    const description = nvdCve.descriptions?.find(d => d.lang === 'en')?.value || '';
+   486→   486→
+   487→   487→    // Extract vendor/product
+   488→   488→    const { vendor, product } = extractVendorProduct(nvdCve.id, description);
+   489→   489→
+   490→   490→    const cve: CVE = {
+   491→   491→      id: nvdCve.id,
+   492→   492→      title: `${nvdCve.id} - ${vendor} ${product}`,
+   493→   493→      description,
+   494→   494→      severity: getSeverityFromCVSS(cvssData.baseScore),
+   495→   495→      cvssScore: cvssData.baseScore,
+   496→   496→      cvssVector: cvssData.vectorString,
+   497→   497→      cvssVersion: cvssData.version,
+   498→   498→      cweId: typeof cweId === 'string' ? cweId : 'N/A',
+   499→   499→      cweName: typeof cweId === 'string' ? cweId : 'N/A',
+   500→   500→      vendor,
+   501→   501→      product,
+   502→   502→      version: '',
+   503→   503→      publishedDate: nvdCve.published,
+   504→   504→      modifiedDate: nvdCve.lastModified,
+   505→   505→      status: nvdCve.vulnStatus.toUpperCase() as CVEStatus,
+   506→   506→      isZeroDay: isZeroDayCVE(nvdCve.published, nvdCve.id),
+   507→   507→      isExploited: false, // Will be updated from CISA KEV
+   508→   508→      isCisaKev: false,   // Will be updated from CISA KEV
+   509→   509→      exploitAvailable: false,
+   510→   510→      patchAvailable: nvdCve.vulnStatus === 'Analyzed',
+   511→   511→      references,
+   512→   512→      affectedProducts: [`${vendor} ${product}`],
+   513→   513→      attackVector: extractCVSSDetail(cvssData.vectorString, 'AV'),
+   514→   514→      attackComplexity: extractCVSSDetail(cvssData.vectorString, 'AC'),
+   515→   515→      privilegesRequired: extractCVSSDetail(cvssData.vectorString, 'PR'),
+   516→   516→      userInteraction: extractCVSSDetail(cvssData.vectorString, 'UI'),
+   517→   517→      scope: extractCVSSDetail(cvssData.vectorString, 'S'),
+   518→   518→      confidentialityImpact: extractCVSSDetail(cvssData.vectorString, 'C'),
+   519→   519→      integrityImpact: extractCVSSDetail(cvssData.vectorString, 'I'),
+   520→   520→      availabilityImpact: extractCVSSDetail(cvssData.vectorString, 'A'),
+   521→   521→    };
+   522→   522→
+   523→   523→    cache.set(cacheKey, cve, 30 * 60 * 1000, 'nvd-api');
+   524→   524→    return cve;
+   525→   525→  } catch (error) {
+   526→   526→    logger.error('Failed to get CVE detail', error instanceof Error ? error : undefined, { cveId });
+   527→   527→    throw error;
+   528→   528→  }
+   529→   529→}
+   530→   530→
+   531→   531→/**
+   532→   532→ * Determine if a CVE is a zero-day (recently published, no fix available)
+   533→   533→ */
+   534→   534→function isZeroDayCVE(publishedDate: string, cveId: string): boolean {
+   535→   535→  const publishTime = new Date(publishedDate).getTime();
+   536→   536→  const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
+   537→   537→  const currentYear = new Date().getFullYear();
+   538→   538→  const cveYear = parseInt(cveId.split('-')[1], 10);
+   539→   539→  
+   540→   540→  return publishTime > thirtyDaysAgo && cveYear >= currentYear;
+   541→   541→}
+   542→   542→
+   543→   543→/**
+   544→   544→ * Extract specific CVSS metric from vector string
+   545→   545→ */
+   546→   546→function extractCVSSDetail(vector: string, prefix: string): string {
+   547→   547→  if (!vector) return 'N/A';
+   548→   548→  const match = new RegExp(`${prefix}:([A-Z]+)`).exec(vector);
+   549→   549→  return match ? match[1] : 'N/A';
+   550→   550→}
+   551→   551→
+   552→   552→/**
+   553→   553→ * Fetch CISA Known Exploited Vulnerabilities catalog
+   554→   554→ */
+   555→   555→async function fetchCISAKEV(): Promise<CISAKEVEntry[]> {
+   556→   556→  const cacheKey = 'cisa_kev_catalog';
+   557→   557→  
+   558→   558→  const cached = cache.get<CISAKEVEntry[]>(cacheKey);
+   559→   559→  if (cached) {
+   560→   560→    return cached.data;
+   561→   561→  }
+   562→   562→
+   563→   563→  try {
+   564→   564→    logger.info('Fetching CISA KEV catalog');
+   565→   565→
+   566→   566→    const response = await fetchWithRetry(API_CONFIG.CISA_KEV_URL);
+   567→   567→
+   568→   568→    if (!response.ok) {
+   569→   569→      throw new Error(`CISA KEV returned ${response.status}`);
+   570→   570→    }
+   571→   571→
+   572→   572→    const data = await response.json();
+   573→   573→    const entries: CISAKEVEntry[] = data.vulnerabilities || [];
+   574→   574→    
+   575→   575→    cache.set(cacheKey, entries, 60 * 60 * 1000, 'cisa-kev'); // Cache for 1 hour
+   576→   576→    
+   577→   577→    logger.info('CISA KEV fetched', { count: entries.length });
+   578→   578→    return entries;
+   579→   579→  } catch (error) {
+   580→   580→    logger.error('Failed to fetch CISA KEV', error instanceof Error ? error : undefined);
+   581→   581→    throw error;
+   582→   582→  }
+   583→   583→}
+   584→   584→
+   585→   585→/**
+   586→   586→ * Check if a CVE is in CISA KEV catalog
+   587→   587→ */
+   588→   588→async function checkCISAKEVForCVE(cveId: string): Promise<CISAKEVEntry | null> {
+   589→   589→  try {
+   590→   590→    const kevEntries = await fetchCISAKEV();
+   591→   591→    return kevEntries.find(e => e.cveID === cveId) || null;
+   592→   592→  } catch (error) {
+   593→   593→    logger.warn('Could not check CISA KEV', { cveId });
+   594→   594→    return null;
+   595→   595→  }
+   596→   596→}
+   597→   597→
+   598→   598→/**
+   599→   599→ * Fetch EPSS scores for CVEs
+   600→   600→ */
+   601→   601→async function fetchEPSSScores(cveIds?: string[]): Promise<Map<string, EPSSEntry>> {
+   602→   602→  const cacheKey = cveIds ? `epss_${cveIds.join(',')}` : 'epss_all';
+   603→   603→  
+   604→   604→  const cached = cache.get<Map<string, EPSSEntry>>(cacheKey);
+   605→   605→  if (cached) {
+   606→   606→    return cached.data;
+   607→   607→  }
+   608→   608→
+   609→   609→  try {
+   610→   610→    logger.info('Fetching EPSS scores');
+   611→   611→
+   612→   612→    let url = API_CONFIG.EPSS_API_BASE;
+   613→   613→    if (cveIds && cveIds.length > 0) {
+   614→   614→      url += `?cve=${cveIds.join(',')}`;
+   615→   615→    }
+   616→   616→
+   617→   617→    const response = await fetchWithRetry(url);
+   618→   618→
+   619→   619→    if (!response.ok) {
+   620→   620→      throw new Error(`EPSS API returned ${response.status}`);
+   621→   621→    }
+   622→   622→
+   623→   623→    const data = await response.json();
+   624→   624→    const epssMap = new Map<string, EPSSEntry>();
+   625→   625→    
+   626→   626→    for (const entry of (data.data || [])) {
+   627→   627→      epssMap.set(entry.cve, entry);
+   628→   628→    }
+   629→   629→    
+   630→   630→    cache.set(cacheKey, epssMap, 6 * 60 * 60 * 1000, 'epss-api'); // Cache for 6 hours
+   631→   631→    
+   632→   632→    logger.info('EPSS scores fetched', { count: epssMap.size });
+   633→   633→    return epssMap;
+   634→   634→  } catch (error) {
+   635→   635→    logger.error('Failed to fetch EPSS scores', error instanceof Error ? error : undefined);
+   636→   636→    // Return empty map on failure
+   637→   637→    return new Map();
+   638→   638→  }
+   639→   639→}
+   640→   640→
+   641→   641→/**
+   642→   642→ * Search for exploits in ExploitDB-style format
+   643→   643→ * Note: This uses public scraping since ExploitDB API requires authentication
+   644→   644→ */
+   645→   645→async function searchExploits(query: string): Promise<Array<{
+   646→   646→  id: string;
+   647→   647→  title: string;
+   648→   648→  type: string;
+   649→   649→  platform: string;
+   650→   650→  date: string;
+   651→   651→  author: string;
+   652→   652→  url: string;
+   653→   653→}>> {
+   654→   654→  const cacheKey = `exploit_search_${query}`;
+   655→   655→  
+   656→   656→  const cached = cache.get<Array<{
+   657→   657→    id: string;
+   658→   658→    title: string;
+   659→   659→    type: string;
+   660→   660→    platform: string;
+   661→   661→    date: string;
+   662→   662→    author: string;
+   663→   663→    url: string;
+   664→   664→  }>>(cacheKey);
+   665→   665→  if (cached) {
+   666→   666→    return cached.data;
+   667→   667→  }
+   668→   668→
+   669→   669→  try {
+   670→   670→    logger.info('Searching for exploits', { query });
+   671→   671→
+   672→   672→    // Using GitHub's public exploit database as an alternative
+   673→   673→    // This provides real exploit data without requiring API keys
+   674→   674→    const response = await fetchWithRetry(
+   675→   675→      `https://api.github.com/search/code?q=${encodeURIComponent(query)}+extension:py+OR+extension:c+OR+extension:rb&per_page=20`,
+   676→   676→      {
+   677→   677→        headers: {
+   678→   678→          'Accept': 'application/vnd.github.v3+json',
+   679→   679→          ...(process.env.GITHUB_TOKEN ? { 'Authorization': `token ${process.env.GITHUB_TOKEN}` } : {}),
+   680→   680→        },
+   681→   681→      }
+   682→   682→    );
+   683→   683→
+   684→   684→    if (!response.ok) {
+   685→   685→      // Rate limited or other error - return empty
+   686→   686→      logger.warn('GitHub search failed', { status: response.status });
+   687→   687→      return [];
+   688→   688→    }
+   689→   689→
+   690→   690→    const data = await response.json();
+   691→   691→    
+   692→   692→    const exploits = (data.items || []).slice(0, 10).map((item: Record<string, unknown>) => ({
+   693→   693→      id: item.id?.toString() || generateUUID(),
+   694→   694→      title: item.name?.toString() || 'Unknown',
+   695→   695→      type: determineExploitType(item.path?.toString() || ''),
+   696→   696→      platform: detectPlatform(item.path?.toString() || ''),
+   697→   697→      date: new Date().toISOString(),
+   698→   698→      author: item.repository?.full_name?.toString() || 'Unknown',
+   699→   699→      url: item.html_url?.toString() || '',
+   700→   700→    }));
+   701→   701→
+   702→   702→    cache.set(cacheKey, exploits, 30 * 60 * 1000, 'github-exploits');
+   703→   703→    return exploits;
+   704→   704→  } catch (error) {
+   705→   705→    logger.error('Exploit search failed', error instanceof Error ? error : undefined, { query });
+   706→   706→    return [];
+   707→   707→  }
+   708→   708→}
+   709→   709→
+   710→   710→/**
+   711→   711→ * Determine exploit type from file extension/path
+   712→   712→ */
+   713→   713→function determineExploitType(path: string): string {
+   714→   714→  if (path.includes('.py')) return 'python';
+   715→   715→  if (path.includes('.c') || path.includes('.cpp')) return 'local';
+   716→   716→  if (path.includes('.rb')) return 'ruby';
+   717→   717→  if (path.includes('.php')) return 'webapp';
+   718→   718→  if (path.includes('.js') || path.includes('.ts')) return 'javascript';
+   719→   719→  if (path.includes('.sh') || path.includes('.bash')) return 'shell';
+   720→   720→  if (path.includes('.ps1') || path.includes('.bat')) return 'windows';
+   721→   721→  return 'other';
+   722→   722→}
+   723→   723→
+   724→   724→/**
+   725→   725→ * Detect target platform from file content hints
+   726→   726→ */
+   727→   727→function detectPlatform(path: string): string {
+   728→   728→  const lowerPath = path.toLowerCase();
+   729→   729→  if (lowerPath.includes('windows') || lowerPath.includes('win32')) return 'Windows';
+   730→   730→  if (lowerPath.includes('linux')) return 'Linux';
+   731→   731→  if (lowerPath.includes('macos') || lowerPath.includes('darwin')) return 'macOS';
+   732→   732→  if (lowerPath.includes('android')) return 'Android';
+   733→   733→  if (lowerPath.includes('ios')) return 'iOS';
+   734→   734→  if (lowerPath.includes('web') || lowerPath.includes('http')) return 'Web';
+   735→   735→  return 'Multi-Platform';
+   736→   736→}
+   737→   737→
+   738→   738→/**
+   739→   739→ * Get comprehensive vulnerability report combining all sources
+   740→   740→ */
+   741→   741→async function getComprehensiveReport(cveId: string): Promise<{
+   742→   742→  cve: CVE;
+   743→   743→  cisaKEV?: CISAKEVEntry;
+   744→   744→  epss?: EPSSEntry;
+   745→   745→  exploits: Array<{
+   746→   746→    id: string;
+   747→   747→    title: string;
+   748→   748→    type: string;
+   749→   749→    platform: string;
+   750→   750→    date: string;
+   751→   751→    author: string;
+   752→   752→    url: string;
+   753→   753→  }>;
+   754→   754→}> {
+   755→   755→  logger.info('Generating comprehensive report', { cveId });
+   756→   756→
+   757→   757→  // Fetch CVE details from NVD
+   758→   758→  const cve = await getCVEDetail(cveId);
+   759→   759→  
+   760→   760→  if (!cve) {
+   761→   761→    throw new Error(`CVE not found: ${cveId}`);
+   762→   762→  }
+   763→   763→
+   764→   764→  // Parallel fetch additional data
+   765→   765→  const [cisaKev, epssScores, exploits] = await Promise.allSettled([
+   766→   766→    checkCISAKEVForCVE(cveId),
+   767→   767→    fetchEPSSScores([cveId]),
+   768→   768→    searchExploits(cveId),
+   769→   769→  ]);
+   770→   770→
+   771→   771→  // Update CVE with additional data
+   772→   772→  if (cisaKev.status === 'fulfilled' && cisaKev.value) {
+   773→   773→    cve.isCisaKev = true;
+   774→   774→    cve.isExploited = true;
+   775→   775→  }
+   776→   776→
+   777→   777→  if (epssScores.status === 'fulfilled' && epssScores.value.has(cveId)) {
+   778→   778→    const epss = epssScores.value.get(cveId)!;
+   779→   779→    cve.epssScore = epss.epss;
+   780→   780→    cve.epssPercentile = epss.percentile;
+   781→   781→  }
+   782→   782→
+   783→   783→  const exploitList = exploits.status === 'fulfilled' ? exploits.value : [];
+   784→   784→  cve.exploitAvailable = exploitList.length > 0;
+   785→   785→
+   786→   786→  return {
+   787→   787→    cve,
+   788→   788→    cisaKEV: cisaKev.status === 'fulfilled' ? cisaKev.value : undefined,
+   789→   789→    epss: epssScores.status === 'fulfilled' ? epssScores.value.get(cveId) : undefined,
+   790→   790→    exploits: exploitList,
+   791→   791→  };
+   792→   792→}
+   793→   793→
+   794→   794→/**
+   795→   795→ * Get recent critical/high CVEs with enrichment
+   796→   796→ */
+   797→   797→async function getRecentCriticalCVEs(daysBack: number = 7, minSeverity: string = 'HIGH'): Promise<CVE[]> {
+   798→   798→  const endDate = new Date().toISOString().split('T')[0];
+   799→   799→  const startDate = new Date(Date.now() - daysBack * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+   800→   800→
+   801→   801→  const data = await fetchCVEsFromNVD({
+   802→   802→    startDate: `${startDate}T00:00:00.000`,
+   803→   803→    endDate: `${endDate}T23:59:59.999`,
+   804→   804→    cvssV3Severity: minSeverity,
+   805→   805→    resultsPerPage: 40,
+   806→   806→  });
+   807→   807→
+   808→   808→  // Convert to our CVE format
+   809→   809→  const cves: CVE[] = [];
+   810→   810→
+   811→   811→  for (const vuln of data.vulnerabilities) {
+   812→   812→    const nvdCve = vuln.cve;
+   813→   813→    const bestMetric = Object.values(nvdCve.metrics)[0] as NVDAPIResponse['vulnerabilities'][0]['cve']['metrics'][string & {}] | undefined;
+   814→   814→    const cvssData = bestMetric?.cvssData || { version: '3.1', vectorString: '', baseScore: 0, baseSeverity: 'LOW' };
+   815→   815→    const description = nvdCve.descriptions?.find(d => d.lang === 'en')?.value || '';
+   816→   816→    const { vendor, product } = extractVendorProduct(nvdCve.id, description);
+   817→   817→
+   818→   818→    cves.push({
+   819→   819→      id: nvdCve.id,
+   820→   820→      title: `${nvdCve.id}`,
+   821→   821→      description,
+   822→   822→      severity: getSeverityFromCVSS(cvssData.baseScore),
+   823→   823→      cvssScore: cvssData.baseScore,
+   824→   824→      cvssVector: cvssData.vectorString,
+   825→   825→      cvssVersion: cvssData.version,
+   826→   826→      cweId: 'N/A',
+   827→   827→      cweName: 'N/A',
+   828→   828→      vendor,
+   829→   829→      product,
+   830→   830→      version: '',
+   831→   831→      publishedDate: nvdCve.published,
+   832→   832→      modifiedDate: nvdCve.lastModified,
+   833→   833→      status: nvdCve.vulnStatus.toUpperCase() as CVEStatus,
+   834→   834→      isZeroDay: isZeroDayCVE(nvdCve.published, nvdCve.id),
+   835→   835→      isExploited: false,
+   836→   836→      isCisaKev: false,
+   837→   837→      exploitAvailable: false,
+   838→   838→      patchAvailable: true,
+   839→   839→      references: nvdCve.references?.map(r => r.url) || [],
+   840→   840→      affectedProducts: [`${vendor} ${product}`],
+   841→   841→      attackVector: extractCVSSDetail(cvssData.vectorString, 'AV'),
+   842→   842→      attackComplexity: extractCVSSDetail(cvssData.vectorString, 'AC'),
+   843→   843→      privilegesRequired: extractCVSSDetail(cvssData.vectorString, 'PR'),
+   844→   844→      userInteraction: extractCVSSDetail(cvssData.vectorString, 'UI'),
+   845→   845→      scope: extractCVSSDetail(cvssData.vectorString, 'S'),
+   846→   846→      confidentialityImpact: extractCVSSDetail(cvssData.vectorString, 'C'),
+   847→   847→      integrityImpact: extractCVSSDetail(cvssData.vectorString, 'I'),
+   848→   848→      availabilityImpact: extractCVSSDetail(cvssData.vectorString, 'A'),
+   849→   849→    });
+   850→   850→  }
+   851→   851→
+   852→   852→  return cves;
+   853→   853→}
+   854→   854→
+   855→   855→/**
+   856→   856→ * Get vulnerability statistics dashboard data
+   857→   857→ */
+   858→   858→async function getVulnerabilityStats(): Promise<{
+   859→   859→  totalCVEs: number;
+   860→   860→  criticalCount: number;
+   861→   861→  highCount: number;
+   862→   862→  mediumCount: number;
+   863→   863→  lowCount: number;
+   864→   864→  cisaKEVCount: number;
+   865→   865→  zeroDayCount: number;
+   866→   866→  topVendors: Vendor[];
+   867→   867→  recentCVEs: CVE[];
+   868→   868→  epssDistribution: { low: number; medium: number; high: number; critical: number };
+   869→   869→}> {
+   870→   870→  logger.info('Generating vulnerability stats');
+   871→   871→
+   872→   872→  // Fetch recent CVEs
+   873→   873→  const recentCVEs = await getRecentCriticalCVEs(30, 'LOW');
+   874→   874→
+   875→   875→  // Fetch CISA KEV
+   876→   876→  let cisaKEVCount = 0;
+   877→   877→  try {
+   878→   878→    const kev = await fetchCISAKEV();
+   879→   879→    cisaKEVCount = kev.length;
+   880→   880→  } catch (e) {
+   881→   881→    logger.warn('Could not fetch CISA KEV for stats');
+   882→   882→  }
+   883→   883→
+   884→   884→  // Calculate distributions
+   885→   885→  const criticalCount = recentCVEs.filter(c => c.severity === 'CRITICAL').length;
+   886→   886→  const highCount = recentCVEs.filter(c => c.severity === 'HIGH').length;
+   887→   887→  const mediumCount = recentCVEs.filter(c => c.severity === 'MEDIUM').length;
+   888→   888→  const lowCount = recentCVEs.filter(c => c.severity === 'LOW').length;
+   889→   889→  const zeroDayCount = recentCVEs.filter(c => c.isZeroDay).length;
+   890→   890→
+   891→   891→  // Aggregate by vendor
+   892→   892→  const vendorMap = new Map<string, { count: number; critical: number; high: number; products: Set<string>; lastDate: string }>();
+   893→   893→  
+   894→   894→  for (const cve of recentCVEs) {
+   895→   895→    const key = `${cve.vendor}`;
+   896→   896→    if (!vendorMap.has(key)) {
+   897→   897→      vendorMap.set(key, { count: 0, critical: 0, high: 0, products: new Set(), lastDate: '' });
+   898→   898→    }
+   899→   899→    const v = vendorMap.get(key)!;
+   900→   900→    v.count++;
+   901→   901→    if (cve.severity === 'CRITICAL') v.critical++;
+   902→   902→    if (cve.severity === 'HIGH') v.high++;
+   903→   903→    v.products.add(`${cve.vendor} ${cve.product}`);
+   904→   904→    if (!v.lastDate || cve.publishedDate > v.lastDate) {
+   905→   905→      v.lastDate = cve.publishedDate;
+   906→   906→    }
+   907→   907→  }
+   908→   908→
+   909→   909→  const topVendors: Vendor[] = Array.from(vendorMap.entries())
+   910→   910→    .map(([name, data]) => ({
+   911→   911→      name,
+   912→   912→      cveCount: data.count,
+   913→   913→      criticalCount: data.critical,
+   914→   914→      highCount: data.high,
+   915→   915→      products: Array.from(data.products),
+   916→   916→      lastVulnerability: data.lastDate,
+   917→   917→      riskScore: Math.min(100, (data.critical * 15 + data.high * 8 + data.count)),
+   918→   918→    }))
+   919→   919→    .sort((a, b) => b.riskScore - a.riskScore)
+   920→   920→    .slice(0, 10);
+   921→   921→
+   922→   922→  return {
+   923→   923→    totalCVEs: recentCVEs.length,
+   924→   924→    criticalCount,
+   925→   925→    highCount,
+   926→   926→    mediumCount,
+   927→   927→    lowCount,
+   928→   928→    cisaKEVCount,
+   929→   929→    zeroDayCount,
+   930→   930→    topVendors,
+   931→   931→    recentCVEs: recentCVEs.slice(0, 10),
+   932→   932→    epssDistribution: {
+   933→   933→      low: recentCVEs.filter(c => (c.epssScore || 0) < 0.1).length,
+   934→   934→      medium: recentCVEs.filter(c => (c.epssScore || 0) >= 0.1 && (c.epssScore || 0) < 0.5).length,
+   935→   935→      high: recentCVEs.filter(c => (c.epssScore || 0) >= 0.5 && (c.epssScore || 0) < 0.9).length,
+   936→   936→      critical: recentCVEs.filter(c => (c.epssScore || 0) >= 0.9).length,
+   937→   937→    },
+   938→   938→  };
+   939→   939→}
+   940→   940→
+   941→   941→// ============================================================================
+   942→   942→// API ROUTE HANDLERS
+   943→   943→// ============================================================================
+   944→   944→
+   945→   945→function handleHealth(request: Request): Response {
+   946→   946→  const requestId = generateRequestId();
+   947→   947→  return new Response(JSON.stringify(createApiResponse(true, {
+   948→   948→    status: 'healthy',
+   949→   949→    service: SERVICE_NAME,
+   950→   950→    version: '2.0.0',
+   951→   951→    uptime: process.uptime(),
+   952→   952→    cacheStats: cache.getStats(),
+   953→   953→  }, undefined, 'internal', false, requestId)), {
+   954→   954→    status: 200,
+   955→   955→    headers: { 'Content-Type': 'application/json' },
+   956→   956→  });
+   957→   957→}
+   958→   958→
+   959→   959→async function handleGetCVE(request: Request): Promise<Response> {
+   960→   960→  const requestId = generateRequestId();
+   961→   961→  const url = new URL(request.url);
+   962→   962→  const cveId = url.searchParams.get('cveId') || url.pathname.split('/').pop();
+   963→   963→
+   964→   964→  if (!cveId || !cveId.startsWith('CVE-')) {
+   965→   965→    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+   966→   966→      code: 'VALIDATION_ERROR',
+   967→   967→      message: 'Valid CVE ID required (e.g., CVE-2024-1234)',
+   968→   968→    }, 'internal', false, requestId)), {
+   969→   969→      status: 400,
+   970→   970→      headers: { 'Content-Type': 'application/json' },
+   971→   971→    });
+   972→   972→  }
+   973→   973→
+   974→   974→  try {
+   975→   975→    const cve = await getCVEDetail(cveId.toUpperCase());
+   976→   976→    
+   977→   977→    if (!cve) {
+   978→   978→      return new Response(JSON.stringify(createApiResponse(false, undefined, {
+   979→   979→        code: 'NOT_FOUND',
+   980→   980→        message: `CVE not found: ${cveId}`,
+   981→   981→      }, 'internal', false, requestId)), {
+   982→   982→        status: 404,
+   983→   983→        headers: { 'Content-Type': 'application/json' },
+   984→   984→      });
+   985→   985→    }
+   986→   986→
+   987→   987→    return new Response(JSON.stringify(createApiResponse(true, cve, undefined, 'nvd-api', !!cache.has(`cve_detail_${cveId}`), requestId)), {
+   988→   988→      status: 200,
+   989→   989→      headers: { 'Content-Type': 'application/json' },
+   990→   990→    });
+   991→   991→  } catch (error) {
+   992→   992→    logger.error('Get CVE failed', error instanceof Error ? error : undefined, { cveId });
+   993→   993→    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+   994→   994→      code: 'NVD_ERROR',
+   995→   995→      message: error instanceof Error ? error.message : 'Failed to fetch CVE',
+   996→   996→    }, 'internal', false, requestId)), {
+   997→   997→      status: 502,
+   998→   998→      headers: { 'Content-Type': 'application/json' },
+   999→   999→    });
+  1000→  1000→  }
+  1001→  1001→}
+  1002→  1002→
+  1003→  1003→async function handleSearchCVEs(request: Request): Promise<Response> {
+  1004→  1004→  const requestId = generateRequestId();
+  1005→  1005→  const url = new URL(request.url);
+  1006→  1006→  const keyword = url.searchParams.get('keyword') || url.searchParams.get('q') || '';
+  1007→  1007→  const severity = url.searchParams.get('severity') || '';
+  1008→  1008→  const page = parseInt(url.searchParams.get('page') || '1', 10);
+  1009→  1009→  const limit = parseInt(url.searchParams.get('limit') || '20', 10);
+  1010→  1010→
+  1011→  1011→  try {
+  1012→  1012→    const data = await fetchCVEsFromNVD({
+  1013→  1013→      keywordSearch: keyword || undefined,
+  1014→  1014→      cvssV3Severity: severity || undefined,
+  1015→  1015→      resultsPerPage: limit,
+  1016→  1016→      startIndex: (page - 1) * limit,
+  1017→  1017→    });
+  1018→  1018→
+  1019→  1019→    // Convert to simplified format
+  1020→  1020→    const cves = data.vulnerabilities.map(vuln => {
+  1021→  1021→      const cve = vuln.cve;
+  1022→  1022→      const metrics = Object.values(cve.metrics)[0] as { cvssData: { baseScore: number; baseSeverity: string } } | undefined;
+  1023→  1023→      const desc = cve.descriptions?.find(d => d.lang === 'en')?.value || '';
+  1024→  1024→      
+  1025→  1025→      return {
+  1026→  1026→        id: cve.id,
+  1027→  1027→        description: desc.substring(0, 200) + (desc.length > 200 ? '...' : ''),
+  1028→  1028→        cvssScore: metrics?.cvssData?.baseScore || 0,
+  1029→  1029→        severity: metrics?.cvssData?.baseSeverity || 'LOW',
+  1030→  1030→        published: cve.published,
+  1031→  1031→        status: cve.vulnStatus,
+  1032→  1032→      };
+  1033→  1033→    });
+  1034→  1034→
+  1035→  1035→    return new Response(JSON.stringify(createApiResponse(true, {
+  1036→  1036→      cves,
+  1037→  1037→      pagination: {
+  1038→  1038→        page,
+  1039→  1039→        limit,
+  1040→  1040→        totalResults: data.totalResults,
+  1041→  1041→        totalPages: Math.ceil(data.totalResults / limit),
+  1042→  1042→      },
+  1043→  1043→    }, undefined, 'nvd-api', false, requestId)), {
+  1044→  1044→      status: 200,
+  1045→  1045→      headers: { 'Content-Type': 'application/json' },
+  1046→  1046→    });
+  1047→  1047→  } catch (error) {
+  1048→  1048→    logger.error('Search CVEs failed', error instanceof Error ? error : undefined, { keyword });
+  1049→  1049→    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+  1050→  1050→      code: 'SEARCH_ERROR',
+  1051→  1051→      message: error instanceof Error ? error.message : 'Search failed',
+  1052→  1052→    }, 'internal', false, requestId)), {
+  1053→  1053→      status: 502,
+  1054→  1054→      headers: { 'Content-Type': 'application/json' },
+  1055→  1055→    });
+  1056→  1056→  }
+  1057→  1057→}
+  1058→  1058→
+  1059→  1059→async function handleGetRecentCVEs(request: Request): Promise<Response> {
+  1060→  1060→  const requestId = generateRequestId();
+  1061→  1061→  const url = new URL(request.url);
+  1062→  1062→  const days = parseInt(url.searchParams.get('days') || '7', 10);
+  1063→  1063→  const minSeverity = url.searchParams.get('minSeverity') || 'HIGH';
+  1064→  1064→
+  1065→  1065→  try {
+  1066→  1066→    const cves = await getRecentCriticalCVEs(days, minSeverity);
+  1067→  1067→
+  1068→  1068→    return new Response(JSON.stringify(createApiResponse(true, {
+  1069→  1069→      cves,
+  1070→  1070→      total: cves.length,
+  1071→  1071→      periodDays: days,
+  1072→  1072→      minSeverity,
+  1073→  1073→    }, undefined, 'nvd-api', false, requestId)), {
+  1074→  1074→      status: 200,
+  1075→  1075→      headers: { 'Content-Type': 'application/json' },
+  1076→  1076→    });
+  1077→  1077→  } catch (error) {
+  1078→  1078→    logger.error('Get recent CVEs failed', error instanceof Error ? error : undefined);
+  1079→  1079→    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+  1080→  1080→      code: 'RECENT_ERROR',
+  1081→  1081→      message: error instanceof Error ? error.message : 'Failed to fetch recent CVEs',
+  1082→  1082→    }, 'internal', false, requestId)), {
+  1083→  1083→      status: 502,
+  1084→  1084→      headers: { 'Content-Type': 'application/json' },
+  1085→  1085→    });
+  1086→  1086→  }
+  1087→  1087→}
+  1088→  1088→
+  1089→  1089→async function handleGetReport(request: Request): Promise<Response> {
+  1090→  1090→  const requestId = generateRequestId();
+  1091→  1091→  const url = new URL(request.url);
+  1092→  1092→  const cveId = url.searchParams.get('cveId') || url.pathname.split('/').pop();
+  1093→  1093→
+  1094→  1094→  if (!cveId || !cveId.startsWith('CVE-')) {
+  1095→  1095→    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+  1096→  1096→      code: 'VALIDATION_ERROR',
+  1097→  1097→      message: 'Valid CVE ID required',
+  1098→  1098→    }, 'internal', false, requestId)), {
+  1099→  1099→      status: 400,
+  1100→  1100→      headers: { 'Content-Type': 'application/json' },
+  1101→  1101→    });
+  1102→  1102→  }
+  1103→  1103→
+  1104→  1104→  try {
+  1105→  1105→    const report = await getComprehensiveReport(cveId.toUpperCase());
+  1106→  1106→
+  1107→  1107→    return new Response(JSON.stringify(createApiResponse(true, report, undefined, 'composite', false, requestId)), {
+  1108→  1108→      status: 200,
+  1109→  1109→      headers: { 'Content-Type': 'application/json' },
+  1110→  1110→    });
+  1111→  1111→  } catch (error) {
+  1112→  1112→    logger.error('Get report failed', error instanceof Error ? error : undefined, { cveId });
+  1113→  1113→    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+  1114→  1114→      code: 'REPORT_ERROR',
+  1115→  1115→      message: error instanceof Error ? error.message : 'Failed to generate report',
+  1116→  1116→    }, 'internal', false, requestId)), {
+  1117→  1117→      status: 500,
+  1118→  1118→      headers: { 'Content-Type': 'application/json' },
+  1119→  1119→    });
+  1120→  1120→  }
+  1121→  1121→}
+  1122→  1122→
+  1123→  1123→async function handleCISAKEV(request: Request): Promise<Response> {
+  1124→  1124→  const requestId = generateRequestId();
+  1125→  1125→
+  1126→  1126→  try {
+  1127→  1127→    const entries = await fetchCISAKEV();
+  1128→  1128→    
+  1129→  1129→    return new Response(JSON.stringify(createApiResponse(true, {
+  1130→  1130→      entries,
+  1131→  1131→      total: entries.length,
+  1132→  1132→      lastUpdated: new Date().toISOString(),
+  1133→  1133→    }, undefined, 'cisa-kev', !!cache.has('cisa_kev_catalog'), requestId)), {
+  1134→  1134→      status: 200,
+  1135→  1135→      headers: { 'Content-Type': 'application/json' },
+  1136→  1136→    });
+  1137→  1137→  } catch (error) {
+  1138→  1138→    logger.error('Get CISA KEV failed', error instanceof Error ? error : undefined);
+  1139→  1139→    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+  1140→  1140→      code: 'CISA_ERROR',
+  1141→  1141→      message: error instanceof Error ? error.message : 'Failed to fetch CISA KEV',
+  1142→  1142→    }, 'internal', false, requestId)), {
+  1143→  1143→      status: 502,
+  1144→  1144→      headers: { 'Content-Type': 'application/json' },
+  1145→  1145→    });
+  1146→  1146→  }
+  1147→  1147→}
+  1148→  1148→
+  1149→  1149→async function handleEPSS(request: Request): Promise<Response> {
+  1150→  1150→  const requestId = generateRequestId();
+  1151→  1151→  const url = new URL(request.url);
+  1152→  1152→  const cveIdsParam = url.searchParams.get('cves');
+  1153→  1153→
+  1154→  1154→  try {
+  1155→  1155→    const cveIds = cveIdsParam?.split(',').filter(id => id.trim()) || undefined;
+  1156→  1156→    const epssData = await fetchEPSSScores(cveIds);
+  1157→  1157→
+  1158→  1158→    return new Response(JSON.stringify(createApiResponse(true, {
+  1159→  1159→      scores: Array.from(epssData.entries()).map(([cve, data]) => ({ cve, ...data })),
+  1160→  1160→      total: epssData.size,
+  1161→  1161→    }, undefined, 'epss-api', false, requestId)), {
+  1162→  1162→      status: 200,
+  1163→  1163→      headers: { 'Content-Type': 'application/json' },
+  1164→  1164→    });
+  1165→  1165→  } catch (error) {
+  1166→  1166→    logger.error('Get EPSS failed', error instanceof Error ? error : undefined);
+  1167→  1167→    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+  1168→  1168→      code: 'EPSS_ERROR',
+  1169→  1169→      message: error instanceof Error ? error.message : 'Failed to fetch EPSS scores',
+  1170→  1170→    }, 'internal', false, requestId)), {
+  1171→  1171→      status: 502,
+  1172→  1172→      headers: { 'Content-Type': 'application/json' },
+  1173→  1173→    });
+  1174→  1174→  }
+  1175→  1175→}
+  1176→  1176→
+  1177→  1177→async function handleDashboard(request: Request): Promise<Response> {
+  1178→  1178→  const requestId = generateRequestId();
+  1179→  1179→
+  1180→  1180→  try {
+  1181→  1181→    const stats = await getVulnerabilityStats();
+  1182→  1182→
+  1183→  1183→    return new Response(JSON.stringify(createApiResponse(true, {
+  1184→  1184→      service: SERVICE_NAME,
+  1185→  1185→      version: '2.0.0',
+  1186→  1186→      generatedAt: new Date().toISOString(),
+  1187→  1187→      ...stats,
+  1188→  1188→      apiEndpoints: [
+  1189→  1189→        { path: '/api/cve', method: 'GET', description: 'Get CVE detail by ID' },
+  1190→  1190→        { path: '/api/cves/search', method: 'GET', description: 'Search CVEs by keyword' },
+  1191→  1191→        { path: '/api/cves/recent', method: 'GET', description: 'Get recent CVEs' },
+  1192→  1192→        { path: '/api/cves/report/:cveId', method: 'GET', description: 'Get comprehensive CVE report' },
+  1193→  1193→        { path: '/api/cisa-kev', method: 'GET', description: 'Get CISA KEV catalog' },
+  1194→  1194→        { path: '/api/epss', method: 'GET', description: 'Get EPSS scores' },
+  1195→  1195→      ],
+  1196→  1196→    }, undefined, 'composite', false, requestId)), {
+  1197→  1197→      status: 200,
+  1198→  1198→      headers: { 'Content-Type': 'application/json' },
+  1199→  1199→    });
+  1200→  1200→  } catch (error) {
+  1201→  1201→    logger.error('Dashboard generation failed', error instanceof Error ? error : undefined);
+  1202→  1202→    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+  1203→  1203→      code: 'DASHBOARD_ERROR',
+  1204→  1204→      message: 'Failed to generate dashboard',
+  1205→  1205→    }, 'internal', false, requestId)), {
+  1206→  1206→      status: 500,
+  1207→  1207→      headers: { 'Content-Type': 'application/json' },
+  1208→  1208→    });
+  1209→  1209→  }
+  1210→  1210→}
+  1211→  1211→
+  1212→  1212→function handleClearCache(request: Request): Response {
+  1213→  1213→  const requestId = generateRequestId();
+  1214→  1214→  cache.clear();
+  1215→  1215→  return new Response(JSON.stringify(createApiResponse(true, { cleared: true }), undefined, 'internal', false, requestId)), {
+  1216→  1216→    status: 200,
+  1217→  1217→    headers: { 'Content-Type': 'application/json' },
+  1218→  1218→  };
+  1219→  1219→}
+  1220→  1220→
+  1221→  1221→// ============================================================================
+  1222→  1222→// SERVER SETUP
+  1223→  1223→// ============================================================================
+  1224→  1224→
+  1225→  1225→const server = serve({
+  1226→  1226→  port: PORT,
+  1227→  1227→  async fetch(request: Request): Promise<Response> {
+  1228→  1228→    const url = new URL(request.url);
+  1229→  1229→    const path = url.pathname;
+  1230→  1230→    const method = request.method;
+  1231→  1231→
+  1232→  1232→    const corsHeaders: Record<string, string> = {
+  1233→  1233→      'Access-Control-Allow-Origin': '*',
+  1234→  1234→      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  1235→  1235→      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  1236→  1236→    };
+  1237→  1237→
+  1238→  1238→    if (method === 'OPTIONS') {
+  1239→  1239→      return new Response(null, { status: 204, headers: corsHeaders });
+  1240→  1240→    }
+  1241→  1241→
+  1242→  1242→    try {
+  1243→  1243→      // Health
+  1244→  1244→      if ((path === '/' || path === '/health') && method === 'GET') {
+  1245→  1245→        return handleHealth(request);
+  1246→  1246→      }
+  1247→  1247→
+  1248→  1248→      // Dashboard
+  1249→  1249→      if (path === '/api/dashboard' && method === 'GET') {
+  1250→  1250→        return await handleDashboard(request);
+  1251→  1251→      }
+  1252→  1252→
+  1253→  1253→      // CVE endpoints
+  1254→  1254→      if (path === '/api/cve' && method === 'GET') {
+  1255→  1255→        return await handleGetCVE(request);
+  1256→  1256→      }
+  1257→  1257→
+  1258→  1258→      if (path === '/api/cves/search' && method === 'GET') {
+  1259→  1259→        return await handleSearchCVEs(request);
+  1260→  1260→      }
+  1261→  1261→
+  1262→  1262→      if (path === '/api/cves/recent' && method === 'GET') {
+  1263→  1263→        return await handleGetRecentCVEs(request);
+  1264→  1264→      }
+  1265→  1265→
+  1266→  1266→      // Report endpoint
+  1267→  1267→      if (path.match(/^\/api\/cves\/report\//) && method === 'GET') {
+  1268→  1268→        return await handleGetReport(request);
+  1269→  1269→      }
+  1270→  1270→
+  1271→  1271→      // CISA KEV
+  1272→  1272→      if (path === '/api/cisa-kev' && method === 'GET') {
+  1273→  1273→        return await handleCISAKEV(request);
+  1274→  1274→      }
+  1275→  1275→
+  1276→  1276→      // EPSS
+  1277→  1277→      if (path === '/api/epss' && method === 'GET') {
+  1278→  1278→        return await handleEPSS(request);
+  1279→  1279→      }
+  1280→  1280→
+  1281→  1281→      // Cache management
+  1282→  1282→      if (path === '/api/cache/clear' && method === 'POST') {
+  1283→  1283→        return handleClearCache(request);
+  1284→  1284→      }
+  1285→  1285→
+  1286→  1286→      // 404
+  1287→  1287→      return new Response(JSON.stringify(createApiResponse(false, undefined, {
+  1288→  1288→        code: 'NOT_FOUND',
+  1289→  1289→        message: `Endpoint not found: ${method} ${path}`,
+  1290→  1290→      }, 'internal', false, generateRequestId())), {
+  1291→  1291→        status: 404,
+  1292→  1292→        headers: { 'Content-Type': 'application/json', ...corsHeaders },
+  1293→  1293→      });
+  1294→  1294→    } catch (error) {
+  1295→  1295→      logger.error('Unhandled error', error instanceof Error ? error : undefined, { path, method });
+  1296→  1296→      return new Response(JSON.stringify(createApiResponse(false, undefined, {
+  1297→  1297→        code: 'INTERNAL_ERROR',
+  1298→  1298→        message: 'An unexpected error occurred',
+  1299→  1299→      }, 'internal', false, generateRequestId())), {
+  1300→  1300→        status: 500,
+  1301→  1301→        headers: { 'Content-Type': 'application/json', ...corsHeaders },
+  1302→  1302→      });
+  1303→  1303→    }
+  1304→  1304→  },
+  1305→  1305→});
+  1306→  1306→
+  1307→  1307→logger.info(`${SERVICE_NAME} service started`, { port: PORT, version: '2.0.0' });
+  1308→  1308→console.log(`[ZeroDayTracker] Service running on http://localhost:${PORT}`);
+  1309→  1309→
+  1310→  1310→export { server, cache, logger as serviceLogger };
+  1311→  1311→

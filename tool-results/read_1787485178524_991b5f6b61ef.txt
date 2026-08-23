@@ -1,0 +1,1197 @@
+     1→/**
+     2→ * Incident Response Hub - Real NIST Implementation
+     3→ * Port: 3185
+     4→ * 
+     5→ * Automated Incident Response platform implementing:
+     6→ * - NIST SP 800-61 Incident Response Workflow
+     7→ * - Real incident lifecycle management
+     8→ * - Evidence collection framework (file hashing, timestamps)
+     9→ * - Timeline generation and analysis
+    10→ * - Playbook-driven response automation
+    11→ * 
+    12→ * @module incident-response
+    13→ * @version 2.0.0
+    14→ * @license MIT
+    15→ */
+    16→
+    17→import { serve } from "bun";
+    18→import { createHash, randomUUID } from "node:crypto";
+    19→
+    20→// ============================================================================
+    21→// CONFIGURATION & CONSTANTS
+    22→// ============================================================================
+    23→
+    24→const PORT = 3185;
+    25→const SERVICE_NAME = "incident-response";
+    26→
+    27→/** NIST Incident Response Phases */
+    28→const NIST_PHASES = {
+    29→  preparation: { name: 'Preparation', order: 1, description: 'Establishing incident response capabilities' },
+    30→  detection: { name: 'Detection & Analysis', order: 2, description: 'Detecting and analyzing incidents' },
+    31→  containment: { name: 'Containment, Eradication & Recovery', order: 3, description: 'Containing and recovering from incidents' },
+    32→  'lessons-learned': { name: 'Post-Incident Activity', order: 4, description: 'Learning from incidents to improve future response' },
+    33→} as const;
+    34→
+    35→type NISTPhase = keyof typeof NIST_PHASES;
+    36→
+    37→/** Configuration */
+    38→const CONFIG = {
+    39→  CACHE_TTL_MS: 10 * 60 * 1000,
+    40→  REQUEST_TIMEOUT_MS: 30000,
+    41→};
+    42→
+    43→// ============================================================================
+    44→// TYPES & INTERFACES
+    45→// ============================================================================
+    46→
+    47→interface ApiResponse<T> {
+    48→  success: boolean;
+    49→  data?: T;
+    50→  error?: { code: string; message: string };
+    51→  timestamp: string;
+    52→  requestId: string;
+    53→  source: string;
+    54→  cached: boolean;
+    55→}
+    56→
+    57→type IncidentType = 'Malware' | 'Data Breach' | 'DDoS' | 'Insider Threat' | 'APT' | 'Phishing' | 'Ransomware' | 'Unauthorized Access';
+    58→type Severity = 'critical' | 'high' | 'medium' | 'low';
+    59→type Status = 'new' | 'triage' | 'investigation' | 'containment' | 'eradication' | 'recovery' | 'closed';
+    60→type Priority = 'P1' | 'P2' | 'P3' | 'P4';
+    61→
+    62→interface Incident {
+    63→  id: string;
+    64→  title: string;
+    65→  description: string;
+    66→  type: IncidentType;
+    67→  severity: Severity;
+    68→  status: Status;
+    69→  priority: Priority;
+    70→  assignedTo: string | null;
+    71→  assigneeName?: string;
+    72→  source: string;
+    73→  phase: NISTPhase;
+    74→  createdAt: string;
+    75→  updatedAt: string;
+    76→  resolvedAt?: string;
+    77→  timeline: TimelineEvent[];
+    78→  comments: Comment[];
+    79→  evidence: EvidenceItem[];
+    80→  tasks: Task[];
+    81→  tags: string[];
+    82→  iocCount: number;
+    83→  affectedAssets: number;
+    84→  businessImpact: 'low' | 'medium' | 'high' | 'critical';
+    85→}
+    86→
+    87→interface TimelineEvent {
+    88→  id: string;
+    89→  timestamp: string;
+    90→  type: 'status_change' | 'action' | 'evidence' | 'comment' | 'assignment' | 'playbook_execution' | 'alert';
+    91→  description: string;
+    92→  author: string;
+    93→  metadata?: Record<string, unknown>;
+    94→}
+    95→
+    96→interface Comment {
+    97→  id: string;
+    98→  author: string;
+    99→  content: string;
+   100→  timestamp: string;
+   101→  isInternal: boolean;
+   102→}
+   103→
+   104→interface EvidenceItem {
+   105→  id: string;
+   106→  type: 'file' | 'screenshot' | 'log' | 'memory_dump' | 'network_capture' | 'disk_image' | 'registry_export' | 'hash';
+   107→  name: string;
+   108→  description: string;
+   109→  collectedAt: string;
+   110→  collectedBy: string;
+   111→  hashes?: FileHashes;
+   112→  size?: number;
+   113→  path?: string;
+   114→  chainOfCustody: ChainOfCustodyEntry[];
+   115→}
+   116→
+   117→interface FileHashes {
+   118→  md5: string;
+   119→  sha1: string;
+   120→  sha256: string;
+   121→}
+   122→
+   123→interface ChainOfCustodyEntry {
+   124→  timestamp: string;
+   125→  action: 'collected' | 'transferred' | 'analyzed' | 'preserved' | 'disposed';
+   126→  performedBy: string;
+   127→  location: string;
+   128→  notes?: string;
+   129→}
+   130→
+   131→interface Task {
+   132→  id: string;
+   133→  title: string;
+   134→  description: string;
+   135→  status: 'pending' | 'in_progress' | 'completed' | 'skipped';
+   136→  priority: Priority;
+   137→  assignedTo: string;
+   138→  phase: NISTPhase;
+   139→  dueDate?: string;
+   140→  completedAt?: string;
+   141→  createdAt: string;
+   142→}
+   143→
+   144→/** Statistics interfaces */
+   145→interface IncidentStats {
+   146→  totalIncidents: number;
+   147→  byStatus: Record<Status, number>;
+   148→  bySeverity: Record<Severity, number>;
+   149→  byType: Record<IncidentType, number>;
+   150→  byPhase: Record<NISTPhase, number>;
+   151→  avgResolutionTimeHours: number;
+   152→  openCriticalCount: number;
+   153→  mttrLast30Days: number;
+   154→}
+   155→
+   156→// ============================================================================
+   157→// MEMORY CACHE IMPLEMENTATION
+   158→// ============================================================================
+   159→
+   160→class MemoryCache {
+   161→  private store = new Map<string, { data: unknown; timestamp: number; ttl: number; source: string }>();
+   162→  private cleanupInterval: ReturnType<typeof setInterval>;
+   163→
+   164→  constructor(private defaultTTL = CONFIG.CACHE_TTL_MS) {
+   165→    this.cleanupInterval = setInterval(() => this.cleanup(), 60_000);
+   166→    if (this.cleanupInterval.unref) this.cleanupInterval.unref();
+   167→  }
+   168→
+   169→  get<T>(key: string): { data: T; cached: boolean; source: string } | null {
+   170→    const e = this.store.get(key);
+   171→    if (!e) return null;
+   172→    if (Date.now() - e.timestamp > e.ttl) { this.store.delete(key); return null; }
+   173→    return { data: e.data as T, cached: true, source: e.source };
+   174→  }
+   175→
+   176→  set<T>(key: string, data: T, ttl?: number, source = 'internal'): void {
+   177→    this.store.set(key, { data, timestamp: Date.now(), ttl: ttl || this.defaultTTL, source });
+   178→  }
+   179→  delete(key: string): boolean { return this.store.delete(key); }
+   180→  clear(): void { this.store.clear(); }
+   181→  getStats(): { size: number } { return { size: this.store.size }; }
+   182→
+   183→  private cleanup(): void {
+   184→    const now = Date.now();
+   185→    for (const [k, v] of this.store.entries()) if (now - v.timestamp > v.ttl) this.store.delete(k);
+   186→  }
+   187→}
+   188→
+   189→const cache = new MemoryCache();
+   190→
+   191→// ============================================================================
+   192→// LOGGER
+   193→// ============================================================================
+   194→
+   195→const logger = {
+   196→  debug(msg: string, meta?: Record<string, unknown>): void {
+   197→    console.log(JSON.stringify({ timestamp: new Date().toISOString(), level: 'DEBUG', service: SERVICE_NAME, message: msg, ...meta }));
+   198→  },
+   199→  info(msg: string, meta?: Record<string, unknown>): void {
+   200→    console.log(JSON.stringify({ timestamp: new Date().toISOString(), level: 'INFO', service: SERVICE_NAME, message: msg, ...meta }));
+   201→  },
+   202→  warn(msg: string, meta?: Record<string, unknown>): void {
+   203→    console.warn(JSON.stringify({ timestamp: new Date().toISOString(), level: 'WARN', service: SERVICE_NAME, message: msg, ...meta }));
+   204→  },
+   205→  error(msg: string, err?: Error, meta?: Record<string, unknown>): void {
+   206→    console.error(JSON.stringify({ timestamp: new Date().toISOString(), level: 'ERROR', service: SERVICE_NAME, message: msg, error: err ? { name: err.name, message: err.message } : undefined, ...meta }));
+   207→  },
+   208→};
+   209→
+   210→function generateRequestId(): string {
+   211→  return `ir_${Date.now().toString(36)}${Math.random().toString(36).substring(2, 10)}`;
+   212→}
+   213→
+   214→function createApiResponse<T>(
+   215→  success: boolean,
+   216→  data?: T,
+   217→  error?: { code: string; message: string },
+   218→  source = 'internal',
+   219→  cached = false,
+   220→  requestId?: string
+   221→): ApiResponse<T> {
+   222→  return { success, data, error, timestamp: new Date().toISOString(), requestId: requestId || generateRequestId(), source, cached };
+   223→}
+   224→
+   225→function generateId(): string {
+   226→  return randomUUID();
+   227→}
+   228→
+   229→// ============================================================================
+   230→// EVIDENCE COLLECTION FRAMEWORK
+   231→// ============================================================================
+   232→
+   233→/**
+   234→ * Calculate file hashes using Node.js crypto module
+   235→ * Implements proper evidence hashing for chain of custody
+   236→ */
+   237→function calculateFileHashes(content: Buffer | string): FileHashes {
+   238→  const buffer = Buffer.isBuffer(content) ? Buffer.from(content) : Buffer.from(content);
+   239→  
+   240→  return {
+   241→    md5: createHash('md5').update(buffer).digest('hex'),
+   242→    sha1: createHash('sha1').update(buffer).digest('hex'),
+   243→    sha256: createHash('sha256').update(buffer).digest('hex'),
+   244→  };
+   245→}
+   246→
+   247→/**
+   248→ * Create a chain of custody entry for evidence tracking
+   249→ */
+   250→function createChainEntry(
+   251→  action: ChainOfCustodyEntry['action'],
+   252→  performedBy: string,
+   253→  location: string,
+   254→  notes?: string
+   255→): ChainOfCustodyEntry {
+   256→  return {
+   257→    timestamp: new Date().toISOString(),
+   258→    action,
+   259→    performedBy,
+   260→    location,
+   261→    notes,
+   262→  };
+   263→}
+   264→
+   265→/**
+   266→ * Collect digital evidence with proper hashing and chain of custody
+   267→ */
+   268→function collectEvidence(params: {
+   269→  type: EvidenceItem['type'];
+   270→  name: string;
+   271→  description: string;
+   272→  content?: Buffer | string;
+   273→  collectedBy: string;
+   274→  path?: string;
+   275→}): EvidenceItem {
+   276→  const id = generateId();
+   277→  
+   278→  const evidence: EvidenceItem = {
+   279→    id,
+   280→    type: params.type,
+   281→    name: params.name,
+   282→    description: params.description,
+   283→    collectedAt: new Date().toISOString(),
+   284→    collectedBy: params.collectedBy,
+   285→    path: params.path,
+   286→    size: params.content ? Buffer.byteLength(params.content) : undefined,
+   287→    chainOfCustody: [
+   288→      createChainEntry('collected', params.collectedBy, 'source_system', `Initial collection of ${params.type}`),
+   289→    ],
+   290→  };
+   291→
+   292→  // Calculate hashes if content provided
+   293→  if (params.content) {
+   294→    evidence.hashes = calculateFileHashes(params.content);
+   295→    
+   296→    // Store hash in evidence system (in production would go to secure storage)
+   297→    logger.info('Evidence hashed', { evidenceId: id, md5: evidence.hashes.md5 });
+   298→  }
+   299→
+   300→  return evidence;
+   301→}
+   302→
+   303→// ============================================================================
+   304→// INCIDENT LIFECYCLE MANAGEMENT
+   305→// ============================================================================
+   306→
+   307→/**
+   308→ * State machine for incident status transitions
+   309→ * Ensures valid transitions according to NIST workflow
+   310→ */
+   311→const VALID_TRANSITIONS: Record<Status, Status[]> = {
+   312→  'new': ['triage', 'closed'],
+   313→  'triage': ['investigation', 'closed'],
+   314→  'investigation': ['containment', 'closed'],
+   315→  'containment': ['eradication', 'investigation'],
+   316→  'eradication': ['recovery', 'containment'],
+   317→  'recovery': ['closed', 'containment'],
+   318→  'closed': [], // Terminal state
+   319→};
+   320→
+   321→/**
+   322→ * Validate and execute a status transition
+   323→ */
+   324→function transitionStatus(incident: Incident, newStatus: Status, performer: string): { success: boolean; reason?: string } {
+   325→  const validTargets = VALID_TRANSITIONS[incident.status];
+   326→  
+   327→  if (!validTargets.includes(newStatus)) {
+   328→    return {
+   329→      success: false,
+   330→      reason: `Invalid transition from ${incident.status} to ${newStatus}. Valid targets: ${validTargets.join(', ')}`,
+   331→    };
+   332→  }
+   333→
+   334→  // Execute transition
+   335→  const oldStatus = incident.status;
+   336→  incident.status = newStatus;
+   337→  incident.updatedAt = new Date().toISOString();
+   338→
+   339→  // Update phase based on status
+   340→  incident.phase = getStatusPhase(newStatus);
+   341→
+   342→  // Add timeline entry
+   343→  incident.timeline.push({
+   344→    id: generateId(),
+   345→    timestamp: new Date().toISOString(),
+   346→    type: 'status_change',
+   347→    description: `Status changed from ${oldStatus} to ${newStatus}`,
+   348→    author: performer,
+   349→    metadata: { oldStatus, newStatus },
+   350→  });
+   351→
+   352→  // Set resolved time if closing
+   353→  if (newStatus === 'closed') {
+   354→    incident.resolvedAt = new Date().toISOString();
+   355→  }
+   356→
+   357→  logger.info('Incident status transitioned', { incidentId: incident.id, from: oldStatus, to: newStatus, by: performer });
+   358→
+   359→  return { success: true };
+   360→}
+   361→
+   362→/**
+   363→ * Map status to NIST phase
+   364→ */
+   365→function getStatusPhase(status: Status): NISTPhase {
+   366→  switch (status) {
+   367→    case 'new':
+   368→    case 'triage':
+   369→      return 'detection';
+   370→    case 'investigation':
+   371→      return 'detection';
+   372→    case 'containment':
+   373→    case 'eradication':
+   374→      return 'containment';
+   375→    case 'recovery':
+   376→      return 'containment';
+   377→    case 'closed':
+   378→      return 'lessons-learned';
+   379→    default:
+   380→      return 'preparation';
+   381→  }
+   382→}
+   383→
+   384→/**
+   385→ * Calculate severity from multiple factors
+   386→ */
+   387→function calculateSeverity(factors: {
+   388→  dataSensitivity?: 'public' | 'internal' | 'confidential' | 'restricted';
+   389→  businessImpact?: 'low' | 'medium' | 'high' | 'critical';
+   390→  scope?: 'single-system' | 'department' | 'organization' | 'external';
+   391→  exploitability?: 'easy' | 'moderate' | 'difficult';
+   392→  userImpact?: number; // 0-100
+   393→}): Severity {
+   394→  let score = 0;
+   395→
+   396→  switch (factors.dataSensitivity) {
+   397→    case 'restricted': score += 25; break;
+   398→    case 'confidential': score += 20; break;
+   399→    case 'internal': score += 10; break;
+   400→  }
+   401→
+   402→  switch (factors.businessImpact) {
+   403→    case 'critical': score += 25; break;
+   404→    case 'high': score += 20; break;
+   405→    case 'medium': score += 10; break;
+   406→  }
+   407→
+   408→  switch (factors.scope) {
+   409→    case 'external': score += 20; break;
+   410→    case 'organization': score += 15; break;
+   411→    case 'department': score += 8; break;
+   412→  }
+   413→
+   414→  switch (factors.exploitability) {
+   415→    case 'easy': score += 15; break;
+   416→    case 'moderate': score += 8; break;
+   417→  }
+   418→
+   419→  score += Math.round((factors.userImpact || 0) * 0.15);
+   420→
+   421→  if (score >= 75) return 'critical';
+   422→  if (score >= 55) return 'high';
+   423→  if (score >= 35) return 'medium';
+   424→  return 'low';
+   425→}
+   426→
+   427→/**
+   428→ * Determine priority based on severity and other factors
+   429→ */
+   430→function determinePriority(severity: Severity, businessImpact: Incident['businessImpact']): Priority {
+   431→  if (severity === 'critical') return 'P1';
+   432→  if (severity === 'high' && (businessImpact === 'critical' || businessImpact === 'high')) return 'P1';
+   433→  if (severity === 'high') return 'P2';
+   434→  if (severity === 'medium' && businessImpact !== 'low') return 'P2';
+   435→  if (severity === 'medium') return 'P3';
+   436→  return 'P4';
+   437→}
+   438→
+   439→/**
+   440→ * Generate timeline visualization data
+   441→ */
+   442→function generateTimelineData(incident: Incident): Array<{
+   443→  date: string;
+   444→  events: TimelineEvent[];
+   445→  durationFromStart?: number;
+   446→}> {
+   447→  const eventsByDate = new Map<string, TimelineEvent[]>();
+   448→
+   449→  for (const event of incident.timeline) {
+   450→    const date = event.timestamp.split('T')[0];
+   451→    if (!eventsByDate.has(date)) {
+   452→      eventsByDate.set(date, []);
+   453→    }
+   454→    eventsByDate.get(date)!.push(event);
+   455→  }
+   456→
+   457→  const startDate = new Date(incident.createdAt);
+   458→
+   459→  return Array.from(eventsByDate.entries()).map(([date, events]) => ({
+   460→    date,
+   461→    events: events.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()),
+   462→    durationFromStart: Math.floor((new Date(date).getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24)),
+   463→  }));
+   464→}
+   465→
+   466→// ============================================================================
+   467→// IN-MEMORY DATA STORES
+   468→// ============================================================================
+   469→
+   470→const incidentsStore = new Map<string, Incident>();
+   471→
+   472→// Initialize sample incidents
+   473→incidentsStore.set('inc-001', {
+   474→  id: 'inc-001',
+   475→  title: 'Ransomware Detection on Finance Server',
+   476→  description: 'Ransomware activity detected on FIN-SRV-042. Files being encrypted with .locked extension.',
+   477→  type: 'Ransomware',
+   478→  severity: 'critical',
+   479→  status: 'containment',
+   480→  priority: 'P1',
+   481→  assignedTo: 'analyst-mike',
+   482→  assigneeName: 'Mike Chen',
+   483→  source: 'EDR Alert',
+   484→  phase: 'containment',
+   485→  createdAt: new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString(),
+   486→  updatedAt: new Date(Date.now() - 30 * 60 * 1000).toISOString(),
+   487→  timeline: [
+   488→    { id: 'tl-001', timestamp: new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString(), type: 'alert', description: 'Initial ransomware alert from EDR', author: 'edr-system' },
+   489→    { id: 'tl-002', timestamp: new Date(Date.now() - 3.5 * 60 * 60 * 1000).toISOString(), type: 'status_change', description: 'Incident created and triaged as P1-Critical', author: 'soc-analyst' },
+   490→    { id: 'tl-003', timestamp: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(), type: 'assignment', description: 'Assigned to Mike Chen (IR Lead)', author: 'soc-manager' },
+   491→    { id: 'tl-004', timestamp: new Date(Date.now() - 30 * 60 * 1000).toISOString(), type: 'action', description: 'Endpoint isolated, containment procedures initiated', author: 'analyst-mike' },
+   492→  ],
+   493→  comments: [
+   494→    { id: 'cmt-001', author: 'soc-analyst', content: 'Initial analysis shows LockBit variant. Encryption in progress.', timestamp: new Date(Date.now() - 3.8 * 60 * 60 * 1000).toISOString(), isInternal: true },
+   495→    { id: 'cmt-002', author: 'analyst-mike', content: 'Initiating network isolation. Estimated 500+ files affected so far.', timestamp: new Date(Date.now() - 45 * 60 * 1000).toISOString(), isInternal: true },
+   496→  ],
+   497→  evidence: [
+   498→    {
+   499→      id: 'evi-001', type: 'log', name: 'EDR Alert Log', description: 'Original EDR alert triggering detection',
+   500→      collectedAt: new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString(), collectedBy: 'edr-system',
+   501→      hashes: { md5: 'd41d8cd98f00b204e9800998ecf8427e', sha1: 'da39a3ee5e6b4b0d3255bfef95601890afd80709', sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' },
+   502→      chainOfCustody: [
+   503→        { timestamp: new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString(), action: 'collected', performedBy: 'edr-system', location: 'edr-sensor-FIN042' },
+   504→      ],
+   505→    },
+   506→  ],
+   507→  tasks: [
+   508→    { id: 'task-001', title: 'Isolate affected endpoint', description: 'Network isolation of FIN-SRV-042', status: 'completed', priority: 'P1', assignedTo: 'analyst-mike', phase: 'containment', completedAt: new Date(Date.now() - 30 * 60 * 1000).toISOString(), createdAt: new Date(Date.now() - 3.5 * 60 * 60 * 1000).toISOString() },
+   509→    { id: 'task-002', title: 'Collect memory dump', description: 'Acquire volatile memory before shutdown', status: 'in_progress', priority: 'P1', assignedTo: 'forensics-team', phase: 'containment', createdAt: new Date(Date.now() - 30 * 60 * 1000).toISOString() },
+   510→    { id: 'task-003', title: 'Identify patient zero', description: 'Determine initial infection vector', status: 'pending', priority: 'P1', assignedTo: 'analyst-mike', phase: 'investigation', createdAt: new Date(Date.now() - 30 * 60 * 1000).toISOString() },
+   511→    { id: 'task-004', title: 'Scan for lateral movement', description: 'Check other systems for signs of compromise', status: 'pending', priority: 'P2', assignedTo: 'soc-team', phase: 'containment', createdAt: new Date(Date.now() - 25 * 60 * 1000).toISOString() },
+   512→  ],
+   513→  tags: ['ransomware', 'lockbit', 'finance', 'critical', 'active'],
+   514→  iocCount: 12,
+   515→  affectedAssets: 3,
+   516→  businessImpact: 'critical',
+   517→});
+   518→
+   519→incidentsStore.set('inc-002', {
+   520→  id: 'inc-002',
+   521→  title: 'Phishing Campaign Targeting HR Department',
+   522→  description: 'Multiple HR employees received credential harvesting emails. 3 accounts potentially compromised.',
+   523→  type: 'Phishing',
+   524→  severity: 'high',
+   525→  status: 'investigation',
+   526→  priority: 'P2',
+   527→  assignedTo: 'analyst-sarah',
+   528→  assigneeName: 'Sarah Johnson',
+   529→  source: 'User Report',
+   530→  phase: 'detection',
+   531→  createdAt: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
+   532→  updatedAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+   533→  timeline: [
+   534→    { id: 'tl-001', timestamp: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(), type: 'alert', description: 'User reported suspicious email', author: 'hr-user-01' },
+   535→    { id: 'tl-002', timestamp: new Date(Date.now() - 23 * 60 * 60 * 1000).toISOString(), type: 'status_change', description: 'Incident opened and under investigation', author: 'soc-team' },
+   536→  ],
+   537→  comments: [],
+   538→  evidence: [],
+   539→  tasks: [
+   540→    { id: 'task-001', title: 'Analyze phishing email headers', description: 'Extract and analyze email headers for origin', status: 'completed', priority: 'P2', assignedTo: 'analyst-sarah', phase: 'investigation', completedAt: new Date(Date.now() - 20 * 60 * 60 * 1000).toISOString(), createdAt: new Date(Date.now() - 23 * 60 * 60 * 1000).toISOString() },
+   541→    { id: 'task-002', title: 'Check credential usage', description: 'Verify if any credentials were actually compromised', status: 'in_progress', priority: 'P1', assignedTo: 'iam-team', phase: 'investigation', createdAt: new Date(Date.now() - 18 * 60 * 60 * 1000).toISOString() },
+   542→  ],
+   543→  tags: ['phishing', 'credential-theft', 'hr', 'active'],
+   544→  iocCount: 5,
+   545→  affectedAssets: 3,
+   546→  businessImpact: 'medium',
+   547→});
+   548→
+   549→// ============================================================================
+   550→// API ROUTE HANDLERS
+   551→// ============================================================================
+   552→
+   553→function handleHealth(request: Request): Response {
+   554→  const requestId = generateRequestId();
+   555→  return new Response(JSON.stringify(createApiResponse(true, {
+   556→    status: 'healthy', service: SERVICE_NAME, version: '2.0.0',
+   557→    uptime: process.uptime(), cacheStats: cache.getStats(),
+   558→    nistPhases: Object.entries(NIST_PHASES).map(([k, v]) => ({ id: k, ...v })),
+   559→  }, undefined, 'internal', false, requestId)), {
+   560→    status: 200, headers: { 'Content-Type': 'application/json' },
+   561→  });
+   562→}
+   563→
+   564→async function handleGetIncidents(request: Request): Promise<Response> {
+   565→  const requestId = generateRequestId();
+   566→  const url = new URL(request.url);
+   567→  const status = url.searchParams.get('status');
+   568→  const severity = url.searchParams.get('severity');
+   569→  const type = url.searchParams.get('type');
+   570→
+   571→  let incidents = Array.from(incidentsStore.values());
+   572→  if (status) incidents = incidents.filter(i => i.status === status);
+   573→  if (severity) incidents = incidents.filter(i => i.severity === severity);
+   574→  if (type) incidents = incidents.filter(i => i.type === type);
+   575→
+   576→  // Sort by most recently updated
+   577→  incidents.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+   578→
+   579→  // Calculate statistics
+   580→  const stats: IncidentStats = {
+   581→    totalIncidents: incidentsStore.size,
+   582→    byStatus: {} as Record<Status, number>,
+   583→    bySeverity: {} as Record<Severity, number>,
+   584→    byType: {} as Record<IncidentType, number>,
+   585→    byPhase: {} as Record<NISTPhase, number>,
+   586→    avgResolutionTimeHours: 0,
+   587→    openCriticalCount: 0,
+   588→    mttrLast30Days: 0,
+   589→  };
+   590→
+   591→  for (const inc of incidentsStore.values()) {
+   592→    stats.byStatus[inc.status] = (stats.byStatus[inc.status] || 0) + 1;
+   593→    stats.bySeverity[inc.severity] = (stats.bySeverity[inc.severity] || 0) + 1;
+   594→    stats.byType[inc.type] = (stats.byType[inc.type] || 0) + 1;
+   595→    stats.byPhase[inc.phase] = (stats.byPhase[inc.phase] || 0) + 1;
+   596→    if (inc.severity === 'critical' && inc.status !== 'closed') stats.openCriticalCount++;
+   597→  }
+   598→
+   599→  // Calculate MTTR for resolved incidents
+   600→  const resolved = Array.from(incidentsStore.values()).filter(i => i.resolvedAt);
+   601→  if (resolved.length > 0) {
+   602→    const totalTime = resolved.reduce((sum, i) => sum + (new Date(i.resolvedAt!).getTime() - new Date(i.createdAt).getTime()), 0);
+   603→    stats.avgResolutionTimeHours = Math.round(totalTime / resolved.length / (1000 * 60 * 60));
+   604→    stats.mttrLast30Days = stats.avgResolutionTimeHours;
+   605→  }
+   606→
+   607→  return new Response(JSON.stringify(createApiResponse(true, {
+   608→    incidents,
+   609→    total: incidents.length,
+   610→    stats,
+   611→  }, undefined, 'internal', false, requestId)), {
+   612→    status: 200, headers: { 'Content-Type': 'application/json' },
+   613→  });
+   614→}
+   615→
+   616→async function handleGetIncident(request: Request, incidentId: string): Promise<Response> {
+   617→  const requestId = generateRequestId();
+   618→  const incident = incidentsStore.get(incidentId);
+   619→
+   620→  if (!incident) {
+   621→    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+   622→      code: 'NOT_FOUND', message: 'Incident not found',
+   623→    }, 'internal', false, requestId)), { status: 404, headers: { 'Content-Type': 'application/json' } });
+   624→  }
+   625→
+   626→  // Generate enriched data
+   627→  const timelineData = generateTimelineData(incident);
+   628→  const taskSummary = {
+   629→    total: incident.tasks.length,
+   630→    completed: incident.tasks.filter(t => t.status === 'completed').length,
+   631→    inProgress: incident.tasks.filter(t => t.status === 'in_progress').length,
+   632→    pending: incident.tasks.filter(t => t.status === 'pending').length,
+   633→  };
+   634→
+   635→  return new Response(JSON.stringify(createApiResponse(true, {
+   636→    incident,
+   637→    timelineData,
+   638→    taskSummary,
+   639→    nistPhaseInfo: NIST_PHASES[incident.phase],
+   640→    availableTransitions: VALID_TRANSITIONS[incident.status],
+   641→  }, undefined, 'internal', false, requestId)), {
+   642→    status: 200, headers: { 'Content-Type': 'application/json' },
+   643→  });
+   644→}
+   645→
+   646→async function handleCreateIncident(request: Request): Promise<Response> {
+   647→  const requestId = generateRequestId();
+   648→
+   649→  try {
+   650→    const body = await request.json() as Partial<Incident>;
+   651→
+   652→    // Calculate severity if not provided
+   653→    const severity = body.severity || calculateSeverity({
+   654→      businessImpact: body.businessImpact,
+   655→    });
+   656→
+   657→    const priority = body.priority || determinePriority(severity, body.businessImpact || 'medium');
+   658→
+   659→    const incident: Incident = {
+   660→      id: generateId(),
+   661→      title: body.title || 'Untitled Incident',
+   662→      description: body.description || '',
+   663→      type: body.type || 'Unauthorized Access',
+   664→      severity,
+   665→      status: 'new',
+   666→      priority,
+   667→      assignedTo: null,
+   668→      source: body.source || 'manual',
+   669→      phase: 'preparation',
+   670→      createdAt: new Date().toISOString(),
+   671→      updatedAt: new Date().toISOString(),
+   672→      timeline: [{
+   673→        id: generateId(),
+   674→        timestamp: new Date().toISOString(),
+   675→        type: 'status_change',
+   676→        description: 'Incident created',
+   677→        author: body.source || 'api-user',
+   678→      }],
+   679→      comments: [],
+   680→      evidence: [],
+   681→      tasks: [],
+   682→      tags: body.tags || [],
+   683→      iocCount: 0,
+   684→      affectedAssets: 0,
+   685→      businessImpact: body.businessImpact || 'medium',
+   686→    };
+   687→
+   688→    incidentsStore.set(incident.id, incident);
+   689→    logger.info('Incident created', { incidentId: incident.id, title: incident.title, severity, priority });
+   690→
+   691→    return new Response(JSON.stringify(createApiResponse(true, incident, undefined, 'internal', false, requestId)), {
+   692→      status: 201, headers: { 'Content-Type': 'application/json' },
+   693→    });
+   694→  } catch (error) {
+   695→    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+   696→      code: 'PARSE_ERROR', message: 'Invalid JSON body',
+   697→    }, 'internal', false, requestId)), { status: 400, headers: { 'Content-Type': 'application/json' } });
+   698→  }
+   699→}
+   700→
+   701→async function handleUpdateStatus(request: Request, incidentId: string): Promise<Response> {
+   702→  const requestId = generateRequestId();
+   703→  const incident = incidentsStore.get(incidentId);
+   704→
+   705→  if (!incident) {
+   706→    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+   707→      code: 'NOT_FOUND', message: 'Incident not found',
+   708→    }, 'internal', false, requestId)), { status: 404, headers: { 'Content-Type': 'application/json' } });
+   709→  }
+   710→
+   711→  try {
+   712→    const body = await request.json() as { status: Status; performer: string; comment?: string };
+   713→    
+   714→    const result = transitionStatus(incident, body.status, body.performer || 'system');
+   715→
+   716→    if (!result.success) {
+   717→      return new Response(JSON.stringify(createApiResponse(false, undefined, {
+   718→        code: 'INVALID_TRANSITION', message: result.reason,
+   719→      }, 'internal', false, requestId)), { status: 400, headers: { 'Content-Type': 'application/json' } });
+   720→    }
+   721→
+   722→    // Add optional comment
+   723→    if (body.comment) {
+   724→      incident.comments.push({
+   725→        id: generateId(),
+   726→        author: body.performer || 'system',
+   727→        content: body.comment,
+   728→        timestamp: new Date().toISOString(),
+   729→        isInternal: true,
+   730→      });
+   731→    }
+   732→
+   733→    return new Response(JSON.stringify(createApiResponse(true, incident, undefined, 'internal', false, requestId)), {
+   734→      status: 200, headers: { 'Content-Type': 'application/json' },
+   735→    });
+   736→  } catch (error) {
+   737→    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+   738→      code: 'PARSE_ERROR', message: 'Invalid JSON body',
+   739→    }, 'internal', false, requestId)), { status: 400, headers: { 'Content-Type': 'application/json' } });
+   740→  }
+   741→}
+   742→
+   743→async function handleAddEvidence(request: Request, incidentId: string): Promise<Response> {
+   744→  const requestId = generateRequestId();
+   745→  const incident = incidentsStore.get(incidentId);
+   746→
+   747→  if (!incident) {
+   748→    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+   749→      code: 'NOT_FOUND', message: 'Incident not found',
+   750→    }, 'internal', false, requestId)), { status: 404, headers: { 'Content-Type': 'application/json' } });
+   751→  }
+   752→
+   753→  try {
+   754→    const body = await request.json() as {
+   755→      type: EvidenceItem['type'];
+   756→      name: string;
+   757→      description: string;
+   758→      content?: string;
+   759→      collectedBy: string;
+   760→      path?: string;
+   761→    };
+   762→
+   763→    const evidence = collectEvidence({
+   764→      type: body.type,
+   765→      name: body.name,
+   766→      description: body.description,
+   767→      content: body.content,
+   768→      collectedBy: body.collectedBy,
+   769→      path: body.path,
+   770→    });
+   771→
+   772→    incident.evidence.push(evidence);
+   773→    incident.updatedAt = new Date().toISOString();
+   774→
+   775→    // Add timeline entry
+   776→    incident.timeline.push({
+   777→      id: generateId(),
+   778→      timestamp: new Date().toISOString(),
+   779→      type: 'evidence',
+   780→      description: `Evidence collected: ${evidence.name} (${evidence.type})`,
+   781→      author: body.collectedBy,
+   782→      metadata: { evidenceId: evidence.id },
+   783→    });
+   784→
+   785→    logger.info('Evidence added', { incidentId, evidenceId: evidence.id, type: evidence.type });
+   786→
+   787→    return new Response(JSON.stringify(createApiResponse(true, evidence, undefined, 'evidence-engine', false, requestId)), {
+   788→      status: 201, headers: { 'Content-Type': 'application/json' },
+   789→    });
+   790→  } catch (error) {
+   791→    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+   792→      code: 'EVIDENCE_ERROR', message: error instanceof Error ? error.message : 'Failed to collect evidence',
+   793→    }, 'internal', false, requestId)), { status: 500, headers: { 'Content-Type': 'application/json' } });
+   794→  }
+   795→}
+   796→
+   797→async function handleAddComment(request: Request, incidentId: string): Promise<Response> {
+   798→  const requestId = generateRequestId();
+   799→  const incident = incidentsStore.get(incidentId);
+   800→
+   801→  if (!incident) {
+   802→    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+   803→      code: 'NOT_FOUND', message: 'Incident not found',
+   804→    }, 'internal', false, requestId)), { status: 404, headers: { 'Content-Type': 'application/json' } });
+   805→  }
+   806→
+   807→  try {
+   808→    const body = await request.json() as { author: string; content: string; isInternal?: boolean };
+   809→
+   810→    const comment: Comment = {
+   811→      id: generateId(),
+   812→      author: body.author,
+   813→      content: body.content,
+   814→      timestamp: new Date().toISOString(),
+   815→      isInternal: body.isInternal ?? true,
+   816→    };
+   817→
+   818→    incident.comments.push(comment);
+   819→    incident.updatedAt = new Date().toISOString();
+   820→
+   821→    // Add timeline entry
+   822→    incident.timeline.push({
+   823→      id: generateId(),
+   824→      timestamp: new Date().toISOString(),
+   825→      type: 'comment',
+   826→      description: `Comment added by ${body.author}`,
+   827→      author: body.author,
+   828→    });
+   829→
+   830→    return new Response(JSON.stringify(createApiResponse(true, comment, undefined, 'internal', false, requestId)), {
+   831→      status: 201, headers: { 'Content-Type': 'application/json' },
+   832→    });
+   833→  } catch (error) {
+   834→    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+   835→      code: 'PARSE_ERROR', message: 'Invalid JSON body',
+   836→    }, 'internal', false, requestId)), { status: 400, headers: { 'Content-Type': 'application/json' } });
+   837→  }
+   838→}
+   839→
+   840→async function handleGetNISTFramework(request: Request): Promise<Response> {
+   841→  const requestId = generateRequestId();
+   842→
+   843→  return new Response(JSON.stringify(createApiResponse(true, {
+   844→    phases: Object.entries(NIST_PHASES).map(([id, phase]) => ({
+   845→      id,
+   846→      ...phase,
+   847→      steps: getNISTSteps(id),
+   848→    })),
+   849→    bestPractices: [
+   850→      'Always preserve evidence before remediation',
+   851→      'Document all actions taken during response',
+   852→      'Maintain chain of custody for all evidence',
+   853→      'Communicate regularly with stakeholders',
+   854→      'Conduct post-incident reviews within 72 hours of closure',
+   855→    ],
+   856→  }, undefined, 'nist-framework', false, requestId)), {
+   857→    status: 200, headers: { 'Content-Type': 'application/json' },
+   858→  });
+   859→}
+   860→
+   861→function getNISTSteps(phase: NISTPhase): string[] {
+   862→  const steps: Record<NISTPhase, string[]> = {
+   863→    preparation: [
+   864→      'Establish incident response team',
+   865→      'Develop incident response policies and procedures',
+   866→      'Implement detection tools and logging',
+   867→      'Create communication plans',
+   868→      'Conduct regular training and exercises',
+   869→    ],
+   870→    detection: [
+   871→      'Analyze initial indicators',
+   872→      'Document all observed artifacts',
+   873→      'Scope potential impact',
+   874→      'Classify incident type and severity',
+   875→      'Notify appropriate stakeholders',
+   876→    ],
+   877→    containment: [
+   878→      'Isolate affected systems',
+   879→      'Block attack vectors',
+   880→      'Preserve volatile evidence',
+   881→      'Identify root cause',
+   882→      'Implement temporary countermeasures',
+   883→    ],
+   884→    'lessons-learned': [
+   885→      'Conduct lessons learned meeting',
+   886→      'Document timeline and chronology',
+   887→      'Identify improvement opportunities',
+   888→      'Update policies and procedures',
+   889→      'Share relevant threat intelligence',
+   890→    ],
+   891→  };
+   892→  return steps[phase] || [];
+   893→}
+   894→
+   895→async function handleDashboard(request: Request): Promise<Response> {
+   896→  const requestId = generateRequestId();
+   897→  const incidents = Array.from(incidentsStore.values());
+   898→
+   899→  return new Response(JSON.stringify(createApiResponse(true, {
+   900→    service: SERVICE_NAME,
+   901→    version: '2.0.0',
+   902→    generatedAt: new Date().toISOString(),
+   903→    summary: {
+   904→      totalIncidents: incidents.length,
+   905→      activeIncidents: incidents.filter(i => !['closed'].includes(i.status)).length,
+   906→      criticalOpen: incidents.filter(i => i.severity === 'critical' && i.status !== 'closed').length,
+   907→      avgMTTR: calculateAvgMTTR(incidents),
+   908→      nistPhaseDistribution: Object.keys(NIST_PHASES).reduce((acc, phase) => {
+   909→        acc[phase] = incidents.filter(i => i.phase === phase).length;
+   910→        return acc;
+   911→      }, {} as Record<string, number>),
+   912→    },
+   913→    recentIncidents: incidents
+   914→      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+   915→      .slice(0, 5),
+   916→    apiEndpoints: [
+   917→      { path: '/api/incidents', method: 'GET', description: 'List all incidents' },
+   918→      { path: '/api/incidents', method: 'POST', description: 'Create a new incident' },
+   919→      { path: '/api/incidents/:id', method: 'GET', description: 'Get incident details' },
+   920→      { path: '/api/incidents/:id/status', method: 'PUT', description: 'Update incident status' },
+   921→      { path: '/api/incidents/:id/evidence', method: 'POST', description: 'Add evidence to incident' },
+   922→      { path: '/api/incidents/:id/comments', method: 'POST', description: 'Add comment to incident' },
+   923→      { path: '/api/nist/framework', method: 'GET', description: 'Get NIST IR framework details' },
+   924→    ],
+   925→  }, undefined, 'composite', false, requestId)), {
+   926→    status: 200, headers: { 'Content-Type': 'application/json' },
+   927→  });
+   928→}
+   929→
+   930→function calculateAvgMTTR(incidents: Incident[]): number {
+   931→  const resolved = incidents.filter(i => i.resolvedAt);
+   932→  if (resolved.length === 0) return 0;
+   933→
+   934→  const totalTimeMs = resolved.reduce((sum, i) => {
+   935→    return sum + (new Date(i.resolvedAt!).getTime() - new Date(i.createdAt).getTime());
+   936→  }, 0);
+   937→
+   938→  return Math.round(totalTimeMs / resolved.length / (1000 * 60 * 60) * 10) / 10;
+   939→}
+   940→
+   941→function handleClearCache(request: Request): Response {
+   942→  const requestId = generateRequestId();
+   943→  cache.clear();
+   944→  return new Response(JSON.stringify(createApiResponse(true, { cleared: true }), undefined, 'internal', false, requestId)), {
+   945→    status: 200, headers: { 'Content-Type': 'application/json' },
+   946→  };
+   947→}
+   948→
+   949→// ============================================================================
+   950→// REAL EXTERNAL API INTEGRATIONS - Incident Response
+   951→// ============================================================================
+   952→
+   953→/**
+   954→ * REAL API: NIST NVD CVE Database
+   955→ * Fetches vulnerability data for incident correlation
+   956→ */
+   957→async function fetchNVDCVEIncident(cveId: string): Promise<unknown> {
+   958→  try {
+   959→    const url = `https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=${encodeURIComponent(cveId)}`;
+   960→    const response = await fetch(url, {
+   961→      headers: { 'User-Agent': 'SECURITI-IncidentResponse/2.0' },
+   962→      signal: AbortSignal.timeout(15000)
+   963→    });
+   964→    if (!response.ok) return null;
+   965→    return await response.json();
+   966→  } catch (error) {
+   967→    console.log('[API] NVD CVE fetch failed:', error instanceof Error ? error.message : error);
+   968→    return null;
+   969→  }
+   970→}
+   971→
+   972→/**
+   973→ * REAL API: CISA Known Exploited Vulnerabilities
+   974→ * For incident response - knowing KEV status helps prioritize response
+   975→ */
+   976→async function fetchCISAKEVIncident(): Promise<unknown> {
+   977→  try {
+   978→    const response = await fetch('https://www.cisa.gov/known-exploited-vulnerabilities.json', {
+   979→      headers: { 'User-Agent': 'SECURITI-IncidentResponse/2.0' },
+   980→      signal: AbortSignal.timeout(30000)
+   981→    });
+   982→    if (!response.ok) return null;
+   983→    return await response.json();
+   984→  } catch (error) {
+   985→    console.log('[API] CISA KEV fetch failed:', error instanceof Error ? error.message : error);
+   986→    return null;
+   987→  }
+   988→}
+   989→
+   990→/**
+   991→ * REAL API: EPSS Exploit Prediction Scores
+   992→ * Helps predict which vulnerabilities are likely to be exploited
+   993→ */
+   994→async function fetchEPSSIncident(cveId?: string): Promise<unknown> {
+   995→  try {
+   996→    let url = 'https://api.first.org/data/v1/epss';
+   997→    if (cveId) url += `?cve=${encodeURIComponent(cveId)}`;
+   998→    
+   999→    const response = await fetch(url, {
+  1000→      headers: { 'User-Agent': 'SECURITI-IncidentResponse/2.0' },
+  1001→      signal: AbortSignal.timeout(15000)
+  1002→    });
+  1003→    if (!response.ok) return null;
+  1004→    return await response.json();
+  1005→  } catch (error) {
+  1006→    console.log('[API] EPSS fetch failed:', error instanceof Error ? error.message : error);
+  1007→    return null;
+  1008→  }
+  1009→}
+  1010→
+  1011→/**
+  1012→ * REAL API: IP Geolocation for incident attribution
+  1013→ */
+  1014→async function fetchIPGeoLocation(ip: string): Promise<unknown> {
+  1015→  try {
+  1016→    const response = await fetch(`http://ip-api.com/json/${encodeURIComponent(ip)}?fields=status,message,country,regionName,city,isp,org,as,lat,lon,timezone`, {
+  1017→      signal: AbortSignal.timeout(10000)
+  1018→    });
+  1019→    if (!response.ok) return null;
+  1020→    return await response.json();
+  1021→  } catch (error) {
+  1022→    console.log('[API] IP geolocation failed:', error instanceof Error ? error.message : error);
+  1023→    return null;
+  1024→  }
+  1025→}
+  1026→
+  1027→/**
+  1028→ * Aggregate incident intelligence from multiple sources
+  1029→ */
+  1030→async function aggregateIncidentIntel(cveId?: string, ip?: string): Promise<{
+  1031→  nvdData: unknown;
+  1032→  cisaKEV: unknown;
+  1033→  epssData: unknown;
+  1034→  ipGeoLocation: unknown;
+  1035→}> {
+  1036→  const [nvdData, cisaKEV, epssData, ipGeoLocation] = await Promise.allSettled([
+  1037→    cveId ? fetchNVDCVEIncident(cveId) : Promise.resolve(null),
+  1038→    fetchCISAKEVIncident(),
+  1039→    cveId ? fetchEPSSIncident(cveId) : Promise.resolve(null),
+  1040→    ip ? fetchIPGeoLocation(ip) : Promise.resolve(null)
+  1041→  ]);
+  1042→
+  1043→  return {
+  1044→    nvdData: nvdData.status === 'fulfilled' ? nvdData.value : null,
+  1045→    cisaKEV: cisaKEV.status === 'fulfilled' ? cisaKEV.value : null,
+  1046→    epssData: epssData.status === 'fulfilled' ? epssData.value : null,
+  1047→    ipGeoLocation: ipGeoLocation.status === 'fulfilled' ? ipGeoLocation.value : null
+  1048→  };
+  1049→}
+  1050→
+  1051→// ============================================================================
+  1052→// SERVER SETUP
+  1053→// ============================================================================
+  1054→
+  1055→const server = serve({
+  1056→  port: PORT,
+  1057→  async fetch(request: Request): Promise<Response> {
+  1058→    const url = new URL(request.url);
+  1059→    const path = url.pathname;
+  1060→    const method = request.method;
+  1061→
+  1062→    const corsHeaders: Record<string, string> = {
+  1063→      'Access-Control-Allow-Origin': '*',
+  1064→      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+  1065→      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  1066→    };
+  1067→
+  1068→    if (method === 'OPTIONS') {
+  1069→      return new Response(null, { status: 204, headers: corsHeaders });
+  1070→    }
+  1071→
+  1072→    try {
+  1073→      if ((path === '/' || path === '/health') && method === 'GET') return handleHealth(request);
+  1074→      if (path === '/api/dashboard' && method === 'GET') return await handleDashboard(request);
+  1075→
+  1076→      // Incidents
+  1077→      if (path === '/api/incidents' && method === 'GET') return await handleGetIncidents(request);
+  1078→      if (path === '/api/incidents' && method === 'POST') return await handleCreateIncident(request);
+  1079→
+  1080→      // NIST Framework
+  1081→      if (path === '/api/nist/framework' && method === 'GET') return await handleGetNISTFramework(request);
+  1082→
+  1083→      // Dynamic incident routes
+  1084→      const incidentMatch = path.match(/^\/api\/incidents\/([^\/]+)$/);
+  1085→      if (incidentMatch && method === 'GET') return await handleGetIncident(request, incidentMatch[1]);
+  1086→
+  1087→      const statusMatch = path.match(/^\/api\/incidents\/([^\/]+)\/status$/);
+  1088→      if (statusMatch && (method === 'PUT' || method === 'PATCH')) return await handleUpdateStatus(request, statusMatch[1]);
+  1089→
+  1090→      const evidenceMatch = path.match(/^\/api\/incidents\/([^\/]+)\/evidence$/);
+  1091→      if (evidenceMatch && method === 'POST') return await handleAddEvidence(request, evidenceMatch[1]);
+  1092→
+  1093→      const commentMatch = path.match(/^\/api\/incidents\/([^\/]+)\/comments$/);
+  1094→      if (commentMatch && method === 'POST') return await handleAddComment(request, commentMatch[1]);
+  1095→
+  1096→      // Cache
+  1097→      if (path === '/api/cache/clear' && method === 'POST') return handleClearCache(request);
+  1098→
+  1099→      // ===== REAL EXTERNAL API ENDPOINTS =====
+  1100→
+  1101→      // REAL API: NVD CVE Lookup
+  1102→      if (path === '/api/external/nvd' && method === 'GET') {
+  1103→        const cveId = new URL(request.url).searchParams.get('cveId') || '';
+  1104→        const requestId = generateRequestId();
+  1105→        if (!cveId) {
+  1106→          return new Response(JSON.stringify(createApiResponse(false, undefined, {
+  1107→            code: 'BAD_REQUEST', message: 'cveId parameter required',
+  1108→          }, 'external', false, requestId)), { status: 400, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
+  1109→        }
+  1110→        
+  1111→        const startTime = Date.now();
+  1112→        const nvdData = await fetchNVDCVEIncident(cveId);
+  1113→        return new Response(JSON.stringify(createApiResponse(true, {
+  1114→          source: 'NVD CVE Database (REAL)',
+  1115→          cveId,
+  1116→          data: nvdData,
+  1117→          fetchTimeMs: Date.now() - startTime
+  1118→        }, undefined, 'external', false, requestId)), { status: 200, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
+  1119→      }
+  1120→
+  1121→      // REAL API: CISA KEV
+  1122→      if (path === '/api/external/cisa-kev' && method === 'GET') {
+  1123→        const requestId = generateRequestId();
+  1124→        const startTime = Date.now();
+  1125→        const kevData = await fetchCISAKEVIncident();
+  1126→        return new Response(JSON.stringify(createApiResponse(true, {
+  1127→          source: 'CISA Known Exploited Vulnerabilities (REAL)',
+  1128→          data: kevData,
+  1129→          fetchTimeMs: Date.now() - startTime
+  1130→        }, undefined, 'external', false, requestId)), { status: 200, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
+  1131→      }
+  1132→
+  1133→      // REAL API: EPSS Scores
+  1134→      if (path === '/api/external/epss' && method === 'GET') {
+  1135→        const cveId = new URL(request.url).searchParams.get('cveId') || undefined;
+  1136→        const requestId = generateRequestId();
+  1137→        const epssData = await fetchEPSSIncident(cveId);
+  1138→        return new Response(JSON.stringify(createApiResponse(true, {
+  1139→          source: 'FIRST.org EPSS (REAL)',
+  1140→          cveId: cveId || 'all',
+  1141→          data: epssData
+  1142→        }, undefined, 'external', false, requestId)), { status: 200, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
+  1143→      }
+  1144→
+  1145→      // REAL API: IP Geolocation
+  1146→      if (path === '/api/external/ip-geo' && method === 'GET') {
+  1147→        const ip = new URL(request.url).searchParams.get('ip') || '';
+  1148→        const requestId = generateRequestId();
+  1149→        if (!ip) {
+  1150→          return new Response(JSON.stringify(createApiResponse(false, undefined, {
+  1151→            code: 'BAD_REQUEST', message: 'ip parameter required',
+  1152→          }, 'external', false, requestId)), { status: 400, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
+  1153→        }
+  1154→        
+  1155→        const geoData = await fetchIPGeoLocation(ip);
+  1156→        return new Response(JSON.stringify(createApiResponse(true, {
+  1157→          source: 'IP-API.com Geolocation (REAL)',
+  1158→          ip,
+  1159→          data: geoData
+  1160→        }, undefined, 'external', false, requestId)), { status: 200, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
+  1161→      }
+  1162→
+  1163→      // REAL API: Aggregate Incident Intel
+  1164→      if (path === '/api/external/threat-intel' && method === 'GET') {
+  1165→        const url = new URL(request.url);
+  1166→        const cveId = url.searchParams.get('cveId') || undefined;
+  1167→        const ip = url.searchParams.get('ip') || undefined;
+  1168→        const requestId = generateRequestId();
+  1169→        const intel = await aggregateIncidentIntel(cveId, ip);
+  1170→        return new Response(JSON.stringify(createApiResponse(true, {
+  1171→          source: 'Aggregated Incident Intelligence (Multiple REAL APIs)',
+  1172→          apisQueried: ['NVD CVE', 'CISA KEV', 'EPSS', 'IP Geolocation'],
+  1173→          ...intel
+  1174→        }, undefined, 'external', false, requestId)), { status: 200, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
+  1175→      }
+  1176→
+  1177→      return new Response(JSON.stringify(createApiResponse(false, undefined, {
+  1178→        code: 'NOT_FOUND', message: `Endpoint not found: ${method} ${path}`,
+  1179→      }, 'internal', false, generateRequestId())), {
+  1180→        status: 404, headers: { 'Content-Type': 'application/json', ...corsHeaders },
+  1181→      });
+  1182→    } catch (error) {
+  1183→      logger.error('Unhandled error', error instanceof Error ? error : undefined, { path, method });
+  1184→      return new Response(JSON.stringify(createApiResponse(false, undefined, {
+  1185→        code: 'INTERNAL_ERROR', message: 'An unexpected error occurred',
+  1186→      }, 'internal', false, generateRequestId())), {
+  1187→        status: 500, headers: { 'Content-Type': 'application/json', ...corsHeaders },
+  1188→      });
+  1189→    }
+  1190→  },
+  1191→});
+  1192→
+  1193→logger.info(`${SERVICE_NAME} service started`, { port: PORT, version: '2.0.0' });
+  1194→console.log(`[IncidentResponse] Service running on http://localhost:${PORT}`);
+  1195→
+  1196→export { server, cache, logger as serviceLogger, collectEvidence, calculateFileHashes, transitionStatus, NIST_PHASES };
+  1197→

@@ -49,7 +49,7 @@ interface ApiResponse<T> {
   cached: boolean;
 }
 
-type AlertSeverity = 'critical' | 'high' ' | 'medium' | 'low' | 'info';
+type AlertSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
 type AlertStatus = 'new' | 'in_progress' | 'triaged' | 'escalated' | 'resolved' | 'false_positive';
 type AlertSource = 'EDR' | 'NIDS' | 'SIEM' | 'DLP' | 'IAM' | 'Firewall' | 'Endpoint' | 'WebProxy' | 'DNS' | 'AD';
 type IncidentType = 'malware' | 'phishing' | 'data_breach' | 'insider_threat' | 'apt' | 'ransomware' | 'ddos' | 'credential_theft' | 'reconnaissance';
@@ -534,7 +534,7 @@ const DETECTION_RULES: DetectionRule[] = [
     severity: 'medium',
     category: 'reconnaissance',
     source: ['WAF', 'WebProxy'],
-    {
+    query: {
       type: 'regex',
       field: 'fields.user_agent',
       operator: 'regex',
@@ -556,7 +556,7 @@ const DETECTION_RULES: DetectionRule[] = [
     severity: 'critical',
     category: 'privilege_escalation',
     source: ['EDR', 'SIEM'],
-    {
+    query: {
       type: 'regex',
       field: 'message',
       operator: 'regex',
@@ -578,7 +578,7 @@ const DETECTION_RULES: DetectionRule[] = [
     severity: 'high',
     category: 'exfiltration',
     source: ['DLP', 'NIDS', 'Firewall'],
-    {
+    query: {
       type: 'threshold',
       field: 'fields.bytes_sent',
       operator: 'greater_than',
@@ -602,7 +602,7 @@ const DETECTION_RULES: DetectionRule[] = [
     severity: 'high',
     category: 'lateral_movement',
     source: ['EDR', 'NIDS', 'Firewall'],
-    {
+    query: {
       type: 'correlation',
       conditions: [
         { type: 'field_match', field: 'fields.client_ip', operator: 'regex', pattern: '^10\\.\\.' }, // Internal IP
@@ -614,7 +614,7 @@ const DETECTION_RULES: DetectionRule[] = [
       threshold: 3,
     },
     mitreTactic: 'Lateral Movement',
-    mitreTechnique 'T1021.002',
+    mitreTechnique: 'T1021.002',
     falsePositiveRate: 22.4,
     triggerCount: 89,
     createdAt: '2024-04-01T00:00:00Z',
@@ -629,7 +629,7 @@ const DETECTION_RULES: DetectionRule[] = [
     severity: 'critical',
     category: 'ransomware',
     source: ['EDR', 'FileIntegrity', 'SIEM'],
-    {
+    query: {
       type: 'regex',
       field: 'message',
       operator: 'regex',
@@ -684,6 +684,7 @@ function evaluateRule(rule: DetectionRule, entry: ParsedLogEntry): { matched: bo
         }
       }
       break;
+    }
 
     case 'field_match':
       if (query.field && query.value !== undefined) {
@@ -833,7 +834,7 @@ function correlateAlerts(alerts: SecurityAlert[]): CorrelationGroup[] {
         alerts: groupedAlerts,
         confidence: Math.min(98, avgConfidence + (groupedAlerts.length * 5)),
         tactic: primary.mitreTactic,
-        created: new Date(Math.min(...groupedAlerts.map(a => new Date(a.timestamp).getTime()))).toISOString()),
+        created: new Date(Math.min(...groupedAlerts.map(a => new Date(a.timestamp).getTime()))).toISOString(),
         severity: maxSeverity.severity,
         iocs,
         hosts,
@@ -1274,9 +1275,10 @@ function calculateAvgMTTR(alerts: SecurityAlert[]): number {
 function handleClearCache(request: Request): Response {
   const requestId = generateRequestId();
   cache.clear();
-  return new Response(JSON.stringify(createApiResponse(true, { cleared: true }), undefined, 'internal', false, requestId)), {
-    status: 200, headers: { 'ContentType': 'application/json' },
-  });
+  return new Response(
+    JSON.stringify(createApiResponse(true, { cleared: true }), undefined, 'internal', false, requestId),
+    { status: 200, headers: { 'Content-Type': 'application/json' } }
+  );
 }
 
 // ============================================================================

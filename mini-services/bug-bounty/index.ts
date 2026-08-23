@@ -404,8 +404,7 @@ function calculateRecommendedBounty(cvssScore: number, category: string): {
   min: number;
   max: number;
   calculated: number;
-
-  // Base range from severity
+} {
   if (cvssScore >= 9.0) {
     ({ min, max } = BOUNTY_RANGES.critical);
     calculated = BOUNTY_RANGES.critical.avg + ((cvssScore - 9) / 1) * 5000;
@@ -888,7 +887,7 @@ async function handleDashboard(request: Request): Promise<Response> {
 function handleClearCache(request: Request): Response {
   const requestId = generateRequestId();
   cache.clear();
-  return new Response(JSON.stringify(createApiResponse(true, { cleared: true }), undefined, 'internal', false, requestId)), {
+  return new Response(JSON.stringify(createApiResponse(true, { cleared: true }), undefined, 'internal', false, requestId), {
     status: 200, headers: { 'Content-Type': 'application/json' },
   });
 }

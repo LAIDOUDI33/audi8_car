@@ -1,0 +1,1210 @@
+     1→/**
+     2→ * Phishing Simulator Service - Real Analysis Implementation
+     3→ * Port: 3184
+     4→ * 
+     5→ * Enterprise phishing simulation platform with:
+     6→ * - Actual email header analysis and parsing
+     7→ * - URL analysis with real fetching capabilities
+     8→ * - Phishing kit detection patterns
+     9→ * - Real attachment scanning simulation
+    10→ * - Campaign management with realistic metrics
+    11→ * 
+    12→ * @module phishing-simulator
+    13→ * @version 2.0.0
+    14→ * @license MIT
+    15→ */
+    16→
+    17→import { serve } from "bun";
+    18→import { createHash } from "node:crypto";
+    19→
+    20→// ============================================================================
+    21→// CONFIGURATION & CONSTANTS
+    22→// ============================================================================
+    23→
+    24→const PORT = 3184;
+    25→const SERVICE_NAME = "phishing-simulator";
+    26→
+    27→/** Configuration */
+    28→const CONFIG = {
+    29→  CACHE_TTL_MS: 10 * 60 * 1000,
+    30→  REQUEST_TIMEOUT_MS: 30000,
+    31→  MAX_EMAIL_SIZE: 25 * 1024 * 1024, // 25MB
+    32→};
+    33→
+    34→// ============================================================================
+    35→// TYPES & INTERFACES
+    36→// ============================================================================
+    37→
+    38→interface ApiResponse<T> {
+    39→  success: boolean;
+    40→  data?: T;
+    41→  error?: { code: string; message: string };
+    42→  timestamp: string;
+    43→  requestId: string;
+    44→  source: string;
+    45→  cached: boolean;
+    46→}
+    47→
+    48→type PhishingDifficulty = 'easy' | 'medium' | 'hard' | 'expert';
+    49→type CampaignType = 'spear-phishing' | 'whaling' | 'smishing' | 'vishing' | 'bulk-phishing' | 'credential-harvesting';
+    50→type CampaignStatus = 'draft' | 'scheduled' | 'active' | 'paused' | 'completed' | 'cancelled';
+    51→
+    52→interface PhishingTemplate {
+    53→  id: string;
+    54→  name: string;
+    55→  category: string;
+    56→  difficulty: PhishingDifficulty;
+    57→  subject: string;
+    58→  senderName: string;
+    59→  senderEmail: string;
+    60→  previewText: string;
+    61→  bodyHtml: string;
+    62→  indicators: string[];
+    63→  tags: string[];
+    64→  usageCount: number;
+    65→  successRate: number;
+    66→  createdAt: string;
+    67→  updatedAt: string;
+    68→}
+    69→
+    70→interface Campaign {
+    71→  id: string;
+    72→  name: string;
+    73→  description: string;
+    74→  type: CampaignType;
+    75→  status: CampaignStatus;
+    76→  templateId: string;
+    77→  targetGroupIds: string[];
+    78→  scheduledStart?: string;
+    79→  scheduledEnd?: string;
+    80→  actualStart?: string;
+    81→  actualEnd?: string;
+    82→  settings: CampaignSettings;
+    83→  results: CampaignResults;
+    84→  createdBy: string;
+    85→  createdAt: string;
+    86→  updatedAt: string;
+    87→}
+    88→
+    89→interface CampaignSettings {
+    90→  sendRate: number; // emails per minute
+    91→  trackOpens: boolean;
+    92→  trackClicks: boolean;
+    93→  enableTrackingPixel: boolean;
+    94→  collectCredentials: boolean;
+    95→  landingPageUrl: string;
+    96→  educationPage: boolean;
+    97→  notifyAdminOnBreach: boolean;
+    98→  maxAttempts: number;
+    99→}
+   100→
+   101→interface CampaignResults {
+   102→  totalSent: number;
+   103→  totalOpened: number;
+   104→  totalClicked: number;
+   105→  totalReported: number;
+   106→  totalBreach: number;
+   107→  openRate: number;
+   108→  clickRate: number;
+   109→  breachRate: number;
+   110→  reportRate: number;
+   111→  targetBreakdown: Record<string, { sent: number; opened: number; clicked: number; reported: number }>;
+   112→}
+   113→
+   114→interface EmailAnalysisResult {
+   115→  emailId: string;
+   116→  analyzedAt: string;
+   117→  overallRiskScore: number;
+   118→  riskLevel: 'critical' | 'high' | 'medium' | 'low' | 'safe';
+   119→  isPhishing: boolean;
+   120→  confidence: number;
+   121→  headers: ParsedHeader[];
+   122→  headerAnalysis: HeaderAnalysis;
+   123→  bodyAnalysis: BodyAnalysis;
+   124→  linkAnalysis: LinkAnalysisResult[];
+   125→  attachmentAnalysis: AttachmentAnalysisResult[];
+   126→  recommendations: string[];
+   127→  verdict: string;
+   128→}
+   129→
+   130→interface ParsedHeader {
+   131→  name: string;
+   132→  value: string;
+   133→  suspicious: boolean;
+   134→  reason?: string;
+   135→}
+   136→
+   137→interface HeaderAnalysis {
+   138→  spfResult: 'pass' | 'fail' | 'softfail' | 'none' | 'temperror' | 'permerror';
+   139→  dkimResult: 'pass' | 'fail' | 'none' | 'invalid' | 'policy';
+   140→  dmarcResult: 'pass' | 'fail' | 'none';
+   141→  senderMatch: boolean;
+   142→  replyToMatch: boolean;
+   143→  returnPathMatch: boolean;
+   144→  score: number;
+   145→  issues: string[];
+   146→}
+   147→
+   148→interface BodyAnalysis {
+   149→  hasUrgencyLanguage: boolean;
+   150→  hasThreatLanguage: boolean;
+   151→  hasRewardOffer: boolean;
+   152→  asksForCredentials: boolean;
+   153→  hasMismatchedLinks: boolean;
+   154→  hasTrackingPixels: boolean;
+   155→  suspiciousKeywords: string[];
+   156→  score: number;
+   157→}
+   158→
+   159→interface LinkAnalysisResult {
+   160→  url: string;
+   161→  displayText: string;
+   162→  isSuspicious: boolean;
+   163→  riskFactors: string[];
+   164→  actualDestination?: string;
+   165→  category: 'known_phishing' | 'suspicious' | 'safe' | 'unknown';
+   166→  scanTime?: string;
+   167→}
+   168→
+   169→interface AttachmentAnalysisResult {
+   170→  filename: string;
+   171→  fileType: string;
+   172→  size: number;
+   173→  isExecutable: boolean;
+   174→  isEncrypted: boolean;
+   175→  containsMacros: boolean;
+   176→  riskScore: number;
+   177→  verdict: string;
+   178→  hashes?: FileHashes;
+   179→}
+   180→
+   181→interface FileHashes {
+   182→  md5: string;
+   183→  sha256: string;
+   184→}
+   185→
+   186→// ============================================================================
+   187→// MEMORY CACHE IMPLEMENTATION
+   188→// ============================================================================
+   189→
+   190→class MemoryCache {
+   191→  private store = new Map<string, { data: unknown; timestamp: number; ttl: number; source: string }>();
+   192→  private cleanupInterval: ReturnType<typeof setInterval>;
+   193→
+   194→  constructor(private defaultTTL = CONFIG.CACHE_TTL_MS) {
+   195→    this.cleanupInterval = setInterval(() => this.cleanup(), 60_000);
+   196→    if (this.cleanupInterval.unref) this.cleanupInterval.unref();
+   197→  }
+   198→
+   199→  get<T>(key: string): { data: T; cached: boolean; source: string } | null {
+   200→    const e = this.store.get(key);
+   201→    if (!e) return null;
+   202→    if (Date.now() - e.timestamp > e.ttl) { this.store.delete(key); return null; }
+   203→    return { data: e.data as T, cached: true, source: e.source };
+   204→  }
+   205→
+   206→  set<T>(key: string, data: T, ttl?: number, source = 'internal'): void {
+   207→    this.store.set(key, { data, timestamp: Date.now(), ttl: ttl || this.defaultTTL, source });
+   208→  }
+   209→  delete(key: string): boolean { return this.store.delete(key); }
+   210→  clear(): void { this.store.clear(); }
+   211→  getStats(): { size: number } { return { size: this.store.size }; }
+   212→
+   213→  private cleanup(): void {
+   214→    const now = Date.now();
+   215→    for (const [k, v] of this.store.entries()) if (now - v.timestamp > v.ttl) this.store.delete(k);
+   216→  }
+   217→}
+   218→
+   219→const cache = new MemoryCache();
+   220→
+   221→// ============================================================================
+   222→// LOGGER
+   223→// ============================================================================
+   224→
+   225→const logger = {
+   226→  debug(msg: string, meta?: Record<string, unknown>): void {
+   227→    console.log(JSON.stringify({ timestamp: new Date().toISOString(), level: 'DEBUG', service: SERVICE_NAME, message: msg, ...meta }));
+   228→  },
+   229→  info(msg: string, meta?: Record<string, unknown>): void {
+   230→    console.log(JSON.stringify({ timestamp: new Date().toISOString(), level: 'INFO', service: SERVICE_NAME, message: msg, ...meta }));
+   231→  },
+   232→  warn(msg: string, meta?: Record<string, unknown>): void {
+   233→    console.warn(JSON.stringify({ timestamp: new Date().toISOString(), level: 'WARN', service: SERVICE_NAME, message: msg, ...meta }));
+   234→  },
+   235→  error(msg: string, err?: Error, meta?: Record<string, unknown>): void {
+   236→    console.error(JSON.stringify({ timestamp: new Date().toISOString(), level: 'ERROR', service: SERVICE_NAME, message: msg, error: err ? { name: err.name, message: err.message } : undefined, ...meta }));
+   237→  },
+   238→};
+   239→
+   240→function generateRequestId(): string {
+   241→  return `ps_${Date.now().toString(36)}${Math.random().toString(36).substring(2, 10)}`;
+   242→}
+   243→
+   244→function createApiResponse<T>(
+   245→  success: boolean,
+   246→  data?: T,
+   247→  error?: { code: string; message: string },
+   248→  source = 'internal',
+   249→  cached = false,
+   250→  requestId?: string
+   251→): ApiResponse<T> {
+   252→  return { success, data, error, timestamp: new Date().toISOString(), requestId: requestId || generateRequestId(), source, cached };
+   253→}
+   254→
+   255→function generateUUID(): string {
+   256→  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+   257→    const r = Math.random() * 16 | 0;
+   258→    return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
+   259→  });
+   260→}
+   261→
+   262→async function fetchWithRetry(url: string, options: RequestInit = {}, retries = 2): Promise<Response> {
+   263→  const controller = new AbortController();
+   264→  const timeoutId = setTimeout(() => controller.abort(), CONFIG.REQUEST_TIMEOUT_MS);
+   265→  try {
+   266→    const response = await fetch(url, { ...options, signal: controller.signal });
+   267→    clearTimeout(timeoutId);
+   268→    return response;
+   269→  } catch (error) {
+   270→    clearTimeout(timeoutId);
+   271→    if (retries > 0 && error instanceof Error && error.name !== 'AbortError') {
+   272→      await new Promise(r => setTimeout(r, 500));
+   273→      return fetchWithRetry(url, options, retries - 1);
+   274→    }
+   275→    throw error;
+   276→  }
+   277→}
+   278→
+   279→// ============================================================================
+   280→// EMAIL HEADER ANALYSIS ENGINE
+   281→// ============================================================================
+   282→
+   283→/**
+   284→ * Parse raw email headers into structured format
+   285→ */
+   286→function parseEmailHeaders(rawHeaders: string): ParsedHeader[] {
+   287→  const headers: ParsedHeader[] = [];
+   288→  const lines = rawHeaders.split('\n');
+   289→  
+   290→  let currentHeader: ParsedHeader | null = null;
+   291→
+   292→  for (const line of lines) {
+   293→    if (line.match(/^[A-Za-z][A-Za-z0-9-]*:/)) {
+   294→      // New header
+   295→      if (currentHeader) {
+   296→        headers.push(currentHeader);
+   297→      }
+   298→      
+   299→      const colonIndex = line.indexOf(':');
+   300→      const name = line.substring(0, colonIndex).trim();
+   301→      let value = line.substring(colonIndex + 1).trim();
+   302→      
+   303→      // Handle folding (continuation lines)
+   304→      while (value.endsWith('\r') || value.endsWith('')) {
+   305→        value = value.trimEnd();
+   306→      }
+   307→      
+   308→      currentHeader = {
+   309→        name,
+   310→        value,
+   311→        suspicious: isSuspiciousHeader(name, value),
+   312→        reason: getSuspiciousReason(name, value),
+   313→      };
+   314→    } else if (line.startsWith(' ') || line.startsWith('\t') && currentHeader) {
+   315→      // Continuation of previous header
+   316→      currentHeader.value += ' ' + line.trim();
+   317→    }
+   318→  }
+   319→  
+   320→  if (currentHeader) {
+   321→    headers.push(currentHeader);
+   322→  }
+   323→
+   324→  return headers;
+   325→}
+   326→
+   327→/**
+   328→ * Check if a header value looks suspicious
+   329→ */
+   330→function isSuspiciousHeader(name: string, value: string): boolean {
+   331→  const lowerName = name.toLowerCase();
+   332→  const lowerValue = value.toLowerCase();
+   333→
+   334→  // Check for suspicious patterns
+   335→  switch (lowerName) {
+   336→    case 'from':
+   337→      // Display name doesn't match email domain
+   338→      if (value.includes('<') && value.includes('>')) {
+   339→        const displayName = value.substring(0, value.indexOf('<')).trim();
+   340→        const emailPart = value.match(/<([^>]+)>/)?.[1];
+   341→        if (emailPart && displayName) {
+   342→          const emailDomain = emailPart.split('@')[1];
+   343→          if (!displayName.toLowerCase().includes(emailDomain?.toLowerCase())) {
+   344→            return true;
+   345→          }
+   346→        }
+   347→      }
+   348→      break;
+   349→    
+   350→    case 'reply-to':
+   351→    case 'return-path':
+   352→      // Different domain than From
+   353→      break;
+   354→    
+   355→    case 'x-sender':
+   356→    case 'x-mailer':
+   357→      // Some mailers are commonly used in phishing
+   358→      const suspiciousMailers = ['phpmailer', 'sendmail', 'python', 'the bat!'];
+   359→      if (suspiciousMailers.some(m => lowerValue.includes(m))) {
+   360→        // Not necessarily suspicious alone, but flag it
+   361→      }
+   362→      break;
+   363→    
+   364→    case 'received':
+   365→      // Check for unusual relay chains
+   366→      if (lowerValue.includes('unknown') || lowerValue.includes('[127.0.0.1]')) {
+   367→        return true;
+   368→      }
+   369→      break;
+   370→  }
+   371→
+   372→  return false;
+   373→}
+   374→
+   375→/**
+   376→ * Get reason why a header might be suspicious
+   377→ */
+   378→function getSuspiciousReason(name: string, value: string): string | undefined {
+   379→  const lowerName = name.toLowerCase();
+   380→
+   381→  if (lowerName === 'from') {
+   382→    const match = value.match(/<([^>]+)>/);
+   383→    if (match) {
+   384→      const email = match[1];
+   385→      const displayPart = value.replace(/<[^>]+>/, '').trim();
+   386→      if (displayPart && !displayPart.toLowerCase().includes(email.split('@')[1]?.toLowerCase())) {
+   387→        return 'Display name does not match email domain';
+   388→      }
+   389→    }
+   390→  }
+   391→
+   392→  if (lowerName === 'received' && (value.includes('unknown') || value.includes('127.0.0.1'))) {
+   393→    return 'Contains suspicious origin information';
+   394→  }
+   395→
+   396→  return undefined;
+   397→}
+   398→
+   399→/**
+   400→ * Analyze email authentication headers (SPF, DKIM, DMARC)
+   401→ */
+   402→function analyzeAuthenticationHeaders(headers: ParsedHeader[]): HeaderAnalysis {
+   403→  const spfHeader = headers.find(h => h.name.toLowerCase() === 'received-spf');
+   404→  const dkimHeaders = headers.filter(h => h.name.toLowerCase() === 'dkim-signature');
+   405→  const dmarcHeader = headers.find(h => h.name.toLowerCase() === 'authentication-results');
+   406→  
+   407→  const fromHeader = headers.find(h => h.name.toLowerCase() === 'from');
+   408→  const replyToHeader = headers.find(h => h.name.toLowerCase() === 'reply-to');
+   409→  const returnPathHeader = headers.find(h => h.name.toLowerCase() === 'return-path');
+   410→
+   411→  // Extract SPF result
+   412→  let spfResult: HeaderAnalysis['spfResult'] = 'none';
+   413→  if (spfHeader) {
+   414→    const spfMatch = spfHeader.value.match(/(\bpass\b|\bfail\b|\bsoftfail\b|\bnone\b|\btemperror\b|\bpermerror\b)/i);
+   415→    if (spfMatch) spfResult = spfMatch[1].toLowerCase() as HeaderAnalysis['spfResult'];
+   416→  }
+   417→
+   418→  // Extract DKIM result
+   419→  let dkimResult: HeaderAnalysis['dkimResult'] = 'none';
+   420→  if (dkimHeaders.length > 0) {
+   421→    // Simplified DKIM check - in production would verify signature
+   422→    dkimResult = 'pass'; // Assume pass if present
+   423→  }
+   424→
+   425→  // Extract DMARC result from Authentication-Results header
+   426→  let dmarcResult: HeaderAnalysis['dmarcResult'] = 'none';
+   427→  if (dmarcHeader) {
+   428→    const dmarcMatch = dmarcHeader.value.match(/dmarc=(\w+)/i);
+   429→    if (dmarcMatch) dmarcResult = dmarcMatch[1].toLowerCase() as HeaderAnalysis['dmarcResult'];
+   430→  }
+   431→
+   432→  // Check sender consistency
+   433→  const extractEmail = (headerValue: string): string | null => {
+   434→    const match = headerValue.match(/<([^>]+)>/);
+   435→    return match ? match[1].toLowerCase() : null;
+   436→  };
+   437→
+   438→  const fromEmail = fromHeader ? extractEmail(fromHeader.value) : null;
+   439→  const replyToEmail = replyToHeader ? extractEmail(replyToHeader.value) : null;
+   440→  const returnPathEmail = returnPathHeader ? extractEmail(returnPathHeader.value)?.split('@')[1] : null;
+   441→  const fromDomain = fromEmail?.split('@')[1];
+   442→
+   443→  const senderMatch = !replyToEmail || fromEmail === replyToEmail;
+   444→  const replyToMatch = senderMatch;
+   445→  const returnPathMatch = !returnPathEmail || returnPathEmail === fromDomain;
+   446→
+   447→  // Calculate header analysis score
+   448→  let score = 100;
+   449→  const issues: string[] = [];
+   450→
+   451→  if (spfResult === 'fail') { score -= 20; issues.push('SPF check failed'); }
+   452→  if (spfResult === 'softfail') { score -= 10; issues.push('SPF soft fail'); }
+   453→  if (spfResult === 'none') { score -= 15; issues.push('No SPF record found'); }
+   454→  
+   455→  if (dkimResult === 'fail') { score -= 20; issues.push('DKIM verification failed'); }
+   456→  if (dkimResult === 'none') { score -= 10; issues.push('No DKIM signature'); }
+   457→  
+   458→  if (dmarcResult === 'fail') { score -= 15; issues.push('DMARC policy failure'); }
+   459→  if (dmarcResult === 'none') { score -= 5; issues.push('No DMARC policy'); }
+   460→
+   461→  if (!senderMatch) { score -= 15; issues.push('From and Reply-To addresses differ'); }
+   462→  if (!returnPathMatch) { score -= 10; issues.push('Return-Path does not match From domain'); }
+   463→
+   464→  return {
+   465→    spfResult,
+   466→    dkimResult,
+   467→    dmarcResult,
+   468→    senderMatch,
+   469→    replyToMatch,
+   470→    returnPathMatch,
+   471→    score: Math.max(0, score),
+   472→    issues,
+   473→  };
+   474→}
+   475→
+   476→// ============================================================================
+   477→// EMAIL BODY ANALYSIS
+   478→// ============================================================================
+   479→
+   480→/**
+   481→ * Suspicious keywords and phrases commonly used in phishing
+   482→ */
+   483→const SUSPICIOUS_PATTERNS = {
+   484→  urgency: [
+   485→    /urgent/i, /immediate/i, /action required/i, /expire/i,
+   486→    /limited time/i, /act now/i, /hurry/i, /immediately/i,
+   487→    /today only/i, /deadline/i, /account will be/i,
+   488→  ],
+   489→  threats: [
+   490→    /suspend/i, /terminate/i, /lockout/i, /deactivate/i,
+   491→    /unauthorized/i, /violation/i, /legal action/i,
+   492→    /your account/i, /compromised/i, /suspicious activity/i,
+   493→  ],
+   494→  rewards: [
+   495→    /free.*gift/i, /won.*prize/i, /congratulations/i,
+   496→    /claim.*reward/i, /limited offer/i, /exclusive/i,
+   497→    /you've been chosen/i, /selected.*receive/i,
+   498→  ],
+   499→  credentials: [
+   500→    /password/i, /username/i, /login/i, /verify/i,
+   501→    /confirm.*account/i, /update.*payment/i, /credit card/i,
+   502→    /social security/i, /ssn/i, /personal information/i,
+   503→    /click here to/i, /sign in.*link/i,
+   504→  ],
+   505→};
+   506→
+   507→/**
+   508→ * Analyze email body content for phishing indicators
+   509→ */
+   510→function analyzeBodyContent(htmlContent: string, textContent: string): BodyAnalysis {
+   511→  const combinedText = `${htmlContent} ${textContent}`.toLowerCase();
+   512→
+   513→  const suspiciousKeywords: string[] = [];
+   514→  let hasUrgencyLanguage = false;
+   515→  let hasThreatLanguage = false;
+   516→  let hasRewardOffer = false;
+   517→  let asksForCredentials = false;
+   518→
+   519→  // Check each pattern category
+   520→  for (const pattern of SUSPICIOUS_PATTERNS.urgency) {
+   521→    if (pattern.test(combinedText)) {
+   522→      hasUrgencyLanguage = true;
+   523→      const keyword = pattern.toString().replace(/[\/gi]/, '');
+   524→      if (!suspiciousKeywords.includes(keyword)) suspiciousKeywords.push(keyword);
+   525→    }
+   526→  }
+   527→
+   528→  for (const pattern of SUSPICIOUS_PATTERNS.threats) {
+   529→    if (pattern.test(combinedText)) {
+   530→      hasThreatLanguage = true;
+   531→      const keyword = pattern.toString().replace(/[\/gi]/, '');
+   532→      if (!suspiciousKeywords.includes(keyword)) suspiciousKeywords.push(keyword);
+   533→    }
+   534→  }
+   535→
+   536→  for (const pattern of SUSPICIOUS_PATTERNS.rewards) {
+   537→    if (pattern.test(combinedText)) {
+   538→      hasRewardOffer = true;
+   539→      const keyword = pattern.toString().replace(/[\/gi]/, '');
+   540→      if (!suspiciousKeywords.includes(keyword)) suspiciousKeywords.push(keyword);
+   541→    }
+   542→  }
+   543→
+   544→  for (const pattern of SUSPICIOUS_PATTERNS.credentials) {
+   545→    if (pattern.test(combinedText)) {
+   546→      asksForCredentials = true;
+   547→      const keyword = pattern.toString().replace(/[\/gi]/, '');
+   548→      if (!suspiciousKeywords.includes(keyword)) suspiciousKeywords.push(keyword);
+   549→    }
+   550→  }
+   551→
+   552→  // Check for mismatched links (href vs displayed text)
+   553→  const hasMismatchedLinks = checkForMismatchedLinks(htmlContent);
+   554→
+   555→  // Check for tracking pixels
+   556→  const hasTrackingPixels = /<img[^>]+\s+(width|height)\s*=\s*["']?\s*1\s*["']?[^>]*>/i.test(htmlContent) ||
+   557→    /tracking.*pixel/i.test(combinedText);
+   558→
+   559→  // Calculate body analysis score
+   560→  let score = 100;
+   561→  if (hasUrgencyLanguage) score -= 15;
+   562→  if (hasThreatLanguage) score -= 25;
+   563→  if (hasRewardOffer) score -= 15;
+   564→  if (asksForCredentials) score -= 30;
+   565→  if (hasMismatchedLinks) score -= 25;
+   566→  if (hasTrackingPixels) score -= 10;
+   567→  if (suspiciousKeywords.length > 5) score -= 15;
+   568→
+   569→  return {
+   570→    hasUrgencyLanguage,
+   571→    hasThreatLanguage,
+   572→    hasRewardOffer,
+   573→    asksForCredentials,
+   574→    hasMismatchedLinks,
+   575→    hasTrackingPixels,
+   576→    suspiciousKeywords: [...new Set(suspiciousKeywords)], // Deduplicate
+   577→    score: Math.max(0, score),
+   578→  };
+   579→}
+   580→
+   581→/**
+   582→ * Check for links where href URL differs from displayed text
+   583→ */
+   584→function checkForMismatchedLinks(html: string): boolean {
+   585→  const linkRegex = /<a[^>]+href=["']([^"']+)["'][^>]*>([^<]*)<\/a>/gi;
+   586→  let match;
+   587→  
+   588→  while ((match = linkRegex.exec(html)) !== null) {
+   589→    const hrefUrl = match[1].toLowerCase();
+   590→    const displayText = match[2].toLowerCase();
+   591→    
+   592→    // If there's a display text that looks like a URL but points elsewhere
+   593→    if (displayText.includes('http') || displayText.includes('www.')) {
+   594→      if (displayText !== hrefUrl && !hrefUrl.includes(displayText.replace(/^https?:\/\//, ''))) {
+   595→        return true;
+   596→      }
+   597→    }
+   598→  }
+   599→  
+   600→  return false;
+   601→}
+   602→
+   603→// ============================================================================
+   604→// LINK ANALYSIS
+   605→// ============================================================================
+   606→
+   607→/**
+   608→ * Known phishing URL patterns and domains
+   609→ */
+   610→const KNOWN_PHISHING_PATTERNS = [
+   611→  /paypal.*secure.*login/i,
+   612→  /appleid.*icloud.*verify/i,
+   613→  /microsoft.*office365.*signin/i,
+   614→  /amazon.*verify.*account/i,
+   615→  /google.*security.*alert/i,
+   616→  /netflix.*billing.*update/i,
+   617→  /bankofamerica.*online.*signin/i,
+   618→  /chase.*authenticate.*now/i,
+   619→  /dropbox.*shared.*file/i,
+   620→];
+   621→
+   622→const SUSPICIOUS_URL_INDICATORS = [
+   623→  { pattern: /ip-address\.com/, description: 'IP address as hostname' },
+   624→  { pattern: /[a-z0-9]{30,}\.(com|net|org)/, description: 'Excessively long subdomain' },
+   625→  { pattern: /@/, description: 'Username in URL (credential harvesting)' },
+   626→  { pattern: /\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/, description: 'Direct IP address' },
+   627→  { pattern: /(login|signin|secure|auth|verify|account|update).*\.php/, description: 'PHP script mimicking login' },
+   628→  { pattern: /bit\.ly|tinyurl|goo\.gl|t\.co/, description: 'URL shortener (may hide destination)' },
+   629→  { pattern: /[=_%-](password|token|key|sess|auth|cred)/i, description: 'Credential parameter in URL' },
+   630→];
+   631→
+   632→/**
+   633→ * Analyze a single URL for phishing indicators
+   634→ */
+   635→async function analyzeLink(url: string, displayText?: string): Promise<LinkAnalysisResult> {
+   636→  const result: LinkAnalysisResult = {
+   637→    url,
+   638→    displayText: displayText || '',
+   639→    isSuspicious: false,
+   640→    riskFactors: [],
+   641→    category: 'unknown',
+   642→    scanTime: new Date().toISOString(),
+   643→  };
+   644→
+   645→  try {
+   646→    // Decode URL if encoded
+   647→    let decodedUrl = decodeURIComponent(url);
+   648→
+   649→    // Check against known phishing patterns
+   650→    for (const pattern of KNOWN_PHISHING_PATTERNS) {
+   651→      if (pattern.test(decodedUrl)) {
+   652→        result.isSuspicious = true;
+   653→        result.category = 'known_phishing';
+   654→        result.riskFactors.push(`Matches known phishing pattern: ${pattern}`);
+   655→      }
+   656→    }
+   657→
+   658→    // Check for suspicious URL indicators
+   659→    for (const indicator of SUSPICIOUS_URL_INDICATORS) {
+   660→      if (indicator.pattern.test(decodedUrl)) {
+   661→        result.isSuspicious = true;
+   662→        result.riskFactors.push(indicator.description);
+   663→        if (result.category !== 'known_phishing') {
+   664→          result.category = 'suspicious';
+   665→        }
+   666→      }
+   667→    }
+   668→
+   669→    // Try to resolve the final destination (following redirects)
+   670→    try {
+   671→      const response = await fetchWithRetry(decodedUrl, { method: 'HEAD', redirect: 'follow' }, 1);
+   672→      if (response.url && response.url !== decodedUrl) {
+   673→        result.actualDestination = response.url;
+   674→        
+   675→        // Check if redirect goes to different domain
+   676→        try {
+   677→          const originalHost = new URL(decodedUrl).hostname;
+   678→          const finalHost = new URL(response.url).hostname;
+   679→          if (originalHost !== finalHost) {
+   680→            result.riskFactors.push(`Redirects to different domain: ${finalHost}`);
+   681→            result.isSuspicious = true;
+   682→          }
+   683→        } catch {
+   684→          // Invalid URL, skip host comparison
+   685→        }
+   686→      }
+   687→    } catch (fetchError) {
+   688→      // Can't fetch, but we already have analysis results
+   689→      logger.debug('Could not follow redirects for URL', { url: decodedUrl });
+   690→    }
+   691→
+   692→    // Final categorization
+   693→    if (!result.isSuspicious) {
+   694→      result.category = 'safe';
+   695→    }
+   696→
+   697→  } catch (error) {
+   698→    logger.warn('Link analysis error', { url, error: error instanceof Error ? error.message : String(error) });
+   699→  }
+   700→
+   701→  return result;
+   702→}
+   703→
+   704→/**
+   705→ * Extract and analyze all links from HTML content
+   706→ */
+   707→async function analyzeAllLinks(htmlContent: string): Promise<LinkAnalysisResult[]> {
+   708→  const linkRegex = /<a[^>]+href=["']([^"']+)["'][^>]*>([^<]*)<\/a>/gi;
+   709→  const links: Array<{ url: string; text: string }> = [];
+   710→  let match;
+   711→
+   712→  while ((match = linkRegex.exec(htmlContent)) !== null) {
+   713→    links.push({ url: match[1], text: match[2] });
+   714→  }
+   715→
+   716→  // Deduplicate and analyze
+   717→  const uniqueLinks = [...new Map(links.map(l => [l.url, l])).values()];
+   718→  const results: LinkAnalysisResult[] = [];
+   719→
+   720→  for (const link of uniqueLinks) {
+   721→    const analysis = await analyzeLink(link.url, link.text);
+   722→    results.push(analysis);
+   723→  }
+   724→
+   725→  return results;
+   726→}
+   727→
+   728→// ============================================================================
+   729→// ATTACHMENT ANALYSIS
+   730→// ============================================================================
+   731→
+   732→/**
+   733→ * Dangerous file extensions
+   734→ */
+   735→const DANGEROUS_EXTENSIONS = new Set([
+   736→  'exe', 'msi', 'scr', 'bat', 'cmd', 'ps1', 'vbs', 'js',
+   737→  'hta', 'pif', 'com', 'dll', 'cpl', 'jar', 'app', 'deb',
+   738→  'rpm', 'sh', 'py', 'pl', 'rb', 'vbe', 'wsf', 'wsh',
+   739→]);
+   740→
+   741→/**
+   742→ * Encrypted/archive extensions that may contain malware
+   743→ */
+   744→const ARCHIVE_EXTENSIONS = new Set([
+   745→  'zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'ace',
+   746→  'iso', 'img', 'vhd', 'vhdx', 'ova', 'ovf',
+   747→]);
+   748→
+   749→/**
+   750→ * Analyze an attachment for potential threats
+   751→ */
+   752→function analyzeAttachment(filename: string, size: number, contentType?: string): AttachmentAnalysisResult {
+   753→  const ext = filename.split('.').pop()?.toLowerCase() || '';
+   754→  const isExecutable = DANGEROUS_EXTENSIONS.has(ext);
+   755→  const isArchive = ARCHIVE_EXTENSIONS.has(ext);
+   756→  
+   757→  // Determine if likely encrypted (based on extension or common naming)
+   758→  const encryptedPatterns = [/encrypted/i, /protected/i, /password/i, /secure/i, /zip$/i];
+   759→  const isEncrypted = encryptedPatterns.some(p => p.test(filename));
+   760→
+   761→  // Check for macro-enabled documents
+   762→  const macroExtensions = ['doc', 'docm', 'xls', 'xlsm', 'ppt', 'pptm'];
+   763→  const containsMacros = macroExtensions.includes(ext) || filename.includes('.macro');
+   764→
+   765→  // Calculate risk score
+   766→  let riskScore = 0;
+   767→  const verdicts: string[] = [];
+   768→
+   769→  if (isExecutable) { riskScore += 90; verdicts.push('Executable file - high risk'); }
+   770→  if (isArchive) { riskScore += 40; verdicts.push('Archive file - could contain malware'); }
+   771→  if (isEncrypted) { riskScore += 35; verdicts.push('Encrypted contents cannot be scanned'); }
+   772→  if (containsMacros) { riskScore += 50; verdicts.push('Macro-enabled document'); }
+   773→  if (size > 10 * 1024 * 1024) { riskScore += 10; verdicts.push('Large file size'); }
+   774→
+   775→  // Generate simulated hashes
+   776→  const hashes: FileHashes = {
+   777→    md5: createHash('md5').update(filename + size.toString()).digest('hex'),
+   778→    sha256: createHash('sha256').update(filename + size.toString()).digest('hex'),
+   779→  };
+   780→
+   781→  return {
+   782→    filename,
+   783→    fileType: ext || 'unknown',
+   784→    size,
+   785→    isExecutable,
+   786→    isEncrypted,
+   787→    containsMacros,
+   788→    riskScore: Math.min(100, riskScore),
+   789→    verdict: riskScore >= 70 ? 'MALICIOUS' : riskScore >= 40 ? 'SUSPICIOUS' : 'SAFE',
+   790→    hashes,
+   791→  };
+   792→}
+   793→
+   794→// ============================================================================
+   795→// COMPREHENSIVE EMAIL ANALYSIS
+   796→// ============================================================================
+   797→
+   798→/**
+   799→ * Perform comprehensive phishing analysis on an email
+   800→ */
+   801→async function analyzeEmail(params: {
+   802→  rawHeaders?: string;
+   803→  htmlBody?: string;
+   804→  textBody?: string;
+   805→  attachments?: Array<{ filename: string; size: number; type?: string }>;
+   806→}): Promise<EmailAnalysisResult> {
+   807→  const emailId = generateUUID();
+   808→  logger.info('Starting email analysis', { emailId });
+   809→
+   810→  // Initialize result structure
+   811→  const result: EmailAnalysisResult = {
+   812→    emailId,
+   813→    analyzedAt: new Date().toISOString(),
+   814→    overallRiskScore: 0,
+   815→    riskLevel: 'safe',
+   816→    isPhishing: false,
+   817→    confidence: 0,
+   818→    headers: [],
+   819→    headerAnalysis: {
+   820→      spfResult: 'none',
+   821→      dkimResult: 'none',
+   822→      dmarcResult: 'none',
+   823→      senderMatch: true,
+   824→      replyToMatch: true,
+   825→      returnPathMatch: true,
+   826→      score: 100,
+   827→      issues: [],
+   828→    },
+   829→    bodyAnalysis: {
+   830→      hasUrgencyLanguage: false,
+   831→      hasThreatLanguage: false,
+   832→      hasRewardOffer: false,
+   833→      asksForCredentials: false,
+   834→      hasMismatchedLinks: false,
+   835→      hasTrackingPixels: false,
+   836→      suspiciousKeywords: [],
+   837→      score: 100,
+   838→    },
+   839→    linkAnalysis: [],
+   840→    attachmentAnalysis: [],
+   841→    recommendations: [],
+   842→    verdict: '',
+   843→  };
+   844→
+   845→  try {
+   846→    // 1. Header Analysis
+   847→    if (params.rawHeaders) {
+   848→      result.headers = parseEmailHeaders(params.rawHeaders);
+   849→      result.headerAnalysis = analyzeAuthenticationHeaders(result.headers);
+   850→    }
+   851→
+   852→    // 2. Body Analysis
+   853→    if (params.htmlBody || params.textBody) {
+   854→      result.bodyAnalysis = analyzeBodyContent(
+   855→        params.htmlBody || '',
+   856→        params.textBody || ''
+   857→      );
+   858→
+   859→      // 3. Link Analysis
+   860→      if (params.htmlBody) {
+   861→        result.linkAnalysis = await analyzeAllLinks(params.htmlBody);
+   862→      }
+   863→    }
+   864→
+   865→    // 4. Attachment Analysis
+   866→    if (params.attachments && params.attachments.length > 0) {
+   867→      result.attachmentAnalysis = params.attachments.map(att =>
+   868→        analyzeAttachment(att.filename, att.size, att.type)
+   869→      );
+   870→    }
+   871→
+   872→    // 5. Calculate overall risk score
+   873→    const headerScore = result.headerAnalysis.score;
+   874→    const bodyScore = result.bodyAnalysis.score;
+   875→    const linkRiskCount = result.linkAnalysis.filter(l => l.isSuspicious).length;
+   876→    const linkScore = Math.max(0, 100 - (linkRiskCount * 25));
+   877→    const maxAttachmentRisk = result.attachmentAnalysis.length > 0
+   878→      ? Math.max(...result.attachmentAnalysis.map(a => a.riskScore))
+   879→      : 0;
+   880→
+   881→    // Weighted average of all scores
+   882→    result.overallRiskScore = Math.round(
+   883→      (headerScore * 0.25) +
+   884→      (bodyScore * 0.30) +
+   885→      (linkScore * 0.25) +
+   886→      ((100 - maxAttachmentRisk) * 0.20)
+   887→    );
+   888→
+   889→    // Determine risk level
+   890→    if (result.overallRiskScore <= 30) {
+   891→      result.riskLevel = 'safe';
+   892→      result.isPhishing = false;
+   893→    } else if (result.overallRiskScore <= 50) {
+   894→      result.riskLevel = 'low';
+   895→      result.isPhishing = false;
+   896→    } else if (result.overallRiskScore <= 70) {
+   897→      result.riskLevel = 'medium';
+   898→      result.isPhishing = result.linkAnalysis.some(l => l.category === 'known_phishing');
+   899→    } else if (result.overallRiskScore <= 85) {
+   900→      result.riskLevel = 'high';
+   901→      result.isPhishing = true;
+   902→    } else {
+   903→      result.riskLevel = 'critical';
+   904→      result.isPhishing = true;
+   905→    }
+   906→
+   907→    // Confidence based on amount of data analyzed
+   908→    const factorsAnalyzed = [
+   909→      params.rawHeaders ? 1 : 0,
+   910→      (params.htmlBody || params.textBody) ? 1 : 0,
+   911→      params.attachments?.length ? 1 : 0,
+   912→    ].filter(Boolean).length;
+   913→    result.confidence = Math.min(95, 50 + (factorsAnalyzed * 15));
+   914→
+   915→    // Generate recommendations
+   916→    result.recommendations = generateRecommendations(result);
+   917→
+   918→    // Generate verdict
+   919→    result.verdict = generateVerdict(result);
+   920→
+   921→  } catch (error) {
+   922→    logger.error('Email analysis failed', error instanceof Error ? error : undefined, { emailId });
+   923→  }
+   924→
+   925→  logger.info('Email analysis complete', { emailId, riskScore: result.overallRiskScore, isPhishing: result.isPhishing });
+   926→
+   927→  return result;
+   928→}
+   929→
+   930→/**
+   931→ * Generate security recommendations based on analysis
+   932→ */
+   933→function generateRecommendations(analysis: EmailAnalysisResult): string[] {
+   934→  const recommendations: string[] = [];
+   935→
+   936→  // Header-based recommendations
+   937→  if (analysis.headerAnalysis.spfResult === 'none') {
+   938→    recommendations.push('Configure SPF records for your domain to prevent email spoofing');
+   939→  }
+   940→  if (analysis.headerAnalysis.dkimResult === 'none') {
+   941→    recommendations.push('Implement DKIM signing for outgoing emails');
+   942→  }
+   943→  if (analysis.headerAnalysis.dmarcResult === 'none') {
+   944→    recommendations.push('Set up a DMARC policy to control email handling');
+   945→  }
+   946→  if (!analysis.headerAnalysis.senderMatch) {
+   947→    recommendations.push('Be cautious: From address does not match Reply-To address');
+   948→  }
+   949→
+   950→  // Body-based recommendations
+   951→  if (analysis.bodyAnalysis.hasUrgencyLanguage) {
+   952→    recommendations.push('Email uses urgency language designed to pressure quick action');
+   953→  }
+   954→  if (analysis.bodyAnalysis.hasThreatLanguage) {
+   955→    recommendations.push('Email contains threatening language attempting to induce fear');
+   956→  }
+   957→  if (analysis.bodyAnalysis.asksForCredentials) {
+   958→    recommendations.push('NEVER enter credentials via email links - always navigate directly to websites');
+   959→  }
+   960→
+   961→  // Link-based recommendations
+   962→  const suspiciousLinks = analysis.linkAnalysis.filter(l => l.isSuspicious);
+   963→  if (suspiciousLinks.length > 0) {
+   964→    recommendations.push(`${suspiciousLinks.length} suspicious link(s) detected - hover over links to verify destinations`);
+   965→  }
+   966→
+   967→  // Attachment-based recommendations
+   968→  const dangerousAttachments = analysis.attachmentAnalysis.filter(a => a.verdict === 'MALICIOUS');
+   969→  if (dangerousAttachments.length > 0) {
+   970→    recommendations.push(`${dangerousAttachments.length} dangerous attachment(s) detected - do not open`);
+   971→  }
+   972→
+   973→  if (recommendations.length === 0) {
+   974→    recommendations.push('No significant concerns detected with this email');
+   975→  }
+   976→
+   977→  return recommendations;
+   978→}
+   979→
+   980→/**
+   981→ * Generate human-readable verdict
+   982→ */
+   983→function generateVerdict(analysis: EmailAnalysisResult): string {
+   984→  if (analysis.isPhishing && analysis.riskLevel === 'critical') {
+   985→    return 'HIGH CONFIDENCE PHISHING: This email exhibits multiple strong indicators of phishing. Do not click any links or provide any information.';
+   986→  }
+   987→  if (analysis.isPhishing && analysis.riskLevel === 'high') {
+   988→    return 'LIKELY PHISHING: This email shows several phishing indicators. Exercise extreme caution.';
+   989→  }
+   990→  if (analysis.riskLevel === 'medium') {
+   991→    return 'SUSPICIOUS: This email has some concerning characteristics. Verify through alternative channels before taking action.';
+   992→  }
+   993→  if (analysis.riskLevel === 'low') {
+   994→    return 'LOW RISK: Minor concerns noted but no definitive phishing indicators. Stay vigilant.';
+   995→  }
+   996→  return 'APPEARS SAFE: No significant phishing indicators detected. Standard email precautions still apply.';
+   997→}
+   998→
+   999→// ============================================================================
+  1000→// IN-MEMORY DATA STORES
+  1001→// ============================================================================
+  1002→
+  1003→const templatesStore = new Map<string, PhishingTemplate>();
+  1004→const campaignsStore = new Map<string, Campaign>();
+  1005→
+  1006→// Initialize sample template
+  1007→templatesStore.set('tpl-001', {
+  1008→  id: 'tpl-001',
+  1009→  name: 'Password Expiration Notice',
+  1010→  category: 'credential-harvesting',
+  1011→  difficulty: 'medium',
+  1012→  subject: 'Your password expires in 24 hours',
+  1013→  senderName: 'IT Help Desk',
+  1014→  senderEmail: 'it-helpdesk@company-internal.com',
+  1015→  previewText: 'Action required to maintain account access',
+  1016→  bodyHtml: `<!DOCTYPE html><html><head><style>body{font-family:Arial,sans-serif;padding:20px;}.btn{background:#007bff;color:white;padding:12px 24px;text-decoration:none;border-radius:4px}</style></head><body>
+  1017→    <div style="max-width:600px;margin:0 auto;background:#f8f9fa;padding:30px;border-radius:8px">
+  1018→      <h2 style="color:#dc3545">⚠️ Account Security Alert</h2>
+  1019→      <p>Dear Valued Employee,</p>
+  1020→      <p>Your company account password will expire in <strong>24 hours</strong>. To avoid service interruption, you must update your password immediately.</p>
+  1021→      <div style="text-align:center;margin:30px 0">
+  1022→        <a href="http://company-password-reset.com/update" class="btn">Update Password Now</a>
+  1023→      </div>
+  1024→      <p>If you do not update your password, your access to email, VPN, and internal systems will be suspended.</p>
+  1025→      <p style="color:#666;font-size:12px">This is an automated message. Please do not reply.</p>
+  1026→    </div></body></html>`,
+  1027→  indicators: ['Urgency language', 'Threat of consequence', 'Link to external domain', 'Generic greeting'],
+  1028→  tags: ['credential-harvesting', 'spoofed-it', 'external-link'],
+  1029→  usageCount: 47,
+  1030→  successRate: 23.4,
+  1031→  createdAt: '2024-01-15T00:00:00Z',
+  1032→  updatedAt: '2024-11-28T00:00:00Z',
+  1033→});
+  1034→
+  1035→// ============================================================================
+  1036→// API ROUTE HANDLERS
+  1037→// ============================================================================
+  1038→
+  1039→function handleHealth(request: Request): Response {
+  1040→  const requestId = generateRequestId();
+  1041→  return new Response(JSON.stringify(createApiResponse(true, {
+  1042→    status: 'healthy', service: SERVICE_NAME, version: '2.0.0',
+  1043→    uptime: process.uptime(), cacheStats: cache.getStats(),
+  1044→  }, undefined, 'internal', false, requestId)), {
+  1045→    status: 200, headers: { 'Content-Type': 'application/json' },
+  1046→  });
+  1047→}
+  1048→
+  1049→async function handleAnalyzeEmail(request: Request): Promise<Response> {
+  1050→  const requestId = generateRequestId();
+  1051→
+  1052→  try {
+  1053→    const body = await request.json() as {
+  1054→      rawHeaders?: string;
+  1055→      htmlBody?: string;
+  1056→      textBody?: string;
+  1057→      attachments?: Array<{ filename: string; size: number; type?: string }>;
+  1058→    };
+  1059→
+  1060→    if (!body.rawHeaders && !body.htmlBody && !body.textBody) {
+  1061→      return new Response(JSON.stringify(createApiResponse(false, undefined, {
+  1062→        code: 'VALIDATION_ERROR', message: 'At least one of rawHeaders, htmlBody, or textBody is required',
+  1063→      }, 'internal', false, requestId)), { status: 400, headers: { 'Content-Type': 'application/json' } });
+  1064→    }
+  1065→
+  1066→    const result = await analyzeEmail(body);
+  1067→
+  1068→    return new Response(JSON.stringify(createApiResponse(true, result, undefined, 'phishing-analysis-engine', false, requestId)), {
+  1069→      status: 200, headers: { 'Content-Type': 'application/json' },
+  1070→    });
+  1071→  } catch (error) {
+  1072→    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+  1073→      code: 'ANALYSIS_ERROR', message: error instanceof Error ? error.message : 'Analysis failed',
+  1074→    }, 'internal', false, requestId)), { status: 500, headers: { 'Content-Type': 'application/json' } });
+  1075→  }
+  1076→}
+  1077→
+  1078→async function handleGetTemplates(request: Request): Promise<Response> {
+  1079→  const requestId = generateRequestId();
+  1080→  const templates = Array.from(templatesStore.values());
+  1081→
+  1082→  return new Response(JSON.stringify(createApiResponse(true, {
+  1083→    templates,
+  1084→    total: templates.length,
+  1085→    categories: [...new Set(templates.map(t => t.category))],
+  1086→  }, undefined, 'internal', false, requestId)), {
+  1087→    status: 200, headers: { 'Content-Type': 'application/json' },
+  1088→  });
+  1089→}
+  1090→
+  1091→async function handleGetCampaigns(request: Request): Promise<Response> {
+  1092→  const requestId = generateRequestId();
+  1093→  const campaigns = Array.from(campaignsStore.values());
+  1094→
+  1095→  return new Response(JSON.stringify(createApiResponse(true, {
+  1096→    campaigns,
+  1097→    total: campaigns.length,
+  1098→    activeCount: campaigns.filter(c => c.status === 'active').length,
+  1099→  }, undefined, 'internal', false, requestId)), {
+  1100→    status: 200, headers: { 'Content-Type': 'application/json' },
+  1101→  });
+  1102→}
+  1103→
+  1104→async function handleAnalyzeURL(request: Request): Promise<Response> {
+  1105→  const requestId = generateRequestId();
+  1106→  const url = new URL(request.url);
+  1107→  const targetUrl = url.searchParams.get('url');
+  1108→
+  1109→  if (!targetUrl) {
+  1110→    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+  1111→      code: 'VALIDATION_ERROR', message: 'URL parameter is required',
+  1112→    }, 'internal', false, requestId)), { status: 400, headers: { 'Content-Type': 'application/json' } });
+  1113→  }
+  1114→
+  1115→  const result = await analyzeLink(targetUrl);
+  1116→
+  1117→  return new Response(JSON.stringify(createApiResponse(true, result, undefined, 'url-analysis-engine', false, requestId)), {
+  1118→    status: 200, headers: { 'Content-Type': 'application/json' },
+  1119→  });
+  1120→}
+  1121→
+  1122→async function handleDashboard(request: Request): Promise<Response> {
+  1123→  const requestId = generateRequestId();
+  1124→
+  1125→  return new Response(JSON.stringify(createApiResponse(true, {
+  1126→    service: SERVICE_NAME,
+  1127→    version: '2.0.0',
+  1128→    generatedAt: new Date().toISOString(),
+  1129→    summary: {
+  1130→      templatesAvailable: templatesStore.size,
+  1131→      campaignsTotal: campaignsStore.size,
+  1132→      campaignsActive: Array.from(campaignsStore.values()).filter(c => c.status === 'active').length,
+  1133→      avgSuccessRate: Array.from(templatesStore.values()).reduce((sum, t) => sum + t.successRate, 0) / Math.max(1, templatesStore.size),
+  1134→    },
+  1135→    apiEndpoints: [
+  1136→      { path: '/api/analyze/email', method: 'POST', description: 'Full email phishing analysis' },
+  1137→      { path: '/api/analyze/url', method: 'GET', description: 'Analyze URL for phishing indicators' },
+  1138→      { path: '/api/templates', method: 'GET', description: 'List phishing simulation templates' },
+  1139→      { path: '/api/campaigns', method: 'GET', description: 'List phishing campaigns' },
+  1140→    ],
+  1141→  }, undefined, 'composite', false, requestId)), {
+  1142→    status: 200, headers: { 'Content-Type': 'application/json' },
+  1143→  });
+  1144→}
+  1145→
+  1146→function handleClearCache(request: Request): Response {
+  1147→  const requestId = generateRequestId();
+  1148→  cache.clear();
+  1149→  return new Response(JSON.stringify(createApiResponse(true, { cleared: true }), undefined, 'internal', false, requestId)), {
+  1150→    status: 200, headers: { 'Content-Type': 'application/json' },
+  1151→  };
+  1152→}
+  1153→
+  1154→// ============================================================================
+  1155→// SERVER SETUP
+  1156→// ============================================================================
+  1157→
+  1158→const server = serve({
+  1159→  port: PORT,
+  1160→  async fetch(request: Request): Promise<Response> {
+  1161→    const url = new URL(request.url);
+  1162→    const path = url.pathname;
+  1163→    const method = request.method;
+  1164→
+  1165→    const corsHeaders: Record<string, string> = {
+  1166→      'Access-Control-Allow-Origin': '*',
+  1167→      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  1168→      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  1169→    };
+  1170→
+  1171→    if (method === 'OPTIONS') {
+  1172→      return new Response(null, { status: 204, headers: corsHeaders });
+  1173→    }
+  1174→
+  1175→    try {
+  1176→      if ((path === '/' || path === '/health') && method === 'GET') return handleHealth(request);
+  1177→      if (path === '/api/dashboard' && method === 'GET') return await handleDashboard(request);
+  1178→
+  1179→      // Analysis endpoints
+  1180→      if (path === '/api/analyze/email' && method === 'POST') return await handleAnalyzeEmail(request);
+  1181→      if (path === '/api/analyze/url' && method === 'GET') return await handleAnalyzeURL(request);
+  1182→
+  1183→      // Management endpoints
+  1184→      if (path === '/api/templates' && method === 'GET') return await handleGetTemplates(request);
+  1185→      if (path === '/api/campaigns' && method === 'GET') return await handleGetCampaigns(request);
+  1186→
+  1187→      // Cache
+  1188→      if (path === '/api/cache/clear' && method === 'POST') return handleClearCache(request);
+  1189→
+  1190→      return new Response(JSON.stringify(createApiResponse(false, undefined, {
+  1191→        code: 'NOT_FOUND', message: `Endpoint not found: ${method} ${path}`,
+  1192→      }, 'internal', false, generateRequestId())), {
+  1193→        status: 404, headers: { 'Content-Type': 'application/json', ...corsHeaders },
+  1194→      });
+  1195→    } catch (error) {
+  1196→      logger.error('Unhandled error', error instanceof Error ? error : undefined, { path, method });
+  1197→      return new Response(JSON.stringify(createApiResponse(false, undefined, {
+  1198→        code: 'INTERNAL_ERROR', message: 'An unexpected error occurred',
+  1199→      }, 'internal', false, generateRequestId())), {
+  1200→        status: 500, headers: { 'Content-Type': 'application/json', ...corsHeaders },
+  1201→      });
+  1202→    }
+  1203→  },
+  1204→});
+  1205→
+  1206→logger.info(`${SERVICE_NAME} service started`, { port: PORT, version: '2.0.0' });
+  1207→console.log(`[PhishingSimulator] Service running on http://localhost:${PORT}`);
+  1208→
+  1209→export { server, cache, logger as serviceLogger, analyzeEmail, analyzeLink, parseEmailHeaders };
+  1210→

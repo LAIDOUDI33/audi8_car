@@ -334,8 +334,8 @@ const SIGMA_RULES: SigmaRule[] = [
     logsource: { category: 'process_creation', product: 'windows', service: 'powershell' },
     detection: {
       selection: {
-        Image|contains: ['powershell.exe'],
-        CommandLine|contains: [
+        'Image|contains': ['powershell.exe'],
+        'CommandLine|contains': [
           '-encodedcommand', '-enc ', '-noprofile', '-windowstyle hidden',
           'DownloadString', 'DownloadFile', 'FromBase64String',
           '[Convert]::FromBase64String', 'IEX(', 'Invoke-Expression'
@@ -360,11 +360,11 @@ const SIGMA_RULES: SigmaRule[] = [
     logsource: { category: 'process_creation', product: 'windows' },
     detection: {
       selection_word: {
-        ParentImage|endswith: [
+        'ParentImage|endswith': [
           '\\winword.exe', '\\excel.exe', '\\powerpnt.exe', '\\outlook.exe',
           '\\visio.exe', '\\mspub.exe', '\\winproj.exe'
         ],
-        Image|endswith: [
+        'Image|endswith': [
           'cmd.exe', 'powershell.exe', 'wscript.exe', 'cscript.exe',
           'mshta.exe', 'regsvr32.exe', 'rundll32.exe', 'certutil.exe'
         ],
@@ -387,8 +387,8 @@ const SIGMA_RULES: SigmaRule[] = [
     logsource: { category: 'process_access', product: 'windows' },
     detection: {
       selection: {
-        TargetProcess|contains: 'lsass.exe',
-        GrantedAccess|contains: ['0x1010', '0x143A', '0x1010', '0x143a', '0xffff'],
+        'TargetProcess|contains': 'lsass.exe',
+        'GrantedAccess|contains': ['0x1010', '0x143A', '0x1010', '0x143a', '0xffff'],
       },
       condition: 'selection',
     },

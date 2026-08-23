@@ -1,0 +1,636 @@
+  1001→    recommendedActions.push('Verify no DDoS attack in progress');
+  1002→  }
+  1003→  if (anomalyType === 'sustained' || anomalyType === 'periodic') {
+  1004→    recommendedActions.push('Identify the process/connection responsible');
+  1005→    recommendedActions.push('Check for scheduled tasks matching the pattern');
+  1006→  }
+  1007→  recommendedActions.push('Establish bandwidth baseline for future comparison');
+  1008→
+  1009→  return {
+  1010→    baselineBandwidth: Math.round(baselineBandwidth),
+  1011→    currentBandwidth: Math.round(currentBandwidth),
+  1012→    anomalyScore: Math.round(anomalyScore),
+  1013→    anomalyType,
+  1014→    affectedProtocols,
+  1015→    timeSeriesData: sorted,
+  1016→    statisticalAnalysis: {
+  1017→      mean: Math.round(mean),
+  1018→      stdDev: Math.round(stdDev),
+  1019→      zScore: Math.round(zScore * 100) / 100,
+  1020→      percentile: Math.round(percentile)
+  1021→    },
+  1022→    possibleCauses,
+  1023→    recommendedActions
+  1024→  };
+  1025→}
+  1026→
+  1027→/**
+  1028→ * Protocol Mismatch Detection
+  1029→ */
+  1030→function detectProtocolMismatches(
+  1031→  flows: Array<{ protocol: string; srcPort: number; dstPort: number; payloadPattern?: string }>
+  1032→): ProtocolMismatchDetection {
+  1033→  const mismatches: ProtocolMismatch[] = [];
+  1034→  const analysisDetails: MismatchDetail[] = [];
+  1035→
+  1036→  // Known protocol-port mappings
+  1037→  const expectedMappings: Record<number, { protocol: string; description: string }> = {
+  1038→    80: { protocol: 'HTTP', description: 'Web traffic' },
+  1039→    443: { protocol: 'HTTPS/TLS', description: 'Encrypted web traffic' },
+  1040→    22: { protocol: 'SSH', description: 'Secure shell' },
+  1041→    53: { protocol: 'DNS', description: 'Domain resolution' },
+  1042→    123: { protocol: 'NTP', description: 'Time synchronization' },
+  1043→    161: { protocol: 'SNMP', description: 'Network management' },
+  1044→    445: { protocol: 'SMB', description: 'Windows sharing' },
+  1045→    3389: { protocol: 'RDP', description: 'Remote desktop' },
+  1046→    21: { protocol: 'FTP', description: 'File transfer' },
+  1047→    25: { protocol: 'SMTP', description: 'Email sending' },
+  1048→    110: { protocol: 'POP3', description: 'Email retrieval' },
+  1049→    143: { protocol: 'IMAP', description: 'Email access' },
+  1050→    993: { protocol: 'IMAPS', description: 'Secure IMAP' },
+  1051→    995: { protocol: 'POP3S', description: 'Secure POP3' }
+  1052→  };
+  1053→
+  1054→  flows.forEach(flow => {
+  1055→    const expected = expectedMappings[flow.dstPort];
+  1056→    
+  1057→    if (expected && flow.protocol !== expected.protocol) {
+  1058→      const mismatchType: ProtocolMismatch['mismatchType'] = 
+  1059→        [80, 8080].includes(flow.dstPort) ? 'protocol-tunneling' :
+  1060→        flow.dstPort === 53 ? 'dns-tunneling' :
+  1061→        flow.dstPort === 22 ? 'ssh-tunneling' :
+  1062→        'encapsulation';
+  1063→
+  1064→      const severity: ProtocolMismatch['severity'] =
+  1065→        (flow.dstPort === 53 && flow.protocol !== 'DNS') ? 'danger' :
+  1066→        (flow.dstPort === 443 && !['HTTPS', 'TLS', 'TCP'].includes(flow.protocol)) ? 'warning' :
+  1067→        'warning';
+  1068→
+  1069→      const likelihood = flow.dstPort === 53 ? 85 :
+  1070→                        flow.dstPort === 80 && flow.protocol !== 'HTTP' ? 70 :
+  1071→                        50;
+  1072→
+  1073→      mismatches.push({
+  1074→        outerProtocol: expected.protocol,
+  1075→        innerProtocol: flow.protocol,
+  1076→        mismatchType,
+  1077→        severity,
+  1078→        description: `${flow.protocol} traffic detected on port ${flow.dstPort} (expected ${expected.protocol})`,
+  1079→        likelihood
+  1080→      });
+  1081→
+  1082→      analysisDetails.push({
+  1083→        observation: `Protocol mismatch on port ${flow.dstPort}`,
+  1084→        normalBehavior: `Port ${flow.dstPort} should carry ${expected.protocol} (${expected.description})`,
+  1085→        observedBehavior: `Detected ${flow.protocol} traffic instead`,
+  1086→        riskFactor: likelihood / 100
+  1087→      });
+  1088→    }
+  1089→
+  1090→    // Check for unusual port combinations that suggest tunneling
+  1091→    if (flow.srcPort === flow.dstPort && flow.dstPort > 1024) {
+  1092→      // Same source and dest port on high port range could indicate peer-to-peer or tunnel
+  1093→      if (!mismatches.find(m => m.outerProtocol === `port-${flow.dstPort}`)) {
+  1094→        mismatches.push({
+  1095→          outerProtocol: `port-${flow.dstPort}`,
+  1096→          innerProtocol: flow.protocol,
+  1097→          mismatchType: 'unusual-combination',
+  1098→          severity: 'info',
+  1099→          description: `Symmetric port usage (${flow.dstPort}<->${flow.dstPort}) may indicate P2P or tunnel`,
+  1100→          likelihood: 40
+  1101→        });
+  1102→      }
+  1103→    }
+  1104→  });
+  1105→
+  1106→  // Overall risk assessment
+  1107→  const dangerCount = mismatches.filter(m => m.severity === 'danger').length;
+  1108→  const warningCount = mismatches.filter(m => m.severity === 'warning').length;
+  1109→  
+  1110→  const overallRisk: ProtocolMismatchDetection['overallRisk'] =
+  1111→    dangerCount > 0 ? 'critical' :
+  1112→    warningCount > 2 ? 'high' :
+  1113→    warningCount > 0 ? 'medium' :
+  1114→    mismatches.length > 0 ? 'low' : 'low';
+  1115→
+  1116→  // Recommendations
+  1117→  const recommendations: string[] = [];
+  1118→  if (overallRisk === 'critical') {
+  1119→    recommendations.push('URGENT: Investigate potential tunneling on critical ports');
+  1120→    recommendations.push('Block non-standard protocols on well-known ports at firewall');
+  1121→  }
+  1122→  if (mismatches.some(m => m.mismatchType === 'dns-tunneling')) {
+  1123→    recommendations.push('Enable deep packet inspection for DNS traffic');
+  1124→    recommendations.push('Monitor for DNS tunneling indicators');
+  1125→  }
+  1126→  recommendations.push('Implement application-layer firewalls for protocol validation');
+  1127→
+  1128→  return {
+  1129→    mismatches,
+  1130→    overallRisk,
+  1131→    analysisDetails,
+  1132→    recommendations
+  1133→  };
+  1134→}
+  1135→
+  1136→/**
+  1137→ * Tunnel Endpoint Analysis
+  1138→ */
+  1139→function analyzeTunnelEndpoints(
+  1140→  connectionLogs: Array<{
+  1141→    timestamp: Date;
+  1142→    srcIp: string;
+  1143→    dstIp: string;
+  1144→    srcPort: number;
+  1145→    dstPort: number;
+  1146→    bytesSent: number;
+  1147→    bytesReceived: number;
+  1148→    protocol: string;
+  1149→  }>
+  1150→): TunnelEndpointAnalysis {
+  1151→  // Extract and analyze endpoints
+  1152→  const endpointMap: Map<string, AnalyzedEndpoint> = new Map();
+  1153→
+  1154→  connectionLogs.forEach(log => {
+  1155→    // Source endpoint
+  1156→    const srcKey = log.srcIp;
+  1157→    if (!endpointMap.has(srcKey)) {
+  1158→      endpointMap.set(srcKey, {
+  1159→        address: srcIp,
+  1160→        role: 'client',
+  1161→        firstSeen: log.timestamp,
+  1162→        lastSeen: log.timestamp,
+  1163→        connectionCount: 0,
+  1164→        totalBytesTransferred: 0,
+  1165→        protocolsUsed: [],
+  1166→        suspiciousIndicators: [],
+  1167→        riskScore: 0
+  1168→      });
+  1169→    }
+  1170→    const srcEndpoint = endpointMap.get(srcKey)!;
+  1171→    srcEndpoint.connectionCount++;
+  1172→    srcEndpoint.totalBytesTransferred += log.bytesSent + log.bytesReceived;
+  1173→    srcEndpoint.lastSeen = log.timestamp;
+  1174→    if (!srcEndpoint.protocolsUsed.includes(log.protocol)) {
+  1175→      srcEndpoint.protocolsUsed.push(log.protocol);
+  1176→    }
+  1177→
+  1178→    // Destination endpoint
+  1179→    const dstKey = log.dstIp;
+  1180→    if (!endpointMap.has(dstKey)) {
+  1181→      endpointMap.set(dstKey, {
+  1182→        address: dstIp,
+  1183→        role: 'server',
+  1184→        firstSeen: log.timestamp,
+  1185→        lastSeen: log.timestamp,
+  1186→        connectionCount: 0,
+  1187→        totalBytesTransferred: 0,
+  1188→        protocolsUsed: [],
+  1189→        suspiciousIndicators: [],
+  1190→        riskScore: 0
+  1191→      });
+  1192→    }
+  1193→    const dstEndpoint = endpointMap.get(dstKey)!;
+  1194→    dstEndpoint.connectionCount++;
+  1195→    dstEndpoint.totalBytesTransferred += log.bytesReceived + log.bytesSent;
+  1196→    dstEndpoint.lastSeen = log.timestamp;
+  1197→    if (!dstEndpoint.protocolsUsed.includes(log.protocol)) {
+  1198→      dstEndpoint.protocolsUsed.push(log.protocol);
+  1199→    }
+  1200→  });
+  1201→
+  1202→  // Analyze each endpoint for suspicious behavior
+  1203→  const endpoints: AnalyzedEndpoint[] = Array.from(endpointMap.values()).map(endpoint => {
+  1204→    // Risk scoring
+  1205→    let riskScore = 0;
+  1206→    
+  1207→    // High data transfer
+  1208→    if (endpoint.totalBytesTransferred > 104857600) { // 100MB
+  1209→      riskScore += 30;
+  1210→      endpoint.suspiciousIndicators.push('High volume data transfer (>100MB)');
+  1211→    }
+  1212→    
+  1213→    // Many connections
+  1214→    if (endpoint.connectionCount > 1000) {
+  1215→      riskScore += 20;
+  1216→      endpoint.suspiciousIndicators.push('Unusually high connection count');
+  1217→    }
+  1218→    
+  1219→    // Multiple protocols (could be scanning or multi-protocol tunnel)
+  1220→    if (endpoint.protocolsUsed.length > 5) {
+  1221→      riskScore += 15;
+  1222→      endpoint.suspiciousIndicators.push('Multiple diverse protocols used');
+  1223→    }
+  1224→    
+  1225→    // Long duration connections
+  1226→    const durationHours = (endpoint.lastSeen.getTime() - endpoint.firstSeen.getTime()) / (1000 * 60 * 60);
+  1227→    if (durationHours > 24 && endpoint.connectionCount > 100) {
+  1228→      riskScore += 15;
+  1229→      endpoint.suspiciousIndicators.push('Long-lived high-activity endpoint');
+  1230→    }
+  1231→
+  1232→    // Determine role more accurately
+  1233→    if (endpoint.protocolsUsed.includes('DNS')) {
+  1234→      endpoint.role = endpoint.address.match(/^\d+\.\d+\.\d+\.\d+$/) ? 'server' : 'relay';
+  1235→    }
+  1236→
+  1237→    endpoint.riskScore = Math.min(100, riskScore);
+  1238→    return endpoint;
+  1239→  });
+  1240→
+  1241→  // Identify communication patterns
+  1242→  const patterns: CommunicationPattern[] = [];
+  1243→  
+  1244→  // Check for regular timing
+  1245→  if (connectionLogs.length > 10) {
+  1246→    const intervals: number[] = [];
+  1247→    for (let i = 1; i < Math.min(connectionLogs.length, 50); i++) {
+  1248→      intervals.push(connectionLogs[i].timestamp.getTime() - connectionLogs[i-1].timestamp.getTime());
+  1249→    }
+  1250→    
+  1251→    if (intervals.length > 5) {
+  1252→      const avgInterval = intervals.reduce((a, b) => a + b, 0) / intervals.length;
+  1253→      const variance = intervals.reduce((s, i) => s + Math.pow(i - avgInterval, 2), 0) / intervals.length;
+  1254→      const cv = Math.sqrt(variance) / avgInterval;
+  1255→      
+  1256→      patterns.push({
+  1257→        pattern: 'connection-timing',
+  1258→        frequency: 1000 / (avgInterval / 1000), // per second
+  1259→        regularity: Math.max(0, 1 - cv),
+  1260→        sizeConsistency: 0.5, // Would need deeper analysis
+  1261→        timingAnomalies: intervals.filter(i => Math.abs(i - avgInterval) > avgInterval * 3).length,
+  1262→        interpretation: cv < 0.3 ? 'Highly regular timing suggests automated/tunneled traffic' : 'Normal variation in timing'
+  1263→      });
+  1264→    }
+  1265→  }
+  1266→
+  1267→  // Build timeline
+  1268→  const timeline: TimelineEntry[] = connectionLogs.slice(0, 50).map(log => ({
+  1269→    timestamp: log.timestamp,
+  1270→    event: `${log.protocol} connection`,
+  1271→    source: log.srcIp,
+  1272→    destination: log.dstIp,
+  1273→    details: `${log.srcPort}->${log.dstPort} (${formatBytes(log.bytesSent + log.bytesReceived)})`,
+  1274→    bytesTransferred: log.bytesSent + log.bytesReceived
+  1275→  }));
+  1276→
+  1277→  // Attribution hints
+  1278→  const attributionHints: AttributionHint[] = [];
+  1279→  const highRiskEndpoints = endpoints.filter(e => e.riskScore > 50);
+  1280→  
+  1281→  highRiskEndpoints.forEach(ep => {
+  1282→    // Infrastructure hints
+  1283→    if (ep.connectionCount > 500) {
+  1284→      attributionHints.push({
+  1285→        category: 'infrastructure',
+  1286→        hint: 'High-activity endpoint may be server or relay node',
+  1287→        confidence: 70,
+  1288→        supportingEvidence: [`${ep.connectionCount} connections observed`]
+  1289→      });
+  1290→    }
+  1291→    
+  1292→    // Behavioral hints
+  1293→    if (ep.protocolsUsed.includes('DNS') && ep.protocolsUsed.includes('ICMP')) {
+  1294→      attributionHints.push({
+  1295→        category: 'behavioral',
+  1296→        hint: 'Multi-protocol usage consistent with tunneling tools',
+  1297→        confidence: 60,
+  1298→        supportingEvidence: [`Protocols used: ${ep.protocolsUsed.join(', ')}`]
+  1299→      });
+  1300→    }
+  1301→  });
+  1302→
+  1303→  // Findings summary
+  1304→  const findings: string[] = [];
+  1305→  const veryHighRisk = endpoints.filter(e => e.riskScore > 75);
+  1306→  const highRisk = endpoints.filter(e => e.riskScore > 50 && e.riskScore <= 75);
+  1307→  
+  1308→  if (veryHighRisk.length > 0) {
+  1309→    findings.push(`${veryHighRisk.length} endpoint(s) with very high risk score (>75)`);
+  1310→  }
+  1311→  if (highRisk.length > 0) {
+  1312→    findings.push(`${highRisk.length} endpoint(s) with elevated risk score (50-75)`);
+  1313→  }
+  1314→  if (patterns.some(p => p.regularity > 0.8)) {
+  1315→    findings.push('Highly regular communication patterns detected (possible automation)');
+  1316→  }
+  1317→  if (findings.length === 0) {
+  1318→    findings.push('No significant anomalies detected in analyzed endpoints');
+  1319→  }
+  1320→
+  1321→  return {
+  1322→    endpoints,
+  1323→    communicationPatterns: patterns,
+  1324→    timelineReconstruction: timeline,
+  1325→    attributionHints,
+  1326→    findings
+  1327→  };
+  1328→}
+  1329→
+  1330→function formatBytes(bytes: number): string {
+  1331→  if (bytes < 1024) return `${bytes} B`;
+  1332→  if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
+  1333→  if (bytes < 1073741824) return `${(bytes / 1048576).toFixed(1)} MB`;
+  1334→  return `${(bytes / 1073741824).toFixed(1)} GB`;
+  1335→}
+  1336→
+  1337→// ============================================================================
+  1338→// Existing Module Classes (kept for compatibility)
+  1339→// ============================================================================
+  1340→
+  1341→class DNSTunnelingModule {
+  1342→  private static readonly MAX_LABEL_LENGTH = 63;
+  1343→  private static readonly BASE32_ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567';
+  1344→
+  1345→  static encode(data: string, config: DNSTunnelConfig): { queries: string[]; totalChunks: number; encodedSize: number } {
+  1346→    let encoded: string;
+  1347→    
+  1348→    switch (config.encoding) {
+  1349→      case 'base32': encoded = this.toBase32(data); break;
+  1350→      case 'base64': encoded = Buffer.from(data).toString('base64').replace(/[=+/]/g, c => c === '=' ? '' : c === '+' ? '-' : '_'); break;
+  1351→      case 'hex': encoded = Buffer.from(data).toString('hex'); break;
+  1352→      case 'binary': encoded = data.split('').map(c => c.charCodeAt(0).toString(2).padStart(8, '0')).join(''); break;
+  1353→      default: encoded = this.toBase32(data);
+  1354→    }
+  1355→
+  1356→    const chunkSize = config.chunkSize || this.MAX_LABEL_LENGTH - 10;
+  1357→    const chunks: string[] = [];
+  1358→    
+  1359→    for (let i = 0; i < encoded.length; i += chunkSize) {
+  1360→      const chunk = encoded.substring(i, i + chunkSize);
+  1361→      const seqNum = String(i / chunkSize).padStart(4, '0');
+  1362→      const prefix = config.prefix || 'exfil';
+  1363→      chunks.push(`${prefix}.${seqNum}.${chunk}.${config.domain}`);
+  1364→    }
+  1365→
+  1366→    return { queries: chunks, totalChunks: chunks.length, encodedSize: encoded.length };
+  1367→  }
+  1368→
+  1369→  private static toBase32(data: string): string {
+  1370→    const bytes = Buffer.from(data);
+  1371→    const alphabet = this.BASE32_ALPHABET;
+  1372→    let result = '';
+  1373→    let bits = 0;
+  1374→    let buffer = 0;
+  1375→
+  1376→    for (const byte of bytes) {
+  1377→      buffer = (buffer << 8) | byte;
+  1378→      bits += 8;
+  1379→      while (bits >= 5) {
+  1380→        bits -= 5;
+  1381→        result += alphabet[(buffer >> bits) & 31];
+  1382→      }
+  1383→    }
+  1384→    if (bits > 0) result += alphabet[(buffer << (5 - bits)) & 31];
+  1385→    return result;
+  1386→  }
+  1387→
+  1388→  static decode(queries: string[], config: DNSTunnelConfig): { data: string; decodedSize: number; errors: string[] } {
+  1389→    const errors: string[] = [];
+  1390→    const chunks: Array<{ seq: number; data: string }> = [];
+  1391→    const prefix = config.prefix || 'exfil';
+  1392→
+  1393→    queries.forEach(query => {
+  1394→      try {
+  1395→        const parts = query.toLowerCase().split('.');
+  1396→        if (parts[0] !== prefix) { errors.push(`Invalid prefix: ${query}`); return; }
+  1397→        const seq = parseInt(parts[1], 10);
+  1398→        if (isNaN(seq)) { errors.push(`Invalid sequence: ${query}`); return; }
+  1399→        chunks.push({ seq, data: parts.slice(2).join('') });
+  1400→      } catch (e) { errors.push(`Parse error: ${query}`); }
+  1401→    });
+  1402→
+  1403→    chunks.sort((a, b) => a.seq - b.seq);
+  1404→    let encoded = chunks.map(c => c.data).join('');
+  1405→    
+  1406→    let decoded: string;
+  1407→    switch (config.encoding) {
+  1408→      case 'hex': decoded = Buffer.from(encoded, 'hex').toString('utf-8'); break;
+  1409→      case 'base64': decoded = Buffer.from(encoded.replace(/[-_]/g, c => c === '-' ? '+' : '/') + '='.repeat((4 - encoded.length % 4) % 4), 'base64').toString(); break;
+  1410→      default: decoded = encoded;
+  1411→    }
+  1412→
+  1413→    return { data: decoded, decodedSize: decoded.length, errors };
+  1414→  }
+  1415→
+  1416→  static simulate(config: { dataSize: number; domain: string; encoding: string }): { simulationId: string; duration: number; totalQueries: number; detectionRisk: string; indicators: string[] } {
+  1417→    const testData = randomBytes(config.dataSize).toString('hex').substring(0, config.dataSize);
+  1418→    const encoded = this.encode(testData, { domain: config.domain, encoding: config.encoding as any, maxLabelLength: 63, chunkSize: 50 });
+  1419→    const avgQueryLength = encoded.queries.reduce((s, q) => s + q.length, 0) / encoded.queries.length;
+  1420→    
+  1421→    return {
+  1422→      simulationId: `DNS-SIM-${Date.now()}`,
+  1423→      duration: Math.round(encoded.totalQueries * 0.1),
+  1424→      totalQueries: encoded.totalQueries,
+  1425→      detectionRisk: avgQueryLength > 40 ? 'HIGH' : avgQueryLength > 25 ? 'MEDIUM' : 'LOW',
+  1426→      indicators: avgQueryLength > 40 ? ['Long query names', 'Encoded data patterns'] : avgQueryLength > 25 ? ['Above-average query length'] : []
+  1427→    };
+  1428→  }
+  1429→
+  1430→  static checkDGA(domain: string): { isDGA: boolean; confidence: number; score: number } {
+  1431→    const label = domain.split('.')[0].toLowerCase();
+  1432→    let score = 0;
+  1433→    if (label.length > 15) score += 15;
+  1434→    if (label.length < 4) score += 10;
+  1435→    if (/[0-9]{3,}/.test(label)) score += 20;
+  1436→    if (/[aeiou]/g.test(label) && label.replace(/[aeiou]/g, '').length / label.length > 0.7) score += 15;
+  1437→    const uniqueChars = new Set(label).size;
+  1438→    if (uniqueChars > label.length * 0.6) score += 10;
+  1439→    return { isDGA: score > 40, confidence: Math.min(score, 95), score };
+  1440→  }
+  1441→}
+  1442→
+  1443→class ICMPTunnelingModule {
+  1444→  static encode(data: string, config: ICMPTunnelConfig): { packets: Array<{ payload: string; size: number }>; totalPackets: number } {
+  1445→    let encoded = data;
+  1446→    if (config.encoding === 'base64') encoded = Buffer.from(data).toString('base64');
+  1447→    else if (config.encoding === 'xor') encoded = Buffer.from(data).map(b => b ^ (config.xorKey || 0xFF)).toString('binary');
+  1448→    
+  1449→    const chunkSize = config.payloadSize - 28; // IP+ICMP header overhead
+  1450→    const packets = [];
+  1451→    for (let i = 0; i < encoded.length; i += chunkSize) {
+  1452→      packets.push({ payload: encoded.substring(i, i + chunkSize), size: Math.min(chunkSize, encoded.length - i) + 28 });
+  1453→    }
+  1454→    return { packets, totalPackets: packets.length };
+  1455→  }
+  1456→
+  1457→  static detect(patterns: TrafficPattern[]): DetectionResult[] {
+  1458→    const results: DetectionResult[] = [];
+  1459→    const icmpPackets = patterns.filter(p => p.protocol === 'ICMP');
+  1460→    if (icmpPackets.length > 50) results.push({ type: 'icmp-volume', severity: 'medium', confidence: 60, description: 'High ICMP volume', indicators: [`${icmpPackets.length} ICMP packets`], recommendation: 'Investigate ICMP tunnel possibility' });
+  1461→    const largeIcmp = icmpPackets.filter(p => p.dataSize > 500);
+  1462→    if (largeIcmp.length > 5) results.push({ type: 'icmp-large-payload', severity: 'high', confidence: 75, description: 'Oversized ICMP payloads', indicators: [`${largeIcmp.length} large payloads`], recommendation: 'Classic ICMP tunnel indicator' });
+  1463→    return results;
+  1464→  }
+  1465→}
+  1466→
+  1467→// ============================================================================
+  1468→// HTTP Server
+  1469→// ============================================================================
+  1470→
+  1471→console.log(`[tunneling-suite] Starting service on port ${PORT}...`);
+  1472→
+  1473→const server = Bun.serve({
+  1474→  port: PORT,
+  1475→  async fetch(req: Request): Promise<Response> {
+  1476→    const url = new URL(req.url);
+  1477→    const corsHeaders = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Content-Type': 'application/json' };
+  1478→    if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders });
+  1479→
+  1480→    try {
+  1481→      if ((url.pathname === '/health' || url.pathname === '/') && req.method === 'GET') {
+  1482→        return Response.json({ status: 'ok', service: 'SECURITI Tunneling Suite', version: '2.0.0', mode: 'REAL IMPLEMENTATION', features: ['Real Tunnel Protocol Detection', 'Encrypted Tunnel Identification', 'Covert Channel Detection', 'Bandwidth Anomaly Analysis', 'Protocol Mismatch Detection', 'Tunnel Endpoint Analysis'] }, { headers: corsHeaders });
+  1483→      }
+  1484→
+  1485→      // Legacy DNS endpoints
+  1486→      if (url.pathname === '/api/dns/encode' && req.method === 'POST') {
+  1487→        const body = await req.json();
+  1488→        return Response.json({ success: true, data: DNSTunnelingModule.encode(body.data, body.config) }, { headers: corsHeaders });
+  1489→      }
+  1490→      if (url.pathname === '/api/dns/decode' && req.method === 'POST') {
+  1491→        const body = await req.json();
+  1492→        return Response.json({ success: true, data: DNSTunnelingModule.decode(body.queries, body.config) }, { headers: corsHeaders });
+  1493→      }
+  1494→      if (url.pathname === '/api/dns/simulate' && req.method === 'POST') {
+  1495→        const body = await req.json();
+  1496→        return Response.json({ success: true, data: DNSTunnelingModule.simulate(body) }, { headers: corsHeaders });
+  1497→      }
+  1498→      if (url.pathname === '/api/dns/check-dga' && req.method === 'POST') {
+  1499→        const body = await req.json();
+  1500→        return Response.json({ success: true, data: DNSTunnelingModule.checkDGA(body.domain) }, { headers: corsHeaders });
+  1501→      }
+  1502→
+  1503→      // Legacy ICMP endpoints
+  1504→      if (url.pathname === '/api/icmp/encode' && req.method === 'POST') {
+  1505→        const body = await req.json();
+  1506→        return Response.json({ success: true, data: ICMPTunnelingModule.encode(body.data, body.config) }, { headers: corsHeaders });
+  1507→      }
+  1508→      if (url.pathname === '/api/icmp/detect' && req.method === 'POST') {
+  1509→        const body = await req.json();
+  1510→        return Response.json({ success: true, data: ICMPTunnelingModule.detect(body.patterns) }, { headers: corsHeaders });
+  1511→      }
+  1512→
+  1513→      // ===== NEW: Real Detection APIs =====
+  1514→
+  1515→      // Tunnel Protocol Detection
+  1516→      if (url.pathname === '/api/detect/tunnel' && req.method === 'POST') {
+  1517→        const body = await req.json();
+  1518→        const result = detectTunnelProtocol(body.trafficSamples || [], body.context);
+  1519→        return Response.json({ success: true, data: result }, { headers: corsHeaders });
+  1520→      }
+  1521→
+  1522→      // Encrypted Tunnel Analysis
+  1523→      if (url.pathname === '/api/analyze/encrypted' && req.method === 'POST') {
+  1524→        const body = await req.json();
+  1525→        const result = identifyEncryptedTunnel(body.connectionInfo);
+  1526→        return Response.json({ success: true, data: result }, { headers: corsHeaders });
+  1527→      }
+  1528→
+  1529→      // Covert Channel Detection
+  1530→      if (url.pathname === '/api/detect/covert-channels' && req.method === 'POST') {
+  1531→        const body = await req.json();
+  1532→        const result = detectCovertChannels(body.networkFlows || []);
+  1533→        return Response.json({ success: true, data: result }, { headers: corsHeaders });
+  1534→      }
+  1535→
+  1536→      // Bandwidth Anomaly Analysis
+  1537→      if (url.pathname === '/api/analyze/bandwidth-anomalies' && req.method === 'POST') {
+  1538→        const body = await req.json();
+  1539→        const result = analyzeBandwidthAnomalies(body.timeSeriesData || []);
+  1540→        return Response.json({ success: true, data: result }, { headers: corsHeaders });
+  1541→      }
+  1542→
+  1543→      // Protocol Mismatch Detection
+  1544→      if (url.pathname === '/api/detect/protocol-mismatches' && req.method === 'POST') {
+  1545→        const body = await req.json();
+  1546→        const result = detectProtocolMismatches(body.flows || []);
+  1547→        return Response.json({ success: true, data: result }, { headers: corsHeaders });
+  1548→      }
+  1549→
+  1550→      // Tunnel Endpoint Analysis
+  1551→      if (url.pathname === '/api/analyze/endpoints' && req.method === 'POST') {
+  1552→        const body = await req.json();
+  1553→        const result = analyzeTunnelEndpoints(body.connectionLogs || []);
+  1554→        return Response.json({ success: true, data: result }, { headers: corsHeaders });
+  1555→      }
+  1556→
+  1557→      // Comprehensive Security Assessment
+  1558→      if (url.pathname === '/api/security-assessment' && req.method === 'POST') {
+  1559→        const body = await req.json();
+  1560→        
+  1561→        const tunnelResult = detectTunnelProtocol(body.trafficSamples || []);
+  1562→        const encryptedResult = identifyEncryptedTunnel(body.connectionInfo || {});
+  1563→        const covertResult = detectCovertChannels(body.networkFlows || []);
+  1564→        const bandwidthResult = analyzeBandwidthAnomalies(body.timeSeriesData || []);
+  1565→        const mismatchResult = detectProtocolMismatches(body.flows || []);
+  1566→        const endpointResult = analyzeTunnelEndpoints(body.connectionLogs || []);
+  1567→
+  1568→        const overallScore = Math.round(
+  1569→          (tunnelResult.confidence > 70 ? 70 - tunnelResult.confidence : 70) * 0.2 +
+  1570→          (encryptedResult.hasEncryption && encryptedResult.bypassPossible ? 50 : 80) * 0.15 +
+  1571→          (100 - covertResult.overallRiskScore) * 0.2 +
+  1572→          (100 - bandwidthResult.anomalyScore) * 0.2 +
+  1573→          (mismatchResult.overallRisk === 'low' ? 100 : mismatchResult.overallRisk === 'medium' ? 70 : 40) * 0.15 +
+  1574→          (100 - (endpointResult.endpoints.reduce((max, e) => Math.max(max, e.riskScore), 0))) * 0.1
+  1575→        );
+  1576→
+  1577→        return Response.json({
+  1578→          success: true,
+  1579→          data: {
+  1580→            overallSecurityScore: overallScore,
+  1581→            assessmentTimestamp: new Date().toISOString(),
+  1582→            components: {
+  1583→              tunnelDetection: { detected: !!tunnelResult.tunnelType, type: tunnelResult.tunnelType, confidence: tunnelResult.confidence },
+  1584→              encryptedTunnel: { hasEncryption: encryptedResult.hasEncryption, type: encryptedResult.encryptionType, strength: encryptedResult.encryptionStrength, bypassPossible: encryptedResult.bypassPossible },
+  1585→              covertChannels: { channelsFound: covertResult.channelsDetected.length, riskScore: covertResult.overallRiskScore },
+  1586→              bandwidthAnomalies: { anomalyScore: bandwidthResult.anomalyScore, type: bandwidthResult.anomalyType },
+  1587→              protocolMismatches: { riskLevel: mismatchResult.overallRisk, mismatchesFound: mismatchResult.mismatches.length },
+  1588→              endpointAnalysis: { highRiskEndpoints: endpointResult.endpoints.filter(e => e.riskScore > 50).length }
+  1589→            },
+  1590→            criticalFindings: [
+  1591→              ...(tunnelResult.tunnelType ? [`Tunnel detected: ${tunnelResult.tunnelType}`] : []),
+  1592→              ...(encryptedResult.bypassPossible ? ['Encrypted tunnel bypass possible'] : []),
+  1593→              ...(covertResult.overallRiskScore > 50 ? [`Covert channel risk: ${covertResult.overallRiskScore}/100`] : []),
+  1594→              ...(bandwidthResult.anomalyScore > 60 ? [`Bandwidth anomaly: ${bandwidthResult.anomalyType}`] : [])
+  1595→            ],
+  1596→            recommendations: [
+  1597→              ...covertResult.recommendations.slice(0, 2),
+  1598→              ...bandwidthResult.recommendedActions.slice(0, 2),
+  1599→              ...mismatchResult.recommendations.slice(0, 1)
+  1600→            ].filter((v, i, a) => a.indexOf(v) === i).slice(0, 5)
+  1601→          }
+  1602→        }, { headers: corsHeaders });
+  1603→      }
+  1604→
+  1605→      return Response.json({ error: 'Not Found', endpoints: ['GET /health', 'POST /api/detect/tunnel', 'POST /api/analyze/encrypted', 'POST /api/detect/covert-channels', 'POST /api/analyze/bandwidth-anomalies', 'POST /api/detect/protocol-mismatches', 'POST /api/analyze/endpoints', 'POST /api/security-assessment'] }, { status: 404, headers: corsHeaders });
+  1606→    } catch (error: any) {
+  1607→      return Response.json({ error: error.message }, { status: 500, headers: corsHeaders });
+  1608→    }
+  1609→  }
+  1610→});
+  1611→
+  1612→console.log(`
+  1613→╔═══════════════════════════════════════════════════════════════╗
+  1614→║                                                               ║
+  1615→║   🔒 SECURITI TUNNELING SUITE v2.0                            ║
+  1616→║   ─────────────────────────────                               ║
+  1617→║   Real Implementation with Statistical Analysis                ║
+  1618→║                                                               ║
+  1619→║   Features:                                                   ║
+  1620→║   • Real Tunnel Protocol Detection                             ║
+  1621→║   • Encrypted Tunnel Identification                            ║
+  1622→║   • Covert Channel Detection Heuristics                       ║
+  1623→║   • Bandwidth Anomaly Analysis                                ║
+  1624→║   • Protocol Mismatch Detection                                ║
+  1625→║   • Tunnel Endpoint Analysis                                  ║
+  1626→║                                                               ║
+  1627→║   Port: ${PORT}                                                  ║
+  1628→║   Status: Running ✅                                           ║
+  1629→║                                                               ║
+  1630→╚═══════════════════════════════════════════════════════════════╝
+  1631→`);
+  1632→
+  1633→console.log(`[Tunneling Suite] Started on http://localhost:${PORT}`);
+  1634→
+  1635→export { server };
+  1636→
