@@ -1,0 +1,1219 @@
+     1→/**
+     2→ * CTF Platform - Capture The Flag Challenge Hosting System
+     3→ * SECURITI Enterprise Security Audit Platform
+     4→ * Port: 3170
+     5→ */
+     6→
+     7→import { readFileSync, writeFileSync, existsSync } from 'fs';
+     8→import { join } from 'path';
+     9→
+    10→const PORT = 3170;
+    11→const DATA_FILE = join(import.meta.dir, 'data', 'challenges.json');
+    12→
+    13→// Types
+    14→interface Hint {
+    15→  text: string;
+    16→  cost: number;
+    17→}
+    18→
+    19→interface Challenge {
+    20→  id: string;
+    21→  title: string;
+    22→  category: string;
+    23→  difficulty: string;
+    24→  points: number;
+    25→  description: string;
+    26→  flag?: string;
+    27→  flagFormat: string;
+    28→  type: string;
+    29→  hints?: Hint[];
+    30→  tags: string[];
+    31→  author: string;
+    32→  created: string;
+    33→  dependencies: string[];
+    34→  maxAttempts: number;
+    35→  firstBloodBonus: number;
+    36→  // Optional fields for specific challenge types
+    37→  ciphertext?: string;
+    38→  encodedData?: string;
+    39→  hashes?: Record<string, string>;
+    40→  file?: string;
+    41→  code?: string;
+    42→  n?: string;
+    43→  e?: string;
+    44→  target?: string;
+    45→  repo?: string;
+    46→}
+    47→
+    48→interface Competition {
+    49→  id: string;
+    50→  name: string;
+    51→  description: string;
+    52→  startTime: string;
+    53→  endTime: string;
+    54→  status: string;
+    55→  scoringType: string;
+    56→  minPoints: number;
+    57→  maxPointsFactor: number;
+    58→  firstBloodMultiplier: number;
+    59→  categoryWeights: Record<string, number>;
+    60→  maxTeamSize: number;
+    61→  rules: string[];
+    62→}
+    63→
+    64→interface Team {
+    65→  id: string;
+    66→  name: string;
+    67→  members: string[];
+    68→  score: number;
+    69→  solvedChallenges: string[];
+    70→  competitionId: string;
+    71→  createdAt: string;
+    72→}
+    73→
+    74→interface Submission {
+    75→  id: string;
+    76→  teamId: string;
+    77→  challengeId: string;
+    78→  flag: string;
+    79→  correct: boolean;
+    80→  submittedAt: string;
+    81→  pointsAwarded: number;
+    82→  isFirstBlood: boolean;
+    83→}
+    84→
+    85→interface CTFData {
+    86→  challenges: Challenge[];
+    87→  competitions: Competition[];
+    88→  teams: Team[];
+    89→  submissions: Submission[];
+    90→}
+    91→
+    92→// In-memory data store
+    93→let data: CTFData;
+    94→
+    95→// Load data from file
+    96→function loadData(): CTFData {
+    97→  if (existsSync(DATA_FILE)) {
+    98→    const content = readFileSync(DATA_FILE, 'utf-8');
+    99→    return JSON.parse(content);
+   100→  }
+   101→  return {
+   102→    challenges: [],
+   103→    competitions: [],
+   104→    teams: [],
+   105→    submissions: []
+   106→  };
+   107→}
+   108→
+   109→// Save data to file
+   110→function saveData(): void {
+   111→  writeFileSync(DATA_FILE, JSON.stringify(data, null, 2));
+   112→}
+   113→
+   114→// Initialize data
+   115→data = loadData();
+   116→
+   117→// Utility functions
+   118→function generateId(prefix: string): string {
+   119→  return `${prefix}-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+   120→}
+   121→
+   122→function validateFlagFormat(flag: string, format: string): boolean {
+   123→  if (format === 'CTF{...}') {
+   124→    return /^CTF\{[^}]+\}$/.test(flag);
+   125→  } else if (format === 'flag{...}') {
+   126→    return /^flag\{[^}]+\}$/.test(flag);
+   127→  }
+   128→  return true; // Custom format - accept any non-empty
+   129→}
+   130→
+   131→function calculateDynamicScore(challenge: Challenge, solvesCount: number): number {
+   132→  const minPoints = challenge.points * 0.5;
+   133→  const decay = Math.exp(-0.05 * solvesCount);
+   134→  return Math.round(minPoints + (challenge.points - minPoints) * decay);
+   135→}
+   136→
+   137→function getCategoryColor(category: string): string {
+   138→  const colors: Record<string, string> = {
+   139→    'Web': '#ef4444',
+   140→    'Crypto': '#f59e0b',
+   141→    'Reverse': '#10b981',
+   142→    'Pwn': '#8b5cf6',
+   143→    'Forensics': '#06b6d4',
+   144→    'OSINT': '#ec4899',
+   145→    'Misc': '#6b7280',
+   146→    'Stego': '#84cc16'
+   147→  };
+   148→  return colors[category] || '#6b7280';
+   149→}
+   150→
+   151→function getDifficultyColor(difficulty: string): string {
+   152→  const colors: Record<string, string> = {
+   153→    'Easy': '#22c55e',
+   154→    'Medium': '#f59e0b',
+   155→    'Hard': '#ef4444',
+   156→    'Insane': '#7c3aed'
+   157→  };
+   158→  return colors[difficulty] || '#6b7280';
+   159→}
+   160→
+   161→// Server setup
+   162→const server = Bun.serve({
+   163→  port: PORT,
+   164→  async fetch(req: Request): Promise<Response> {
+   165→    const url = new URL(req.url);
+   166→    const path = url.pathname;
+   167→    const method = req.method;
+   168→
+   169→    // CORS headers
+   170→    const corsHeaders = {
+   171→      'Access-Control-Allow-Origin': '*',
+   172→      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+   173→      'Access-Control-Allow-Headers': 'Content-Type, Authorization'
+   174→    };
+   175→
+   176→    // Handle CORS preflight
+   177→    if (method === 'OPTIONS') {
+   178→      return new Response(null, { status: 204, headers: corsHeaders });
+   179→    }
+   180→
+   181→    try {
+   182→      // ==================== HEALTH CHECK ====================
+   183→      if (path === '/api/health' && method === 'GET') {
+   184→        return Response.json({
+   185→          status: 'healthy',
+   186→          service: 'CTF Platform',
+   187→          version: '1.0.0',
+   188→          port: PORT,
+   189→          uptime: process.uptime(),
+   190→          timestamp: new Date().toISOString(),
+   191→          statistics: {
+   192→            totalChallenges: data.challenges.length,
+   193→            totalCompetitions: data.competitions.length,
+   194→            totalTeams: data.teams.length,
+   195→            totalSubmissions: data.submissions.length
+   196→          }
+   197→        }, { headers: corsHeaders });
+   198→      }
+   199→
+   200→      // ==================== CHALLENGES API ====================
+   201→      
+   202→      // List all challenges
+   203→      if (path === '/api/challenges' && method === 'GET') {
+   204→        const category = url.searchParams.get('category');
+   205→        const difficulty = url.searchParams.get('difficulty');
+   206→        const search = url.searchParams.get('search');
+   207→        const competitionId = url.searchParams.get('competition');
+   208→
+   209→        let challenges = [...data.challenges];
+   210→
+   211→        // Filter by category
+   212→        if (category) {
+   213→          challenges = challenges.filter(c => c.category.toLowerCase() === category.toLowerCase());
+   214→        }
+   215→
+   216→        // Filter by difficulty
+   217→        if (difficulty) {
+   218→          challenges = challenges.filter(c => c.difficulty.toLowerCase() === difficulty.toLowerCase());
+   219→        }
+   220→
+   221→        // Search by title or description
+   222→        if (search) {
+   223→          const searchLower = search.toLowerCase();
+   224→          challenges = challenges.filter(c =>
+   225→            c.title.toLowerCase().includes(searchLower) ||
+   226→            c.description.toLowerCase().includes(searchLower) ||
+   227→            c.tags.some(t => t.toLowerCase().includes(searchLower))
+   228→          );
+   229→        }
+   230→
+   231→        // Add solve counts and current points
+   232→        const enrichedChallenges = challenges.map(challenge => {
+   233→          const solveCount = data.submissions.filter(
+   234→            s => s.challengeId === challenge.id && s.correct
+   235→          ).length;
+   236→          
+   237→          // Check if first blood taken
+   238→          const firstBloodTaken = data.submissions.some(
+   239→            s => s.challengeId === challenge.id && s.isFirstBlood
+   240→          );
+   241→
+   242→          return {
+   243→            ...challenge,
+   244→            solveCount,
+   245→            currentPoints: calculateDynamicScore(challenge, solveCount),
+   246→            firstBloodTaken,
+   247→            solvedBy: data.submissions
+   248→              .filter(s => s.challengeId === challenge.id && s.correct)
+   249→              .map(s => s.teamId),
+   250→            categoryColor: getCategoryColor(challenge.category),
+   251→            difficultyColor: getDifficultyColor(challenge.difficulty),
+   252→            // Hide flag in list view
+   253→            flag: undefined
+   254→          };
+   255→        });
+   256→
+   257→        return Response.json({
+   258→          success: true,
+   259→          count: enrichedChallenges.length,
+   260→          challenges: enrichedChallenges,
+   261→          categories: [...new Set(data.challenges.map(c => c.category))],
+   262→          difficulties: ['Easy', 'Medium', 'Hard', 'Insane']
+   263→        }, { headers: corsHeaders });
+   264→      }
+   265→
+   266→      // Create challenge
+   267→      if (path === '/api/challenges' && method === 'POST') {
+   268→        const body = await req.json();
+   269→        
+   270→        const newChallenge: Challenge = {
+   271→          id: generateId('chal'),
+   272→          title: body.title || 'Untitled Challenge',
+   273→          category: body.category || 'Misc',
+   274→          difficulty: body.difficulty || 'Easy',
+   275→          points: body.points || 100,
+   276→          description: body.description || '',
+   277→          flag: body.flag || '',
+   278→          flagFormat: body.flagFormat || 'CTF{...}',
+   279→          type: body.type || 'general',
+   280→          hints: body.hints || [],
+   281→          tags: body.tags || [],
+   282→          author: body.author || 'Anonymous',
+   283→          created: new Date().toISOString(),
+   284→          dependencies: body.dependencies || [],
+   285→          maxAttempts: body.maxAttempts || 100,
+   286→          firstBloodBonus: body.firstBloodBonus || 50
+   287→        };
+   288→
+   289→        data.challenges.push(newChallenge);
+   290→        saveData();
+   291→
+   292→        return Response.json({
+   293→          success: true,
+   294→          message: 'Challenge created successfully',
+   295→          challenge: newChallenge
+   296→        }, { status: 201, headers: corsHeaders });
+   297→      }
+   298→
+   299→      // Get single challenge
+   300→      if (path.match(/^\/api\/challenges\/[^/]+$/) && method === 'GET') {
+   301→        const challengeId = path.split('/')[3];
+   302→        const challenge = data.challenges.find(c => c.id === challengeId);
+   303→
+   304→        if (!challenge) {
+   305→          return Response.json({
+   306→            success: false,
+   307→            error: 'Challenge not found'
+   308→          }, { status: 404, headers: corsHeaders });
+   309→        }
+   310→
+   311→        const solveCount = data.submissions.filter(
+   312→          s => s.challengeId === challenge.id && s.correct
+   313→        ).length;
+   314→
+   315→        const firstBloodTaken = data.submissions.some(
+   316→          s => s.challengeId === challenge.id && s.isFirstBlood
+   317→        );
+   318→
+   319→        // Return full details including flag (for admin/solving purposes)
+   320→        return Response.json({
+   321→          success: true,
+   322→          challenge: {
+   323→            ...challenge,
+   324→            solveCount,
+   325→            currentPoints: calculateDynamicScore(challenge, solveCount),
+   326→            firstBloodTaken,
+   327→            categoryColor: getCategoryColor(challenge.category),
+   328→            difficultyColor: getDifficultyColor(challenge.difficulty)
+   329→          }
+   330→        }, { headers: corsHeaders });
+   331→      }
+   332→
+   333→      // Update challenge
+   334→      if (path.match(/^\/api\/challenges\/[^/]+$/) && method === 'PUT') {
+   335→        const challengeId = path.split('/')[3];
+   336→        const challengeIndex = data.challenges.findIndex(c => c.id === challengeId);
+   337→
+   338→        if (challengeIndex === -1) {
+   339→          return Response.json({
+   340→            success: false,
+   341→            error: 'Challenge not found'
+   342→          }, { status: 404, headers: corsHeaders });
+   343→        }
+   344→
+   345→        const body = await req.json();
+   346→        
+   347→        data.challenges[challengeIndex] = {
+   348→          ...data.challenges[challengeIndex],
+   349→          ...body,
+   350→          id: challengeId // Prevent ID change
+   351→        };
+   352→
+   353→        saveData();
+   354→
+   355→        return Response.json({
+   356→          success: true,
+   357→          message: 'Challenge updated successfully',
+   358→          challenge: data.challenges[challengeIndex]
+   359→        }, { headers: corsHeaders });
+   360→      }
+   361→
+   362→      // Delete challenge
+   363→      if (path.match(/^\/api\/challenges\/[^/]+$/) && method === 'DELETE') {
+   364→        const challengeId = path.split('/')[3];
+   365→        const challengeIndex = data.challenges.findIndex(c => c.id === challengeId);
+   366→
+   367→        if (challengeIndex === -1) {
+   368→          return Response.json({
+   369→            success: false,
+   370→            error: 'Challenge not found'
+   371→          }, { status: 404, headers: corsHeaders });
+   372→        }
+   373→
+   374→        data.challenges.splice(challengeIndex, 1);
+   375→        // Also remove related submissions
+   376→        data.submissions = data.submissions.filter(s => s.challengeId !== challengeId);
+   377→        saveData();
+   378→
+   379→        return Response.json({
+   380→          success: true,
+   381→          message: 'Challenge deleted successfully'
+   382→        }, { headers: corsHeaders });
+   383→      }
+   384→
+   385→      // Submit flag
+   386→      if (path.match(/^\/api\/challenges\/[^/]+\/submit$/) && method === 'POST') {
+   387→        const challengeId = path.split('/')[3];
+   388→        const challenge = data.challenges.find(c => c.id === challengeId);
+   389→        const body = await req.json();
+   390→
+   391→        if (!challenge) {
+   392→          return Response.json({
+   393→            success: false,
+   394→            error: 'Challenge not found'
+   395→          }, { status: 404, headers: corsHeaders });
+   396→        }
+   397→
+   398→        const { teamId, flag } = body;
+   399→
+   400→        if (!teamId || !flag) {
+   401→          return Response.json({
+   402→            success: false,
+   403→            error: 'teamId and flag are required'
+   404→          }, { status: 400, headers: corsHeaders });
+   405→        }
+   406→
+   407→        // Validate flag format
+   408→        if (!validateFlagFormat(flag, challenge.flagFormat)) {
+   409→          return Response.json({
+   410→            success: false,
+   411→            correct: false,
+   412→            error: `Invalid flag format. Expected format: ${challenge.flagFormat}`
+   413→          }, { status: 400, headers: corsHeaders });
+   414→        }
+   415→
+   416→        // Check if already solved by this team
+   417→        const alreadySolved = data.submissions.some(
+   418→          s => s.teamId === teamId && s.challengeId === challengeId && s.correct
+   419→        );
+   420→
+   421→        if (alreadySolved) {
+   422→          return Response.json({
+   423→            success: false,
+   424→            correct: false,
+   425→            error: 'Challenge already solved by this team',
+   426→            message: "You've already captured this flag!"
+   427→          }, { status: 409, headers: corsHeaders });
+   428→        }
+   429→
+   430→        // Check if correct
+   431→        const isCorrect = flag === challenge.flag;
+   432→
+   433→        // Calculate points
+   434→        let pointsAwarded = 0;
+   435→        let isFirstBlood = false;
+   436→
+   437→        if (isCorrect) {
+   438→          const solveCount = data.submissions.filter(
+   439→            s => s.challengeId === challengeId && s.correct
+   440→          ).length;
+   441→          
+   442→          pointsAwarded = calculateDynamicScore(challenge, solveCount);
+   443→
+   444→          // Check for first blood bonus
+   445→          isFirstBlood = solveCount === 0;
+   446→          if (isFirstBlood) {
+   447→            pointsAwarded += challenge.firstBloodBonus;
+   448→          }
+   449→
+   450→          // Update team score
+   451→          const team = data.teams.find(t => t.id === teamId);
+   452→          if (team) {
+   453→            team.score += pointsAwarded;
+   454→            if (!team.solvedChallenges.includes(challengeId)) {
+   455→              team.solvedChallenges.push(challengeId);
+   456→            }
+   457→          }
+   458→        }
+   459→
+   460→        // Record submission
+   461→        const submission: Submission = {
+   462→          id: generateId('sub'),
+   463→          teamId,
+   464→          challengeId,
+   465→          flag,
+   466→          correct: isCorrect,
+   467→          submittedAt: new Date().toISOString(),
+   468→          pointsAwarded,
+   469→          isFirstBlood
+   470→        };
+   471→
+   472→        data.submissions.push(submission);
+   473→        saveData();
+   474→
+   475→        return Response.json({
+   476→          success: true,
+   477→          correct: isCorrect,
+   478→          pointsAwarded,
+   479→          isFirstBlood,
+   480→          message: isCorrect 
+   481→            ? `🎉 Correct! You earned ${pointsAwarded} points${isFirstBlood ? ' (FIRST BLOOD!)' : ''}!`
+   482→            : '❌ Incorrect flag. Try again!',
+   483→          submission: {
+   484→            id: submission.id,
+   485→            submittedAt: submission.submittedAt
+   486→          }
+   487→        }, { headers: corsHeaders });
+   488→      }
+   489→
+   490→      // Request hint
+   491→      if (path.match(/^\/api\/challenges\/[^/]+\/hint$/) && method === 'POST') {
+   492→        const challengeId = path.split('/')[3];
+   493→        const challenge = data.challenges.find(c => c.id === challengeId);
+   494→        const body = await req.json();
+   495→
+   496→        if (!challenge || !challenge.hints || challenge.hints.length === 0) {
+   497→          return Response.json({
+   498→            success: false,
+   499→            error: 'No hints available for this challenge'
+   500→          }, { status: 404, headers: corsHeaders });
+   501→        }
+   502→
+   503→        const { teamId, hintIndex = 0 } = body;
+   504→
+   505→        if (hintIndex >= challenge.hints.length) {
+   506→          return Response.json({
+   507→            success: false,
+   508→            error: 'Hint index out of range'
+   509→          }, { status: 400, headers: corsHeaders });
+   510→        }
+   511→
+   512→        const hint = challenge.hints[hintIndex];
+   513→
+   514→        return Response.json({
+   515→          success: true,
+   516→          hint: hint.text,
+   517→          cost: hint.cost,
+   518→          hintIndex,
+   519→          remainingHints: challenge.hints.length - hintIndex - 1,
+   520→          warning: `Using this hint will deduct ${hint.cost} points from your final score`
+   521→        }, { headers: corsHeaders });
+   522→      }
+   523→
+   524→      // ==================== COMPETITIONS API ====================
+   525→      
+   526→      // List competitions
+   527→      if (path === '/api/competitions' && method === 'GET') {
+   528→        const competitions = data.competitions.map(comp => {
+   529→          const now = new Date();
+   530→          const start = new Date(comp.startTime);
+   531→          const end = new Date(comp.endTime);
+   532→          
+   533→          let status = comp.status;
+   534→          if (now < start) status = 'upcoming';
+   535→          else if (now > end) status = 'ended';
+   536→
+   537→          const teamCount = data.teams.filter(t => t.competitionId === comp.id).length;
+   538→
+   539→          return {
+   540→            ...comp,
+   541→            status,
+   542→            teamCount,
+   543→            duration: {
+   544→              start: comp.startTime,
+   545→              end: comp.endTime,
+   546→              totalHours: Math.round((end.getTime() - start.getTime()) / (1000 * 60 * 60))
+   547→            }
+   548→          };
+   549→        });
+   550→
+   551→        return Response.json({
+   552→          success: true,
+   553→          count: competitions.length,
+   554→          competitions
+   555→        }, { headers: corsHeaders });
+   556→      }
+   557→
+   558→      // Create competition
+   559→      if (path === '/api/competitions' && method === 'POST') {
+   560→        const body = await req.json();
+   561→
+   562→        const newCompetition: Competition = {
+   563→          id: generateId('comp'),
+   564→          name: body.name || 'New Competition',
+   565→          description: body.description || '',
+   566→          startTime: body.startTime || new Date().toISOString(),
+   567→          endTime: body.endTime || new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+   568→          status: 'upcoming',
+   569→          scoringType: body.scoringType || 'dynamic',
+   570→          minPoints: body.minPoints || 100,
+   571→          maxPointsFactor: body.maxPointsFactor || 2.0,
+   572→          firstBloodMultiplier: body.firstBloodMultiplier || 1.1,
+   573→          categoryWeights: body.categoryWeights || {
+   574→            Web: 1.0, Crypto: 1.0, Reverse: 1.0, Pwn: 1.0,
+   575→            Forensics: 1.0, OSINT: 1.0, Misc: 1.0, Stego: 1.0
+   576→          },
+   577→          maxTeamSize: body.maxTeamSize || 4,
+   578→          rules: body.rules || []
+   579→        };
+   580→
+   581→        data.competitions.push(newCompetition);
+   582→        saveData();
+   583→
+   584→        return Response.json({
+   585→          success: true,
+   586→          message: 'Competition created successfully',
+   587→          competition: newCompetition
+   588→        }, { status: 201, headers: corsHeaders });
+   589→      }
+   590→
+   591→      // Get single competition
+   592→      if (path.match(/^\/api\/competitions\/[^/]+$/) && method === 'GET') {
+   593→        const compId = path.split('/')[3];
+   594→        const competition = data.competitions.find(c => c.id === compId);
+   595→
+   596→        if (!competition) {
+   597→          return Response.json({
+   598→            success: false,
+   599→            error: 'Competition not found'
+   600→          }, { status: 404, headers: corsHeaders });
+   601→        }
+   602→
+   603→        const teams = data.teams.filter(t => t.competitionId === compId);
+   604→        const now = new Date();
+   605→        const start = new Date(competition.startTime);
+   606→        const end = new Date(competition.endTime);
+   607→        
+   608→        let status = competition.status;
+   609→        if (now < start) status = 'upcoming';
+   610→        else if (now > end) status = 'ended';
+   611→        else status = 'active';
+   612→
+   613→        // Get leaderboard for this competition
+   614→        const leaderboard = teams
+   615→          .map(team => ({
+   616→            ...team,
+   617→            solveCount: team.solvedChallenges.length
+   618→          }))
+   619→          .sort((a, b) => b.score - a.score);
+   620→
+   621→        return Response.json({
+   622→          success: true,
+   623→          competition: {
+   624→            ...competition,
+   625→            status,
+   626→            timeRemaining: status === 'active' ? end.getTime() - now.getTime() : 0,
+   627→            teamCount: teams.length
+   628→          },
+   629→          leaderboard,
+   630→          challenges: data.challenges.map(c => ({
+   631→            id: c.id,
+   632→            title: c.title,
+   633→            category: c.category,
+   634→            difficulty: c.difficulty,
+   635→            points: c.points,
+   636→            solveCount: data.submissions.filter(s => s.challengeId === c.id && s.correct).length
+   637→          }))
+   638→        }, { headers: corsHeaders });
+   639→      }
+   640→
+   641→      // Update competition
+   642→      if (path.match(/^\/api\/competitions\/[^/]+$/) && method === 'PUT') {
+   643→        const compId = path.split('/')[3];
+   644→        const compIndex = data.competitions.findIndex(c => c.id === compId);
+   645→
+   646→        if (compIndex === -1) {
+   647→          return Response.json({
+   648→            success: false,
+   649→            error: 'Competition not found'
+   650→          }, { status: 404, headers: corsHeaders });
+   651→        }
+   652→
+   653→        const body = await req.json();
+   654→        data.competitions[compIndex] = {
+   655→          ...data.competitions[compIndex],
+   656→          ...body,
+   657→          id: compId
+   658→        };
+   659→
+   660→        saveData();
+   661→
+   662→        return Response.json({
+   663→          success: true,
+   664→          message: 'Competition updated successfully',
+   665→          competition: data.competitions[compIndex]
+   666→        }, { headers: corsHeaders });
+   667→      }
+   668→
+   669→      // ==================== LEADERBOARD API ====================
+   670→      
+   671→      // Global leaderboard
+   672→      if (path === '/api/leaderboard' && method === 'GET') {
+   673→        const limit = parseInt(url.searchParams.get('limit') || '50');
+   674→        const competitionId = url.searchParams.get('competition');
+   675→
+   676→        let teams = [...data.teams];
+   677→
+   678→        if (competitionId) {
+   679→          teams = teams.filter(t => t.competitionId === competitionId);
+   680→        }
+   681→
+   682→        const leaderboard = teams
+   683→          .map(team => ({
+   684→            rank: 0, // Will be set after sorting
+   685→            ...team,
+   686→            solveCount: team.solvedChallenges.length,
+   687→            lastSolve: data.submissions
+   688→              .filter(s => s.teamId === team.id && s.correct)
+   689→              .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime())[0]?.submittedAt
+   690→          }))
+   691→          .sort((a, b) => {
+   692→            if (b.score !== a.score) return b.score - a.score;
+   693→            // Tiebreaker: earlier last solve wins
+   694→            return new Date(a.lastSolve || 0).getTime() - new Date(b.lastSolve || 0).getTime();
+   695→          })
+   696→          .slice(0, limit)
+   697→          .map((team, index) => ({
+   698→            ...team,
+   699→            rank: index + 1
+   700→          }));
+   701→
+   702→        return Response.json({
+   703→          success: true,
+   704→          count: leaderboard.length,
+   705→          leaderboard,
+   706→          updatedAt: new Date().toISOString()
+   707→        }, { headers: corsHeaders });
+   708→      }
+   709→
+   710→      // Competition-specific leaderboard
+   711→      if (path.match(/^\/api\/leaderboard\/[^/]+$/) && method === 'GET') {
+   712→        const compId = path.split('/')[3];
+   713→        const competition = data.competitions.find(c => c.id === compId);
+   714→
+   715→        if (!competition) {
+   716→          return Response.json({
+   717→            success: false,
+   718→            error: 'Competition not found'
+   719→          }, { status: 404, headers: corsHeaders });
+   720→        }
+   721→
+   722→        const teams = data.teams
+   723→          .filter(t => t.competitionId === compId)
+   724→          .map(team => ({
+   725→            rank: 0,
+   726→            ...team,
+   727→            solveCount: team.solvedChallenges.length
+   728→          }))
+   729→          .sort((a, b) => b.score - a.score)
+   730→          .map((team, index) => ({
+   731→            ...team,
+   732→            rank: index + 1
+   733→          }));
+   734→
+   735→        // Category breakdown
+   736→        const categoryBreakdown: Record<string, { solved: number; total: number }> = {};
+   737→        const categories = [...new Set(data.challenges.map(c => c.category))];
+   738→        
+   739→        categories.forEach(cat => {
+   740→          const catChallenges = data.challenges.filter(c => c.category === cat);
+   741→          const solvedInComp = data.submissions.filter(
+   742→            s => s.correct && catChallenges.some(c => c.id === s.challengeId)
+   743→          );
+   744→          categoryBreakdown[cat] = {
+   745→            solved: new Set(solvedInComp.map(s => s.teamId + s.challengeId)).size,
+   746→            total: catChallenges.length
+   747→          };
+   748→        });
+   749→
+   750→        return Response.json({
+   751→          success: true,
+   752→          competition: {
+   753→            id: competition.id,
+   754→            name: competition.name
+   755→          },
+   756→          leaderboard: teams,
+   757→          categoryBreakdown,
+   758→          statistics: {
+   759→            totalTeams: teams.length,
+   760→            totalSolves: teams.reduce((acc, t) => acc + t.solveCount, 0),
+   761→            averageScore: teams.length > 0 
+   762→              ? Math.round(teams.reduce((acc, t) => acc + t.score, 0) / teams.length) 
+   763→              : 0
+   764→          }
+   765→        }, { headers: corsHeaders });
+   766→      }
+   767→
+   768→      // ==================== TEAMS API ====================
+   769→      
+   770→      // Register team
+   771→      if (path === '/api/teams/register' && method === 'POST') {
+   772→        const body = await req.json();
+   773→        const { name, members, competitionId } = body;
+   774→
+   775→        if (!name || !competitionId) {
+   776→          return Response.json({
+   777→            success: false,
+   778→            error: 'Name and competitionId are required'
+   779→          }, { status: 400, headers: corsHeaders });
+   780→        }
+   781→
+   782→        const competition = data.competitions.find(c => c.id === competitionId);
+   783→        if (!competition) {
+   784→          return Response.json({
+   785→            success: false,
+   786→            error: 'Competition not found'
+   787→          }, { status: 404, headers: corsHeaders });
+   788→        }
+   789→
+   790→        if ((members?.length || 1) > competition.maxTeamSize) {
+   791→          return Response.json({
+   792→            success: false,
+   793→            error: `Team size exceeds maximum of ${competition.maxTeamSize} members`
+   794→          }, { status: 400, headers: corsHeaders });
+   795→        }
+   796→
+   797→        const existingTeam = data.teams.find(
+   798→          t => t.name.toLowerCase() === name.toLowerCase() && t.competitionId === competitionId
+   799→        );
+   800→
+   801→        if (existingTeam) {
+   802→          return Response.json({
+   803→            success: false,
+   804→            error: 'Team name already exists in this competition'
+   805→          }, { status: 409, headers: corsHeaders });
+   806→        }
+   807→
+   808→        const newTeam: Team = {
+   809→          id: generateId('team'),
+   810→          name,
+   811→          members: members || [],
+   812→          score: 0,
+   813→          solvedChallenges: [],
+   814→          competitionId,
+   815→          createdAt: new Date().toISOString()
+   816→        };
+   817→
+   818→        data.teams.push(newTeam);
+   819→        saveData();
+   820→
+   821→        return Response.json({
+   822→          success: true,
+   823→          message: 'Team registered successfully',
+   824→          team: newTeam
+   825→        }, { status: 201, headers: corsHeaders });
+   826→      }
+   827→
+   828→      // Get team details
+   829→      if (path.match(/^\/api\/teams\/[^/]+$/) && method === 'GET') {
+   830→        const teamId = path.split('/')[3];
+   831→        const team = data.teams.find(t => t.id === teamId);
+   832→
+   833→        if (!team) {
+   834→          return Response.json({
+   835→            success: false,
+   836→            error: 'Team not found'
+   837→          }, { status: 404, headers: corsHeaders });
+   838→        }
+   839→
+   840→        const teamSubmissions = data.submissions.filter(s => s.teamId === teamId);
+   841→        const solvedChallenges = data.challenges.filter(c => 
+   842→          team.solvedChallenges.includes(c.id)
+   843→        );
+   844→
+   845→        return Response.json({
+   846→          success: true,
+   847→          team: {
+   848→            ...team,
+   849→            submissions: teamSubmissions.length,
+   850→            correctSubmissions: teamSubmissions.filter(s => s.correct).length,
+   851→            solvedChallenges: solvedChallenges.map(c => ({
+   852→              id: c.id,
+   853→              title: c.title,
+   854→              category: c.category,
+   855→              difficulty: c.difficulty,
+   856→              points: c.points,
+   857→              categoryColor: getCategoryColor(c.category),
+   858→              difficultyColor: getDifficultyColor(c.difficulty)
+   859→            })),
+   860→            rank: data.teams
+   861→              .filter(t => t.competitionId === team.competitionId)
+   862→              .sort((a, b) => b.score - a.score)
+   863→              .findIndex(t => t.id === teamId) + 1
+   864→          }
+   865→        }, { headers: corsHeaders });
+   866→      }
+   867→
+   868→      // Get team progress
+   869→      if (path.match(/^\/api\/teams\/[^/]+\/progress$/) && method === 'GET') {
+   870→        const teamId = path.split('/')[3];
+   871→        const team = data.teams.find(t => t.id === teamId);
+   872→
+   873→        if (!team) {
+   874→          return Response.json({
+   875→            success: false,
+   876→            error: 'Team not found'
+   877→          }, { status: 404, headers: corsHeaders });
+   878→        }
+   879→
+   880→        const competition = data.competitions.find(c => c.id === team.competitionId);
+   881→        const allChallenges = data.challenges;
+   882→        
+   883→        // Category progress
+   884→        const categories = ['Web', 'Crypto', 'Reverse', 'Pwn', 'Forensics', 'OSINT', 'Misc', 'Stego'];
+   885→        const categoryProgress = categories.map(cat => {
+   886→          const total = allChallenges.filter(c => c.category === cat).length;
+   887→          const solved = team.solvedChallenges.filter(cid => 
+   888→            allChallenges.find(c => c.id === cid && c.category === cat)
+   889→          ).length;
+   890→          return {
+   891→            category: cat,
+   892→            total,
+   893→            solved,
+   894→            percentage: total > 0 ? Math.round((solved / total) * 100) : 0,
+   895→            color: getCategoryColor(cat)
+   896→          };
+   897→        }).filter(cp => cp.total > 0);
+   898→
+   899→        // Difficulty progress
+   900→        const difficulties = ['Easy', 'Medium', 'Hard', 'Insane'];
+   901→        const difficultyProgress = difficulties.map(diff => {
+   902→          const total = allChallenges.filter(c => c.difficulty === diff).length;
+   903→          const solved = team.solvedChallenges.filter(cid => 
+   904→            allChallenges.find(c => c.id === cid && c.difficulty === diff)
+   905→          ).length;
+   906→          return {
+   907→            difficulty: diff,
+   908→            total,
+   909→            solved,
+   910→            percentage: total > 0 ? Math.round((solved / total) * 100) : 0,
+   911→            color: getDifficultyColor(diff)
+   912→          };
+   913→        }).filter(dp => dp.total > 0);
+   914→
+   915→        // Recent activity
+   916→        const recentActivity = data.submissions
+   917→          .filter(s => s.teamId === teamId)
+   918→          .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime())
+   919→          .slice(0, 10)
+   920→          .map(s => {
+   921→            const challenge = data.challenges.find(c => c.id === s.challengeId);
+   922→            return {
+   923→              challengeId: s.challengeId,
+   924→              challengeTitle: challenge?.title || 'Unknown',
+   925→              correct: s.correct,
+   926→              points: s.pointsAwarded,
+   927→              submittedAt: s.submittedAt,
+   928→              isFirstBlood: s.isFirstBlood
+   929→            };
+   930→          });
+   931→
+   932→        return Response.json({
+   933→          success: true,
+   934→          team: {
+   935→            id: team.id,
+   936→            name: team.name,
+   937→            score: team.score,
+   938→            rank: data.teams
+   939→              .filter(t => t.competitionId === team.competitionId)
+   940→              .sort((a, b) => b.score - a.score)
+   941→              .findIndex(t => t.id === teamId) + 1
+   942→          },
+   943→          overallProgress: {
+   944→            totalChallenges: allChallenges.length,
+   945→            solvedChallenges: team.solvedChallenges.length,
+   946→            percentage: allChallenges.length > 0 
+   947→              ? Math.round((team.solvedChallenges.length / allChallenges.length) * 100) 
+   948→              : 0
+   949→          },
+   950→          categoryProgress,
+   951→          difficultyProgress,
+   952→          recentActivity,
+   953→          competition: competition ? {
+   954→            id: competition.id,
+   955→            name: competition.name,
+   956→            startTime: competition.startTime,
+   957→            endTime: competition.endTime
+   958→          } : null
+   959→        }, { headers: corsHeaders });
+   960→      }
+   961→
+   962→      // ==================== ADMIN API ====================
+   963→      
+   964→      // Platform statistics
+   965→      if (path === '/api/admin/stats' && method === 'GET') {
+   966→        const activeCompetition = data.competitions.find(c => {
+   967→          const now = new Date();
+   968→          return now >= new Date(c.startTime) && now <= new Date(c.endTime);
+   969→        });
+   970→
+   971→        const stats = {
+   972→          overview: {
+   973→            totalChallenges: data.challenges.length,
+   974→            totalCompetitions: data.competitions.length,
+   975→            totalTeams: data.teams.length,
+   976→            totalSubmissions: data.submissions.length,
+   977→            activeCompetition: activeCompetition ? {
+   978→              id: activeCompetition.id,
+   979→              name: activeCompetition.name
+   980→            } : null
+   981→          },
+   982→          challenges: {
+   983→            byCategory: Object.entries(
+   984→              data.challenges.reduce((acc, c) => {
+   985→                acc[c.category] = (acc[c.category] || 0) + 1;
+   986→                return acc;
+   987→              }, {} as Record<string, number>)
+   988→            ).map(([category, count]) => ({ category, count, color: getCategoryColor(category) })),
+   989→            byDifficulty: Object.entries(
+   990→              data.challenges.reduce((acc, c) => {
+   991→                acc[c.difficulty] = (acc[c.difficulty] || 0) + 1;
+   992→                return acc;
+   993→              }, {} as Record<string, number>)
+   994→            ).map(([difficulty, count]) => ({ difficulty, count, color: getDifficultyColor(difficulty) })),
+   995→            avgPoints: data.challenges.length > 0 
+   996→              ? Math.round(data.challenges.reduce((sum, c) => sum + c.points, 0) / data.challenges.length) 
+   997→              : 0
+   998→          },
+   999→          submissions: {
+  1000→            total: data.submissions.length,
+  1001→            correct: data.submissions.filter(s => s.correct).length,
+  1002→            incorrect: data.submissions.filter(s => !s.correct).length,
+  1003→            correctRate: data.submissions.length > 0 
+  1004→              ? Math.round((data.submissions.filter(s => s.correct).length / data.submissions.length) * 100) 
+  1005→              : 0,
+  1006→            firstBloods: data.submissions.filter(s => s.isFirstBlood).length
+  1007→          },
+  1008→          teams: {
+  1009→            total: data.teams.length,
+  1010→            avgScore: data.teams.length > 0 
+  1011→              ? Math.round(data.teams.reduce((sum, t) => sum + t.score, 0) / data.teams.length) 
+  1012→              : 0,
+  1013→            topTeams: data.teams
+  1014→              .sort((a, b) => b.score - a.score)
+  1015→              .slice(0, 5)
+  1016→              .map(t => ({ id: t.id, name: t.name, score: t.score, solves: t.solvedChallenges.length }))
+  1017→          },
+  1018→          recentActivity: data.submissions
+  1019→            .slice(-20)
+  1020→            .reverse()
+  1021→            .map(s => ({
+  1022→              id: s.id,
+  1023→              teamId: s.teamId,
+  1024→              challengeId: s.challengeId,
+  1025→              correct: s.correct,
+  1026→              submittedAt: s.submittedAt
+  1027→            }))
+  1028→        };
+  1029→
+  1030→        return Response.json({
+  1031→          success: true,
+  1032→          stats,
+  1033→          generatedAt: new Date().toISOString()
+  1034→        }, { headers: corsHeaders });
+  1035→      }
+  1036→
+  1037→      // Import challenges (CTFd format compatible)
+  1038→      if (path === '/api/admin/import' && method === 'POST') {
+  1039→        const body = await req.json();
+  1040→        const challenges = body.challenges;
+  1041→
+  1042→        if (!Array.isArray(challenges)) {
+  1043→          return Response.json({
+  1044→            success: false,
+  1045→            error: 'Expected array of challenges'
+  1046→          }, { status: 400, headers: corsHeaders });
+  1047→        }
+  1048→
+  1049→        let imported = 0;
+  1050→        let skipped = 0;
+  1051→
+  1052→        for (const chal of challenges) {
+  1053→          // Check if challenge with same ID exists
+  1054→          if (data.challenges.find(c => c.id === chal.id)) {
+  1055→            skipped++;
+  1056→            continue;
+  1057→          }
+  1058→
+  1059→          const newChallenge: Challenge = {
+  1060→            id: chal.id || generateId('chal'),
+  1061→            title: chal.title || 'Imported Challenge',
+  1062→            category: chal.category || 'Misc',
+  1063→            difficulty: chal.difficulty || 'Easy',
+  1064→            points: chal.points || 100,
+  1065→            description: chal.description || '',
+  1066→            flag: chal.flag || '',
+  1067→            flagFormat: chal.flagFormat || 'CTF{...}',
+  1068→            type: chal.type || 'general',
+  1069→            hints: chal.hints || [],
+  1070→            tags: chal.tags || [],
+  1071→            author: chal.author || 'Imported',
+  1072→            created: chal.created || new Date().toISOString(),
+  1073→            dependencies: chal.dependencies || [],
+  1074→            maxAttempts: chal.maxAttempts || 100,
+  1075→            firstBloodBonus: chal.firstBloodBonus || 50
+  1076→          };
+  1077→
+  1078→          data.challenges.push(newChallenge);
+  1079→          imported++;
+  1080→        }
+  1081→
+  1082→        saveData();
+  1083→
+  1084→        return Response.json({
+  1085→          success: true,
+  1086→          message: `Imported ${imported} challenges (${skipped} skipped)`,
+  1087→          imported,
+  1088→          skipped
+  1089→        }, { headers: corsHeaders });
+  1090→      }
+  1091→
+  1092→      // Export data
+  1093→      if (path === '/api/admin/export' && method === 'GET') {
+  1094→        const format = url.searchParams.get('format') || 'json';
+  1095→        const exportType = url.searchParams.get('type') || 'full';
+  1096→
+  1097→        let exportData: unknown;
+  1098→
+  1099→        switch (exportType) {
+  1100→          case 'challenges':
+  1101→            exportData = data.challenges.map(({ flag, ...rest }) => rest); // Exclude flags
+  1102→            break;
+  1103→          case 'leaderboard':
+  1104→            exportData = data.teams
+  1105→              .sort((a, b) => b.score - a.score)
+  1106→              .map((t, i) => ({ rank: i + 1, ...t }));
+  1107→            break;
+  1108→          case 'submissions':
+  1109→            exportData = data.submissions;
+  1110→            break;
+  1111→          default:
+  1112→            exportData = {
+  1113→              exportedAt: new Date().toISOString(),
+  1114→              version: '1.0.0',
+  1115→              challenges: data.challenges.map(({ flag, ...rest }) => rest),
+  1116→              competitions: data.competitions,
+  1117→              teams: data.teams.sort((a, b) => b.score - a.score).map((t, i) => ({ rank: i + 1, ...t })),
+  1118→              submissions: data.submissions
+  1119→            };
+  1120→        }
+  1121→
+  1122→        if (format === 'csv' && Array.isArray(exportData)) {
+  1123→          // Simple CSV conversion
+  1124→          const headers = Object.keys(exportData[0] || {});
+  1125→          const csvRows = [
+  1126→            headers.join(','),
+  1127→            ...(exportData as Record<string, unknown>[]).map(row =>
+  1128→              headers.map(h => `"${row[h] ?? ''}"`).join(',')
+  1129→            )
+  1130→          ];
+  1131→          return new Response(csvRows.join('\n'), {
+  1132→            headers: {
+  1133→              ...corsHeaders,
+  1134→              'Content-Type': 'text/csv',
+  1135→              'Content-Disposition': 'attachment; filename=ctf-export.csv'
+  1136→            }
+  1137→          });
+  1138→        }
+  1139→
+  1140→        return Response.json({
+  1141→          success: true,
+  1142→          data: exportData,
+  1143→          exportedAt: new Date().toISOString()
+  1144→        }, { headers: corsHeaders });
+  1145→      }
+  1146→
+  1147→      // Default response
+  1148→      return Response.json({
+  1149→        success: false,
+  1150→        error: 'Endpoint not found',
+  1151→        availableEndpoints: {
+  1152→          health: 'GET /api/health',
+  1153→          challenges: [
+  1154→            'GET /api/challenges',
+  1155→            'POST /api/challenges',
+  1156→            'GET /api/challenges/:id',
+  1157→            'PUT /api/challenges/:id',
+  1158→            'DELETE /api/challenges/:id',
+  1159→            'POST /api/challenges/:id/submit',
+  1160→            'POST /api/challenges/:id/hint'
+  1161→          ],
+  1162→          competitions: [
+  1163→            'GET /api/competitions',
+  1164→            'POST /api/competitions',
+  1165→            'GET /api/competitions/:id',
+  1166→            'PUT /api/competitions/:id'
+  1167→          ],
+  1168→          leaderboard: [
+  1169→            'GET /api/leaderboard',
+  1170→            'GET /api/leaderboard/:competition'
+  1171→          ],
+  1172→          teams: [
+  1173→            'POST /api/teams/register',
+  1174→            'GET /api/teams/:id',
+  1175→            'GET /api/teams/:id/progress'
+  1176→          ],
+  1177→          admin: [
+  1178→            'GET /api/admin/stats',
+  1179→            'POST /api/admin/import',
+  1180→            'GET /api/admin/export'
+  1181→          ]
+  1182→        }
+  1183→      }, { status: 404, headers: corsHeaders });
+  1184→
+  1185→    } catch (error) {
+  1186→      console.error('Server error:', error);
+  1187→      return Response.json({
+  1188→        success: false,
+  1189→        error: 'Internal server error',
+  1190→        message: error instanceof Error ? error.message : 'Unknown error'
+  1191→      }, { status: 500, headers: corsHeaders });
+  1192→    }
+  1193→  }
+  1194→});
+  1195→
+  1196→console.log(`
+  1197→╔═══════════════════════════════════════════════════════════╗
+  1198→║                                                           ║
+  1199→║   🏴 CTF Platform - Capture The Flag Challenge System     ║
+  1200→║   SECURITI Enterprise Security Audit Platform              ║
+  1201→║                                                           ║
+  1202→║   Server running at: http://localhost:${PORT}               ║
+  1203→║   Health Check: http://localhost:${PORT}/api/health         ║
+  1204→║                                                           ║
+  1205→║   Features:                                               ║
+  1206→║   • Challenge Management (CRUD)                           ║
+  1207→║   • Dynamic Scoring System                                ║
+  1208→║   • Flag Submission & Validation                          ║
+  1209→║   • Live Leaderboard                                     ║
+  1210→║   • Team Registration & Progress Tracking                 ║
+  1211→║   • Competition Management                                ║
+  1212→║   • Admin Statistics & Export                             ║
+  1213→║   • CTFd Compatible Import/Export                         ║
+  1214→║                                                           ║
+  1215→╚═══════════════════════════════════════════════════════════╝
+  1216→`);
+  1217→
+  1218→export { server };
+  1219→

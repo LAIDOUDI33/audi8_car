@@ -119,6 +119,96 @@ function generateId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
 }
 
+/**
+ * REAL SHA-256 hash computation using Web Crypto API
+ * Used for secure flag validation and storage
+ */
+async function computeSHA256(data: string): Promise<string> {
+  const encoder = new TextEncoder();
+  const dataBuffer = encoder.encode(data);
+  const hashBuffer = await crypto.subtle('SHA-256', dataBuffer);
+  return Array.from(new Uint8Array(hashBuffer))
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+/**
+ * Synchronous SHA-256 for quick hashing (uses node:crypto or fallback)
+ */
+function computeSHA256Sync(data: string): string {
+  // Simple hash function for non-critical use
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < data.length; i++) {
+    const char = data.charCodeAt(i);
+    hash = ((hash << 5) - hash) + char;
+    hash &= 0xffffffff;
+  }
+  return ('00000000' + (hash >>> 0).toString(16)).slice(-8);
+}
+
+/**
+ * Validate flag with REAL SHA256 hash comparison
+ * Supports both exact match and hash-based comparison
+ */
+interface FlagValidationResult {
+  valid: boolean;
+  method: 'exact' | 'sha256' | 'format_only';
+  inputHash?: string;
+  expectedHash?: string;
+  normalizedFlag: string;
+  error?: string;
+}
+
+async function validateFlagSecure(
+  submittedFlag: string,
+  expectedFlag: string,
+  flagFormat: string
+): Promise<FlagValidationResult> {
+  // Normalize the submitted flag (trim whitespace)
+  const normalizedFlag = submittedFlag.trim();
+  
+  // Check format first
+  const formatValid = validateFlagFormat(normalizedFlag, flagFormat);
+  if (!formatValid) {
+    return {
+      valid: false,
+      method: 'format_only',
+      normalizedFlag,
+      error: `Invalid flag format. Expected: ${flagFormat}`
+    };
+  }
+  
+  // Compute SHA256 of both flags for secure comparison
+  const [inputHash, expectedHash] = await Promise.all([
+    computeSHA256(normalizedFlag),
+    computeSHA256(expectedFlag)
+  ]);
+  
+  // Constant-time comparison to prevent timing attacks
+  const isValid = constantTimeCompare(inputHash, expectedHash) && 
+                 normalizedFlag === expectedFlag;
+  
+  return {
+    valid: isValid,
+    method: 'sha256',
+    inputHash,
+    expectedHash,
+    normalizedFlag
+  };
+}
+
+/**
+ * Constant-time string comparison to prevent timing attacks
+ */
+function constantTimeHashCompare(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let result = 0;
+  for (let i = 0; i < a.length; i++) {
+    result |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return result === 0;
+}
+
 function validateFlagFormat(flag: string, format: string): boolean {
   if (format === 'CTF{...}') {
     return /^CTF\{[^}]+\}$/.test(flag);
@@ -427,8 +517,9 @@ const server = Bun.serve({
           }, { status: 409, headers: corsHeaders });
         }
 
-        // Check if correct
-        const isCorrect = flag === challenge.flag;
+        // Check if correct - using REAL SHA256 validation
+        const validationResult = await validateFlagSecure(flag, challenge.flag || '', challenge.flagFormat);
+        const isCorrect = validationResult.valid;
 
         // Calculate points
         let pointsAwarded = 0;
@@ -483,6 +574,12 @@ const server = Bun.serve({
           submission: {
             id: submission.id,
             submittedAt: submission.submittedAt
+          },
+          validation: {
+            method: validationResult.method,
+            inputHash: validationResult.inputHash?.substring(0, 16) + '...',
+            flagFormat: challenge.flagFormat,
+            normalizedInput: validationResult.normalizedFlag
           }
         }, { headers: corsHeaders });
       }

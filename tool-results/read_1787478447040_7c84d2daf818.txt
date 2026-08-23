@@ -1,0 +1,1276 @@
+     1→/**
+     2→ * GPS Spoofing Tool - Location Spoofing Simulator
+     3→ * SECURITI Enterprise Security Audit Platform
+     4→ * Port: 3133
+     5→ * 
+     6→ * This tool is designed for authorized security testing and educational purposes only.
+     7→ */
+     8→
+     9→import { Hono } from 'hono';
+    10→import { cors } from 'hono/cors';
+    11→
+    12→const app = new Hono();
+    13→app.use('*', cors());
+    14→
+    15→// ============================================================================
+    16→// TYPES & INTERFACES
+    17→// ============================================================================
+    18→
+    19→interface GPSCoordinates {
+    20→  latitude: number;
+    21→  longitude: number;
+    22→  altitude?: number;
+    23→}
+    24→
+    25→interface NMEAOptions {
+    26→  latitude: number;
+    27→  longitude: number;
+    28→  altitude?: number;
+    29→  speed?: number;
+    30→  course?: number;
+    31→  timestamp?: Date;
+    32→  satellites?: number;
+    33→  hdop?: number;
+    34→  fixQuality?: number;
+    35→}
+    36→
+    37→interface TrajectoryPoint {
+    38→  timestamp: string;
+    39→  coordinates: GPSCoordinates;
+    40→  speed: number;
+    41→  heading: number;
+    42→}
+    43→
+    44→interface TrajectoryConfig {
+    45→  startLocation: GPSCoordinates;
+    46→  endLocation: GPSCoordinates;
+    47→  waypoints?: GPSCoordinates[];
+    48→  duration: number; // seconds
+    49→  speedVariation?: boolean;
+    50→  realisticAcceleration?: boolean;
+    51→}
+    52→
+    53→interface AttackScenario {
+    54→  id: string;
+    55→  name: string;
+    56→  description: string;
+    57→  category: string;
+    58→  difficulty: 'easy' | 'medium' | 'hard' | 'expert';
+    59→  targetSystem: string;
+    60→  technique: string;
+    61→  prerequisites: string[];
+    62→  detectionDifficulty: number; // 1-10
+    63→  impactLevel: 'low' | 'medium' | 'high' | 'critical';
+    64→  mitigation: string;
+    65→}
+    66→
+    67→interface AnomalyData {
+    68→  coordinates: GPSCoordinates[];
+    69→  timestamps: string[];
+    70→  signalStrengths?: number[];
+    71→  satelliteCounts?: number[];
+    72→  speeds?: number[];
+    73→  accelerations?: number[];
+    74→}
+    75→
+    76→interface VulnerabilityAssessment {
+    77→  systemType: string;
+    78→  gpsVersion: string;
+    79→  hasMultiConstellation: boolean;
+    80→  hasAntiSpoofing: boolean;
+    81→  usesEncryptedSignals: boolean;
+    82→  hasInertialBackup: boolean;
+    83→  signalMonitoringEnabled: boolean;
+    84→}
+    85→
+    86→interface DetectionResult {
+    87→  isAnomalous: boolean;
+    88→  confidence: number; // 0-100
+    89→  anomalies: string[];
+    90→  riskScore: number; // 0-100
+    91→  recommendations: string[];
+    92→  detectionMethodsUsed: string[];
+    93→}
+    94→
+    95→// ============================================================================
+    96→// NMEA SENTENCE GENERATION
+    97→// ============================================================================
+    98→
+    99→function calculateNMEAChecksum(sentence: string): string {
+   100→  let checksum = 0;
+   101→  for (let i = 0; i < sentence.length; i++) {
+   102→    checksum ^= sentence.charCodeAt(i);
+   103→  }
+   104→  return checksum.toString(16).toUpperCase().padStart(2, '0');
+   105→}
+   106→
+   107→function formatLatitude(lat: number, direction: 'N' | 'S'): string {
+   108→  const absLat = Math.abs(lat);
+   109→  const degrees = Math.floor(absLat);
+   110→  const minutes = (absLat - degrees) * 60;
+   111→  return `${degrees.toString().padStart(2, '0')}${minutes.toFixed(4).padStart(7, '0')},${direction}`;
+   112→}
+   113→
+   114→function formatLongitude(lon: number, direction: 'E' | 'W'): string {
+   115→  const absLon = Math.abs(lon);
+   116→  const degrees = Math.floor(absLon);
+   117→  const minutes = (absLon - degrees) * 60;
+   118→  return `${degrees.toString().padStart(3, '0')}${minutes.toFixed(4).padStart(7, '0')},${direction}`;
+   119→}
+   120→
+   121→function formatTime(date: Date): string {
+   122→  return date.toISOString().substr(11, 8).replace(/:/g, '');
+   123→}
+   124→
+   125→function formatDate(date: Date): string {
+   126→  return date.toISOString().substr(0, 10).replace(/-/g, '');
+   127→}
+   128→
+   129→/**
+   130→ * Generate GGA Sentence - Global Positioning System Fix Data
+   131→ */
+   132→function generateGGA(options: NMEAOptions): string {
+   133→  const time = options.timestamp ? formatTime(options.timestamp) : formatTime(new Date());
+   134→  const latDir = options.latitude >= 0 ? 'N' : 'S';
+   135→  const lonDir = options.longitude >= 0 ? 'E' : 'W';
+   136→  
+   137→  const body = `GPGGA,${time},${formatLatitude(Math.abs(options.latitude), latDir)},${formatLongitude(Math.abs(options.longitude), lonDir)},${options.fixQuality ?? 1},${options.satellites ?? 8},${options.hdop ?? 1.2},${options.altitude ?? 50.5},M,0.0,M,,`;
+   138→  const checksum = calculateNMEAChecksum(body);
+   139→  return `$${body}*${checksum}`;
+   140→}
+   141→
+   142→/**
+   143→ * Generate RMC Sentence - Recommended Minimum Specific GNSS Data
+   144→ */
+   145→function generateRMC(options: NMEAOptions): string {
+   146→  const time = options.timestamp ? formatTime(options.timestamp) : formatTime(new Date());
+   147→  const date = options.timestamp ? formatDate(options.timestamp) : formatDate(new Date());
+   148→  const latDir = options.latitude >= 0 ? 'N' : 'S';
+   149→  const lonDir = options.longitude >= 0 ? 'E' : 'W';
+   150→  const speedKnots = ((options.speed ?? 0) * 1000) / 1852; // m/s to knots
+   151→  
+   152→  const body = `GPRMC,${time},A,${formatLatitude(Math.abs(options.latitude), latDir)},${formatLongitude(Math.abs(options.longitude), lonDir)},${speedKnots.toFixed(1)},${options.course ?? 0},${date},,,A`;
+   153→  const checksum = calculateNMEAChecksum(body);
+   154→  return `$${body}*${checksum}`;
+   155→}
+   156→
+   157→/**
+   158→ * Generate GSA Sentence - DOP and Active Satellites
+   159→ */
+   160→function generateGSA(options: NMEAOptions): string {
+   161→  const satellites = options.satellites ?? 8;
+   162→  const prnNumbers = [1, 3, 6, 7, 9, 14, 18, 22, 25, 28, 30, 32];
+   163→  const activeSatellites = prnNumbers.slice(0, satellites).map(s => s.toString().padStart(2, '0')).join(',');
+   164→  
+   165→  const body = `GPGSA,A,3,${activeSatellites},${(options.hdop ?? 1.2).toFixed(1)},1.5,${(options.hdop ?? 1.2 * 1.2).toFixed(1)}`;
+   166→  const checksum = calculateNMEAChecksum(body);
+   167→  return `$${body}*${checksum}`;
+   168→}
+   169→
+   170→/**
+   171→ * Generate GSV Sentence - Satellites in View
+   172→ */
+   173→function generateGSV(options: NMEAOptions): string[] {
+   174→  const totalSatellites = options.satellites ?? 12;
+   175→  const sentences: string[] = [];
+   176→  const numMessages = Math.ceil(totalSatellites / 4);
+   177→  
+   178→  for (let msgNum = 1; msgNum <= numMessages; msgNum++) {
+   179→    const startIdx = (msgNum - 1) * 4;
+   180→    const endIdx = Math.min(startIdx + 4, totalSatellites);
+   181→    let satData = '';
+   182→    
+   183→    for (let i = startIdx; i < endIdx; i++) {
+   184→      const prn = (i * 3 + 1) % 33;
+   185→      const elevation = Math.floor(Math.random() * 90);
+   186→      const azimuth = Math.floor(Math.random() * 360);
+   187→      const snr = 20 + Math.floor(Math.random() * 40);
+   188→      satData += `,${prn},${elevation},${azimuth},${snr}`;
+   189→    }
+   190→    
+   191→    const body = `GPGLL,${numMessages},${msgNum},${totalSatellites}${satData}`;
+   192→    const checksum = calculateNMEAChecksum(body);
+   193→    sentences.push(`$GPGSV${body.substring(5)}*${checksum}`);
+   194→  }
+   195→  
+   196→  return sentences;
+   197→}
+   198→
+   199→/**
+   200→ * Generate complete NMEA stream
+   201→ */
+   202→function generateCompleteNMEAStream(options: NMEAOptions): { sentences: string[], rawStream: string } {
+   203→  const sentences: string[] = [
+   204→    generateGGA(options),
+   205→    generateRMC(options),
+   206→    generateGSA(options),
+   207→    ...generateGSV(options)
+   208→  ];
+   209→  
+   210→  return {
+   211→    sentences,
+   212→    rawStream: sentences.join('\r\n')
+   213→  };
+   214→}
+   215→
+   216→// ============================================================================
+   217→// TRAJECTORY GENERATION
+   218→// ============================================================================
+   219→
+   220→function calculateDistance(coord1: GPSCoordinates, coord2: GPSCoordinates): number {
+   221→  const R = 6371000; // Earth's radius in meters
+   222→  const dLat = (coord2.latitude - coord1.latitude) * Math.PI / 180;
+   223→  const dLon = (coord2.longitude - coord1.longitude) * Math.PI / 180;
+   224→  const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+   225→            Math.cos(coord1.latitude * Math.PI / 180) * Math.cos(coord2.latitude * Math.PI / 180) *
+   226→            Math.sin(dLon / 2) * Math.sin(dLon / 2);
+   227→  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+   228→  return R * c;
+   229→}
+   230→
+   231→function calculateBearing(coord1: GPSCoordinates, coord2: GPSCoordinates): number {
+   232→  const dLon = (coord2.longitude - coord1.longitude) * Math.PI / 180;
+   233→  const y = Math.sin(dLon) * Math.cos(coord2.latitude * Math.PI / 180);
+   234→  const x = Math.cos(coord1.latitude * Math.PI / 180) * Math.sin(coord2.latitude * Math.PI / 180) -
+   235→            Math.sin(coord1.latitude * Math.PI / 180) * Math.cos(coord2.latitude * Math.PI / 180) * Math.cos(dLon);
+   236→  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+   237→}
+   238→
+   239→function interpolateCoordinates(
+   240→  coord1: GPSCoordinates,
+   241→  coord2: GPSCoordinates,
+   242→  fraction: number
+   243→): GPSCoordinates {
+   244→  return {
+   245→    latitude: coord1.latitude + (coord2.latitude - coord1.latitude) * fraction,
+   246→    longitude: coord1.longitude + (coord2.longitude - coord1.longitude) * fraction,
+   247→    altitude: (coord1.altitude ?? 0) + ((coord2.altitude ?? 0) - (coord1.altitude ?? 0)) * fraction
+   248→  };
+   249→}
+   250→
+   251→function generateTrajectory(config: TrajectoryConfig): TrajectoryPoint[] {
+   252→  const points: TrajectoryPoint[] = [];
+   253→  const allWaypoints: GPSCoordinates[] = [
+   254→    config.startLocation,
+   255→    ...(config.waypoints || []),
+   256→    config.endLocation
+   257→  ];
+   258→  
+   259→  const now = new Date();
+   260→  let currentTime = 0;
+   261→  const interval = 1; // 1 second intervals
+   262→  
+   263→  for (let wpIndex = 0; wpIndex < allWaypoints.length - 1; wpIndex++) {
+   264→    const from = allWaypoints[wpIndex];
+   265→    const to = allWaypoints[wpIndex + 1];
+   266→    const segmentDistance = calculateDistance(from, to);
+   267→    const segmentDuration = (segmentDistance / calculateDistance(config.startLocation, config.endLocation)) * config.duration;
+   268→    
+   269→    while (currentTime <= (wpIndex + 1) * (config.duration / (allWaypoints.length - 1))) {
+   270→      const progress = (currentTime - wpIndex * (config.duration / (allWaypoints.length - 1))) / segmentDuration;
+   271→      const clampedProgress = Math.min(1, Math.max(0, progress));
+   272→      
+   273→      // Add realistic acceleration curve
+   274→      let effectiveProgress = clampedProgress;
+   275→      if (config.realisticAcceleration) {
+   276→        // Ease-in-out for smooth acceleration/deceleration
+   277→        effectiveProgress = clampedProgress < 0.5 
+   278→          ? 2 * clampedProgress * clampedProgress 
+   279→          : 1 - Math.pow(-2 * clampedProgress + 2, 2) / 2;
+   280→      }
+   281→      
+   282→      const coords = interpolateCoordinates(from, to, effectiveProgress);
+   283→      const bearing = calculateBearing(from, to);
+   284→      
+   285→      // Speed variation simulation
+   286→      let baseSpeed = segmentDistance / segmentDuration;
+   287→      if (config.speedVariation) {
+   288→        baseSpeed *= (0.9 + Math.random() * 0.2); // ±10% variation
+   289→      }
+   290→      
+   291→      points.push({
+   292→        timestamp: new Date(now.getTime() + currentTime * 1000).toISOString(),
+   293→        coordinates: coords,
+   294→        speed: baseSpeed,
+   295→        heading: bearing + (Math.random() - 0.5) * 5 // Small heading variation
+   296→      });
+   297→      
+   298→      currentTime += interval;
+   299→    }
+   300→  }
+   301→  
+   302→  return points;
+   303→}
+   304→
+   305→// ============================================================================
+   306→// ATTACK SCENARIOS LIBRARY
+   307→// ============================================================================
+   308→
+   309→const attackScenarios: AttackScenario[] = [
+   310→  {
+   311→    id: "ride-sharing-manipulation",
+   312→    name: "Ride-Sharing App Manipulation",
+   313→    description: "Manipulate GPS location to affect ride-sharing pricing algorithms or fake driver locations",
+   314→    category: "Transportation Fraud",
+   315→    difficulty: "medium",
+   316→    targetSystem: "Uber/Lyft/Didi Mobile Apps",
+   317→    technique: "Software-based GPS Spoofing",
+   318→    prerequisites: ["Rooted Android device", "GPS spoofing app", "Mock location enabled"],
+   319→    detectionDifficulty: 6,
+   320→    impactLevel: "high",
+   321→    mitigation: "Implement server-side location validation using multiple data sources"
+   322→  },
+   323→  {
+   324→    id: "pokemon-go-cheats",
+   325→    name: "Pokemon GO / Gaming Location Cheats",
+   326→    description: "Fake GPS location to access region-locked content, catch rare Pokemon, or complete challenges remotely",
+   327→    category: "Gaming Exploitation",
+   328→    difficulty: "easy",
+   329→    targetSystem: "Pokemon GO / Ingress / Other AR Games",
+   330→    technique: "Mock Location API / Xposed Framework",
+   331→    prerequisites: ["GPS spoofing app", "Rooted device or developer mode"],
+   332→    detectionDifficulty: 4,
+   333→    impactLevel: "low",
+   334→    mitigation: "Server-side movement validation, teleportation detection, behavioral analysis"
+   335→  },
+   336→  {
+   337→    id: "fleet-tracking-bypass",
+   338→    name: "Fleet Tracking System Bypass",
+   339→    description: "Spoof vehicle GPS to hide actual routes, fake delivery completions, or manipulate mileage records",
+   340→    category: "Logistics Fraud",
+   341→    difficulty: "hard",
+   342→    targetSystem: "Commercial Fleet Management Systems",
+   343→    technique: "Hardware-level GPS Spoofer / Signal Injection",
+   344→    prerequisites: ["SDR hardware (HackRF/BladeRF)", "Signal generation software", "Physical proximity"],
+   345→    detectionDifficulty: 8,
+   346→    impactLevel: "critical",
+   347→    mitigation: "Multi-factor verification including odometer readings and fuel consumption analysis"
+   348→  },
+   349→  {
+   350→    id: "geofence-circumvention",
+   351→    name: "Geofence Circumvention",
+   352→    description: "Bypass geographic restrictions for streaming services, gambling apps, or compliance systems",
+   353→    category: "Compliance Evasion",
+   354→    difficulty: "medium",
+   355→    targetSystem: "Geofencing-enabled Applications",
+   356→    technique: "VPN + GPS Spoofing Combination",
+   357→    prerequisites: ["GPS spoofing capability", "IP address in target region"],
+   358→    detectionDifficulty: 5,
+   359→    impactLevel: "medium",
+   360→    mitigation: "Cross-reference IP geolocation with GPS, implement device attestation"
+   361→  },
+   362→  {
+   363→    id: "delivery-app-manipulation",
+   364→    name: "Delivery App Manipulation",
+   365→    description: "Fake delivery driver locations to accept orders without being present or claim completed deliveries",
+   366→    category: "Gig Economy Fraud",
+   367→    difficulty: "medium",
+   368→    targetSystem: "DoorDash / UberEats / Grubhub Driver Apps",
+   369→    technique: "Location Cache Manipulation / Mock Locations",
+   370→    prerequisites: ["Modified app version", "Rooted device", "Location spoofing tools"],
+   371→    detectionDifficulty: 5,
+   372→    impactLevel: "high",
+   373→    mitigation: "Real-time location verification, delivery photo confirmation, customer feedback correlation"
+   374→  },
+   375→  {
+   376→    id: "social-media-location-fake",
+   377→    name: "Social Media Location Faking",
+   378→    description: "Post content with fake locations for social engineering, alibi creation, or privacy protection",
+   379→    category: "Social Engineering",
+   380→    difficulty: "easy",
+   381→    targetSystem: "Instagram / Twitter / Snapchat / Facebook",
+   382→    technique: "Exif Data Manipulation / GPS Spoofing",
+   383→    prerequisites: ["Photo editing tools", "GPS spoofing app"],
+   384→    detectionDifficulty: 2,
+   385→    impactLevel: "low",
+   386→    mitigation: "Server-side metadata validation, user reporting mechanisms"
+   387→  },
+   388→  {
+   389→    id: "meaconing-attack",
+   390→    name: "Meaconing Attack (Signal Rebroadcasting)",
+   391→    description: "Record legitimate GPS signals and rebroadcast them at different locations/times to confuse receivers",
+   392→    category: "Advanced Signal Attacks",
+   393→    difficulty: "expert",
+   394→    targetSystem: "Military/Critical Infrastructure GPS Receivers",
+   395→    technique: "SDR-based Signal Recording and Rebroadcasting",
+   396→    prerequisites: ["High-quality SDR equipment", "Signal recording setup", "Amplifier hardware", "Line of sight"],
+   397→    detectionDifficulty: 9,
+   398→    impactLevel: "critical",
+   399→    mitigation: "Cryptographic authentication (OS-NMA), multi-constellation receivers, timing anomaly detection"
+   400→  },
+   401→  {
+   402→    id: "segment-spoofing",
+   403→    name: "Segment Spoofing (Partial Trajectory)",
+   404→    description: "Only spoof specific segments of a trajectory while maintaining real GPS for other parts",
+   405→    category: "Advanced Evasion Techniques",
+   406→    difficulty: "hard",
+   407→    targetSystem: "Insurance Telematics / Compliance Monitoring",
+   408→    technique: "Selective Signal Override / Timing-based Spoofing",
+   409→    prerequisites: ["Precise timing equipment", "Knowledge of victim route", "Signal injection capability"],
+   410→    detectionDifficulty: 8,
+   411→    impactLevel: "high",
+   412→    mitigation: "Continuous authentication, inertial navigation cross-check, machine learning anomaly detection"
+   413→  },
+   414→  {
+   415→    id: "time-manipulation",
+   416→    name: "Time-Based Location Manipulation",
+   417→    description: "Gradually shift reported location over time to avoid sudden jump detection",
+   418→    category: "Stealth Techniques",
+   419→    difficulty: "hard",
+   420→    targetSystem: "Long-term Monitoring Systems",
+   421→    technique: "Drift Simulation / Gradual Offset Introduction",
+   422→    prerequisites: ["Understanding of detection algorithms", "Precise control over spoofed coordinates"],
+   423→    detectionDifficulty: 7,
+   424→    impactLevel: "medium",
+   425→    mitigation: "Map matching algorithms, road network validation, long-term drift analysis"
+   426→  }
+   427→];
+   428→
+   429→// ============================================================================
+   430→// ANOMALY DETECTION ALGORITHMS
+   431→// ============================================================================
+   432→
+   433→function detectAnomalies(data: AnomalyData): DetectionResult {
+   434→  const anomalies: string[] = [];
+   435→  const methodsUsed: string[] = [];
+   436→  let confidence = 0;
+   437→  
+   438→  // Check 1: Speed Plausibility Analysis
+   439→  if (data.speeds && data.speeds.length > 1) {
+   440→    methodsUsed.push('Speed Plausibility Analysis');
+   441→    const maxSpeed = Math.max(...data.speeds);
+   442→    if (maxSpeed > 350) { // Faster than any land vehicle
+   443→      anomalies.push(`Implausible speed detected: ${maxSpeed.toFixed(1)} m/s (${(maxSpeed * 3.6).toFixed(1)} km/h)`);
+   444→      confidence += 25;
+   445→    }
+   446→    
+   447→    // Check for instantaneous acceleration
+   448→    for (let i = 1; i < data.speeds.length; i++) {
+   449→      const accel = Math.abs(data.speeds[i] - data.speeds[i-1]);
+   450→      if (accel > 10) { // More than 10 m/s² change in one interval
+   451→        anomalies.push(`Suspicious acceleration: ${accel.toFixed(2)} m/s²`);
+   452→        confidence += 15;
+   453→        break;
+   454→      }
+   455→    }
+   456→  }
+   457→  
+   458→  // Check 2: Teleportation Detection
+   459→  if (data.coordinates.length > 1) {
+   460→    methodsUsed.push('Teleportation Detection');
+   461→    for (let i = 1; i < data.coordinates.length; i++) {
+   462→      const dist = calculateDistance(data.coordinates[i-1], data.coordinates[i]);
+   463→      const timeDiff = data.timestamps[i] && data.timestamps[i-1]
+   464→        ? (new Date(data.timestamps[i]).getTime() - new Date(data.timestamps[i-1]).getTime()) / 1000
+   465→        : 1;
+   466→      const impliedSpeed = dist / timeDiff;
+   467→      
+   468→      if (impliedSpeed > 340) { // Speed of sound threshold
+   469→        anomalies.push(`Possible teleportation: ${dist.toFixed(0)}m in ${timeDiff.toFixed(1)}s`);
+   470→        confidence += 30;
+   471→        break;
+   472→      }
+   473→    }
+   474→  }
+   475→  
+   476→  // Check 3: Signal Strength Analysis
+   477→  if (data.signalStrengths && data.signalStrengths.length > 0) {
+   478→    methodsUsed.push('Signal Strength Analysis');
+   479→    const avgStrength = data.signalStrengths.reduce((a, b) => a + b, 0) / data.signalStrengths.length;
+   480→    const variance = data.signalStrengths.reduce((a, b) => a + Math.pow(b - avgStrength, 2), 0) / data.signalStrengths.length;
+   481→    
+   482→    if (variance < 0.5) {
+   483→      anomalies.push('Unusually stable signal strength (possible simulated signal)');
+   484→      confidence += 10;
+   485→    }
+   486→    
+   487→    if (avgStrength > 50) {
+   488→      anomalies.push('Abnormally high signal strength');
+   489→      confidence += 10;
+   490→    }
+   491→  }
+   492→  
+   493→  // Check 4: Satellite Count Consistency
+   494→  if (data.satelliteCounts && data.satelliteCounts.length > 0) {
+   495→    methodsUsed.push('Satellite Count Analysis');
+   496→    const uniqueCounts = new Set(data.satelliteCounts);
+   497→    if (uniqueCounts.size === 1 && data.satelliteCounts[0] === 12) {
+   498→      anomalies.push('Constant maximum satellite count (suspicious pattern)');
+   499→      confidence += 15;
+   500→    }
+   501→  }
+   502→  
+   503→  // Check 5: Coordinate Pattern Analysis
+   504→  if (data.coordinates.length > 2) {
+   505→    methodsUsed.push('Coordinate Pattern Analysis');
+   506→    const lats = data.coordinates.map(c => c.latitude);
+   507→    const lons = data.coordinates.map(c => c.longitude);
+   508→    
+   509→    // Check for too-perfect patterns
+   510→    const latVariance = lats.reduce((a, b) => a + Math.pow(b - lats.reduce((x, y) => x + y, 0) / lats.length, 2), 0) / lats.length;
+   511→    const lonVariance = lons.reduce((a, b) => a + Math.pow(b - lons.reduce((x, y) => x + y, 0) / lons.length, 2), 0) / lons.length;
+   512→    
+   513→    if (latVariance < 0.0000001 && lonVariance < 0.0000001) {
+   514→      anomalies.push('Coordinates show no natural variation');
+   515→      confidence += 20;
+   516→    }
+   517→  }
+   518→  
+   519→  // Cap confidence at 100
+   520→  confidence = Math.min(100, confidence);
+   521→  
+   522→  // Generate recommendations
+   523→  const recommendations: string[] = [];
+   524→  if (confidence > 70) {
+   525→    recommendations.push('IMMEDIATE: Investigate potential GPS spoofing attack');
+   526→    recommendations.push('Enable additional location verification methods');
+   527→    recommendations.push('Review recent location-dependent transactions');
+   528→  } else if (confidence > 40) {
+   529→    recommendations.push('Monitor location data more closely');
+   530→    recommendations.push('Consider implementing multi-factor location verification');
+   531→  }
+   532→  
+   533→  if (!recommendations.length) {
+   534→    recommendations.push('Continue standard monitoring procedures');
+   535→  }
+   536→  
+   537→  return {
+   538→    isAnomalous: confidence > 50,
+   539→    confidence,
+   540→    anomalies,
+   541→    riskScore: confidence,
+   542→    recommendations,
+   543→    detectionMethodsUsed: methodsUsed
+   544→  };
+   545→}
+   546→
+   547→// ============================================================================
+   548→// VULNERABILITY ASSESSMENT
+   549→// ============================================================================
+   550→
+   551→function assessVulnerability(assessment: VulnerabilityAssessment): {
+   552→  overallRisk: string;
+   553→  riskScore: number;
+   554→  findings: string[];
+   555→  recommendations: string[];
+   556→} {
+   557→  let score = 0;
+   558→  const findings: string[] = [];
+   559→  const recommendations: string[] = [];
+   560→  
+   561→  // Multi-constellation check
+   562→  if (!assessment.hasMultiConstellation) {
+   563→    score += 20;
+   564→    findings.push('Single-constellation dependency increases spoofing vulnerability');
+   565→    recommendations.push('Implement multi-GNSS support (GPS + Galileo + GLONASS + BeiDou)');
+   566→  }
+   567→  
+   568→  // Anti-spoofing check
+   569→  if (!assessment.hasAntiSpoofing) {
+   570→    score += 25;
+   571→    findings.push('No anti-spoofing measures implemented');
+   572→    recommendations.push('Enable receiver autonomous integrity monitoring (RAIM)');
+   573→    recommendations.push('Consider military-grade anti-spoofing receivers');
+   574→  }
+   575→  
+   576→  // Encrypted signals check
+   577→  if (!assessment.usesEncryptedSignals) {
+   578→    score += 15;
+   579→    findings.push('Unencrypted civilian signals are susceptible to spoofing');
+   580→    recommendations.push('Evaluate OS-NMA (Open Service Navigation Message Authentication)');
+   581→    recommendations.push('Research Chimera authentication implementation');
+   582→  }
+   583→  
+   584→  // Inertial backup check
+   585→  if (!assessment.hasInertialBackup) {
+   586→    score += 15;
+   587→    findings.push('No inertial navigation backup for cross-validation');
+   588→    recommendations.push('Integrate IMU/INS sensors for dead reckoning backup');
+   589→    recommendations.push('Implement sensor fusion algorithms');
+   590→  }
+   591→  
+   592→  // Signal monitoring check
+   593→  if (!assessment.signalMonitoringEnabled) {
+   594→    score += 15;
+   595→    findings.push('No active signal monitoring for anomaly detection');
+   596→    recommendations.push('Deploy continuous signal quality monitoring');
+   597→    recommendations.push('Implement real-time anomaly detection algorithms');
+   598→  }
+   599→  
+   600→  // System type adjustments
+   601→  switch (assessment.systemType.toLowerCase()) {
+   602→    case 'smartphone':
+   603→      score += 10;
+   604→      findings.push('Smartphone GPS receivers have limited security features');
+   605→      break;
+   606→    case 'automotive':
+   607→      score += 5;
+   608→      findings.push('Automotive systems may be targeted for theft/fraud');
+   609→      break;
+   610→    case 'aviation':
+   611→      score -= 10;
+   612→      findings.push('Aviation systems typically have enhanced security requirements');
+   613→      break;
+   614→    case 'military':
+   615→      score -= 20;
+   616→      findings.push('Military systems should use encrypted P(Y) code');
+   617→      break;
+   618→  }
+   619→  
+   620→  // GPS version assessment
+   621→  const version = parseFloat(assessment.gpsVersion);
+   622→  if (version < 3.0) {
+   623→    score += 10;
+   624→    findings.push('Outdated GPS firmware may lack security patches');
+   625→    recommendations.push('Update GPS receiver firmware to latest version');
+   626→  }
+   627→  
+   628→  score = Math.max(0, Math.min(100, score));
+   629→  
+   630→  let overallRisk: string;
+   631→  if (score >= 75) overallRisk = 'CRITICAL';
+   632→  else if (score >= 55) overallRisk = 'HIGH';
+   633→  else if (score >= 35) overallRisk = 'MEDIUM';
+   634→  else if (score >= 15) overallRisk = 'LOW';
+   635→  else overallRisk = 'MINIMAL';
+   636→  
+   637→  return {
+   638→    overallRisk,
+   639→    riskScore: score,
+   640→    findings,
+   641→    recommendations
+   642→  };
+   643→}
+   644→
+   645→// ============================================================================
+   646→// SDR SPOOFING CONCEPTS
+   647→// ============================================================================
+   648→
+   649→const sdrSpoofingConcepts = {
+   650→  introduction: {
+   651→    title: "Software-Defined Radio GPS Spoofing",
+   652→    description: "SDR-based GPS spoofing involves generating fake GPS signals that are stronger than authentic satellite signals, causing target receivers to lock onto the spoofed signals.",
+   653→    equipment: [
+   654→      "HackRF One / HackRF Portapack (~$300)",
+   655→      "BladeRF x40/x115 (~$400-$800)",
+   656→      "USRP B210 ($1500+)",
+   657→      "Active GPS antenna",
+   658→      "Low-noise amplifier (LNA)",
+   659→      "Computer running GNU Radio"
+   660→    ],
+   661→    legalWarning: "GPS spoofing is illegal in most jurisdictions without explicit authorization. This information is for defensive security purposes only."
+   662→  },
+   663→  techniques: [
+   664→    {
+   665→      name: "Coherent Signal Generation",
+   666→      description: "Generate signals that maintain phase coherence with real GPS signals for seamless takeover",
+   667→      complexity: "Expert",
+   668→      detectability: "Very Low"
+   669→    },
+   670→    {
+   671→      name: "Carry-off Attack",
+   672→      description: "Gradually shift the victim's perceived position away from true location",
+   673→      complexity: "Hard",
+   674→      detectability: "Low"
+   675→    },
+   676→    {
+   677→      name: "Static Spoofing",
+   678→      description: "Broadcast fixed position regardless of actual location",
+   679→      complexity: "Medium",
+   680→      detectability: "Medium"
+   681→    },
+   682→    {
+   683→      name: "Overpower Attack",
+   684→      description: "Transmit extremely strong signals to overwhelm receiver",
+   685→      complexity: "Easy",
+   686→      detectability: "High"
+   687→    }
+   688→  ],
+   689→  defenseAgainstSDR: [
+   690→    "Use antennas with directional characteristics",
+   691→    "Monitor signal power levels for anomalies",
+   692→    "Implement multi-receiver arrays for angle-of-arrival analysis",
+   693→    "Deploy encrypted/military GPS signals where available",
+   694→    "Use CRPA (Controlled Reception Pattern Antenna) arrays"
+   695→  ]
+   696→};
+   697→
+   698→// ============================================================================
+   699→// SMARTPHONE SPOOFING METHODS
+   700→// ============================================================================
+   701→
+   702→const smartphoneSpoofingMethods = {
+   703→  android: [
+   704→    {
+   705→      method: "Developer Options Mock Location",
+   706→      description: "Enable mock locations in Developer Settings and use a spoofing app",
+   707→      requiresRoot: false,
+   708→      difficulty: "Easy",
+   709→      detection: "Apps can detect mock location provider"
+   710→    },
+   711→    {
+   712→      method: "Xposed Framework Modules",
+   713→      description: "Use Xposed modules like Mock Mock Locations to hide spoofing",
+   714→      requiresRoot: true,
+   715→      difficulty: "Medium",
+   716→      detection: "SafetyNet/Play Integrity can detect Xposed"
+   717→    },
+   718→    {
+   719→      method: "Magisk + Systemless Root",
+   720→      description: "Use Magisk with Hide/DenyList to hide root from apps",
+   721→      requiresRoot: true,
+   722→      difficulty: "Medium",
+   723→      detection: "Some apps can still detect Magisk presence"
+   724→    },
+   725→    {
+   726→      method: "Custom ROM with Built-in Spoofing",
+   727→      description: "Flash custom ROM with integrated location spoofing",
+   728→      requiresRoot: true,
+   729→      difficulty: "Hard",
+   730→      detection: "Bootloader unlock status can be checked"
+   731→    }
+   732→  ],
+   733→  ios: [
+   734→    {
+   735→      method: "Computer-based Spoofing (Xcode/iTools)",
+   736→      description: "Connect iPhone to computer and simulate location via Xcode or third-party tools",
+   737→      requiresJailbreak: false,
+   738→      difficulty: "Easy",
+   739→      detection: "Works mainly for development, limited app compatibility"
+   740→    },
+   741→    {
+   742→      method: "Jailbreak + LocationFaker",
+   743→      description: "Install LocationFaker or similar tweak on jailbroken device",
+   744→      requiresJailbreak: true,
+   745→      difficulty: "Medium",
+   746→      detection: "Jailbreak detection is common in security-sensitive apps"
+   747→    },
+   748→    {
+   749→      method: "DFU Mode Spoofing",
+   750→      description: "Exploit DFU mode to inject fake location at lower level",
+   751→      requiresJailbreak: false,
+   752→      difficulty: "Expert",
+   753→      detection: "Very difficult to detect but highly technical"
+   754→    }
+   755→  ]
+   756→};
+   757→
+   758→// ============================================================================
+   759→// API ROUTES
+   760→// ============================================================================
+   761→
+   762→// Health Check
+   763→app.get('/api/health', (c) => {
+   764→  return c.json({
+   765→    status: 'operational',
+   766→    service: 'GPS Spoofing Tool',
+   767→    version: '1.0.0',
+   768→    port: 3133,
+   769→    timestamp: new Date().toISOString(),
+   770→    uptime: process.uptime()
+   771→  });
+   772→});
+   773→
+   774→// Generate NMEA Sentences
+   775→app.post('/api/spoof/generate-nmea', async (c) => {
+   776→  try {
+   777→    const body = await c.req.json();
+   778→    const options: NMEAOptions = {
+   779→      latitude: body.latitude || 37.7749,
+   780→      longitude: body.longitude || -122.4194,
+   781→      altitude: body.altitude || 50,
+   782→      speed: body.speed || 0,
+   783→      course: body.course || 0,
+   784→      timestamp: body.timestamp ? new Date(body.timestamp) : new Date(),
+   785→      satellites: body.satellites || 8,
+   786→      hdop: body.hdop || 1.2,
+   787→      fixQuality: body.fixQuality || 1
+   788→    };
+   789→    
+   790→    const result = generateCompleteNMEAStream(options);
+   791→    
+   792→    return c.json({
+   793→      success: true,
+   794→      input: options,
+   795→      output: {
+   796→        gga: result.sentences[0],
+   797→        rmc: result.sentences[1],
+   798→        gsa: result.sentences[2],
+   799→        gsv: result.sentences.slice(3),
+   800→        rawStream: result.rawStream,
+   801→        parsed: {
+   802→          position: {
+   803→            latitude: options.latitude,
+   804→            longitude: options.longitude,
+   805→            altitude: options.altitude
+   806→          },
+   807→          satellites: options.satellites,
+   808→          hdop: options.hdop,
+   809→          fixQuality: options.fixQuality === 1 ? 'GPS Fix' : options.fixQuality === 2 ? 'DGPS Fix' : 'Invalid'
+   810→        }
+   811→      },
+   812→      meta: {
+   813→        generatedAt: new Date().toISOString(),
+   814→        sentenceCount: result.sentences.length
+   815→      }
+   816→    });
+   817→  } catch (error) {
+   818→    return c.json({ success: false, error: 'Invalid request body' }, 400);
+   819→  }
+   820→});
+   821→
+   822→// Create Fake Trajectory
+   823→app.post('/api/spoof/trajectory', async (c) => {
+   824→  try {
+   825→    const body = await c.req.json();
+   826→    const config: TrajectoryConfig = {
+   827→      startLocation: body.startLocation || { latitude: 37.7749, longitude: -122.4194, altitude: 10 },
+   828→      endLocation: body.endLocation || { latitude: 34.0522, longitude: -118.2437, altitude: 80 },
+   829→      waypoints: body.waypoints,
+   830→      duration: body.duration || 3600,
+   831→      speedVariation: body.speedVariation !== false,
+   832→      realisticAcceleration: body.realisticAcceleration !== false
+   833→    };
+   834→    
+   835→    const trajectory = generateTrajectory(config);
+   836→    
+   837→    return c.json({
+   838→      success: true,
+   839→      config,
+   840→      trajectory: {
+   841→        points: trajectory,
+   842→        summary: {
+   843→          totalPoints: trajectory.length,
+   844→          distance: calculateDistance(config.startLocation, config.endLocation),
+   845→          averageSpeed: trajectory.reduce((sum, p) => sum + p.speed, 0) / trajectory.length,
+   846→          startTime: trajectory[0]?.timestamp,
+   847→          endTime: trajectory[trajectory.length - 1]?.timestamp
+   848→        }
+   849→      },
+   850→      nmeaStream: trajectory.map(point => ({
+   851→        timestamp: point.timestamp,
+   852→        nmea: generateCompleteNMEAStream({
+   853→          latitude: point.coordinates.latitude,
+   854→          longitude: point.coordinates.longitude,
+   855→          altitude: point.coordinates.altitude,
+   856→          speed: point.speed,
+   857→          course: point.heading
+   858→        }).rawStream
+   859→      }))
+   860→    });
+   861→  } catch (error) {
+   862→    return c.json({ success: false, error: 'Invalid request body' }, 400);
+   863→  }
+   864→});
+   865→
+   866→// Simulate Attack Scenario
+   867→app.post('/api/simulate/attack', async (c) => {
+   868→  try {
+   869→    const body = await c.req.json();
+   870→    const scenarioId = body.scenarioId;
+   871→    const targetLocation: GPSCoordinates = body.targetLocation || { latitude: 37.7749, longitude: -122.4194 };
+   872→    const spoofLocation: GPSCoordinates = body.spoofLocation || { latitude: 51.5074, longitude: -0.1278 };
+   873→    
+   874→    const scenario = attackScenarios.find(s => s.id === scenarioId) || attackScenarios[0];
+   875→    
+   876→    // Generate demonstration data
+   877→    const originalNMEA = generateCompleteNMEAStream({
+   878→      latitude: targetLocation.latitude,
+   879→      longitude: targetLocation.longitude,
+   880→      altitude: 50,
+   881→      speed: 0,
+   882→      satellites: 8
+   883→    });
+   884→    
+   885→    const spoofedNMEA = generateCompleteNMEAStream({
+   886→      latitude: spoofLocation.latitude,
+   887→      longitude: spoofLocation.longitude,
+   888→      altitude: 100,
+   889→      speed: 5,
+   890→      satellites: 12,
+   891→      hdop: 0.8
+   892→    });
+   893→    
+   894→    // Simulate detection probability
+   895→    const detectionProbability = scenario.detectionDifficulty * 10;
+   896→    
+   897→    return c.json({
+   898→      success: true,
+   899→      scenario,
+   900→      simulation: {
+   901→        target: {
+   902→          actualLocation: targetLocation,
+   903→          perceivedLocation: spoofLocation,
+   904→          distanceFromActual: calculateDistance(targetLocation, spoofLocation)
+   905→        },
+   906→        beforeAttack: originalNMEA,
+   907→        afterAttack: spoofedNMEA,
+   908→        detectionAnalysis: {
+   909→          detectionProbability: `${detectionProbability}%`,
+   910→          likelyDetectionMethods: getDetectionMethodsForScenario(scenario),
+   911→          timeToDetect: estimateDetectionTime(scenario)
+   912→        }
+   913→      },
+   914→      recommendations: scenario.mitigation
+   915→    });
+   916→  } catch (error) {
+   917→    return c.json({ success: false, error: 'Invalid request body' }, 400);
+   918→  }
+   919→});
+   920→
+   921→function getDetectionMethodsForScenario(scenario: AttackScenario): string[] {
+   922→  const methods: Record<string, string[]> = {
+   923→    'Transportation Fraud': ['Server-side validation', 'Route consistency checks', 'Driver verification'],
+   924→    'Gaming Exploitation': ['Teleportation detection', 'Behavioral analysis', 'Device integrity checks'],
+   925→    'Logistics Fraud': ['Odometer cross-check', 'Fuel consumption analysis', 'Multi-source verification'],
+   926→    'Compliance Evasion': ['IP-GPS correlation', 'Device attestation', 'Network fingerprinting'],
+   927→    'Gig Economy Fraud': ['Real-time verification', 'Customer confirmation', 'Photo evidence'],
+   928→    'Social Engineering': ['Metadata validation', 'User reports', 'Pattern analysis'],
+   929→    'Advanced Signal Attacks': ['Signal monitoring', 'Cryptographic auth', 'Multi-antenna systems'],
+   930→    'Advanced Evasion Techniques': ['ML anomaly detection', 'Inertial nav cross-check', 'Continuous auth'],
+   931→    'Stealth Techniques': ['Long-term drift analysis', 'Map matching', 'Road network validation']
+   932→  };
+   933→  return methods[scenario.category] || ['Standard monitoring'];
+   934→}
+   935→
+   936→function estimateDetectionTime(scenario: AttackScenario): string {
+   937→  const times: Record<string, string> = {
+   938→    easy: 'Minutes to hours',
+   939→    medium: 'Hours to days',
+   940→    hard: 'Days to weeks',
+   941→    expert: 'Weeks to months (or never)'
+   942→  };
+   943→  return times[scenario.difficulty] || 'Unknown';
+   944→}
+   945→
+   946→// Detect GPS Anomalies
+   947→app.post('/api/detect/anomaly', async (c) => {
+   948→  try {
+   949→    const body = await c.req.json();
+   950→    const data: AnomalyData = {
+   951→      coordinates: body.coordinates || [],
+   952→      timestamps: body.timestamps || [],
+   953→      signalStrengths: body.signalStrengths,
+   954→      satelliteCounts: body.satelliteCounts,
+   955→      speeds: body.speeds,
+   956→      accelerations: body.accelerations
+   957→    };
+   958→    
+   959→    const result = detectAnomalies(data);
+   960→    
+   961→    return c.json({
+   962→      success: true,
+   963→      inputData: {
+   964→        coordinateCount: data.coordinates.length,
+   965→        timeRange: data.timestamps.length > 0 
+   966→          ? { start: data.timestamps[0], end: data.timestamps[data.timestamps.length - 1] }
+   967→          : null
+   968→      },
+   969→      detectionResult: result,
+   970→      timestamp: new Date().toISOString()
+   971→    });
+   972→  } catch (error) {
+   973→    return c.json({ success: false, error: 'Invalid request body' }, 400);
+   974→  }
+   975→});
+   976→
+   977→// NMEA Format Reference
+   978→app.get('/api/formats/nmea', (c) => {
+   979→  return c.json({
+   980→    success: true,
+   981→    formats: {
+   982→      gga: {
+   983→        fullName: 'Global Positioning System Fix Data',
+   984→        example: '$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47',
+   985→        fields: [
+   986→          { name: 'Message ID', value: 'GPGGA', description: 'Protocol and sentence type' },
+   987→          { name: 'Time', value: '123519', description: 'HHMMSS.ss UTC time' },
+   988→          { name: 'Latitude', value: '4807.038,N', description: 'DDmm.mmmm, N/S' },
+   989→          { name: 'Longitude', value: '01131.000,E', description: 'DDDmm.mmmm, E/W' },
+   990→          { name: 'Fix Quality', value: '1', description: '0=Invalid, 1=GPS, 2=DGPS, 3=PPS' },
+   991→          { name: 'Satellites', value: '08', description: 'Number of satellites tracked' },
+   992→          { name: 'HDOP', value: '0.9', description: 'Horizontal dilution of precision' },
+   993→          { name: 'Altitude', value: '545.4,M', description: 'Altitude above sea level' },
+   994→          { name: 'Geoid Separation', value: '46.9,M', description: 'Geoid to ellipsoid separation' },
+   995→          { name: 'Checksum', value: '*47', description: 'XOR checksum' }
+   996→        ]
+   997→      },
+   998→      rmc: {
+   999→        fullName: 'Recommended Minimum Specific GNSS Data',
+  1000→        example: '$GPRMC,123519,A,4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W*6A',
+  1001→        fields: [
+  1002→          { name: 'Message ID', value: 'GPRMC', description: 'Protocol and sentence type' },
+  1003→          { name: 'Time', value: '123519', description: 'HHMMSS.ss UTC time' },
+  1004→          { name: 'Status', value: 'A', description: 'A=Valid, V=Warning' },
+  1005→          { name: 'Latitude', value: '4807.038,N', description: 'DDmm.mmmm, N/S' },
+  1006→          { name: 'Longitude', value: '01131.000,E', description: 'DDDmm.mmmm, E/W' },
+  1007→          { name: 'Speed', value: '022.4', description: 'Ground speed in knots' },
+  1008→          { name: 'Course', value: '084.4', description: 'True track angle in degrees' },
+  1009→          { name: 'Date', value: '230394', description: 'DDMMYY UTC date' },
+  1010→          { name: 'Magnetic Variation', value: '003.1,W', description: 'Magnetic variation' }
+  1011→        ]
+  1012→      },
+  1013→      gsa: {
+  1014→        fullName: 'DOP and Active Satellites',
+  1015→        example: '$GPGSA,A,3,07,02,26,27,29,05,16,12,,,,,1.8,1.2,1.4*3B',
+  1016→        fields: [
+  1017→          { name: 'Message ID', value: 'GPGSA', description: 'Protocol and sentence type' },
+  1018→          { name: 'Mode', value: 'A', description: 'A=Automatic, M=Manual' },
+  1019→          { name: 'Fix Type', value: '3', description: '1=No fix, 2=2D, 3=3D' },
+  1020→          { name: 'PRN Numbers', value: '07,02,...', description: 'Satellite PRN numbers' },
+  1021→          { name: 'PDOP', value: '1.8', description: 'Position dilution of precision' },
+  1022→          { name: 'HDOP', value: '1.2', description: 'Horizontal DOP' },
+  1023→          { name: 'VDOP', value: '1.4', description: 'Vertical DOP' }
+  1024→        ]
+  1025→      },
+  1026→      gsv: {
+  1027→        fullName: 'Satellites in View',
+  1028→        example: '$GPGSV,2,1,08,01,40,083,46,02,67,157,41,03,78,235,38,04,44,291,39*79',
+  1029→        fields: [
+  1030→          { name: 'Message ID', value: 'GPGSV', description: 'Protocol and sentence type' },
+  1031→          { name: 'Total Messages', value: '2', description: 'Number of GSV messages' },
+  1032→          { name: 'Message Number', value: '1', description: 'Current message number' },
+  1033→          { name: 'Satellites in View', value: '08', description: 'Total visible satellites' },
+  1034→          { name: 'Satellite Info', value: 'PRN,Elev,Azim,SNR', description: 'Per-satellite data (up to 4)' }
+  1035→        ]
+  1036→      }
+  1037→    },
+  1038→    checksumCalculation: {
+  1039→      algorithm: 'XOR of all characters between $ and *',
+  1040→      example: 'Sentence: GPGLL -> G^P^G^L^L = checksum'
+  1041→    },
+  1042→    commonSentences: [
+  1043→      { code: 'GGA', purpose: 'Primary position fix data' },
+  1044→      { code: 'RMC', purpose: 'Recommended minimum data for navigation' },
+  1045→      { code: 'GSA', purpose: 'DOP and active satellites' },
+  1046→      { code: 'GSV', purpose: 'Visible satellite details' },
+  1047→      { code: 'GLL', purpose: 'Latitude/longitude with time' },
+  1048→      { code: 'VTG', purpose: 'Course over ground and ground speed' },
+  1049→      { code: 'ZDA', purpose: 'Date and time with local zone offset' }
+  1050→    ]
+  1051→  });
+  1052→});
+  1053→
+  1054→// Attack Scenarios Library
+  1055→app.get('/api/scenarios/library', (c) => {
+  1056→  const category = c.req.query('category');
+  1057→  const difficulty = c.req.query('difficulty');
+  1058→  
+  1059→  let filteredScenarios = [...attackScenarios];
+  1060→  
+  1061→  if (category) {
+  1062→    filteredScenarios = filteredScenarios.filter(s => s.category.toLowerCase() === category.toLowerCase());
+  1063→  }
+  1064→  
+  1065→  if (difficulty) {
+  1066→    filteredScenarios = filteredScenarios.filter(s => s.difficulty.toLowerCase() === difficulty.toLowerCase());
+  1067→  }
+  1068→  
+  1069→  return c.json({
+  1070→    success: true,
+  1071→    scenarios: filteredScenarios,
+  1072→    categories: [...new Set(attackScenarios.map(s => s.category))],
+  1073→    difficulties: ['easy', 'medium', 'hard', 'expert'],
+  1074→    totalScenarios: filteredScenarios.length,
+  1075→    disclaimer: 'This library is for authorized security testing and educational purposes only.'
+  1076→  });
+  1077→});
+  1078→
+  1079→// Vulnerability Assessment
+  1080→app.post('/api/assess/vulnerability', async (c) => {
+  1081→  try {
+  1082→    const body = await c.req.json();
+  1083→    const assessment: VulnerabilityAssessment = {
+  1084→      systemType: body.systemType || 'generic',
+  1085→      gpsVersion: body.gpsVersion || '2.0',
+  1086→      hasMultiConstellation: body.hasMultiConstellation || false,
+  1087→      hasAntiSpoofing: body.hasAntiSpoofing || false,
+  1088→      usesEncryptedSignals: body.usesEncryptedSignals || false,
+  1089→      hasInertialBackup: body.hasInertialBackup || false,
+  1090→      signalMonitoringEnabled: body.signalMonitoringEnabled || false
+  1091→    };
+  1092→    
+  1093→    const result = assessVulnerability(assessment);
+  1094→    
+  1095→    return c.json({
+  1096→      success: true,
+  1097→      assessmentInput: assessment,
+  1098→      vulnerabilityResult: result,
+  1099→      defenseStrategies: {
+  1100→        signalMonitoring: {
+  1101→          priority: 'High',
+  1102→          description: 'Continuously monitor GPS signal characteristics for anomalies',
+  1103→          implementation: [
+  1104→            'Track C/N0 (carrier-to-noise density ratio)',
+  1105→            'Monitor signal power levels',
+  1106→            'Detect abnormal AGC behavior',
+  1107→            'Alert on sudden satellite configuration changes'
+  1108→          ]
+  1109→        },
+  1110→        multiFactorVerification: {
+  1111→          priority: 'Critical',
+  1112→          description: 'Use multiple independent sources for location verification',
+  1113→          implementation: [
+  1114→            'Cross-reference with WiFi/cellular positioning',
+  1115→            'Integrate IMU/accelerometer data',
+  1116→            'Use map-matching algorithms',
+  1117→            'Verify against known routes and constraints'
+  1118→          ]
+  1119→        },
+  1120→        anomalyDetection: {
+  1121→          priority: 'High',
+  1122→          description: 'Implement ML-based anomaly detection for location data',
+  1123→          implementation: [
+  1124→            'Train models on normal movement patterns',
+  1125→            'Detect teleportation events',
+  1126→            'Identify impossible trajectories',
+  1127→            'Flag suspicious velocity/acceleration profiles'
+  1128→          ]
+  1129→        },
+  1130→        hardwareSecurity: {
+  1131→          priority: 'Medium',
+  1132→          description: 'Use specialized hardware for high-security applications',
+  1133→          implementation: [
+  1134→            'CRPA antenna arrays for direction-of-arrival analysis',
+  1135→            'Military-grade receivers with encryption',
+  1136→            'Hardware Security Module (HSM) integration',
+  1137→            'Tamper-evident enclosures'
+  1138→          ]
+  1139→        }
+  1140→      },
+  1141→      cryptographicSolutions: {
+  1142→        osnma: {
+  1143→          name: 'Open Service Navigation Message Authentication',
+  1144→          status: 'Being deployed by Galileo',
+  1145→          effectiveness: 'High against simple spoofing attacks'
+  1146→        },
+  1147→        chimera: {
+  1148→          name: 'Chimera Authentication',
+  1149→          status: 'Planned for GPS III',
+  1150→          effectiveness: 'Strong cryptographic protection'
+  1151→        }
+  1152→      },
+  1153→      timestamp: new Date().toISOString()
+  1154→    });
+  1155→  } catch (error) {
+  1156→    return c.json({ success: false, error: 'Invalid request body' }, 400);
+  1157→  }
+  1158→});
+  1159→
+  1160→// SDR Spoofing Concepts Endpoint
+  1161→app.get('/api/info/sdr-concepts', (c) => {
+  1162→  return c.json({
+  1163→    success: true,
+  1164→    ...sdrSpoofingConcepts
+  1165→  });
+  1166→});
+  1167→
+  1168→// Smartphone Spoofing Methods Endpoint
+  1169→app.get('/api/info/smartphone-methods', (c) => {
+  1170→  return c.json({
+  1171→    success: true,
+  1172→    ...smartphoneSpoofingMethods
+  1173→  });
+  1174→});
+  1175→
+  1176→// Meaconing Information Endpoint
+  1177→app.get('/api/info/meaconing', (c) => {
+  1178→  return c.json({
+  1179→    success: true,
+  1180→    meaconing: {
+  1181→      definition: "Meaconing is the interception and rebroadcast of navigation signals, causing receivers to compute erroneous positions or times.",
+  1182→      howItWorks: [
+  1183→        "Record authentic GPS signals at location A",
+  1184→        "Store or transmit signals to location B via communication link",
+  1185→        "Rebroadcast recorded signals with amplification at location B",
+  1186→        "Target receivers at location B believe they are at location A"
+  1187→      ],
+  1188→      differencesFromSpoofing: [
+  1189→        "Uses REAL satellite signals (not synthesized)",
+  1190→        "More difficult to detect than pure spoofing",
+  1191→        "Cannot create arbitrary fake positions",
+  1192→        "Requires line-of-sight to real satellites at recording site",
+  1193→        "Time delay introduces errors that can be detected"
+  1194→      ],
+  1195→      detectionMethods: [
+  1196→        "Timing analysis (signal will be delayed)",
+  1197→        "Multiple receiver correlation",
+  1198→        "Comparison with other positioning systems",
+  1199→        "Signal strength analysis (amplification artifacts)"
+  1200→      ],
+  1201→      countermeasures: [
+  1202→        "Use encrypted military signals (cannot be retransmitted properly)",
+  1203→        "Implement precise timing verification",
+  1204→        "Deploy multi-constellation receivers",
+  1205→        "Use directional antennas"
+  1206→      ],
+  1207→      historicalCases: [
+  1208→        "2018 - Ship hijacking incidents in Black Sea suspected meaconing",
+  1209→        "2020 - Airport disruption investigations",
+  1210→        "Various military conflicts involving GPS denial"
+  1211→      ]
+  1212→    }
+  1213→  });
+  1214→});
+  1215→
+  1216→// Segment Spoofing Information Endpoint
+  1217→app.get('/api/info/segment-spoofing', (c) => {
+  1218→  return c.json({
+  1219→    success: true,
+  1220→    segmentSpoofing: {
+  1221→      definition: "Segment spoofing involves selectively spoofing only portions of a trajectory while allowing genuine GPS signals during other periods.",
+  1222→      advantages: [
+  1223→        "Harder to detect than continuous spoofing",
+  1224→        "Can bypass static anomaly detectors",
+  1225→        "Allows gradual position manipulation",
+  1226→        "Reduces signature of attack"
+  1227→      ],
+  1228→      useCases: [
+  1229→        "Insurance fraud (manipulating specific trip segments)",
+  1230→        "Compliance evasion (bypassing geofences temporarily)",
+  1231→        "Asset tracking manipulation",
+  1232→        "Privacy preservation with selective disclosure"
+  1233→      ],
+  1234→      detectionChallenges: [
+  1235→        "Requires continuous monitoring to detect",
+  1236→        "May look like normal GPS multipath issues",
+  1237→        "Short spoofing windows hard to identify",
+  1238→        "Need sophisticated pattern recognition"
+  1239→      ],
+  1240→      advancedTechniques: [
+  1241→        "Timing-based selective override",
+  1242→        "Location-triggered activation",
+  1243→        "Speed/heading conditional spoofing",
+  1244→        "Machine learning optimized switching"
+  1245→      ]
+  1246→    }
+  1247→  });
+  1248→});
+  1249→
+  1250→// Start Server
+  1251→const port = 3133;
+  1252→console.log(`
+  1253→╔══════════════════════════════════════════════════════════════╗
+  1254→║           GPS SPOOFING TOOL - LOCATION SIMULATOR             ║
+  1255→║              SECURITI Security Audit Platform                ║
+  1256→╠══════════════════════════════════════════════════════════════╣
+  1257→║  Server running on: http://localhost:${port}                     ║
+  1258→║  API Endpoints:                                               ║
+  1259→║    POST /api/spoof/generate-nmea   - Generate NMEA sentences ║
+  1260→║    POST /api/spoof/trajectory       - Create fake trajectory  ║
+  1261→║    POST /api/simulate/attack        - Simulate attack         ║
+  1262→║    POST /api/detect/anomaly        - Detect GPS anomalies    ║
+  1263→║    GET  /api/formats/nmea          - NMEA reference          ║
+  1264→║    GET  /api/scenarios/library     - Attack scenarios        ║
+  1265→║    POST /api/assess/vulnerability  - Vulnerability assess    ║
+  1266→║    GET  /api/health               - Health check            ║
+  1267→╠══════════════════════════════════════════════════════════════╣
+  1268→║  ⚠️  AUTHORIZED SECURITY TESTING ONLY ⚠️                      ║
+  1269→╚══════════════════════════════════════════════════════════════╝
+  1270→`);
+  1271→
+  1272→export default {
+  1273→  port,
+  1274→  fetch: app.fetch
+  1275→};
+  1276→

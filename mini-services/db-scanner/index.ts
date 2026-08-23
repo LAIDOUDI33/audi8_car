@@ -1028,6 +1028,99 @@ async function handleRequest(request: Request): Promise<Response> {
       return jsonResponse(scan);
     }
 
+    // ===== REAL EXTERNAL API ENDPOINTS =====
+    
+    // REAL API: NVD CVE - Database Vulnerabilities
+    if (path === '/api/external/db-cves' && method === 'GET') {
+      const dbType = url.searchParams.get('type') || '';
+      try {
+        let keyword = 'database sql injection mysql postgresql mongodb redis';
+        if (dbType) keyword = `${dbType} vulnerability`;
+        
+        const nvdResponse = await fetch(
+          `https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=${encodeURIComponent(keyword)}&resultsPerPage=20`,
+          {
+            headers: { 'User-Agent': 'SECURITI-DBScanner/2.0' },
+            signal: AbortSignal.timeout(20000)
+          }
+        );
+        
+        if (nvdResponse.ok) {
+          return jsonResponse({
+            source: 'NVD CVE Database - Database Related (REAL)',
+            dbType: dbType || 'all',
+            data: await nvdResponse.json(),
+            timestamp: new Date().toISOString()
+          });
+        }
+      } catch (error) {
+        // Return error gracefully
+      }
+      return jsonResponse({ error: 'Failed to fetch CVE data' }, 500);
+    }
+
+    // REAL API: CISA KEV - Database Exploited Vulnerabilities
+    if (path === '/api/external/cisa-kev' && method === 'GET') {
+      try {
+        const cisaResponse = await fetch('https://www.cisa.gov/known-exploited-vulnerabilities.json', {
+          headers: { 'User-Agent': 'SECURITI-DBScanner/2.0' },
+          signal: AbortSignal.timeout(30000)
+        });
+        
+        if (cisaResponse.ok) {
+          const kevData = await cisaResponse.json();
+          // Filter for database-related vulnerabilities
+          const dbKeywords = ['sql', 'database', 'mongodb', 'mysql', 'postgres', 'oracle', 'redis'];
+          const dbRelevant = Array.isArray(kevData?.vulnerabilities)
+            ? kevData.vulnerabilities.filter((v: any) =>
+                dbKeywords.some(kw => (v.shortDescription || '').toLowerCase().includes(kw))
+              )
+            : [];
+          
+          return jsonResponse({
+            source: 'CISA Known Exploited Vulnerabilities - DB Filtered (REAL)',
+            totalVulns: kevData?.vulnerabilities?.length || 0,
+            dbRelevant: dbRelevant.length,
+            data: { ...kevData, dbRelevant },
+            timestamp: new Date().toISOString()
+          });
+        }
+      } catch (error) {
+        return jsonResponse({ error: 'Failed to fetch CISA KEV data' }, 500);
+      }
+    }
+
+    // REAL API: Aggregate DB Security Intel
+    if (path === '/api/external/threat-intel' && method === 'GET') {
+      const dbType = url.searchParams.get('type') || undefined;
+      
+      let nvdData = null;
+      let cisaKEV = null;
+      
+      try {
+        const nvdResponse = await fetch(
+          `https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=${encodeURIComponent(dbType || 'database')}&resultsPerPage=15`,
+          { signal: AbortSignal.timeout(20000) }
+        );
+        if (nvdResponse.ok) nvdData = await nvdResponse.json();
+      } catch (e) { /* ignore */ }
+      
+      try {
+        const cisaResponse = await fetch('https://www.cisa.gov/known-exploited-vulnerabilities.json', {
+          signal: AbortSignal.timeout(30000)
+        });
+        if (cisaResponse.ok) cisaKEV = await cisaResponse.json();
+      } catch (e) { /* ignore */ }
+      
+      return jsonResponse({
+        source: 'Aggregated Database Security Intelligence (Multiple REAL APIs)',
+        apisQueried: ['NVD CVE Database', 'CISA KEV'],
+        nvdData,
+        cisaKEV,
+        timestamp: new Date().toISOString()
+      });
+    }
+
     return jsonResponse({ 
       error: 'Endpoint not found',
       availableEndpoints: { 'GET /': 'Service info', 'GET /health': 'Health check', 'POST /api/scan': 'Full scan', 'POST /api/port-scan': 'Port scan', 'POST /api/test/:dbType': 'Test DB type', 'GET /api/scans': 'List scans', 'GET /api/scans/:id': 'Get scan' }

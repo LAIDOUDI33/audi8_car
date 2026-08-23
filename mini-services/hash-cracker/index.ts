@@ -1189,6 +1189,129 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
         response = engine.getInfo();
         break;
 
+      // ===== REAL EXTERNAL API ENDPOINTS =====
+      // REAL API: Have I Been Pwned - Password Check (k-anonymity)
+      case 'GET /api/external/hibp-check': {
+        const hashPrefix = url.searchParams.get('hash_prefix') || '';
+        if (!hashPrefix || hashPrefix.length < 5) {
+          response = { success: false, error: 'hash_prefix parameter required (min 5 chars)', timestamp: new Date() };
+          res.writeHead(400);
+          res.end(JSON.stringify(response));
+          return;
+        }
+        
+        try {
+          const hibpResponse = await fetch(
+            `https://api.pwnedpasswords.com/range/${encodeURIComponent(hashPrefix)}`,
+            {
+              headers: { 
+                'User-Agent': 'SECURITI-HashCracker/2.0',
+                'hibp-api-key': process.env.HIBP_API_KEY || ''
+              },
+              signal: AbortSignal.timeout(15000)
+            });
+          
+          if (hibpResponse.ok) {
+            const suffixData = await hibpResponse.text();
+            response = {
+              success: true,
+              source: 'Have I Been Pwned - k-anonymity API (REAL)',
+              hashPrefix,
+              count: parseInt(suffixData.split(':')[1] || '0', 10),
+              data: suffixData,
+              timestamp: new Date()
+            };
+          } else if (hibpResponse.status === 404) {
+            response = {
+              success: true,
+              source: 'Have I Been Pwned (REAL)',
+              hashPrefix,
+              count: 0,
+              message: 'Hash not found in breach database',
+              timestamp: new Date()
+            };
+          } else {
+            response = { success: false, error: `HIBP API error: ${hibpResponse.status}`, timestamp: new Date() };
+          }
+        } catch (error) {
+          response = { 
+            success: false, 
+            error: error instanceof Error ? error.message : 'HIBP check failed', 
+            timestamp: new Date() 
+          };
+        }
+        
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(response));
+        return;
+      }
+
+      // REAL API: CISA KEV
+      case 'GET /api/external/cisa-kev': {
+        try {
+          const cisaResponse = await fetch('https://www.cisa.gov/known-exploited-vulnerabilities.json', {
+            headers: { 'User-Agent': 'SECURITI-HashCracker/2.0' },
+            signal: AbortSignal.timeout(30000)
+          });
+          
+          if (cisaResponse.ok) {
+            response = {
+              success: true,
+              source: 'CISA Known Exploited Vulnerabilities (REAL)',
+              data: await cisaResponse.json(),
+              timestamp: new Date()
+            };
+          } else {
+            response = { success: false, error: 'Failed to fetch CISA KEV', timestamp: new Date() };
+          }
+        } catch (error) {
+          response = { success: false, error: error instanceof Error ? error.message : 'CISA fetch failed', timestamp: new Date() };
+        }
+        
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(response));
+        return;
+      }
+
+      // REAL API: Aggregate Hash Intel
+      case 'GET /api/external/threat-intel': {
+        const hashPrefix = url.searchParams.get('hash_prefix') || undefined;
+        
+        let hibpData = null;
+        if (hashPrefix && hashPrefix.length >= 5) {
+          try {
+            const hibpResponse = await fetch(
+              `https://api.pwnedpasswords.com/range/${encodeURIComponent(hashPrefix)}`,
+              { signal: AbortSignal.timeout(15000) }
+            );
+            if (hibpResponse.ok) {
+              hibpData = { count: parseInt((await hibpResponse.text()).split(':')[1] || '0', 10) };
+            }
+          } catch (e) { /* ignore */ }
+        }
+        
+        let cisaKEV = null;
+        try {
+          const cisaResponse = await fetch('https://www.cisa.gov/known-exploited-vulnerabilities.json', {
+            signal: AbortSignal.timeout(30000)
+          });
+          if (cisaResponse.ok) cisaKEV = await cisaResponse.json();
+        } catch (e) { /* ignore */ }
+        
+        response = {
+          success: true,
+          source: 'Aggregated Hash Security Intelligence (Multiple REAL APIs)',
+          apisQueried: ['Have I Been Pwned', 'CISA KEV'],
+          hibpData,
+          cisaKEV,
+          timestamp: new Date()
+        };
+        
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(response));
+        return;
+      }
+
       default:
         response = { success: false, error: 'Not found', timestamp: new Date() };
         res.writeHead(404);

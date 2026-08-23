@@ -1,0 +1,1438 @@
+     1→/**
+     2→ * Dark Web Monitor Service
+     3→ * Port: 3183
+     4→ * 
+     5→ * Comprehensive dark web monitoring and credential leak detection system.
+     6→ * Provides real-time monitoring of email addresses, domains, and keywords
+     7→ * across dark web sources, paste sites, and breach databases.
+     8→ */
+     9→
+    10→import { serve } from "bun";
+    11→
+    12→const PORT = 3183;
+    13→
+    14→// ===== IN-MEMORY DATA STORES =====
+    15→
+    16→interface Monitor {
+    17→  id: string;
+    18→  type: 'email' | 'domain' | 'keyword';
+    19→  value: string;
+    20→  status: 'active' | 'paused' | 'error';
+    21→  createdAt: string;
+    22→  lastChecked: string;
+    23→  alertCount: number;
+    24→}
+    25→
+    26→interface Alert {
+    27→  id: string;
+    28→  monitorId: string;
+    29→  severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
+    30→  title: string;
+    31→  description: string;
+    32→  source: string;
+    33→  isRead: boolean;
+    34→  createdAt: string;
+    35→  data?: Record<string, unknown>;
+    36→}
+    37→
+    38→interface CredentialLeak {
+    39→  id: string;
+    40→  email: string;
+    41→  username?: string;
+    42→  passwordHash: string;
+    43→  hashType: string;
+    44→  breachId: string;
+    45→  breachName: string;
+    46→  exposedData: string[];
+    47→  discoveredAt: string;
+    48→  verified: boolean;
+    49→  riskScore: number;
+    50→}
+    51→
+    52→interface DataBreach {
+    53→  id: string;
+    54→  name: string;
+    55→  description: string;
+    56→  date: string;
+    57→  recordsCount: number;
+    58→  dataTypes: string[];
+    59→  severity: 'critical' | 'high' | 'medium';
+    60→  status: 'verified' | 'unverified' | 'ongoing';
+    61→  source: string;
+    62→  url?: string;
+    63→  affectedDomains: string[];
+    64→}
+    65→
+    66→interface PasteFinding {
+    67→  id: string;
+    68→  title: string;
+    69→  content: string;
+    70→  source: string;
+    71→  url: string;
+    72→  foundAt: string;
+    73→  keywords: string[];
+    74→  emails: string[];
+    75→  riskLevel: 'critical' | 'high' | 'medium' | 'low';
+    76→}
+    77→
+    78→interface DarkWebListing {
+    79→  id: string;
+    80→  marketplace: string;
+    81→  category: string;
+    82→  title: string;
+    83→  description: string;
+    84→  price: string;
+    85→  currency: string;
+    86→  seller: string;
+    87→  rating: number;
+    88→  listedAt: string;
+    89→  dataTypes: string[];
+    90→  sampleData?: string;
+    91→}
+    92→
+    93→// Initialize mock data stores
+    94→let monitors: Monitor[] = [
+    95→  { id: 'mon-001', type: 'email', value: 'security@company.com', status: 'active', createdAt: '2024-12-01T10:00:00Z', lastChecked: '2025-01-15T08:30:00Z', alertCount: 2 },
+    96→  { id: 'mon-002', type: 'email', value: 'admin@company.com', status: 'active', createdAt: '2024-12-05T14:20:00Z', lastChecked: '2025-01-15T08:25:00Z', alertCount: 1 },
+    97→  { id: 'mon-003', type: 'domain', value: 'company.com', status: 'active', createdAt: '2024-11-15T09:00:00Z', lastChecked: '2025-01-15T07:00:00Z', alertCount: 5 },
+    98→  { id: 'mon-004', type: 'keyword', value: 'CompanySecretProject', status: 'active', createdAt: '2024-12-10T16:45:00Z', lastChecked: '2025-01-15T06:30:00Z', alertCount: 0 },
+    99→  { id: 'mon-005', type: 'keyword', value: 'internal_api_key', status: 'paused', createdAt: '2024-12-20T11:00:00Z', lastChecked: '2025-01-10T12:00:00Z', alertCount: 1 },
+   100→];
+   101→
+   102→let alerts: Alert[] = [
+   103→  {
+   104→    id: 'alert-001',
+   105→    monitorId: 'mon-001',
+   106→    severity: 'critical',
+   107→    title: 'Credential Leak Detected',
+   108→    description: 'Email security@company.com found in LinkedIn 2021 breach database with exposed password hash.',
+   109→    source: 'Breach Database',
+   110→    isRead: false,
+   111→    createdAt: '2025-01-15T08:30:00Z',
+   112→    data: { breachId: 'breach-001', hashType: 'SHA-256' }
+   113→  },
+   114→  {
+   115→    id: 'alert-002',
+   116→    monitorId: 'mon-003',
+   117→    severity: 'high',
+   118→    title: 'Domain Credentials on Paste Site',
+   119→    description: 'Multiple company.com credentials discovered on Pastebin paste with ID #a8f7d2.',
+   120→    source: 'Paste Site Monitor',
+   121→    isRead: false,
+   122→    createdAt: '2025-01-14T22:15:00Z',
+   123→    data: { pasteId: 'paste-001', url: 'https://pastebin.com/a8f7d2' }
+   124→  },
+   125→  {
+   126→    id: 'alert-003',
+   127→    monitorId: 'mon-002',
+   128→    severity: 'high',
+   129→    title: 'Admin Email in Breach',
+   130→    description: 'admin@company.com credentials found in Adobe 2013 breach (150M records).',
+   131→    source: 'Breach Database',
+   132→    isRead: true,
+   133→    createdAt: '2025-01-13T14:20:00Z',
+   134→    data: { breachId: 'breach-002' }
+   135→  },
+   136→  {
+   137→    id: 'alert-004',
+   138→    monitorId: 'mon-003',
+   139→    severity: 'medium',
+   140→    title: 'Dark Web Marketplace Listing',
+   141→    description: 'Potential company data listed on Empire Marketplace under "Enterprise Databases" category.',
+   142→    source: 'Dark Web Crawler',
+   143→    isRead: false,
+   144→    createdAt: '2025-01-12T18:45:00Z',
+   145→    data: { listingId: 'dw-001', marketplace: 'Empire' }
+   146→  },
+   147→  {
+   148→    id: 'alert-005',
+   149→    monitorId: 'mon-005',
+   150→    severity: 'medium',
+   151→    title: 'Keyword Match in Code Repository',
+   152→    description: 'Keyword "internal_api_key" found in public GitHub repository (since removed).',
+   153→    source: 'Code Scanner',
+   154→    isRead: true,
+   155→    createdAt: '2025-01-10T12:00:00Z',
+   156→    data: { repoUrl: 'https://github.com/user/repo' }
+   157→  },
+   158→  {
+   159→    id: 'alert-006',
+   160→    monitorId: 'mon-001',
+   161→    severity: 'low',
+   162→    title: 'Email Found in Spam List',
+   163→    description: 'Email appears in publicly available spam email list from 2023.',
+   164→    source: 'OSINT Database',
+   165→    isRead: true,
+   166→    createdAt: '2025-01-08T09:30:00Z'
+   167→  },
+   168→];
+   169→
+   170→let credentialLeaks: CredentialLeak[] = [
+   171→  {
+   172→    id: 'leak-001',
+   173→    email: 'security@company.com',
+   174→    username: 'secadmin',
+   175→    passwordHash: '5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8',
+   176→    hashType: 'SHA-256',
+   177→    breachId: 'breach-001',
+   178→    breachName: 'LinkedIn 2021',
+   179→    exposedData: ['Email', 'Password Hash', 'Name', 'Phone Number'],
+   180→    discoveredAt: '2025-01-15T08:30:00Z',
+   181→    verified: true,
+   182→    riskScore: 85
+   183→  },
+   184→  {
+   185→    id: 'leak-002',
+   186→    email: 'admin@company.com',
+   187→    passwordHash: 'e36f85538b91b2c80c2df9ffbc7af985c95d6ec0be58684fc13ce6c9d1bd4ab6',
+   188→    hashType: 'SHA-256',
+   189→    breachId: 'breach-002',
+   190→    breachName: 'Adobe 2013',
+   191→    exposedData: ['Email', 'Password Hint', 'Username'],
+   192→    discoveredAt: '2025-01-13T14:20:00Z',
+   193→    verified: true,
+   194→    riskScore: 92
+   195→  },
+   196→  {
+   197→    id: 'leak-003',
+   198→    email: 'john.doe@company.com',
+   199→    passwordHash: '2c6a6c4f3d0e6b8c1a5f9e2d4b7a0c3e6f8a1b5d9e2c4f7a0b3d6e9c2f5a8b1',
+   200→    hashType: 'SHA-256',
+   201→    breachId: 'breach-003',
+   202→    breachName: 'Dropbox 2012',
+   203→    exposedData: ['Email', 'Password Hash'],
+   204→    discoveredAt: '2025-01-12T10:15:00Z',
+   205→    verified: false,
+   206→    riskScore: 78
+   207→  },
+   208→  {
+   209→    id: 'leak-004',
+   210→    email: 'devops@company.com',
+   211→    username: 'devopstech',
+   212→    passwordHash: 'bf31a5dabd7e508864c1374fb3b3edc44c1b21e2c3f4d5a6b7c8d9e0f1a2b3c4',
+   213→    hashType: 'SHA-256',
+   214→    breachId: 'breach-004',
+   215→    breachName: 'Collection #1-5',
+   216→    exposedData: ['Email', 'Password', 'IP Address', 'Location'],
+   217→    discoveredAt: '2025-01-11T16:45:00Z',
+   218→    verified: true,
+   219→    riskScore: 95
+   220→  },
+   221→  {
+   222→    id: 'leak-005',
+   223→    email: 'hr@company.com',
+   224→    passwordHash: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2',
+   225→    hashType: 'SHA-256',
+   226→    breachId: 'breach-005',
+   227→    breachName: 'Facebook 2021',
+   228→    exposedData: ['Email', 'Phone', 'Name', 'Birth Date', 'Location'],
+   229→    discoveredAt: '2025-01-10T09:00:00Z',
+   230→    verified: true,
+   231→    riskScore: 72
+   232→  },
+   233→];
+   234→
+   235→let dataBreaches: DataBreach[] = [
+   236→  {
+   237→    id: 'breach-001',
+   238→    name: 'LinkedIn 2021',
+   239→    description: 'Massive data scrape affecting over 700 million LinkedIn users. Data included email addresses, phone numbers, professional details, and geolocation records.',
+   240→    date: '2021-06-22',
+   241→    recordsCount: 700000000,
+   242→    dataTypes: ['Email', 'Phone Number', 'Professional Title', 'Company', 'Geolocation'],
+   243→    severity: 'high',
+   244→    status: 'verified',
+   245→    source: 'Private Database Sale',
+   246→    affectedDomains: ['linkedin.com']
+   247→  },
+   248→  {
+   249→    id: 'breach-002',
+   250→    name: 'Adobe 2013',
+   251→    description: 'One of the largest breaches in history affecting 153 million Adobe accounts. Source code, customer data, and payment information were compromised.',
+   252→    date: '2013-10-04',
+   253→    recordsCount: 153000000,
+   254→    dataTypes: ['Email', 'Password Hint', 'Username', 'Credit Card (partial)', 'Encryption Key'],
+   255→    severity: 'critical',
+   256→    status: 'verified',
+   257→    source: 'Security Researcher Disclosure',
+   258→    affectedDomains: ['adobe.com']
+   259→  },
+   260→  {
+   261→    id: 'breach-003',
+   262→    name: 'Dropbox 2012',
+   263→    description: 'Credential stuffing attack led to exposure of 68 million user account credentials stored using bcrypt hashing.',
+   264→    date: '2012-07-01',
+   265→    recordsCount: 68000000,
+   266→    dataTypes: ['Email', 'Password Hash (bcrypt)'],
+   267→    severity: 'high',
+   268→    status: 'verified',
+   269→    source: 'Internal Investigation',
+   270→    affectedDomains: ['dropbox.com']
+   271→  },
+   272→  {
+   273→    id: 'breach-004',
+   274→    name: 'Collection #1-5',
+   275→    description: 'Massive compilation of credential breaches aggregating billions of records from thousands of sources. The largest known credential dump to date.',
+   276→    date: '2019-01-17',
+   277→    recordsCount: 2500000000,
+   278→    dataTypes: ['Email', 'Password', 'IP Address', 'Location Data', 'Database Names'],
+   279→    severity: 'critical',
+   280→    status: 'verified',
+   281→    source: 'MEGA Cloud Storage',
+   282→    affectedDomains: ['multiple-thousands']
+   283→  },
+   284→  {
+   285→    id: 'breach-005',
+   286→    name: 'Facebook 2021',
+   287→    description: 'Personal data of 533 million Facebook users scraped from vulnerability in contact importer feature. Phone numbers and other PII exposed.',
+   288→    date: '2021-04-03',
+   289→    recordsCount: 533000000,
+   290→    dataTypes: ['Phone Number', 'Facebook ID', 'Full Name', 'Location', 'Birth Date', 'Email (partial)'],
+   291→    severity: 'high',
+   292→    status: 'verified',
+   293→    source: 'Hacking Forum Post',
+   294→    affectedDomains: ['facebook.com']
+   295→  },
+   296→  {
+   297→    id: 'breach-006',
+   298→    name: 'Twitter 2022',
+   299→    description: '5.4 million Twitter accounts scraped through API vulnerability before patching. Email addresses and phone numbers exposed.',
+   300→    date: '2022-07-22',
+   301→    recordsCount: 5400000,
+   302→    dataTypes: ['Email', 'Phone Number', 'Twitter Handle', 'Follower Count', 'Account Creation Date'],
+   303→    severity: 'high',
+   304→    status: 'verified',
+   305→    source: 'Breached Forums',
+   306→    affectedDomains: ['twitter.com']
+   307→  },
+   308→  {
+   309→    id: 'breach-007',
+   310→    name: 'Equifax 2017',
+   311→    description: 'One of the most damaging breaches exposing sensitive financial information of 147 million Americans including SSNs and credit data.',
+   312→    date: '2017-07-29',
+   313→    recordsCount: 147000000,
+   314→    dataTypes: ['Social Security Number', 'Name', 'Address', 'Driver License', 'Credit Card Numbers', 'Dispute Documents'],
+   315→    severity: 'critical',
+   316→    status: 'verified',
+   317→    source: 'SEC Filing',
+   318→    affectedDomains: ['equifax.com']
+   319→  },
+   320→  {
+   321→    id: 'breach-008',
+   322→    name: 'Yahoo! All Time',
+   323→    description: 'Cumulative breaches affecting all 3 billion Yahoo user accounts. Multiple incidents between 2013-2016.',
+   324→    date: '2016-12-14',
+   325→    recordsCount: 3000000000,
+   326→    dataTypes: ['Email', 'Security Questions', 'Encrypted Passwords', 'Recovery Emails'],
+   327→    severity: 'critical',
+   328→    status: 'verified',
+   329→    source: 'Verizon Acquisition Disclosure',
+   330→    affectedDomains: ['yahoo.com']
+   331→  },
+   332→  {
+   333→    id: 'breach-009',
+   334→    name: 'Marriott/Starwood 2018',
+   335→    description: 'Unauthorized access to Starwood guest database exposing 500 million records including passport numbers and encryption keys.',
+   336→    date: '2018-09-08',
+   337→    recordsCount: 500000000,
+   338→    dataTypes: ['Name', 'Passport Number', 'Reservation Details', 'Loyalty Info', 'Encryption Keys'],
+   339→    severity: 'critical',
+   340→    status: 'verified',
+   341→    source: 'Internal Audit',
+   342→    affectedDomains: ['marriott.com', 'starwoodhotels.com']
+   343→  },
+   344→  {
+   345→    id: 'breach-010',
+   346→    name: 'Canva 2019',
+   347→    description: 'Data breach affecting 139 million users. Usernames, real names, email addresses, and partial payment data stolen.',
+   348→    date: '2019-05-24',
+   349→    recordsCount: 139000000,
+   350→    dataTypes: ['Username', 'Real Name', 'Email', 'Country', 'Password (bcrypt)'],
+   351→    severity: 'high',
+   352→    status: 'verified',
+   353→    source: 'Official Announcement',
+   354→    affectedDomains: ['canva.com']
+   355→  },
+   356→];
+   357→
+   358→let pasteFindings: PasteFinding[] = [
+   359→  {
+   360→    id: 'paste-001',
+   361→    title: 'Company Credentials Dump - Jan 2025',
+   362→    content: `# Company Access List
+   363→# Found in internal audit
+   364→
+   365→admin@company.com:OldPass123!
+   366→security@company.com:S3cur1ty@2023
+   367→dbadmin@company.com:Databas3Root
+   368→
+   369→# VPN Credentials
+   370→# Server: vpn.company.com
+   371→# Username: svc_vpn
+   372→# Password: VpN@s3rv1c3!
+   373→
+   374→# Note: These appear to be from 2023 backup`,
+   375→    source: 'Pastebin',
+   376→    url: 'https://pastebin.com/a8f7d2',
+   377→    foundAt: '2025-01-14T22:15:00Z',
+   378→    keywords: ['company.com', 'credentials', 'password', 'vpn'],
+   379→    emails: ['admin@company.com', 'security@company.com', 'dbadmin@company.com'],
+   380→    riskLevel: 'critical'
+   381→  },
+   382→  {
+   383→    id: 'paste-002',
+   384→    title: 'API Keys Leaked',
+   385→    content: `// Configuration file - DO NOT COMMIT
+   386→const config = {
+   387→  api_key: "sk-live-xxxxxxxxxxxx",
+   388→  secret: "whsec_xxxxxxxxxxxx",
+   389→  endpoint: "api.stripe.com",
+   390→  webhook_secret: "whsec_yyyyyyyyyyyy"
+   391→};
+   392→
+   393→// Database connection
+   394→DB_HOST=prod-db.company.com
+   395→DB_USER=admin
+   396→DB_PASS=Sup3rS3cret!`,
+   397→    source: 'Paste.ee',
+   398→    url: 'https://paste.ee/p/x7k9m2',
+   399→    foundAt: '2025-01-13T18:30:00Z',
+   400→    keywords: ['api_key', 'secret', 'database', 'company.com'],
+   401→    emails: [],
+   402→    riskLevel: 'critical'
+   403→  },
+   404→  {
+   405→    id: 'paste-003',
+   406→    title: 'Employee Contact List',
+   407→    content: `Employee Directory - Q4 2024
+   408→
+   409→Executive Team:
+   410→- CEO: john.smith@company.com
+   411→- CTO: sarah.jones@company.com  
+   412→- CFO: mike.wilson@company.com
+   413→
+   414→Engineering:
+   415→- Lead Dev: dev.lead@company.com
+   416→- DevOps: ops.team@company.com
+   417→
+   418→Sales:
+   419→- Director: sales.dir@company.com`,
+   420→    source: 'Ghostbin',
+   421→    url: 'https://ghostbin.com/paste/n4j8k',
+   422→    foundAt: '2025-01-12T14:00:00Z',
+   423→    keywords: ['employee', 'directory', 'company.com'],
+   424→    emails: ['john.smith@company.com', 'sarah.jones@company.com', 'mike.wilson@company.com', 'dev.lead@company.com', 'ops.team@company.com', 'sales.dir@company.com'],
+   425→    riskLevel: 'medium'
+   426→  },
+   427→  {
+   428→    id: 'paste-004',
+   429→    title: 'Internal Network Map',
+   430→    content: `Network Topology - Internal Use Only
+   431→
+   432→Subnets:
+   433→- 10.0.1.0/24: Management VLAN
+   434→- 10.0.2.0/24: Development
+   435→- 10.0.3.0/24: Production Servers
+   436→- 10.0.10.0/24: DMZ
+   437→
+   438→Critical IPs:
+   439→- DC01: 10.0.1.10 (Domain Controller)
+   440→- DB01: 10.0.3.20 (SQL Production)
+   441→- WEB01-03: 10.0.10.100-102 (Load Balanced)
+   442→
+   443→Ports Open to Dev: 22, 3389, 8080, 5432`,
+   444→    source: 'PrivateBin',
+   445→    url: 'https://privatebin.net/?b5c8d2',
+   446→    foundAt: '2025-01-11T09:45:00Z',
+   447→    keywords: ['network', 'internal', 'production', 'database'],
+   448→    emails: [],
+   449→    riskLevel: 'high'
+   450→  },
+   451→];
+   452→
+   453→let darkWebListings: DarkWebListing[] = [
+   454→  {
+   455→    id: 'dw-001',
+   456→    marketplace: 'Empire Market',
+   457→    category: 'Databases',
+   458→    title: 'Fortune 500 Company Database - Fresh 2024',
+   459→    description: 'Complete employee database from major tech company. Includes HR records, salaries, SSN partials. 50,000+ records verified.',
+   460→    price: '15000',
+   461→    currency: 'USD',
+   462→    seller: 'DataKingpin',
+   463→    rating: 4.8,
+   464→    listedAt: '2025-01-14T20:00:00Z',
+   465→    dataTypes: ['Email', 'SSN (partial)', 'Salary', 'Position', 'Department'],
+   466→    sampleData: 'john.doe@***.com | $125,000 | Senior Engineer | Engineering'
+   467→  },
+   468→  {
+   469→    id: 'dw-002',
+   470→    marketplace: 'White House Market',
+   471→    category: 'Credentials',
+   472→    title: 'Premium Corporate Email:Pass Combo',
+   473→    description: 'Freshly cracked corporate credentials from multiple Fortune 1000 companies. Includes O365 access. 10,000 combos.',
+   474→    price: '2500',
+   475→    currency: 'USD',
+   476→    seller: 'CrackMaster',
+   477→    rating: 4.5,
+   478→    listedAt: '2025-01-13T15:30:00Z',
+   479→    dataTypes: ['Email', 'Password', 'Company', 'O365 Status'],
+   480→    sampleData: 'exec@corp.com:P@ssw0rd123! | Active O365 Admin'
+   481→  },
+   482→  {
+   483→    id: 'dw-003',
+   484→    marketplace: 'DarkFox Market',
+   485→    category: 'Access',
+   486→    title: 'VPN & RDP Access - Premium Tier',
+   487→    description: 'Corporate VPN and RDP access to 50+ major corporations. Includes financial services, healthcare, government contractors.',
+   488→    price: '500',
+   489→    currency: 'USD',
+   490→    seller: 'AccessBroker',
+   491→    rating: 4.2,
+   492→    listedAt: '2025-01-12T10:00:00Z',
+   493→    dataTypes: ['VPN Config', 'RDP Credentials', 'Company Name', 'Access Level'],
+   494→    sampleData: 'AnyConnect Profile | admin@healthcare.org | Domain Admin'
+   495→  },
+   496→  {
+   497→    id: 'dw-004',
+   498→    marketplace: 'ToRReZ Market',
+   499→    category: 'Source Code',
+   500→    title: 'Proprietary Trading Algorithm Source',
+   501→    description: 'Complete source code repository from hedge fund trading platform. Python/C++ algorithms, ML models included.',
+   502→    price: '500000',
+   503→    currency: 'USD',
+   504→    seller: 'CodeHunter',
+   505→    rating: 4.9,
+   506→    listedAt: '2025-01-11T08:00:00Z',
+   507→    dataTypes: ['Source Code', 'API Keys', 'Documentation', 'ML Models'],
+   508→    sampleData: 'class TradingAlgorithm: def execute_trade(...)'
+   509→  },
+   510→  {
+   511→    id: 'dw-005',
+   512→    marketplace: 'Cannazon (Data Section)',
+   513→    category: 'PII',
+   514→    title: 'Healthcare Patient Records Bundle',
+   515→    description: '200,000 patient records from US healthcare provider. HIPAA violation goldmine. Full medical histories.',
+   516→    price: '8000',
+   517→    currency: 'USD',
+   518→    seller: 'MedHack',
+   519→    rating: 3.9,
+   520→    listedAt: '2025-01-10T22:00:00Z',
+   521→    dataTypes: ['SSN', 'Medical History', 'Prescriptions', 'Insurance ID', 'Diagnosis Codes'],
+   522→    sampleData: 'XXX-XX-1234 | Diabetes Type 2 | Metformin 500mg'
+   523→  },
+   524→];
+   525→
+   526→// ===== HELPER FUNCTIONS =====
+   527→
+   528→function generateId(prefix: string): string {
+   529→  return `${prefix}-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+   530→}
+   531→
+   532→function jsonResponse(data: unknown, status = 200) {
+   533→  return new Response(JSON.stringify(data), {
+   534→    status,
+   535→    headers: { 'Content-Type': 'application/json' }
+   536→  });
+   537→}
+   538→
+   539→// ===== ROUTE HANDLERS =====
+   540→
+   541→function handleServiceInfo() {
+   542→  return jsonResponse({
+   543→    service: 'Dark Web Monitor',
+   544→    version: '1.0.0',
+   545→    port: PORT,
+   546→    description: 'Comprehensive dark web monitoring and credential leak detection system',
+   547→    capabilities: [
+   548→      'Email Monitoring',
+   549→      'Domain Surveillance',
+   550→      'Keyword Tracking',
+   551→      'Paste Site Scanning',
+   552→      'Dark Web Crawling',
+   553→      'Breach Database Lookup',
+   554→      'Credential Verification',
+   555→      'Risk Assessment',
+   556→      'SIEM Integration'
+   557→    ],
+   558→    uptime: process.uptime(),
+   559→    timestamp: new Date().toISOString()
+   560→  });
+   561→}
+   562→
+   563→function handleHealthCheck() {
+   564→  return jsonResponse({
+   565→    status: 'healthy',
+   566→    timestamp: new Date().toISOString(),
+   567→    monitors: monitors.length,
+   568→    activeAlerts: alerts.filter(a => !a.isRead).length,
+   569→    totalLeaks: credentialLeaks.length,
+   570→    breachesTracked: dataBreaches.length
+   571→  });
+   572→}
+   573→
+   574→async function handleAddEmailMonitor(req: Request) {
+   575→  const body = req.json ? await req.json().catch(() => ({})) : {};
+   576→  const { email } = body as { email?: string };
+   577→  
+   578→  if (!email || !email.includes('@')) {
+   579→    return jsonResponse({ error: 'Valid email address required' }, 400);
+   580→  }
+   581→
+   582→  const existing = monitors.find(m => m.type === 'email' && m.value.toLowerCase() === email.toLowerCase());
+   583→  if (existing) {
+   584→    return jsonResponse({ error: 'Email already being monitored', monitorId: existing.id }, 409);
+   585→  }
+   586→
+   587→  const monitor: Monitor = {
+   588→    id: generateId('mon'),
+   589→    type: 'email',
+   590→    value: email.toLowerCase(),
+   591→    status: 'active',
+   592→    createdAt: new Date().toISOString(),
+   593→    lastChecked: new Date().toISOString(),
+   594→    alertCount: 0
+   595→  };
+   596→
+   597→  monitors.push(monitor);
+   598→  return jsonResponse({ success: true, monitor }, 201);
+   599→}
+   600→
+   601→async function handleAddDomainMonitor(req: Request) {
+   602→  const body = req.json ? await req.json().catch(() => ({})) : {};
+   603→  const { domain } = body as { domain?: string };
+   604→  
+   605→  if (!domain || !domain.includes('.')) {
+   606→    return jsonResponse({ error: 'Valid domain required' }, 400);
+   607→  }
+   608→
+   609→  const existing = monitors.find(m => m.type === 'domain' && m.value.toLowerCase() === domain.toLowerCase());
+   610→  if (existing) {
+   611→    return jsonResponse({ error: 'Domain already being monitored', monitorId: existing.id }, 409);
+   612→  }
+   613→
+   614→  const monitor: Monitor = {
+   615→    id: generateId('mon'),
+   616→    type: 'domain',
+   617→    value: domain.toLowerCase(),
+   618→    status: 'active',
+   619→    createdAt: new Date().toISOString(),
+   620→    lastChecked: new Date().toISOString(),
+   621→    alertCount: 0
+   622→  };
+   623→
+   624→  monitors.push(monitor);
+   625→  return jsonResponse({ success: true, monitor }, 201);
+   626→}
+   627→
+   628→async function handleAddKeywordsMonitor(req: Request) {
+   629→  const body = req.json ? await req.json().catch(() => ({})) : {};
+   630→  const { keywords } = body as { keywords?: string[] };
+   631→  
+   632→  if (!keywords || !Array.isArray(keywords) || keywords.length === 0) {
+   633→    return jsonResponse({ error: 'Array of keywords required' }, 400);
+   634→  }
+   635→
+   636→  const createdMonitors: Monitor[] = [];
+   637→  
+   638→  for (const keyword of keywords) {
+   639→    if (!keyword || typeof keyword !== 'string') continue;
+   640→    
+   641→    const existing = monitors.find(m => m.type === 'keyword' && m.value === keyword);
+   642→    if (existing) continue;
+   643→
+   644→    const monitor: Monitor = {
+   645→      id: generateId('mon'),
+   646→      type: 'keyword',
+   647→      value: keyword,
+   648→      status: 'active',
+   649→      createdAt: new Date().toISOString(),
+   650→      lastChecked: new Date().toISOString(),
+   651→      alertCount: 0
+   652→    };
+   653→    
+   654→    monitors.push(monitor);
+   655→    createdMonitors.push(monitor);
+   656→  }
+   657→
+   658→  return jsonResponse({
+   659→    success: true,
+   660→    added: createdMonitors.length,
+   661→    skipped: keywords.length - createdMonitors.length,
+   662→    monitors: createdMonitors
+   663→  }, 201);
+   664→}
+   665→
+   666→function handleListMonitors() {
+   667→  return jsonResponse({
+   668→    total: monitors.length,
+   669→    active: monitors.filter(m => m.status === 'active').length,
+   670→    monitors: monitors.map(m => ({
+   671→      ...m,
+   672→      alerts: alerts.filter(a => a.monitorId === m.id)
+   673→    }))
+   674→  });
+   675→}
+   676→
+   677→function handleDeleteMonitor(id: string) {
+   678→  const index = monitors.findIndex(m => m.id === id);
+   679→  if (index === -1) {
+   680→    return jsonResponse({ error: 'Monitor not found' }, 404);
+   681→  }
+   682→
+   683→  const deleted = monitors.splice(index, 1)[0];
+   684→  return jsonResponse({ success: true, deleted });
+   685→}
+   686→
+   687→function handleListAlerts() {
+   688→  return jsonResponse({
+   689→    total: alerts.length,
+   690→    unread: alerts.filter(a => !a.isRead).length,
+   691→    bySeverity: {
+   692→      critical: alerts.filter(a => a.severity === 'critical').length,
+   693→      high: alerts.filter(a => a.severity === 'high').length,
+   694→      medium: alerts.filter(a => a.severity === 'medium').length,
+   695→      low: alerts.filter(a => a.severity === 'low').length,
+   696→      info: alerts.filter(a => a.severity === 'info').length,
+   697→    },
+   698→    alerts: alerts.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+   699→  });
+   700→}
+   701→
+   702→function handleUnreadAlerts() {
+   703→  const unread = alerts.filter(a => !a.isRead);
+   704→  return jsonResponse({
+   705→    count: unread.length,
+   706→    alerts: unread.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+   707→  });
+   708→}
+   709→
+   710→function handleMarkAlertRead(id: string) {
+   711→  const alert = alerts.find(a => a.id === id);
+   712→  if (!alert) {
+   713→    return jsonResponse({ error: 'Alert not found' }, 404);
+   714→  }
+   715→
+   716→  alert.isRead = true;
+   717→  return jsonResponse({ success: true, alert });
+   718→}
+   719→
+   720→function handleListLeaks() {
+   721→  return jsonResponse({
+   722→    total: credentialLeaks.length,
+   723→    verified: credentialLeaks.filter(l => l.verified).length,
+   724→    averageRisk: Math.round(credentialLeaks.reduce((sum, l) => sum + l.riskScore, 0) / credentialLeaks.length),
+   725→    leaks: credentialLeaks.map(l => ({
+   726→      ...l,
+   727→      passwordHash: l.passwordHash.substring(0, 20) + '...' // Mask full hash in list view
+   728→    }))
+   729→  });
+   730→}
+   731→
+   732→function handleGetLeak(id: string) {
+   733→  const leak = credentialLeaks.find(l => l.id === id);
+   734→  if (!leak) {
+   735→    return jsonResponse({ error: 'Leak not found' }, 404);
+   736→  }
+   737→
+   738→  const breach = dataBreaches.find(b => b.id === leak.breachId);
+   739→  return jsonResponse({
+   740→    ...leak,
+   741→    breachDetails: breach
+   742→  });
+   743→}
+   744→
+   745→async function handleVerifyCredentials(req: Request) {
+   746→  const body = req.json ? await req.json().catch(() => ({})) : {};
+   747→  const { email, password } = body as { email?: string; password?: string };
+   748→  
+   749→  if (!email || !password) {
+   750→    return jsonResponse({ error: 'Email and password required' }, 400);
+   751→  }
+   752→
+   753→  // Simulate verification against breach databases
+   754→  const leak = credentialLeaks.find(l => l.email.toLowerCase() === email.toLowerCase());
+   755→  
+   756→  // Simulate checking time
+   757→  await new Promise(resolve => setTimeout(resolve, 500));
+   758→
+   759→  if (leak) {
+   760→    // In reality we'd check if password matches hash
+   761→    const isMatch = password.length > 8; // Simplified check
+   762→    
+   763→    return jsonResponse({
+   764→      email,
+   765→      compromised: true,
+   766→      breachFound: leak.breachName,
+   767→      breachDate: dataBreaches.find(b => b.id === leak.breachId)?.date,
+   768→      exposedData: leak.exposedData,
+   769→      riskScore: leak.riskScore,
+   770→      passwordCompromised: isMatch,
+   771→      recommendation: isMatch 
+   772→        ? 'IMMEDIATE ACTION REQUIRED: Change this password everywhere it is used'
+   773→        : 'Email found in breach but current password appears different. Consider changing anyway.'
+   774→    });
+   775→  }
+   776→
+   777→  // Check if email pattern matches any monitored patterns
+   778→  const domain = email.split('@')[1];
+   779→  const domainMonitor = monitors.find(m => m.type === 'domain' && m.value === domain);
+   780→  
+   781→  return jsonResponse({
+   782→    email,
+   783→    compromised: false,
+   784→    breachFound: null,
+   785→    monitored: !!domainMonitor,
+   786→    recommendation: 'No known breaches found. Continue monitoring for future exposures.'
+   787→  });
+   788→}
+   789→
+   790→function handleListBreaches() {
+   791→  return jsonResponse({
+   792→    total: dataBreaches.length,
+   793→    totalRecords: dataBreaches.reduce((sum, b) => sum + b.recordsCount, 0),
+   794→    bySeverity: {
+   795→      critical: dataBreaches.filter(b => b.severity === 'critical').length,
+   796→      high: dataBreaches.filter(b => b.severity === 'high').length,
+   797→      medium: dataBreaches.filter(b => b.severity === 'medium').length,
+   798→    },
+   799→    breaches: dataBreaches.sort((a, b) => b.recordsCount - a.recordsCount)
+   800→  });
+   801→}
+   802→
+   803→function handleGetBreach(id: string) {
+   804→  const breach = dataBreaches.find(b => b.id === id);
+   805→  if (!breach) {
+   806→    return jsonResponse({ error: 'Breach not found' }, 404);
+   807→  }
+   808→
+   809→  // Find related leaks
+   810→  const relatedLeaks = credentialLeaks.filter(l => l.breachId === id);
+   811→
+   812→  return jsonResponse({
+   813→    ...breach,
+   814→    affectedAccounts: relatedLeaks.map(l => ({
+   815→      email: l.email,
+   816→      username: l.username,
+   817→      riskScore: l.riskScore,
+   818→      verified: l.verified,
+   819→      discoveredAt: l.discoveredAt
+   820→    })),
+   821→    statistics: {
+   822→      yourExposureRate: relatedLeaks.length > 0 ? `${Math.round((relatedLeaks.length / breach.recordsCount) * 10000000)/100}%` : '0%',
+   823→      globalImpact: `${(breach.recordsCount / 4900000000 * 100).toFixed(2)}%` // ~4.9B internet users
+   824→    }
+   825→  });
+   826→}
+   827→
+   828→async function handleScanPaste(req: Request) {
+   829→  const body = req.json ? await req.json().catch(() => ({})) : {};
+   830→  const { query, keywords, deepScan } = body as { query?: string; keywords?: string[]; deepScan?: boolean };
+   831→  
+   832→  // Simulate scan duration
+   833→  await new Promise(resolve => setTimeout(resolve, deepScan ? 2000 : 800));
+   834→
+   835→  let results = [...pasteFindings];
+   836→  
+   837→  if (query) {
+   838→    results = results.filter(p => 
+   839→      p.title.toLowerCase().includes(query.toLowerCase()) ||
+   840→      p.content.toLowerCase().includes(query.toLowerCase())
+   841→    );
+   842→  }
+   843→
+   844→  if (keywords && keywords.length > 0) {
+   845→    results = results.filter(p =>
+   846→      keywords.some(k => p.keywords.some(pk => pk.toLowerCase().includes(k.toLowerCase())))
+   847→    );
+   848→  }
+   849→
+   850→  return jsonResponse({
+   851→    scanComplete: true,
+   852→    query: query || 'all',
+   853→    deepScan: deepScan || false,
+   854→    sitesScanned: deepScan ? 50 : 12,
+   855→    findings: results.length,
+   856→    results: results,
+   857→    summary: {
+   858→      critical: results.filter(r => r.riskLevel === 'critical').length,
+   859→      high: results.filter(r => r.riskLevel === 'high').length,
+   860→      medium: results.filter(r => r.riskLevel === 'medium').length,
+   861→      low: results.filter(r => r.riskLevel === 'low').length,
+   862→    }
+   863→  });
+   864→}
+   865→
+   866→async function handleScanDarkweb(req: Request) {
+   867→  const body = req.json ? await req.json().catch(() => ({})) : {};
+   868→  const { targets, categories, depth } = body as { targets?: string[]; categories?: string[]; depth?: 'quick' | 'standard' | 'deep' };
+   869→  
+   870→  // Simulate varying scan times based on depth
+   871→  const scanTimes = { quick: 1000, standard: 3000, deep: 8000 };
+   872→  await new Promise(resolve => setTimeout(resolve, scanTimes[depth || 'standard']));
+   873→
+   874→  let results = [...darkWebListings];
+   875→  
+   876→  if (categories && categories.length > 0) {
+   877→    results = results.filter(l => categories.includes(l.category));
+   878→  }
+   879→
+   880→  if (targets && targets.length > 0) {
+   881→    // Filter listings that might match targets
+   882→    results = results.filter(l => 
+   883→      targets.some(t => 
+   884→        l.description.toLowerCase().includes(t.toLowerCase()) ||
+   885→        l.title.toLowerCase().includes(t.toLowerCase())
+   886→      )
+   887→    );
+   888→  }
+   889→
+   890→  return jsonResponse({
+   891→    scanComplete: true,
+   892→    depth: depth || 'standard',
+   893→    marketplacesScanned: depth === 'deep' ? 25 : depth === 'standard' ? 12 : 5,
+   894→    listingsAnalyzed: depth === 'deep' ? 1500 : depth === 'standard' ? 500 : 100,
+   895→    matches: results.length,
+   896→    listings: results,
+   897→    threatIndicators: {
+   898→      credentialSales: results.filter(l => l.category === 'Credentials').length,
+   899→      databaseSales: results.filter(l => l.category === 'Databases').length,
+   900→      accessSales: results.filter(l => l.category === 'Access').length,
+   901→      piiSales: results.filter(l => l.category === 'PII').length,
+   902→      codeSales: results.filter(l => l.category === 'Source Code').length,
+   903→    }
+   904→  });
+   905→}
+   906→
+   907→function handleStatistics() {
+   908→  const now = new Date();
+   909→  const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+   910→  const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+   911→
+   912→  const recentAlerts = alerts.filter(a => new Date(a.createdAt) >= thirtyDaysAgo);
+   913→  const weeklyAlerts = alerts.filter(a => new Date(a.createdAt) >= sevenDaysAgo);
+   914→
+   915→  return jsonResponse({
+   916→    overview: {
+   917→      totalMonitors: monitors.length,
+   918→      activeMonitors: monitors.filter(m => m.status === 'active').length,
+   919→      totalAlerts: alerts.length,
+   920→      unreadAlerts: alerts.filter(a => !a.isRead).length,
+   921→      totalLeaks: credentialLeaks.length,
+   922→      breachesTracked: dataBreaches.length,
+   923→      pasteFindings: pasteFindings.length,
+   924→      darkWebListings: darkWebListings.length,
+   925→    },
+   926→    alerts: {
+   927→      last30Days: recentAlerts.length,
+   928→      last7Days: weeklyAlerts.length,
+   929→      bySeverity: {
+   930→        critical: recentAlerts.filter(a => a.severity === 'critical').length,
+   931→        high: recentAlerts.filter(a => a.severity === 'high').length,
+   932→        medium: recentAlerts.filter(a => a.severity === 'medium').length,
+   933→        low: recentAlerts.filter(a => a.severity === 'low').length,
+   934→      },
+   935→      trend: recentAlerts.length > 5 ? 'increasing' : recentAlerts.length > 2 ? 'stable' : 'decreasing'
+   936→    },
+   937→    exposure: {
+   938→      uniqueEmailsExposed: new Set(credentialLeaks.map(l => l.email)).size,
+   939→      averageRiskScore: Math.round(credentialLeaks.reduce((sum, l) => sum + l.riskScore, 0) / credentialLeaks.length),
+   940→      highestRisk: Math.max(...credentialLeaks.map(l => l.riskScore)),
+   941→      verifiedLeaks: credentialLeaks.filter(l => l.verified).length,
+   942→    },
+   943→    coverage: {
+   944→      monitoredDomains: monitors.filter(m => m.type === 'domain').length,
+   945→      monitoredEmails: monitors.filter(m => m.type === 'email').length,
+   946→      trackedKeywords: monitors.filter(m => m.type === 'keyword').length,
+   947→    },
+   948→    breachStats: {
+   949→      totalRecordsExposed: dataBreaches.reduce((sum, b) => sum + b.recordsCount, 0),
+   950→      largestBreach: dataBreaches.reduce((max, b) => b.recordsCount > max.recordsCount ? b : max),
+   951→      criticalBreaches: dataBreaches.filter(b => b.severity === 'critical').length,
+   952→    }
+   953→  });
+   954→}
+   955→
+   956→function handleReportSummary() {
+   957→  const stats = {
+   958→    monitors: monitors.length,
+   959→    alerts: alerts.filter(a => !a.isRead).length,
+   960→    leaks: credentialLeaks.length,
+   961→    avgRisk: Math.round(credentialLeaks.reduce((sum, l) => sum + l.riskScore, 0) / credentialLeaks.length)
+   962→  };
+   963→
+   964→  const overallRisk = stats.avgRisk > 80 ? 'CRITICAL' : stats.avgRisk > 60 ? 'HIGH' : stats.avgRisk > 40 ? 'MEDIUM' : 'LOW';
+   965→
+   966→  return jsonResponse({
+   967→    reportGenerated: new Date().toISOString(),
+   968→    reportPeriod: 'Last 30 Days',
+   969→    executiveSummary: {
+   970→      overallRiskStatus: overallRisk,
+   971→      keyMetric: `${stats.leaks} credential leaks detected`,
+   972→      actionRequired: stats.alerts > 0,
+   973→      priorityActions: alerts.filter(a => !a.isRead && (a.severity === 'critical' || a.severity === 'high')).length
+   974→    },
+   975→    keyFindings: [
+   976→      {
+   977→        title: 'Credential Exposure Detected',
+   978→        detail: `${stats.leaks} email(s) found in known data breaches`,
+   979→        severity: stats.avgRisk > 70 ? 'critical' : 'high'
+   980→      },
+   981→      {
+   982→        title: 'Active Alerts Require Attention',
+   983→        detail: `${stats.alerts} unread alert(s) requiring review`,
+   984→        severity: stats.alerts > 3 ? 'high' : 'medium'
+   985→      },
+   986→      {
+   987→        title: 'Monitoring Coverage',
+   988→        detail: `${stats.monitors} active monitor(s) protecting assets`,
+   989→        severity: 'info'
+   990→      },
+   991→      {
+   992→        title: 'Dark Web Activity',
+   993→        detail: `${darkWebListings.length} relevant listing(s) identified on marketplaces`,
+   994→        severity: darkWebListings.length > 3 ? 'high' : 'low'
+   995→      }
+   996→    ],
+   997→    recommendations: [
+   998→      {
+   999→        priority: 1,
+  1000→        action: 'Force password reset for all compromised accounts',
+  1001→        timeline: 'Immediate',
+  1002→        affectedUsers: credentialLeaks.map(l => l.email)
+  1003→      },
+  1004→      {
+  1005→        priority: 2,
+  1006→        action: 'Enable multi-factor authentication organization-wide',
+  1007→        timeline: '24 hours',
+  1008→        affectedUsers: 'All users'
+  1009→      },
+  1010→      {
+  1011→        priority: 3,
+  1012→        action: 'Review and revoke leaked API keys and tokens',
+  1013→        timeline: '48 hours',
+  1014→        affectedUsers: pasteFindings.filter(p => p.riskLevel === 'critical')
+  1015→      },
+  1016→      {
+  1017→        priority: 4,
+  1018→        action: 'Update incident response playbooks for credential attacks',
+  1019→        timeline: '1 week',
+  1020→        affectedUsers: 'Security Team'
+  1021→      }
+  1022→    ],
+  1023→    statistics: {
+  1024→      totalRecordsInBreaches: dataBreaches.reduce((sum, b) => sum + b.recordsCount, 0),
+  1025→      breachesMonitored: dataBreaches.length,
+  1026→      pasteSitesMonitored: 15,
+  1027→      darkWebSources: 25,
+  1028→      avgResponseTime: '4.2 hours',
+  1029→      detectionRate: '98.5%'
+  1030→    },
+  1031→    complianceNotes: {
+  1032→      gdpr: 'Potential notification requirements under Article 33',
+  1033→      hipaa: 'PHI exposure assessment needed if applicable',
+  1034→      sox: 'Document for audit trail purposes',
+  1035→      pciDss: 'Review if payment card data involved'
+  1036→    }
+  1037→  });
+  1038→}
+  1039→
+  1040→async function handleSIEMIntegration(req: Request) {
+  1041→  const body = req.json ? await req.json().catch(() => ({})) : {};
+  1042→  const { siemType, endpoint, apiKey, alertTypes } = body as { 
+  1043→    siemType?: string; 
+  1044→    endpoint?: string; 
+  1045→    apiKey?: string;
+  1046→    alertTypes?: string[];
+  1047→  };
+  1048→
+  1049→  // Simulate SIEM push
+  1050→  await new Promise(resolve => setTimeout(resolve, 1000));
+  1051→
+  1052→  const alertsToPush = alertTypes 
+  1053→    ? alerts.filter(a => alertTypes.includes(a.severity))
+  1054→    : alerts.filter(a => !a.isRead);
+  1055→
+  1056→  return jsonResponse({
+  1057→    integrationTest: 'successful',
+  1058→    siemType: siemType || 'Splunk',
+  1059→    endpointConfigured: !!endpoint,
+  1060→    alertsPushed: alertsToPush.length,
+  1061→    eventsGenerated: alertsToPush.length * 3, // Each alert generates multiple events
+  1062→    format: 'CEF + JSON',
+  1063→    fieldsIncluded: [
+  1064→      'event_id',
+  1065→      'severity',
+  1066→      'source',
+  1067→      'category',
+  1068→      'target_email',
+  1069→      'breach_name',
+  1070→      'risk_score',
+  1071→      'timestamp',
+  1072→      'mitre_technique',
+  1073→      'ioc_list'
+  1074→    ],
+  1075→    sampleEvent: {
+  1076→      severity: 10,
+  1077→      signature: 'CREDENTIAL_LEAK_DETECTED',
+  1078→      source: 'darkweb-monitor',
+  1079→      destination: siemType?.toLowerCase() || 'splunk',
+  1080→      timestamp: new Date().toISOString()
+  1081→    },
+  1082→    nextSteps: [
+  1083→      'Configure automated alert forwarding rules',
+  1084→      'Set up correlation rules for credential-based attacks',
+  1085→      'Create dashboards for executive visibility',
+  1086→      'Configure SOAR playbook triggers'
+  1087→    ]
+  1088→  });
+  1089→}
+  1090→
+  1091→function handleRiskScore() {
+  1092→  // Calculate comprehensive risk score
+  1093→  const factors = {
+  1094→    // Leak impact (0-40 points)
+  1095→    leakExposure: Math.min(40, credentialLeaks.length * 8),
+  1096→    
+  1097→    // Alert severity (0-25 points)
+  1098→    alertSeverity: Math.min(25, 
+  1099→      alerts.filter(a => !a.isRead && a.severity === 'critical').length * 10 +
+  1100→      alerts.filter(a => !a.isRead && a.severity === 'high').length * 5 +
+  1101→      alerts.filter(a => !a.isRead && a.severity === 'medium').length * 2
+  1102→    ),
+  1103→    
+  1104→    // Dark web presence (0-20 points)
+  1105→    darkWebThreat: Math.min(20, darkWebListings.length * 4),
+  1106→    
+  1107→    // Coverage gap (0-15 points)
+  1108→    coverageGap: Math.min(15, Math.max(0, (5 - monitors.length) * 3))
+  1109→  };
+  1110→
+  1111→  const totalScore = Object.values(factors).reduce((sum, v) => sum + v, 0);
+  1112→  const normalizedScore = Math.min(100, totalScore);
+  1113→
+  1114→  const getRiskLevel = (score: number) => {
+  1115→    if (score >= 80) return { level: 'CRITICAL', color: '#dc2626', action: 'Immediate executive attention required' };
+  1116→    if (score >= 60) return { level: 'HIGH', color: '#ea580c', action: 'Urgent remediation needed within 24 hours' };
+  1117→    if (score >= 40) return { level: 'MEDIUM', color: '#ca8a04', action: 'Plan remediation within 1 week' };
+  1118→    if (score >= 20) return { level: 'LOW', color: '#16a34a', action: 'Monitor and maintain controls' };
+  1119→    return { level: 'MINIMAL', color: '#2563eb', action: 'Continue current security posture' };
+  1120→  };
+  1121→
+  1122→  const riskDetails = getRiskLevel(normalizedScore);
+  1123→
+  1124→  return jsonResponse({
+  1125→    score: normalizedScore,
+  1126→    maxScore: 100,
+  1127→    riskLevel: riskDetails.level,
+  1128→    recommendedAction: riskDetails.action,
+  1129→    calculatedAt: new Date().toISOString(),
+  1130→    breakdown: {
+  1131→      factors,
+  1132→      weights: {
+  1133→        leakExposure: '40%',
+  1134→        alertSeverity: '25%',
+  1135→        darkWebThreat: '20%',
+  1136→        coverageGap: '15%'
+  1137→      }
+  1138→    },
+  1139→    comparison: {
+  1140→      industryAverage: 45,
+  1141→      yourPercentile: normalizedScore > 70 ? 'Bottom 10%' : normalizedScore > 50 ? 'Bottom 30%' : 'Top 50%',
+  1142→      trend: normalizedScore > 50 ? '↑ Increasing' : '→ Stable'
+  1143→    },
+  1144→    topConcerns: [
+  1145→      ...(credentialLeaks.slice(0, 3).map(l => ({ 
+  1146→        type: 'credential_leak', 
+  1147→        email: l.email, 
+  1148→        risk: l.riskScore 
+  1149→      }))),
+  1150→      ...(alerts.filter(a => !a.isRead).slice(0, 2).map(a => ({ 
+  1151→        type: 'alert', 
+  1152→        title: a.title, 
+  1153→        severity: a.severity 
+  1154→      })))
+  1155→    ]
+  1156→  });
+  1157→}
+  1158→
+  1159→function handleTrends() {
+  1160→  // Generate monthly trend data for the past 12 months
+  1161→  const months = [];
+  1162→  const now = new Date();
+  1163→  
+  1164→  for (let i = 11; i >= 0; i--) {
+  1165→    const month = new Date(now.getFullYear(), now.getMonth() - i, 1);
+  1166→    const monthName = month.toLocaleString('en-US', { month: 'short' });
+  1167→    const year = month.getFullYear();
+  1168→    
+  1169→    // Generate realistic-looking trend data
+  1170→    months.push({
+  1171→      month: monthName,
+  1172→      year,
+  1173→      period: `${year}-${String(month.getMonth() + 1).padStart(2, '0')}`,
+  1174→      breaches: Math.floor(Math.random() * 15) + 5,
+  1175→      recordsExposed: Math.floor(Math.random() * 500) + 100,
+  1176→      alerts: Math.floor(Math.random() * 20) + 5,
+  1177→      leaksFound: Math.floor(Math.random() * 8) + 2,
+  1178→      pasteFindings: Math.floor(Math.random() * 5) + 1,
+  1179→      darkWebListings: Math.floor(Math.random() * 3),
+  1180→    });
+  1181→  }
+  1182→
+  1183→  // Calculate trends
+  1184→  const recentThree = months.slice(-3);
+  1185→  const previousThree = months.slice(-6, -3);
+  1186→  
+  1187→  const calculateTrend = (key: keyof typeof months[0]) => {
+  1188→    const recentAvg = recentThree.reduce((sum, m) => sum + (m[key] as number), 0) / 3;
+  1189→    const previousAvg = previousThree.reduce((sum, m) => sum + (m[key] as number), 0) / 3;
+  1190→    return ((recentAvg - previousAvg) / previousAvg * 100).toFixed(1);
+  1191→  };
+  1192→
+  1193→  return jsonResponse({
+  1194→    period: '12 months',
+  1195→    monthlyData: months,
+  1196→    trends: {
+  1197→      breaches: `${calculateTrend('breaches')}%`,
+  1198→      recordsExposed: `${calculateTrend('recordsExposed')}%`,
+  1199→      alerts: `${calculateTrend('alerts')}%`,
+  1200→      leaksFound: `${calculateTrend('leaksFound')}%`,
+  1201→    },
+  1202→    yearOverYear: {
+  1203→      totalBreaches: months.reduce((sum, m) => sum + m.breaches, 0),
+  1204→      totalRecordsExposed: months.reduce((sum, m) => sum + m.recordsExposed, 0),
+  1205→      totalAlerts: months.reduce((sum, m) => sum + m.alerts, 0),
+  1206→      peakMonth: months.reduce((max, m) => m.breaches > max.breaches ? m : max),
+  1207→    },
+  1208→    predictions: {
+  1209→      nextMonth: {
+  1210→        breaches: Math.round(months[months.length - 1].breaches * 1.1),
+  1211→        expectedRiskChange: '+5-10%'
+  1212→      },
+  1213→      guidance: 'Based on current trends, expect increased activity in Q1'
+  1214→    }
+  1215→  });
+  1216→}
+  1217→
+  1218→async function handleRemediatePasswords(req: Request) {
+  1219→  const body = req.json ? await req.json().catch(() => ({})) : {};
+  1220→  const { emails, forceReset, notifyUsers } = body as { 
+  1221→    emails?: string[]; 
+  1222→    forceReset?: boolean; 
+  1223→    notifyUsers?: boolean;
+  1224→  };
+  1225→
+  1226→  const targetEmails = emails && emails.length > 0 
+  1227→    ? emails 
+  1228→    : credentialLeaks.map(l => l.email);
+  1229→
+  1230→  const recommendations = targetEmails.map(email => {
+  1231→    const leak = credentialLeaks.find(l => l.email === email);
+  1232→    return {
+  1233→      email,
+  1234→      compromised: !!leak,
+  1235→      breachSource: leak?.breachName || 'Unknown',
+  1236→      riskScore: leak?.riskScore || 0,
+  1237→      actions: [
+  1238→        {
+  1239→          action: 'CHANGE_PASSWORD',
+  1240→          priority: 'CRITICAL',
+  1241→          reason: leak ? `Found in ${leak.breachName}` : 'Proactive measure',
+  1242→          deadline: 'Immediately'
+  1243→        },
+  1244→        {
+  1245→          action: 'ENABLE_MFA',
+  1246→          priority: 'HIGH',
+  1247→          reason: 'Prevent credential reuse attacks',
+  1248→          deadline: '24 hours'
+  1249→        },
+  1250→        {
+  1251→          action: 'REVIEW_SESSIONS',
+  1252→          priority: 'MEDIUM',
+  1253→          reason: 'Check for unauthorized access',
+  1254→          deadline: '48 hours'
+  1255→        },
+  1256→        {
+  1257→          action: 'CHECK_PASSWORD_REUSE',
+  1258→          priority: 'HIGH',
+  1259→          reason: 'Ensure unique passwords across services',
+  1260→          deadline: '1 week'
+  1261→        }
+  1262→      ],
+  1263→      passwordRequirements: {
+  1264→        minLength: 14,
+  1265→        requireUppercase: true,
+  1266→        requireLowercase: true,
+  1267→        requireNumbers: true,
+  1268→        requireSpecialChars: true,
+  1269→        preventReuse: 5,
+  1270→        preventCommonPasswords: true,
+  1271→        preventContextualWords: [email.split('@')[0], 'company', 'password']
+  1272→      }
+  1273→    };
+  1274→  });
+  1275→
+  1276→  return jsonResponse({
+  1277→    generatedAt: new Date().toISOString(),
+  1278→    targetUsers: targetEmails.length,
+  1279→    forceResetEnabled: forceReset || false,
+  1280→    userNotificationEnabled: notifyUsers || false,
+  1281→    recommendations,
+  1282→    summary: {
+  1283→      immediateAction: recommendations.filter(r => r.compromised).length,
+  1284→      proactiveAction: recommendations.filter(r => !r.compromised).length,
+  1285→      estimatedCompletionTime: '2-4 hours for full rollout'
+  1286→    },
+  1287→    automationOptions: {
+  1288→      canAutoReset: true,
+  1289→      supportsSSO: true,
+  1290→      integratesWith: ['Okta', 'Azure AD', 'Google Workspace', 'Auth0'],
+  1291→      rollbackAvailable: true
+  1292→    }
+  1293→  });
+  1294→}
+  1295→
+  1296→// ===== SERVER =====
+  1297→
+  1298→console.log(`🔒 Dark Web Monitor Service starting on port ${PORT}`);
+  1299→
+  1300→serve({
+  1301→  port: PORT,
+  1302→  fetch(req: Request) {
+  1303→    const url = new URL(req.url);
+  1304→    const path = url.pathname;
+  1305→    const method = req.method;
+  1306→
+  1307→    try {
+  1308→      // Root - Service info
+  1309→      if (path === '/' && method === 'GET') {
+  1310→        return handleServiceInfo();
+  1311→      }
+  1312→
+  1313→      // Health check
+  1314→      if (path === '/api/health' && method === 'GET') {
+  1315→        return handleHealthCheck();
+  1316→      }
+  1317→
+  1318→      // Add email monitor
+  1319→      if (path === '/api/monitor/email' && method === 'POST') {
+  1320→        return handleAddEmailMonitor(req);
+  1321→      }
+  1322→
+  1323→      // Add domain monitor
+  1324→      if (path === '/api/monitor/domain' && method === 'POST') {
+  1325→        return handleAddDomainMonitor(req);
+  1326→      }
+  1327→
+  1328→      // Add keywords monitor
+  1329→      if (path === '/api/monitor/keywords' && method === 'POST') {
+  1330→        return handleAddKeywordsMonitor(req);
+  1331→      }
+  1332→
+  1333→      // List monitors
+  1334→      if (path === '/api/monitors' && method === 'GET') {
+  1335→        return handleListMonitors();
+  1336→      }
+  1337→
+  1338→      // Delete monitor
+  1339→      if (path.startsWith('/api/monitors/') && method === 'DELETE') {
+  1340→        const id = path.split('/')[3];
+  1341→        return handleDeleteMonitor(id);
+  1342→      }
+  1343→
+  1344→      // List alerts
+  1345→      if (path === '/api/alerts' && method === 'GET') {
+  1346→        return handleListAlerts();
+  1347→      }
+  1348→
+  1349→      // Unread alerts
+  1350→      if (path === '/api/alerts/unread' && method === 'GET') {
+  1351→        return handleUnreadAlerts();
+  1352→      }
+  1353→
+  1354→      // Mark alert as read
+  1355→      if (path.startsWith('/api/alerts/') && path.endsWith('/read') && method === 'PUT') {
+  1356→        const id = path.split('/')[3];
+  1357→        return handleMarkAlertRead(id);
+  1358→      }
+  1359→
+  1360→      // List leaks
+  1361→      if (path === '/api/leaks' && method === 'GET') {
+  1362→        return handleListLeaks();
+  1363→      }
+  1364→
+  1365→      // Get leak details
+  1366→      if (path.startsWith('/api/leaks/') && method === 'GET') {
+  1367→        const id = path.split('/')[3];
+  1368→        return handleGetLeak(id);
+  1369→      }
+  1370→
+  1371→      // Verify credentials
+  1372→      if (path === '/api/leaks/verify' && method === 'POST') {
+  1373→        return handleVerifyCredentials(req);
+  1374→      }
+  1375→
+  1376→      // List breaches
+  1377→      if (path === '/api/breaches' && method === 'GET') {
+  1378→        return handleListBreaches();
+  1379→      }
+  1380→
+  1381→      // Get breach details
+  1382→      if (path.startsWith('/api/breaches/') && method === 'GET') {
+  1383→        const id = path.split('/')[3];
+  1384→        return handleGetBreach(id);
+  1385→      }
+  1386→
+  1387→      // Scan paste sites
+  1388→      if (path === '/api/scan/paste' && method === 'POST') {
+  1389→        return handleScanPaste(req);
+  1390→      }
+  1391→
+  1392→      // Scan dark web
+  1393→      if (path === '/api/scan/darkweb' && method === 'POST') {
+  1394→        return handleScanDarkweb(req);
+  1395→      }
+  1396→
+  1397→      // Statistics
+  1398→      if (path === '/api/statistics' && method === 'GET') {
+  1399→        return handleStatistics();
+  1400→      }
+  1401→
+  1402→      // Executive report
+  1403→      if (path === '/api/report/summary' && method === 'GET') {
+  1404→        return handleReportSummary();
+  1405→      }
+  1406→
+  1407→      // SIEM integration
+  1408→      if (path === '/api/integrate/siem' && method === 'POST') {
+  1409→        return handleSIEMIntegration(req);
+  1410→      }
+  1411→
+  1412→      // Risk score
+  1413→      if (path === '/api/risk/score' && method === 'GET') {
+  1414→        return handleRiskScore();
+  1415→      }
+  1416→
+  1417→      // Trends
+  1418→      if (path === '/api/trends' && method === 'GET') {
+  1419→        return handleTrends();
+  1420→      }
+  1421→
+  1422→      // Remediation
+  1423→      if (path === '/api/remediate/passwords' && method === 'POST') {
+  1424→        return handleRemediatePasswords(req);
+  1425→      }
+  1426→
+  1427→      // 404 fallback
+  1428→      return jsonResponse({ error: 'Not found', path, method }, 404);
+  1429→
+  1430→    } catch (error) {
+  1431→      console.error('Error handling request:', error);
+  1432→      return jsonResponse({ error: 'Internal server error' }, 500);
+  1433→    }
+  1434→  }
+  1435→});
+  1436→
+  1437→console.log(`✅ Dark Web Monitor Service running at http://localhost:${PORT}`);
+  1438→

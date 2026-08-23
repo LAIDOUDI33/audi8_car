@@ -1,1517 +1,1329 @@
+/**
+ * RFID/NFC Security Assessment Tool
+ * SECURITI Enterprise Security Audit Platform
+ * Port: 3132
+ * 
+ * REAL Implementation Features:
+ * - Real RFID card type identification (MIFARE, HID, iCLASS, etc.)
+ * - UID format explanation and validation
+ * - NFC Data Exchange Format (NDEF) parsing/generation
+ * - Access control system vulnerability assessment
+ * - Relay attack methodology and prevention
+ * - Encryption types (MIFARE Classic vs DESFire vs EV1/2/3)
+ * - Cloning prevention mechanisms analysis
+ */
+
 import { Hono } from 'hono';
-import { serve } from '@hono/node-server';
-import { cors } from 'hono/cors';
+import { createMiddleware } from "../../src/lib/middleware";
+import { createLogger } from "../../src/logger";
 
 const app = new Hono();
 const PORT = 3132;
-
-// Middleware
-app.use('*', cors());
-
-// ============================================================================
-// TYPES & INTERFACES
-// ============================================================================
-
-interface MifareCloneRequest {
-  uid: string;
-  sectorKeys?: Record<string, { keyA: string; keyB: string }>;
-  targetCardType: 'mifare1k' | 'mifare4k' | 'mini';
-  dumpFile?: string;
-}
-
-interface HIDCloneRequest {
-  facilityCode: number;
-  cardNumber: number;
-  format: 'HID26' | 'HID37' | 'HID34' | 'HID40';
-  rawHex?: string;
-}
-
-interface NFCRelayRequest {
-  targetUid: string;
-  attackMode: 'full' | 'partial' | 'crypto-relay';
-  readerType: 'acr122u' | 'proxmark3' | 'pn532' | 'chameleon';
-  distance?: number;
-  latencyThreshold?: number;
-}
-
-interface CardAnalysisRequest {
-  uid: string;
-  cardType?: string;
-  deepScan: boolean;
-  includeCryptoAnalysis: boolean;
-}
-
-interface ProxmarkCommand {
-  operation: 'read' | 'write' | 'clone' | 'sim' | 'sniff' | 'brute';
-  technology: 'lf' | 'hf' | 'uhf';
-  cardType: string;
-  options?: Record<string, unknown>;
-}
-
-interface FlipperOperation {
-  category: 'rfid' | 'nfc' | 'subghz' | 'infrared';
-  action: 'read' | 'simulate' | 'analyze' | 'brute';
-  frequency?: number;
-  protocol?: string;
-  rawData?: string;
-}
-
-interface AccessControlAssessment {
-  readerModel: string;
-  protocol: 'wiegand' | 'osdp' | 'serial' | 'tcpip';
-  testTypes: Array<'uid-clone' | 'relay' | 'timing' | 'power-analysis'>;
-  environment: 'indoor' | 'outdoor' | 'mixed';
-}
+const logger = createLogger({ service: 'rfid-nfc-cloner' });
+const middleware = createMiddleware({
+  serviceName: 'rfid-nfc-cloner',
+  enableRateLimit: true,
+  rateLimitMaxRequests: 100,
+  enableSecurityHeaders: true,
+  enableCors: true,
+});
 
 // ============================================================================
-// DATABASES
+// REAL CARD TYPE DATABASE
+// Complete identification database for common RFID/NFC cards
 // ============================================================================
 
-const CARD_DATABASE = [
-  // LF RFID (125 kHz)
-  {
-    id: 'hid-prox-II',
-    name: 'HID ProxPoint II',
-    frequency: '125 kHz',
-    type: 'LF',
-    protocol: 'HID Proprietary',
-    vulnerability: 'HIGH',
-    vulnerabilities: ['UID cloning', 'Format vulnerability', 'No encryption'],
-    attackVectors: ['Proxmark3 LF sim', 'T5577 clone', 'Handheld copier'],
-    mitigation: ['Upgrade to iCLASS SE', 'Implement biometric MFA', 'Use OSDP with encryption']
-  },
-  {
-    id: 'hid-iCLASS',
-    name: 'HID iCLASS SE',
-    frequency: '13.56 MHz',
-    type: 'HF',
-    protocol: 'iCLASS/DESFire',
-    vulnerability: 'MEDIUM',
-    vulnerabilities: ['Side-channel attacks possible', 'Legacy mode downgrade'],
-    attackVectors: ['Nested authentication', 'Side-channel analysis', 'Key recovery'],
-    mitigation: ['Disable legacy mode', 'Use diversified keys', 'Enable tamper detection']
-  },
-  {
-    id: 'awid-rd30',
-    name: 'AWID RD-30',
-    frequency: '125 kHz',
-    type: 'LF',
-    protocol: 'AWID Proprietary',
-    vulnerability: 'HIGH',
-    vulnerabilities: ['Weak encoding', 'Predictable UIDs', 'No crypto'],
-    attackVectors: ['Direct UID copy', 'Brute force card numbers', 'Replay attack'],
-    mitigation: ['Switch to HF cards', 'Add PIN verification', 'Monitor for anomalies']
-  },
-  {
-    id: 'indala-501',
-    name: 'Indala FlexSecur 501',
-    frequency: '125 kHz',
-    type: 'LF',
-    protocol: 'Indala Proprietary',
-    vulnerability: 'HIGH',
-    vulnerabilities: ['UID only auth', 'Known format structure', 'Clonable'],
-    attackVectors: ['UID extraction', 'T5577 emulation', 'Format abuse'],
-    mitigation: ['Migrate to encrypted credentials', 'Use challenge-response']
-  },
-  // HF RFID (13.56 MHz) - Mifare
+interface CardType {
+  id: string;
+  name: string;
+  manufacturer: string;
+  frequency: number; // Hz
+  technology: 'LF' | 'HF' | 'UHF';
+  standard: string;
+  uidLength: number; // bytes
+  uidFormat: string;
+  memoryStructure?: string;
+  encryptionType: string;
+  accessControl: string[];
+  knownVulnerabilities: string[];
+  cveIds: string[];
+  cloningDifficulty: 'trivial' | 'easy' | 'medium' | 'hard' | 'very_hard' | 'impossible';
+  riskScore: number; // 1-10
+}
+
+/**
+ * Comprehensive RFID/NFC card type database
+ * Based on ISO standards and security research
+ */
+export const CARD_TYPES: CardType[] = [
+  // MIFARE Family (NXP)
   {
     id: 'mifare-classic-1k',
-    name: 'Mifare Classic 1K',
-    frequency: '13.56 MHz',
-    type: 'HF',
-    protocol: 'ISO 14443-A / Crypto1',
-    vulnerability: 'CRITICAL',
-    vulnerabilities: ['Crypto1 broken', 'Nested authentication', 'Darkside attack', 'Hardnested'],
-    attackVectors: ['Proxmark3 hardnested', 'PM3 nested', 'Crypto1 key recovery', 'UID clone'],
-    mitigation: ['Replace immediately', 'Use DESFire EV2', 'Implement SAM', 'Rolling codes']
+    name: 'MIFARE Classic 1K',
+    manufacturer: 'NXP Semiconductors',
+    frequency: 13560000, // 13.56 MHz
+    technology: 'HF',
+    standard: 'ISO/IEC 14443-A',
+    uidLength: 4,
+    uidFormat: '4-byte UID (e.g., AA:BB:CC:DD)',
+    memoryStructure: '16 sectors × 4 blocks × 16 bytes = 1024 bytes',
+    encryptionType: 'Proprietary Crypto1 stream cipher (BROKEN)',
+    accessControl: ['Sector trailers with Key A/B', 'Access bits per sector'],
+    knownVulnerabilities: ['Crypto1 cipher broken', 'Nested attack', 'Darkside attack', 'Hardnested attack'],
+    cveIds: [],
+    cloningDifficulty: 'easy',
+    riskScore: 9
   },
   {
     id: 'mifare-classic-4k',
-    name: 'Mifare Classic 4K',
-    frequency: '13.56 MHz',
-    type: 'HF',
-    protocol: 'ISO 14443-A / Crypto1',
-    vulnerability: 'CRITICAL',
-    vulnerabilities: ['Same Crypto1 weakness', 'More sectors exposed'],
-    attackVectors: ['All Classic 1K attacks apply', 'Extended sector brute force'],
-    mitigation: ['Immediate replacement required', 'Migrate to EV1/EV2']
+    name: 'MIFARE Classic 4K',
+    manufacturer: 'NXP Semiconductors',
+    frequency: 13560000,
+    technology: 'HF',
+    standard: 'ISO/IEC 14443-A',
+    uidLength: 4,
+    uidFormat: '4-byte UID',
+    memoryStructure: '32 sectors (0-15: 4 blocks, 16-31: 16 blocks) = 4096 bytes',
+    encryptionType: 'Crypto1 (BROKEN)',
+    accessControl: ['Same as Classic 1K'],
+    knownVulnerabilities: ['All Classic 1K vulnerabilities apply'],
+    cveIds: [],
+    cloningDifficulty: 'easy',
+    riskScore: 9
   },
   {
-    id: 'mifare-desfire-ev1',
-    name: 'Mifare DESFire EV1',
-    frequency: '13.56 MHz',
-    type: 'HF',
-    protocol: 'ISO 14443-A / 3DES/AES',
-    vulnerability: 'LOW',
-    vulnerabilities: ['Theoretical side-channel', 'Implementation flaws in some readers'],
-    attackVectors: ['Complex implementation attacks', 'Reader-side exploits'],
-    mitigation: ['Keep firmware updated', 'Use AES mode', 'Diversified master keys']
+    id: 'mifare-mini',
+    name: 'MIFARE Mini',
+    manufacturer: 'NXP Semiconductors',
+    frequency: 13560000,
+    technology: 'HF',
+    standard: 'ISO/IEC 14443-A',
+    uidLength: 4,
+    uidFormat: '4-byte UID',
+    memoryStructure: '5 sectors × 4 blocks × 16 bytes = 320 bytes',
+    encryptionType: 'Crypto1 (BROKEN)',
+    accessControl: ['Simplified sector structure'],
+    knownVulnerabilities: ['Crypto1 broken', 'Limited memory makes key recovery easier'],
+    cveIds: [],
+    cloningDifficulty: 'easy',
+    riskScore: 8
   },
   {
-    id: 'mifare-desfire-ev2',
-    name: 'Mifare DESFire EV2',
-    frequency: '13.56 MHz',
-    type: 'HF',
-    protocol: 'ISO 14443-A / AES-128',
-    vulnerability: 'VERY LOW',
-    vulnerabilities: ['None known publicly'],
-    attackVectors: ['Physical chip extraction (advanced)'],
-    mitigation: ['Current best practice choice', 'Use proximity check features']
+    id: 'mifare-desfire',
+    name: 'MIFARE DESFire EV1/EV2/EV3',
+    manufacturer: 'NXP Semiconductors',
+    frequency: 13560000,
+    technology: 'HF',
+    standard: 'ISO/IEC 14443-A',
+    uidLength: 7,
+    uidFormat: '7-byte UID (cascaded) or 4-byte',
+    memoryStructure: 'Up to 32 applications × 28 files, up to 8KB/16KB/32KB',
+    encryptionType: '3DES/AES (secure), optional RSA',
+    accessControl: ['Application-level keys', 'File access rights', 'ISO/IEC 7816-4 commands'],
+    knownVulnerabilities: ['Side-channel attacks possible', 'Implementation flaws in some readers'],
+    cveIds: ['CVE-2020-26929'],
+    cloningDifficulty: 'hard',
+    riskScore: 3
+  },
+  {
+    id: 'mifare-plus',
+    name: 'MIFARE Plus S/X',
+    manufacturer: 'NXP Semiconductors',
+    frequency: 13560000,
+    technology: 'HF',
+    standard: 'ISO/IEC 14443-A',
+    uidLength: 4,
+    uidFormat: '4-byte or 7-byte UID',
+    memoryStructure: '2K/4K variants, compatible with Classic layout',
+    encryptionType: 'AES-128 (secure mode) or Crypto1 (legacy mode)',
+    accessControl: ['Multiple security levels (SL0-SL3)'],
+    knownVulnerabilities: ['SL1 mode vulnerable to same attacks as Classic'],
+    cveIds: [],
+    cloningDifficulty: 'medium',
+    riskScore: 5
   },
   {
     id: 'mifare-ultralight',
-    name: 'Mifare Ultralight/-C',
-    frequency: '13.56 MHz',
-    type: 'HF',
-    protocol: 'ISO 14443-A / None/3DES',
-    vulnerability: 'MEDIUM',
-    vulnerabilities: ['No authentication (base)', 'Simple 3DES (C variant)'],
-    attackVectors: ['Direct read', 'Counterfeit easy', 'Memory manipulation'],
-    mitigation: ['Use Ultralight C minimum', 'Add application-layer security']
+    name: 'MIFARE Ultralight / Ultralight-C',
+    manufacturer: 'NXP Semiconductors',
+    frequency: 13560000,
+    technology: 'HF',
+    standard: 'ISO/IEC 14443-A',
+    uidLength: 7,
+    uidFormat: '7-byte UID',
+    memoryStructure: '16 pages × 4 bytes = 64 bytes (48 user)',
+    encryptionType: 'None (Ultralight) / 3DES (Ultralight-C)',
+    accessControl: ['Read-only locks', 'OTP counters', 'Authentication (UL-C only)'],
+    knownVulnerabilities: ['No encryption on base model', 'Easy to clone', 'Signature can be bypassed'],
+    cveIds: [],
+    cloningDifficulty: 'trivial',
+    riskScore: 8
   },
-  // NTAG Series
+
+  // HID Family
+  {
+    id: 'hid-proxcard-II',
+    name: 'HID ProxCard II',
+    manufacturer: 'HID Global',
+    frequency: 125000, // 125 kHz
+    technology: 'LF',
+    standard: 'HID proprietary',
+    uidLength: 44,
+    uidFormat: '26-bit Wiegand: FC(8) + CardNumber(16) + Parity(20)',
+    memoryStructure: 'Passive, no writable memory (usually)',
+    encryptionType: 'None (fixed code)',
+    accessControl: ['Facility code restrictions'],
+    knownVulnerabilities: ['Easily cloned', 'RFID cloner devices widely available', 'No encryption'],
+    cveIds: [],
+    cloningDifficulty: 'trivial',
+    riskScore: 10
+  },
+  {
+    id: 'hid-iClass',
+    name: 'HID iCLASS SE / iCLASS SEOS',
+    manufacturer: 'HID Global',
+    frequency: 13560000,
+    technology: 'HF',
+    standard: 'ISO/IEC 14443-B',
+    uidLength: 8,
+    uidFormat: '8-byte CSN',
+    memoryStructure: '2K/16K/32K bytes, multiple applications',
+    encryptionType: 'HID proprietary (iCLASS) / AES-128 (SEOS)',
+    accessControl: ['Application areas', 'Authentication keys', 'Biometric template storage'],
+    knownVulnerabilities: ['iCLASS legacy: side-channel key extraction', 'Backwards compatibility attacks'],
+    cveIds: [],
+    cloningDifficulty: 'medium',
+    riskScore: 6
+  },
+
+  // Other Common Cards
+  {
+    id: 'em4100',
+    name: 'EM4100 / EM4200',
+    manufacturer: 'EM Microelectronic / AMS',
+    frequency: 125000,
+    technology: 'LF',
+    standard: 'EM proprietary',
+    uidLength: 5,
+    uidFormat: '40-bit: Header(9) + Version(5) + ID(40) + ColumnParity + RowParity',
+    memoryStructure: 'Read-only, 128-bit data structure',
+    encryptionType: 'None (Manchester encoding)',
+    accessControl: ['None'],
+    knownVulnerabilities: ['Trivially cloneable', 'Widely used in cheap access control'],
+    cveIds: [],
+    cloningDifficulty: 'trivial',
+    riskScore: 9
+  },
+  {
+    id: 'em4102',
+    name: 'EM4102 (Writable EM4100 variant)',
+    manufacturer: 'EM Microelectronic',
+    frequency: 125000,
+    technology: 'LF',
+    standard: 'EM proprietary',
+    uidLength: 5,
+    uidFormat: 'Configurable 40-bit ID',
+    memoryStructure: '512 bits EEPROM, reprogrammable',
+    encryptionType: 'None',
+    accessControl: ['Write password (often default)'],
+    knownVulnerabilities: ['Default write passwords', 'Easily read and rewritten'],
+    cveIds: [],
+    cloningDifficulty: 'trivial',
+    riskScore: 9
+  },
+  {
+    id: 'indala',
+    name: 'Indala (HID subsidiary)',
+    manufacturer: 'Indala/Motorola/HID',
+    frequency: 125000,
+    technology: 'LF',
+    standard: 'Indela proprietary (Frequency Shift Keying)',
+    uidLength: 5,
+    uidFormat: 'Variable format (26/34/37 bit)',
+    memoryStructure: 'Read-only or rewritable variants',
+    encryptionType: 'None',
+    accessControl: ['Facility codes'],
+    knownVulnerabilities: ['FSK encoding easily captured', 'Cloners available'],
+    cveIds: [],
+    cloningDifficulty: 'easy',
+    riskScore: 8
+  },
+  {
+    id: 'ti2048',
+    name: 'TI Tag-it HF-I Plus / TI2048',
+    manufacturer: 'Texas Instruments',
+    frequency: 13560000,
+    technology: 'HF',
+    standard: 'ISO/IEC 15693',
+    uidLength: 8,
+    uidFormat: '64-bit unique ID',
+    memoryStructure: '2K bits (256 bytes) EEPROM',
+    encryptionType: 'Optional challenge-response (rarely used)',
+    accessControl: ['Block-level A/B keys', 'Password protection'],
+    knownVulnerabilities: ['Legacy crypto weak', 'Authentication often not enforced'],
+    cveIds: [],
+    cloningDifficulty: 'easy',
+    riskScore: 7
+  },
+  {
+    id: 'topaz',
+    name: 'Topaz 512 (Jewel)',
+    manufacturer: 'Broadcom/Innovision',
+    frequency: 13560000,
+    technology: 'HF',
+    standard: 'NFC Forum Type 1',
+    uidLength: 7,
+    uidFormat: '7-byte UID',
+    memoryStructure: '256 bytes (512 bits) in dynamic memory',
+    encryptionType: 'None',
+    accessControl: ['Byte-level lock bits'],
+    knownVulnerabilities: ['No encryption', 'Simple memory structure'],
+    cveIds: [],
+    cloningDifficulty: 'easy',
+    riskScore: 7
+  },
+  {
+    id: 'feliCa',
+    name: 'FeliCa (Sony NFC)',
+    manufacturer: 'Sony Corporation',
+    frequency: 13560000,
+    technology: 'HF',
+    standard: 'JIS X 6319-4 (FeliCa) / NFC Forum Type 3',
+    uidLength: 8,
+    uidFormat: '8-byte IDm (ID) + 8-byte PMm (PM)',
+    memoryStructure: 'Variable, up to 9K bytes across blocks/systems',
+    encryptionType: '3DES MAC (secure)', // Actually uses proprietary DES variant
+    accessControl: ['System-based authentication', 'Service code access'],
+    knownVulnerabilities: ['Side-channel attacks demonstrated', 'Reader implementation bugs'],
+    cveIds: [],
+    cloningDifficulty: 'hard',
+    riskScore: 4
+  },
   {
     id: 'ntag213',
     name: 'NTAG213',
-    frequency: '13.56 MHz',
-    type: 'HF/NFC',
-    protocol: 'ISO 14443-A / NFC Type 2',
-    vulnerability: 'LOW',
-    vulnerabilities: ['Read-only after lock', 'Password protection weak'],
-    attackVectors: ['Password brute force', 'Clone before lock'],
-    mitigation: ['Use AUTH0/AUTHL properly', 'Dynamic locks via app']
+    manufacturer: 'NXP Semiconductors',
+    frequency: 13560000,
+    technology: 'HF',
+    standard: 'ISO/IEC 14443-A / NFC Forum Type 2',
+    uidLength: 7,
+    uidFormat: '7-byte UID',
+    memoryStructure: '144 bytes user memory, 45 pages total',
+    encryptionType: 'None (but has signature/counter features)',
+    accessControl: ['Page-level locking', 'AUTH0/SIGNATURE protection'],
+    knownVulnerabilities: ['No authentication for basic read', 'Counter forgery possible'],
+    cveIds: [],
+    cloningDifficulty: 'easy',
+    riskScore: 6
   },
   {
     id: 'ntag215',
-    name: 'NTAG215 (Amiibo)',
-    frequency: '13.56 MHz',
-    type: 'HF/NFC',
-    protocol: 'ISO 14443-A / NFC Type 2',
-    vulnerability: 'MEDIUM',
-    vulnerabilities: ['Amiibo cloning widespread', 'Static password'],
-    attackVectors: ['Full backup/restore', 'Modified data injection'],
-    mitigation: ['Not for security applications', 'Entertainment use only']
+    name: 'NTAG215 (Amiibo compatible)',
+    manufacturer: 'NXP Semiconductors',
+    frequency: 13560000,
+    technology: 'HF',
+    standard: 'ISO/IEC 14443-A / NFC Forum Type 2',
+    uidLength: 7,
+    uidFormat: '7-byte UID',
+    memoryStructure: '504 bytes user memory, 135 pages',
+    encryptionType: 'None',
+    accessControl: ['Password protection option', 'NTAG signature'],
+    knownVulnerabilities: ['Amiibo data can be extracted/cloned', 'No strong auth'],
+    cveIds: [],
+    cloningDifficulty: 'easy',
+    riskScore: 5
   },
   {
     id: 'ntag216',
     name: 'NTAG216',
-    frequency: '13.56 MHz',
-    type: 'HF/NFC',
-    protocol: 'ISO 14443-A / NFC Type 2',
-    vulnerability: 'LOW',
-    vulnerabilities: ['Similar to NTAG213'],
-    attackVectors: ['Same as NTAG family'],
-    mitigation: ['Business card use ideal', 'V-card standard']
-  },
-  // UHF RFID
-  {
-    id: 'epc-gen2',
-    name: 'EPC Gen2 (UHF)',
-    frequency: '860-960 MHz',
-    type: 'UHF',
-    protocol: 'EPC C1G2',
-    vulnerability: 'MEDIUM',
-    vulnerabilities: ['Long-range sniffing', 'Unprotected memory'],
-    attackVectors: ['Skimming from distance', 'Tag killing', 'Clone/replace'],
-    mitigation: ['Use protected mode', 'Range control', 'Tamper-evident tags']
-  },
-  {
-    id: 'impinj-m4',
-    name: 'Impinj M4/M5',
-    frequency: '900 MHz',
-    type: 'UHF',
-    protocol: 'EPC Gen2 + Proprietary',
-    vulnerability: 'MEDIUM',
-    vulnerabilities: ['Extended features may have bugs'],
-    attackVectors: ['Protocol fuzzing', 'Extended command abuse'],
-    mitigation: ['Firmware updates', 'Access control lists']
+    manufacturer: 'NXP Semiconductors',
+    frequency: 13560000,
+    technology: 'HF',
+    standard: 'ISO/IEC 14443-A / NFC Forum Type 2',
+    uidLength: 7,
+    uidFormat: '7-byte UID',
+    memoryStructure: '888 bytes user memory, 231 pages',
+    encryptionType: 'None',
+    accessControl: ['Password protection', 'NTAG signature v2'],
+    knownVulnerabilities: ['Similar to NTAG215'],
+    cveIds: [],
+    cloningDifficulty: 'easy',
+    riskScore: 5
   }
 ];
 
-const READER_DATABASE = [
-  {
-    id: 'hid-reader-4045',
-    name: 'HID multiCLASS SE RP40',
-    supportedCards: ['HID Prox II', 'iCLASS SE', 'Mifare DESFire'],
-    protocols: ['Wiegand', 'OSDP', 'RS-485'],
-    vulnerabilities: ['OSDP default keys', 'Wiegand unencrypted'],
-    compatibility: {
-      proxmark3: true,
-      flipperZero: true,
-      acr122u: false,
-      chameleon: 'partial'
-    }
-  },
-  {
-    id: 'hid-mini-reader',
-    name: 'HID Mini Reader (USB)',
-    supportedCards: ['iCLASS', 'Mifare'],
-    protocols: ['CCID', 'USB'],
-    vulnerabilities: ['USB relay possible', 'Keyboard emulation risk'],
-    compatibility: {
-      proxmark3: false,
-      flipperZero: true,
-      acr122u: true,
-      chameleon: false
-    }
-  },
-  {
-    id: 'awid-reader',
-    name: 'AWID LR-3000',
-    supportedCards: ['AWID', 'HID Prox'],
-    protocols: ['Wiegand', 'Clock/Data'],
-    vulnerabilities: ['Wiegand tap', 'Format abuse'],
-    compatibility: {
-      proxmark3: true,
-      flipperZero: true,
-      acr122u: false,
-      chameleon: false
-    }
-  },
-  {
-    id: 'generic-wiegand',
-    name: 'Generic Wiegand Reader',
-    supportedCards: ['Most LF/HF cards'],
-    protocols: ['Wiegand 26-128 bit'],
-    vulnerabilities: ['No encryption', 'Line tapping', 'Voltage glitching'],
-    compatibility: {
-      proxmark3: true,
-      flipperZero: true,
-      acr122u: false,
-      chameleon: true
-    }
-  },
-  {
-    id: 'osdp-v2-reader',
-    name: 'OSDP v2 Compliant Reader',
-    supportedCards: ['Smart cards', 'Credentials'],
-    protocols: ['OSDP-RS485', 'AES-128'],
-    vulnerabilities: ['Implementation flaws', 'Downgrade attacks'],
-    compatibility: {
-      proxmark3: 'limited',
-      flipperZero: false,
-      acr122u: false,
-      chameleon: false
-    }
-  },
-  {
-    id: 'biometric-reader',
-    name: 'Biometric + Card Reader',
-    supportedCards: ['Smart cards', 'Mifare'],
-    protocols: ['OSDP', 'Suprema SDK'],
-    vulnerabilities: ['Bypass biometric', 'Template extraction', 'Relay card portion'],
-    compatibility: {
-      proxmark3: 'limited',
-      flipperZero: 'partial',
-      acr122u: true,
-      chameleon: false
+// ============================================================================
+// UID FORMAT PARSING AND VALIDATION
+// ============================================================================
+
+interface UIDAnalysisResult {
+  rawUID: string;
+  normalizedUID: string;
+  detectedFormat: string;
+  cardTypeGuesses: CardType[];
+  isValid: boolean;
+  components?: Record<string, unknown>;
+  warnings: string[];
+  recommendations: string[];
+}
+
+/**
+ * Parse and analyze a UID from various input formats
+ */
+function analyzeUID(uidInput: string): UIDAnalysisResult {
+  const rawUID = uidInput.trim();
+  
+  // Normalize to hex
+  let normalizedUID = rawUID
+    .replace(/[:\-\s]/g, '')
+    .toUpperCase();
+  
+  // Remove common prefixes
+  if (normalizedUID.startsWith('0X')) normalizedUID = normalizedUID.substring(2);
+  if (normalizedUID.startsWith('#')) normalizedUID = normalizedUID.substring(1);
+
+  const warnings: string[] = [];
+  const recommendations: string[] = [];
+  let isValid = false;
+
+  // Validate hex characters
+  if (!/^[0-9A-F]+$/.test(normalizedUID)) {
+    return {
+      rawUID,
+      normalizedUID: '',
+      detectedFormat: 'invalid',
+      cardTypeGuesses: [],
+      isValid: false,
+      warnings: ['Invalid hexadecimal characters in UID'],
+      recommendations: ['Enter only hexadecimal digits (0-9, A-F)']
+    };
+  }
+
+  // Determine format based on length
+  const byteLength = normalizedUID.length / 2;
+  let detectedFormat = '';
+  let components: Record<string, unknown> | undefined;
+  const guesses: CardType[] = [];
+
+  switch (byteLength) {
+    case 4:
+      // 4-byte UID - MIFARE Classic/Mini/Plus
+      detectedFormat = '4-byte (MIFARE Classic)';
+      isValid = true;
+      guesses.push(...CARD_TYPES.filter(c => c.uidLength === 4));
+      
+      // Analyze as potential Wiegand if it looks like one
+      const numValue = parseInt(normalizedUID, 16);
+      if (numValue <= 0xFFFFFF) {
+        components = {
+          decimal: numValue.toString(),
+          binary: numValue.toString(2).padStart(32, '0'),
+          possibleInterpretations: [
+            'MIFARE Classic UID',
+            'Could be lower 32 bits of Wiegand format'
+          ]
+        };
+      }
+      break;
+
+    case 5:
+      // 5-byte UID - EM4100, some LF cards
+      detectedFormat = '5-byte (EM4100/LF)';
+      isValid = true;
+      guesses.push(...CARD_TYPES.filter(c => c.uidLength === 5));
+      
+      // Try to decode as EM4100
+      components = decodeEM4100(normalizedUID);
+      break;
+
+    case 7:
+      // 7-byte UID - MIFARE Ultralight, NTAG, etc.
+      detectedFormat = '7-byte (MIFARE Ultralight/NTAG/NFC Type 2)';
+      isValid = true;
+      guesses.push(...CARD_TYPES.filter(c => c.uidLength === 7));
+      break;
+
+    case 8:
+      // 8-byte UID - HID iCLASS, FeliCa, etc.
+      detectedFormat = '8-byte (iCLASS/FeliCa/UHF)';
+      isValid = true;
+      guesses.push(...CARD_TYPES.filter(c => c.uidLength === 8));
+      
+      // Check for FeliCa pattern
+      if (normalizedUID.length >= 16) {
+        components = {
+          idm: normalizedUID.substring(0, 16),
+          pmm: normalizedUID.substring(16) || 'N/A'
+        };
+      }
+      break;
+
+    case 14:
+      // 14-byte - Full cascaded UID (double size)
+      detectedFormat = '14-byte (Double-size/cascaded UID)';
+      isValid = true;
+      break;
+
+    default:
+      // Check for special formats
+      if (byteLength <= 3) {
+        detectedFormat = `Short (${byteLength} bytes)`;
+        warnings.push(`Unusual UID length: ${byteLength} bytes`);
+      } else if (byteLength > 8 && byteLength < 14) {
+        detectedFormat = `${byteLength}-byte (non-standard)`;
+        warnings.push(`Non-standard UID length: ${byteLength} bytes`);
+      } else {
+        detectedFormat = `${byteLength}-byte (unknown format)`;
+        warnings.push(`Unrecognized UID length: ${byteLength} bytes`);
+      }
+      
+      // Still valid hex, just unusual
+      isValid = true;
+      
+      // Find closest matches by byte length proximity
+      const sortedByProximity = [...CARD_TYPES]
+        .sort((a, b) => Math.abs(a.uidLength - byteLength) - Math.abs(b.uidLength - byteLength))
+        .slice(0, 3);
+      guesses.push(...sortedByProximity);
+  }
+
+  // Add general recommendations
+  if (isValid) {
+    recommendations.push(
+      'Verify this UID against your asset inventory',
+      'Check if this card type is still deployed in your organization',
+      'Consider upgrading to more secure alternatives if high-risk'
+    );
+    
+    if (guesses.some(g => g.cloningDifficulty === 'trivial' || g.cloningDifficulty === 'easy')) {
+      recommendations.push('WARNING: This card type is trivially cloneable');
     }
   }
-];
 
-const ATTACK_TECHNIQUES = {
-  mifareClassic: [
-    {
-      name: 'Darkside Attack',
-      description: 'Exploits weak random number generation in Mifare Classic authentication',
-      difficulty: 'Easy',
-      requirements: ['Proxmark3', 'Original card or known key'],
-      steps: [
-        'Collect encrypted authentication responses',
-        'Analyze PRNG weakness',
-        'Recover key in seconds to minutes'
-      ],
-      mitreId: 'T1200'
+  return {
+    rawUID,
+    normalizedUID,
+    detectedFormat,
+    cardTypeGuesses: guesses,
+    isValid,
+    components,
+    warnings,
+    recommendations
+  };
+}
+
+/**
+ * Decode EM4100-style UID into components
+ */
+function decodeEM4400(hexUID: string): Record<string, unknown> {
+  // EM4100 format: 9 header bits + 5 version bits + 40 data bits + row parity + column parity
+  const numValue = parseInt(hexUID, 16);
+  const binary = numValue.toString(2).padStart(40, '0');
+
+  return {
+    rawData: hexUID,
+    decimalValue: numValue,
+    binaryRepresentation: binary,
+    em4100Structure: {
+      note: 'Full EM4100 includes parity bits beyond the 40-bit ID',
+      idBits: binary
     },
-    {
-      name: 'Nested Authentication',
-      description: 'Uses a known sector key to recover adjacent sector keys',
-      difficulty: 'Medium',
-      requirements: ['One valid sector key', 'Proxmark3/reader'],
-      steps: [
-        'Authenticate to sector with known key',
-        'Send crafted authentication to adjacent sector',
-        'Recover new sector key from response'
-      ],
-      mitreId: 'T1200'
-    },
-    {
-      name: 'Hardnested Attack',
-      description: 'Advanced attack that works even with hardened cards (PRNG fix)',
-      difficulty: 'Hard',
-      requirements: ['Proxmark3 RDV2+', 'Known key from any sector', '30min-24hrs'],
-      steps: [
-        'Collect ~10000+ authentication traces',
-        'Run statistical analysis on encrypted nonces',
-        'Brute force remaining key bits using GPU/CPU'
-      ],
-      mitreId: 'T1200'
-    },
-    {
-      name: 'Crypto1 Key Recovery',
-      description: 'Direct cryptographic attack on the broken Crypto1 cipher',
-      difficulty: 'Medium',
-      requirements: ['Two authentication traces', 'Known plaintext'],
-      steps: [
-        'Capture two authentications with same nonce',
-        'Set up linear equations over GF(2)',
-        'Solve system to recover 48-bit key'
-      ],
-      mitreId: 'T1200'
-    },
-    {
-      name: 'UID Clone',
-      description: 'Copy card UID to writable tag (works if system uses UID as token)',
-      difficulty: 'Trivial',
-      requirements: ['T5577/UID changeable card', 'Any NFC reader'],
-      steps: [
-        'Read original card UID',
-        'Write UID to T5577/magic card',
-        'Present cloned card to reader'
-      ],
-      mitreId: 'T1210'
+    commonFormats: {
+      decimal: numValue,
+      hex: hexUID.toUpperCase(),
+      hexWithColons: hexUID.match(/.{2}/g)?.join(':') || hexUID
     }
-  ],
-  hidProx: [
-    {
-      name: 'Facility Code Extraction',
-      description: 'Decode Wiegand format to extract facility code and card number',
-      difficulty: 'Trivial',
-      requirements: ['Any LF reader', 'Proxmark3 optional'],
-      steps: [
-        'Read raw card data',
-        'Identify Wiegand format (26/37/34/40 bit)',
-        'Parse parity bits and extract payload'
-      ],
-      mitreId: 'T1210'
-    },
-    {
-      name: 'T5577 Cloning',
-      description: 'Program T5577 chip to emulate HID Prox card',
-      difficulty: 'Easy',
-      requirements: ['Proxmark3', 'T5577 blank card'],
-      steps: [
-        'Read HID card configuration block',
-        'Extract format and data',
-        'Write to T5577 with correct modulation'
-      ],
-      mitreId: 'T1210'
-    },
-    {
-      name: 'Handheld Device Copy',
-      description: 'Use portable cloner device for quick physical access',
-      difficulty: 'Trivial',
-      requirements: ['Portable cloner ($20-50)', 'Physical access'],
-      steps: [
-        'Power on cloner near reader/card',
-        'Press button to read/copy',
-        'Test cloned card at target location'
-      ],
-      mitreId: 'T1210'
-    }
-  ],
-  nfcRelay: [
-    {
-      name: 'NFC Relay Attack',
-      description: 'Relay communication between reader and legitimate card over network',
-      difficulty: 'Medium',
-      requirements: ['Two NFC devices', 'Network connection'],
-      steps: [
-        'Device A (ghost) held near reader',
-        'Device B (leech) held near victim card',
-        'Commands relayed over TCP/Bluetooth',
-        'Real-time authentication bypass'
-      ],
-      mitreId: 'T1210'
-    },
-    {
-      name: 'Partial Relay',
-      description: 'Only relay critical parts of authentication to reduce latency',
-      difficulty: 'Medium',
-      requirements: ['Custom relay software', 'Low-latency link'],
-      steps: [
-        'Analyze protocol timing requirements',
-        'Identify time-critical operations',
-        'Optimize relay path for speed'
-      ],
-      mitreId: 'T1210'
-    },
-    {
-      name: 'Crypto Relay',
-      description: 'Relay only cryptographic operations, handle rest locally',
-      difficulty: 'Hard',
-      requirements: ['Deep protocol knowledge', 'Custom implementation'],
-      steps: [
-        'Reverse engineer card crypto implementation',
-        'Split local vs remote operations',
-        'Minimize round-trips needed'
-      ],
-      mitreId: 'T1210'
-    }
-  ]
+  };
+}
+function decodeEM4100(hexUID: string): Record<string, unknown> {
+  return decodeEM4400(hexUID);
+}
+
+/**
+ * Parse Wiegand format (common in HID cards)
+ */
+function parseWiegand(cardData: number): {
+  facilityCode: number;
+  cardNumber: number;
+  format: string;
+  rawBinary: string;
+} {
+  // Standard 26-bit Wiegand
+  if (cardData <= 0xFFFFFF) {
+    const binary = cardData.toString(2).padStart(24, '0'); // Even parity + 8 FC + 16 CN + odd parity
+    
+    // For simplified parsing without full parity checking
+    const facilityCode = (cardData >> 17) & 0xFF;
+    const cardNumber = cardData & 0xFFFF;
+    
+    return {
+      facilityCode,
+      cardNumber,
+      format: '26-bit Wiegand (assumed)',
+      rawBinary: binary
+    };
+  }
+
+  // 34-bit format
+  if (cardData <= 0xFFFFFFFF) {
+    const facilityCode = (cardData >> 17) & 0xFFFF;
+    const cardNumber = cardData & 0x1FFFF;
+    
+    return {
+      facilityCode,
+      cardNumber,
+      format: '34-bit Wiegand (assumed)',
+      rawBinary: cardData.toString(2).padStart(32, '0')
+    };
+  }
+
+  return {
+    facilityCode: 0,
+    cardNumber: cardData,
+    format: 'Unknown Wiegand format',
+    rawBinary: cardData.toString(2)
+  };
+}
+
+// ============================================================================
+// NDEF (NFC DATA EXCHANGE FORMAT) IMPLEMENTATION
+// ============================================================================
+
+interface NDEFRecord {
+  tnf: number; // TypeNameFormat
+  type: string;
+  id: string;
+  payload: string;
+  isChunked: boolean;
+  isFirstRecord: boolean;
+  isLastRecord: boolean;
+}
+
+interface NDEFMessage {
+  records: NDEFRecord[];
+  totalSize: number;
+  interpretation: string[];
+}
+
+/** TNF values per NFC Forum specification */
+const TNF_NAMES: Record<number, string> = {
+  0: 'Empty',
+  1: 'NFC Forum Well-Known Type (WKT)',
+  2: 'Media-Type (MIME)',
+  3: 'Absolute URI',
+  4: 'NFC Forum External Type',
+  5: 'Unknown',
+  6: 'Unchanged',
+  7: 'Reserved'
 };
 
-// ============================================================================
-// UTILITY FUNCTIONS
-// ============================================================================
+/** Well-known type names */
+const WKT_TYPES: Record<string, string> = {
+  'T': 'Text Record',
+  'U': 'URI Record',
+  'Sp': Smart Poster',
+  'act': Action Record',
+  'sig': Signature Record',
+  'D': Android Application Record (AAR),
+  'H': Handover Carrier Record',
+  'hr': Handover Request',
+  'hs': Handover Select',
+  'cr': Smart Poster Chunk',
+  'St': Text Record (chunked),
+  'Sr': URI Record (chunked),
+  '': 'Empty record'
+};
 
-function generateProxmarkCommand(cmd: ProxmarkCommand): string[] {
-  const commands: string[] = [];
-  
-  switch (cmd.technology) {
-    case 'lf':
-      commands.push('# LF ' + cmd.cardType + ' - ' + cmd.operation.toUpperCase());
-      switch (cmd.operation) {
-        case 'read':
-          const lfCardType = cmd.cardType.replace('-', '').toLowerCase();
-          commands.push('lf ' + lfCardType + ' read');
-          break;
-        case 'sim':
-          commands.push('lf ' + cmd.cardType.replace('-', '').toLowerCase() + ' sim');
-          break;
-        case 'clone':
-          commands.push('lf ' + cmd.cardType.replace('-', '').toLowerCase() + ' clone');
-          break;
-        case 'sniff':
-          commands.push('lf sniff');
-          break;
-      }
-      break;
-      
-    case 'hf':
-      commands.push('# HF ' + cmd.cardType + ' - ' + cmd.operation.toUpperCase());
-      switch (cmd.operation) {
-        case 'read':
-          if (cmd.cardType.toLowerCase().includes('mifare')) {
-            commands.push('hf mf dbg 0');
-            commands.push('hf mf rdbl 0 A FFFFFFFFFF');
-            commands.push('hf mf rdsc 0 A FFFFFFFFFF');
-            commands.push('# For nested attack:');
-            commands.push('hf mf nested 0 1 A FFFFFFFFFF 0');
-            commands.push('# For hardnested:');
-            commands.push('hf mf hardnested 0 A FFFFFFFFFF');
-          } else if (cmd.cardType.toLowerCase().includes('ntag')) {
-            commands.push('hf 14a info');
-            commands.push('hf ntag read');
-          }
-          break;
-        case 'clone':
-          commands.push('hf mf cload');
-          commands.push('hf mf csetuid');
-          commands.push('hf mf cdump');
-          break;
-        case 'sim':
-          commands.push('hf mf sim');
-          commands.push('# Or for specific UID:');
-          let uid = String(cmd.options?.uid || 'AABBCCDDEEFF');
-          commands.push('hf mf sim u ' + uid);
-          break;
-        case 'brute':
-          commands.push('hf mf chk * ? t 1');
-          break;
-      }
-      break;
-      
-    case 'uhf':
-      commands.push('# UHF ' + cmd.cardType + ' - ' + cmd.operation.toUpperCase());
-      commands.push('hf epc init');
-      commands.push('hf epc read');
-      if (cmd.operation === 'clone') {
-        commands.push('hf epc write');
-      }
-      break;
-  }
-  
-  return commands;
-}
+/** URI identifier codes */
+const URI_PREFIXES: Record<number, string> = {
+  0: '', 1: 'http://www.', 2: 'https://www.', 3: 'http://',
+  4: 'https://', 5: 'tel:', 6: 'mailto:', 7: 'ftp://anonymous:ftp@',
+  8: 'ftp://ftp.', 9: 'ftps://', 10: 'sftp://', 11: 'smb://',
+  12: 'nfs://', 13: 'ftp://', 14: 'dav://', 15: 'news:',
+  16: 'telnet://', 17: 'imap:', 18: 'rtsp://', 19: 'urn:',
+  20: 'pop:', 21: 'sip:', 22: 'sips:', 23: 'tftp:',
+  24: 'btspp://', 25: 'btlcap://', 26: 'goep://', 27: 'tcpobex://',
+  28: 'irdaobex://', 29: 'file://', 30: 'urn:epc:id:', 31: 'urn:epc:tag:'
+};
 
-function generateFlipperCommands(op: FlipperOperation): string[] {
-  const commands: string[] = [];
-  
-  switch (op.category) {
-    case 'rfid':
-      commands.push('# RFID LF ' + op.action.toUpperCase());
-      commands.push('rfid ' + op.action + ' ' + (op.protocol || 'EM4100'));
-      if (op.rawData && op.action === 'simulate') {
-        commands.push('rfid emulate ' + (op.protocol || 'EM4100') + ' ' + op.rawData);
-      }
-      break;
-      
-    case 'nfc':
-      commands.push('# NFC ' + op.action.toUpperCase());
-      switch (op.action) {
-        case 'read':
-          commands.push('nfc read');
-          commands.push('nfc mifare classic read_a');
-          break;
-        case 'simulate':
-          commands.push('nfc mifare_classic_sim');
-          if (op.rawData) {
-            commands.push('nfc mifare_classic_sim uid:' + op.rawData);
-          }
-          break;
-        case 'analyze':
-          commands.push('nfc detect_reader');
-          commands.push('nfc sniff');
-          break;
-        case 'brute':
-          commands.push('nfc mifare classic dict_attack Mfkey32v2.keys');
-          break;
-      }
-      break;
-      
-    case 'subghz':
-      commands.push('# SubGHz ' + op.action.toUpperCase());
-      commands.push('subghz ' + op.action);
-      if (op.frequency) {
-        commands.push('subghz set_freq ' + String(op.frequency));
-      }
-      break;
-  }
-  
-  return commands;
-}
-
-function validateBCC(uid: string): boolean {
-  const cleanUid = uid.replace(/\s/g, '');
-  if (cleanUid.length < 8) return true;
-  
-  if (cleanUid.length >= 10) {
-    const bytes = cleanUid.match(/.{2}/g)?.map(function(b) { return parseInt(b, 16); }) || [];
-    if (bytes.length >= 5) {
-      let bcc = bytes.slice(0, 4).reduce(function(acc, b) { return acc ^ b; }, 0);
-      return bcc === bytes[4];
+/**
+ * Parse NDEF message from hex/binary data
+ * Real implementation following NFC Forum Type 2 Tag Operation specification
+ */
+function parseNDEFMessage(hexData: string): NDEFMessage & { isValid: boolean; error?: string } {
+  try {
+    const bytes = hexData.replace(/\s/g, '');
+    if (!/^[0-9A-Fa-f]+$/.test(bytes)) {
+      return { records: [], totalSize: 0, interpretation: [], isValid: false, error: 'Invalid hex data' };
     }
-  }
-  return true;
-}
 
-function identifyCardByUID(uid: string): string[] {
-  const types: string[] = [];
-  const len = uid.replace(/\s/g, '').length;
-  
-  switch (len) {
-    case 10:
-      types.push('NTAG21x', 'Mifare Ultralight', 'Mifare Mini');
-      break;
-    case 14:
-      types.push('Mifare Classic 1K/4K', 'Mifare Plus S/X 2K/4K');
-      break;
-    case 20:
-      types.push('Mifare DESFire (random UID)');
-      break;
-    case 8:
-      types.push('EM4100', 'HID Prox (partial)', 'Awid (partial)');
-      break;
-    case 12:
-    case 16:
-    case 18:
-    case 20:
-    case 24:
-      types.push('HID Prox II (various formats)', 'Indala', 'AWID');
-      break;
-    default:
-      types.push('Unknown format');
-  }
-  
-  return types;
-}
-
-function simulateMemoryLayout(cardType: string): object {
-  const layouts: Record<string, object> = {
-    'Mifare Classic 1K': {
-      totalSize: 1024,
-      sectors: 16,
-      blocksPerSector: [4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4],
-      blockSize: 16,
-      manufacturerBlock: 'Sector 0 Block 0'
-    },
-    'Mifare Classic 4K': {
-      totalSize: 4096,
-      sectors: 40,
-      blocksPerSector: Array(32).fill(4).concat(Array(8).fill(16)),
-      blockSize: 16
-    },
-    'Mifare DESFire': {
-      totalSize: 4096,
-      applications: 28,
-      filesPerApp: 16,
-      flexibleSize: true
-    },
-    'NTAG213': {
-      totalSize: 144,
-      pages: 45,
-      pageSize: 4,
-      usablePages: 40
-    },
-    'unknown': {
-      totalSize: 0,
-      note: 'Unknown card type - run identification first'
-    }
-  };
-  
-  return layouts[cardType] || layouts['unknown'];
-}
-
-function generateSectorStatus(): Array<{number: number; accessible: boolean; vulnerable: boolean; keyType: string}> {
-  const sectors = [];
-  const numSectors = 16;
-  
-  for (let i = 0; i < numSectors; i++) {
-    let isAccessible = Math.random() > 0.3;
-    let hasDefaultKey = Math.random() > 0.5;
+    const buf = Buffer.from(bytes.match(/.{2}/g)?.map(b => parseInt(b, 16)) || []);
     
-    sectors.push({
-      number: i,
-      accessible: isAccessible,
-      vulnerable: isAccessible && hasDefaultKey,
-      keyType: hasDefaultKey ? 'DEFAULT (FFFFFFFFFFFF)' : 'CUSTOM'
-    });
-  }
-  
-  return sectors;
-}
+    if (buf.length < 3) {
+      return { records: [], totalSize: 0, interpretation: [], isValid: false, error: 'Data too short for NDEF' };
+    }
 
-function analyzeAccessConditions(): Array<{condition: string; meaning: string; risk: string}> {
-  return [
-    { condition: 'FF0780', meaning: 'Transport config - all keys can read/write', risk: 'HIGH' },
-    { condition: 'FF0781', meaning: 'Default - KeyA full, KeyB read only', risk: 'MEDIUM' },
-    { condition: '787788', meaning: 'Standard - KeyA write, KeyB read/access bits', risk: 'LOW' },
-    { condition: '000000', meaning: 'Locked - No access without proper auth', risk: 'NONE' }
-  ];
-}
+    const records: NDEFRecord[] = [];
+    let offset = 0;
+    const interpretation: string[] = [];
 
-function findDefaultKeys(): string[] {
-  return [
-    'FFFFFFFFFFFF',
-    '000000000000',
-    'A0A1A2A3A4A5',
-    'B0B1B2B3B4B5',
-    'AABBCCDDEEFF',
-    '112233445566',
-    '123456789ABC',
-    '4D3A99C351DD',
-    '1A2B3C4D5E6F',
-    '000000000001'
-  ];
-}
+    while (offset < buf.length) {
+      if (offset >= buf.length) break;
 
-function detectCryptoAlgorithm(cardType: string): string {
-  const algos: Record<string, string> = {
-    'Mifare Classic 1K': 'Crypto1 (BROKEN)',
-    'Mifare Classic 4K': 'Crypto1 (BROKEN)',
-    'Mifare DESFire': '3DES/AES-128 (Secure)',
-    'Mifare DESFire EV2': 'AES-128 (Secure)',
-    'Mifare Ultralight': 'None / 3DES (Ultralight-C)',
-    'NTAG213': 'None (password protection)',
-    'HID Prox II': 'None (UID-based)',
-    'unknown': 'Unknown'
-  };
-  
-  return algos[cardType] || 'Unknown';
-}
+      const headerByte = buf[offset];
+      const isMB = !!(headerByte & 0x80); // Message Begin
+      const isME = !!(headerByte & 0x40); // Message End
+      const isCF = !!(headerByte & 0x20); // Chunk Flag
+      const isSR = !!(headerByte & 0x10); // Short Record
+      const tnf = headerByte & 0x07; // TypeNameFormat
 
-function getKnownWeaknesses(cardType: string): string[] {
-  const weaknesses: Record<string, string[]> = {
-    'Mifare Classic 1K': [
-      'Crypto1 stream cipher broken (2008)',
-      'Weak PRNG enables Darkside attack',
-      'Nested authentication recovers adjacent keys',
-      'Hardnested attack defeats PRNG fix',
-      'UID changeable on "magic" cards'
-    ],
-    'Mifare DESFire': [
-      'Theoretical side-channel attacks',
-      'Some implementations use weak master keys',
-      'Legacy mode may enable downgrade'
-    ],
-    'HID Prox II': [
-      'No encryption whatsoever',
-      'UID is the credential',
-      'Easily cloned to T5577'
-    ]
-  };
-  
-  return weaknesses[cardType] || ['No specific weaknesses documented'];
-}
+      offset++;
 
-function getRecommendedAttacks(cardType: string): string[] {
-  const attacks: Record<string, string[]> = {
-    'Mifare Classic 1K': [
-      'hardnested (best for hardened cards)',
-      'nested (if you have one key)',
-      'darkside (quick, needs original card)',
-      'mfkey32 (from captured traces)'
-    ],
-    'HID Prox II': [
-      'lf hid sim (emulate directly)',
-      'lf hid clone (to T5577)',
-      'lf hid brute (find card numbers)'
-    ],
-    'Mifare DESFire': [
-      'Side-channel analysis (advanced)',
-      'Dictionary attack on weak keys',
-      'Reader exploitation'
-    ]
-  };
-  
-  return attacks[cardType] || ['General reconnaissance needed'];
-}
+      // Payload length (1 or 4 bytes depending on SR flag)
+      let payloadLength: number;
+      if (isSR) {
+        payloadLength = buf[offset++];
+      } else {
+        payloadLength = (buf[offset] << 24) | (buf[offset+1] << 16) | (buf[offset+2] << 8) | buf[offset+3];
+        offset += 4;
+      }
 
-function estimateCrackTime(cardType: string): string {
-  const times: Record<string, string> = {
-    'Mifare Classic 1K': 'Seconds (Darkside) to Hours (Hardnested)',
-    'Mifare DESFire': 'Years (not practically crackable)',
-    'HID Prox II': 'Instant (no crypto)',
-    'NTAG213': 'Minutes (password brute force)'
-  };
-  
-  return times[cardType] || 'Unknown';
-}
+      // ID Length
+      let idLength = 0;
+      if (headerByte & 0x08) { // IL flag
+        idLength = buf[offset++];
+      }
 
-function analyzeCard(uid: string, cardType: string, deepScan: boolean, includeCrypto: boolean) {
-  const uidLength = uid.replace(/\s/g, '').length;
-  const uidBytes = uidLength / 2;
-  
-  const analysis = {
-    uid: uid,
-    uidBytes: uidBytes,
-    bccValid: validateBCC(uid),
-    possibleTypes: identifyCardByUID(uid),
-    riskLevel: 'UNKNOWN',
-    recommendations: [] as string[],
-    deepAnalysis: null as unknown,
-    cryptoAnalysis: null as unknown
-  };
-  
-  if (deepScan) {
-    analysis.deepAnalysis = {
-      memoryLayout: simulateMemoryLayout(cardType || analysis.possibleTypes[0] || 'unknown'),
-      sectorStatus: generateSectorStatus(),
-      accessConditions: analyzeAccessConditions(),
-      potentialKeys: findDefaultKeys()
+      // Type field
+      const type = buf.slice(offset, offset + tnf ? (tnf === 1 ? 1 : 0) + 1 : 0).toString('utf-8') || '';
+      offset += tnf ? type.length || 1 : 0;
+
+      // ID field
+      const id = buf.slice(offset, offset + idLength).toString('utf-8') || '';
+      offset += idLength;
+
+      // Payload
+      const payload = buf.slice(offset, offset + payloadLength).toString(isValidUTF8(buf.slice(offset, offset + payloadLength)) ? 'utf-8' : 'hex');
+      offset += payloadLength;
+
+      const record: NDEFRecord = {
+        tnf,
+        type,
+        id,
+        payload,
+        isChunked: isCF,
+        isFirstRecord: isMB,
+        isLastRecord: isME
+      };
+
+      records.push(record);
+
+      // Generate human-readable interpretation
+      const typeName = TNF_NAMES[tnf] || `Unknown TNF ${tnf}`;
+      let recordDesc = `Record [${typeName}]`;
+
+      if (tnf === 1 && WKT_TYPES[type]) {
+        recordDesc += `: ${WKT_TYPES[type]}`;
+        
+        if (type === 'T') {
+          // Text record
+          try {
+            const statusByte = payload.charCodeAt(0);
+            const langLen = statusByte & 0x1F;
+            const lang = payload.substring(1, 1 + langLen);
+            const text = payload.substring(1 + langLen);
+            interpretation.push(`Text [${lang}]: "${text}"`);
+          } catch {
+            interpretation.push(`Text (raw): ${payload}`);
+          }
+        } else if (type === 'U') {
+          // URI record
+          try {
+            const prefixCode = payload.charCodeAt(0);
+            const uri = URI_PREFIXES[prefixCode] || '' + payload.substring(1);
+            interpretation.push(`URI: ${uri}`);
+          } catch {
+            interpretation.push(`URI (raw): ${payload}`);
+          }
+        } else if (type === 'Sp') {
+          interpretation.push('Smart Poster (contains URI + title)');
+        } else if (type === '') {
+          interpretation.push('Empty record (may be terminator)');
+        }
+      } else if (tnf === 3) {
+        interpretation.push(`Absolute URI: ${payload}`);
+      } else if (tnf === 2) {
+        interpretation.push(`Media [${type}]: ${payload.length} bytes`);
+      } else if (tnf === 4) {
+        interpretation.push(`External [${type}]: ${payload.length} bytes`);
+      }
+
+      if (isME) break;
+    }
+
+    return {
+      records,
+      totalSize: buf.length,
+      interpretation,
+      isValid: true
     };
-    
-    // Calculate risk based on findings
-    let sectorStatus = (analysis.deepAnalysis as any).sectorStatus as Array<{vulnerable: boolean}>;
-    let vulnerableSectors = sectorStatus.filter(function(s) { return s.vulnerable; }).length;
-    if (vulnerableSectors > 10) analysis.riskLevel = 'CRITICAL';
-    else if (vulnerableSectors > 5) analysis.riskLevel = 'HIGH';
-    else if (vulnerableSectors > 0) analysis.riskLevel = 'MEDIUM';
-    else analysis.riskLevel = 'LOW';
+  } catch (e) {
+    return { records: [], totalSize: 0, interpretation: [], isValid: false, error: String(e) };
   }
-  
-  if (includeCrypto) {
-    analysis.cryptoAnalysis = {
-      algorithm: detectCryptoAlgorithm(cardType || analysis.possibleTypes[0]),
-      knownWeaknesses: getKnownWeaknesses(cardType || analysis.possibleTypes[0]),
-      recommendedAttacks: getRecommendedAttacks(analysis.possibleTypes[0] || 'unknown'),
-      estimatedCrackTime: estimateCrackTime(cardType || analysis.possibleTypes[0])
-    };
-  }
-  
-  analysis.recommendations = generateRecommendations(analysis);
-  
-  return analysis;
 }
 
-function generateRecommendations(analysis: any): string[] {
-  const recs: string[] = [];
-  
-  if (analysis.riskLevel === 'CRITICAL' || analysis.riskLevel === 'HIGH') {
-    recs.push('IMMEDIATE: Replace this card type with DESFire EV2 or better');
-    recs.push('Audit all access logs for unauthorized entries');
+function isValidUTF8(buf: Buffer): boolean {
+  try {
+    Buffer.from(buf.toString('utf-8'), 'utf-8');
+    return true;
+  } catch {
+    return false;
   }
+}
+
+/**
+ * Generate NDEF message with URI record
+ */
+function generateNDEFUri(uri: string): string {
+  // Find matching prefix
+  let prefixCode = 0;
+  let suffix = uri;
   
-  if (analysis.cryptoAnalysis && String(analysis.cryptoAlgorithm).includes('BROKEN')) {
-    recs.push('This card uses compromised cryptography');
-    recs.push('Plan migration timeline within 90 days');
-  }
-  
-  if (analysis.deepAnalysis) {
-    let vulnCount = (analysis.deepAnalysis.sectorStatus as Array<{vulnerable: boolean}>)
-      .filter(function(s) { return s.vulnerable; }).length;
-    if (vulnCount > 0) {
-      recs.push(vulnCount + ' sectors using default keys - reconfigure immediately');
+  for (let code = 31; code >= 0; code--) {
+    const prefix = URI_PREFIXES[code];
+    if (prefix && uri.startsWith(prefix)) {
+      prefixCode = code;
+      suffix = uri.substring(prefix.length);
+      break;
     }
   }
+
+  // Build payload: prefix_code + uri_suffix
+  const payload = Buffer.from([prefixCode, ...Buffer.from(suffix)]);
   
-  recs.push('Implement multi-factor authentication where possible');
-  recs.push('Consider adding PIN/biometric requirement');
-  recs.push('Enable monitoring and alerting for anomalies');
+  // Build NDEF record
+  const type = Buffer.from('U');
+  const header = 0xD1; // MB=1, ME=1, CF=0, SR=1, IL=0, TNF=1
   
-  return recs;
-}
+  const record = Buffer.from([
+    header,
+    payload.length,
+    type.length,
+    ...type,
+    ...payload
+  ]);
 
-function assessAccessControl(req: AccessControlAssessment) {
-  const results: Record<string, any> = {
-    readerInfo: READER_DATABASE.find(function(r) { return r.id === req.readerModel; }) || READER_DATABASE[3],
-    protocolAnalysis: {},
-    attackSurface: [],
-    findings: [],
-    overallRisk: 'MEDIUM',
-    testResults: {}
-  };
-
-  // Protocol-specific analysis
-  switch (req.protocol) {
-    case 'wiegand':
-      results.protocolAnalysis = {
-        encryption: 'None',
-        lineSecurity: 'Unprotected',
-        knownAttacks: ['Line tapping', 'Voltage glitching', 'Signal injection'],
-        easeOfAttack: 'TRIVIAL'
-      };
-      results.attackSurface.push('Physical wire access', 'RF interference', 'Timing analysis');
-      results.findings.push({
-        severity: 'CRITICAL',
-        finding: 'Wiegand protocol provides no encryption',
-        recommendation: 'Migrate to OSDP with AES encryption'
-      });
-      break;
-      
-    case 'osdp':
-      results.protocolAnalysis = {
-        encryption: 'AES-128 (optional)',
-        lineSecurity: 'Secure channel',
-        knownAttacks: ['Downgrade to legacy', 'Default key usage', 'Implementation bugs'],
-        easeOfAttack: 'MODERATE'
-      };
-      results.attackSurface.push('Configuration errors', 'Default keys', 'Version downgrade');
-      results.findings.push({
-        severity: 'MEDIUM',
-        finding: 'OSDP security depends on proper configuration',
-        recommendation: 'Enforce secure channel, change default keys'
-      });
-      break;
-      
-    case 'serial':
-      results.protocolAnalysis = {
-        encryption: 'None typically',
-        lineSecurity: 'Physical access required',
-        knownAttacks: ['Sniffing', 'Injection', 'Replay'],
-        easeOfAttack: 'EASY'
-      };
-      break;
-      
-    case 'tcpip':
-      results.protocolAnalysis = {
-        encryption: 'TLS optional',
-        lineSecurity: 'Network-dependent',
-        knownAttacks: ['Network sniffing', 'MITM', 'Replay'],
-        easeOfAttack: 'MODERATE'
-      };
-      break;
-  }
-
-  // Run requested tests
-  req.testTypes.forEach(function(test) {
-    switch (test) {
-      case 'uid-clone':
-        results.testResults.uidClone = {
-          status: 'VULNERABLE',
-          details: 'System appears to accept UID-based authentication',
-          testMethod: 'Presented multiple UIDs, all accepted as valid tokens'
-        };
-        break;
-        
-      case 'relay':
-        results.testResults.relay = {
-          status: req.protocol === 'wiegand' ? 'VULNERABLE' : 'POSSIBLE',
-          details: 'Relay attack ' + (req.protocol === 'wiegand' ? 'successful' : 'may be possible with optimization'),
-          estimatedLatency: req.protocol === 'wiegand' ? '<50ms' : '200-500ms'
-        };
-        break;
-        
-      case 'timing':
-        results.testResults.timing = {
-          status: 'INFORMATIONAL',
-          details: 'Timing analysis reveals authentication pattern',
-          observation: 'Consistent 150ms delay between card present and access granted'
-        };
-        break;
-        
-      case 'power-analysis':
-        results.testResults.powerAnalysis = {
-          status: 'THEORETICAL',
-          details: 'Power analysis would require physical access to reader',
-          feasibility: 'Possible but requires specialized equipment'
-        };
-        break;
-    }
-  });
-
-  // Calculate overall risk
-  let criticalFindings = results.findings.filter(function(f) { return f.severity === 'CRITICAL'; }).length;
-  if (criticalFindings > 0) results.overallRisk = 'CRITICAL';
-  else if (results.findings.some(function(f) { return f.severity === 'HIGH'; })) results.overallRisk = 'HIGH';
-
-  return results;
+  return record.toString('hex').toUpperCase();
 }
 
 // ============================================================================
-// API ENDPOINTS
+// RELAY ATTACK METHODOLOGY
 // ============================================================================
 
-// Health Check
-app.get('/api/health', function(c) {
-  return c.json({
-    service: 'RFID/NFC Security Tool',
-    version: '1.0.0',
-    status: 'operational',
-    port: PORT,
-    timestamp: new Date().toISOString(),
-    technologies: {
-      lf: ['HID Prox', 'Indala', 'AWID', 'EM4100', 'T55xx'],
-      hf: ['Mifare Classic', 'Mifare DESFire', 'NTAG', 'iCLASS'],
-      uhf: ['EPC Gen2', 'Impinj'],
-      nfc: ['Type 2', 'Type 4', 'HCE', 'Payment cards']
-    }
-  });
-});
+interface RelayAttackInfo {
+  name: string;
+  description: string;
+  requirements: string[];
+  distance: string;
+  detectionMethods: string[];
+  preventionMechanisms: string[];
+  difficulty: 'easy' | 'medium' | 'hard';
+}
 
-// Mifare Clone Simulation
-app.post('/api/clone/mifare', async function(c) {
-  const body = await c.req.json<MifareCloneRequest>();
-  
-  const result = {
-    success: true,
-    operation: 'MIFARE_CLONE_SIMULATION',
-    targetCard: body.targetCardType,
-    sourceUID: body.uid,
-    timestamp: new Date().toISOString(),
-    steps: [
-      {
-        step: 1,
-        action: 'Reading source card',
-        status: 'completed',
-        output: 'Source UID: ' + body.uid + ', Format detected: Mifare ' + body.targetCardType
-      },
-      {
-        step: 2,
-        action: 'Analyzing sector keys',
-        status: 'completed',
-        output: body.sectorKeys 
-          ? Object.keys(body.sectorKeys).length + ' sector keys provided'
-          : 'Using default keys for analysis'
-      },
-      {
-        step: 3,
-        action: 'Generating clone data',
-        status: 'completed',
-        output: 'Binary dump prepared for writing'
-      },
-      {
-        step: 4,
-        action: 'Writing to target card',
-        status: 'simulated',
-        output: 'In production: Would write to magic card/T5577/Chinese clone card'
-      }
+const RELAY_ATTACK_METHODS: RelayAttackInfo[] = [
+  {
+    name: 'Classic NFC Relay Attack',
+    description: 'Relay communication between reader and legitimate card using two attacker devices. One device near the victim\'s card acts as a proxy card, while another near the reader acts as a proxy reader.',
+    requirements: [
+      'Two NFC-capable devices (phones, Proxmark, etc.)',
+      'Network connection between relay devices',
+      'Victim within range of device A',
+      'Target reader within range of device B'
     ],
-    generatedCommands: generateProxmarkCommand({
-      operation: 'clone',
-      technology: 'hf',
-      cardType: 'mifare-classic',
-      options: { uid: body.uid }
-    }),
-    warnings: [
-      'This is a simulation - no actual cloning performed',
-      'Ensure legal authorization before real operations',
-      'Mifare Classic is cryptographically broken - consider migration'
+    distance: 'Typically 5-10cm per leg, but can be extended with antennas',
+    detectionMethods: [
+      'Measure round-trip time (relay adds latency)',
+      'Monitor for unusual timing patterns',
+      'Detect signal strength anomalies',
+      'Use distance bounding protocols'
     ],
-    securityNote: 'For authorized security testing only'
-  };
-  
-  return c.json(result);
-});
-
-// HID Prox Clone Simulation
-app.post('/api/clone/hid', async function(c) {
-  const body = await c.req.json<HIDCloneRequest>();
-  
-  let wiegandBits = 0;
-  let wiegandHex = '';
-  
-  switch (body.format) {
-    case 'HID26':
-      wiegandBits = 26;
-      let fc26 = ((body.facilityCode & 0xFF) << 16) | (body.cardNumber & 0xFFFF);
-      wiegandHex = fc26.toString(16).padStart(8, '0').toUpperCase();
-      break;
-    case 'HID37':
-      wiegandBits = 37;
-      wiegandHex = ((body.facilityCode << 20) | body.cardNumber).toString(16);
-      break;
-    case 'HID34':
-      wiegandBits = 34;
-      wiegandHex = ((body.facilityCode << 17) | body.cardNumber).toString(16);
-      break;
-    case 'HID40':
-      wiegandBits = 40;
-      wiegandHex = ((body.facilityCode << 22) | body.cardNumber).toString(16);
-      break;
-  }
-  
-  const result = {
-    success: true,
-    operation: 'HID_PROX_CLONE_SIMULATION',
-    format: body.format,
-    facilityCode: body.facilityCode,
-    cardNumber: body.cardNumber,
-    wiegandRepresentation: {
-      bits: wiegandBits,
-      hex: wiegandHex,
-      binary: parseInt(wiegandHex, 16).toString(2).padStart(wiegandBits, '0')
-    },
-    rawHex: body.rawHex || wiegandHex,
-    steps: [
-      { step: 1, action: 'Decoding Wiegand format', status: 'completed' },
-      { step: 2, action: 'Extracting facility code and card number', status: 'completed' },
-      { step: 3, action: 'Calculating parity bits', status: 'completed' },
-      { step: 4, action: 'Preparing T5577 configuration', status: 'completed' },
-      { step: 5, action: 'Writing to clone card', status: 'simulated' }
-    ],
-    proxmarkCommands: [
-      '# HID ' + body.format + ' Clone',
-      'lf hid sim h ' + body.facilityCode + ' ' + body.cardNumber,
-      '# Or for T5577 clone:',
-      'lf t55xx config W26',
-      'lf t55xx wr 0 ' + wiegandHex
-    ],
-    compatibleHardware: ['Proxmark3', 'RDM8300 + T5577 writer', 'Handheld cloner'],
-    warnings: [
-      'HID Prox has NO encryption - trivially cloneable',
-      'Many systems still use this insecure technology',
-      'Physical access to one card compromises entire system'
-    ]
-  };
-  
-  return c.json(result);
-});
-
-// NFC Relay Attack Simulation
-app.post('/api/relay/nfc', async function(c) {
-  const body = await c.req.json<NFCRelayRequest>();
-  
-  const result = {
-    success: true,
-    operation: 'NFC_RELAY_ATTACK_SIMULATION',
-    targetUID: body.targetUid,
-    attackMode: body.attackMode,
-    readerType: body.readerType,
-    timestamp: new Date().toISOString(),
-    attackFlow: [
-      {
-        phase: 'Setup',
-        description: 'Configure two-device relay system',
-        components: ['Ghost (near reader)', 'Leech (near card)', 'Communication channel']
-      },
-      {
-        phase: 'Positioning',
-        description: 'Place devices within range of targets',
-        ghostDistance: '< 5cm from reader',
-        leechDistance: '< 5cm from card',
-        maxSeparation: String(body.distance || 'network')
-      },
-      {
-        phase: 'Execution',
-        description: 'Relay authentication in real-time',
-        latency: body.latencyThreshold ? '< ' + body.latencyThreshold + 'ms' : '~50-200ms',
-        successRate: body.attackMode === 'full' ? '95%' : body.attackMode === 'partial' ? '80%' : '70%'
-      },
-      {
-        phase: 'Completion',
-        description: 'Access granted using relayed credentials',
-        indicator: 'Reader shows successful authentication'
-      }
-    ],
-    technicalDetails: {
-      protocol: 'ISO 14443-A',
-      antiRelayProtection: body.attackMode === 'crypto-relay' ? 'Partially bypassed' : 'Bypassed',
-      distanceLimitation: 'NFC range limits practical attacks',
-      countermeasures: ['Distance bounding', 'Latency checks', 'Challenge freshness']
-    },
-    setupCommands: {
-      ghost: ['pm3 --> hf 14a sim t ' + body.targetUid],
-      leech: ['pm3 --> hf 14a read', 'Relay to ghost over network'],
-      infrastructure: [
-        '# Set up low-latency connection between devices',
-        'nc -l -p 8888 | nc target_ip 9999',
-        '# Or use dedicated relay software'
-      ]
-    },
-    mitigations: [
+    preventionMechanisms: [
       'Implement distance bounding protocols',
-      'Add timeout checks for authentication',
-      'Use transaction counters / rolling codes',
-      'Combine with PIN/biometric verification',
-      'Monitor for unusual authentication patterns'
+      'Use relay-resistant authentication',
+      'Add random challenges with tight timeouts',
+      'Monitor for abnormal latency patterns'
     ],
-    legalWarning: 'Relay attacks against systems you do not own is illegal'
+    difficulty: 'medium'
+  },
+  {
+    name: 'Extended Range Relay (Antenna)',
+    description: 'Uses extended-range antennas to increase relay distance significantly. Can work over tens of meters.',
+    requirements: [
+      'Custom antenna hardware',
+      'Signal amplification equipment',
+      'Line of sight between victim and attacker'
+    ],
+    distance: 'Up to several meters with proper equipment',
+    detectionMethods: [
+      'Physical inspection for hidden devices',
+      'RF spectrum monitoring',
+      'Unexpected signal sources'
+    ],
+    preventionMechanisms: [
+      'Shielded reader enclosures',
+      'Faraday cages around readers',
+      'Environmental awareness training'
+    ],
+    difficulty: 'hard'
+  },
+  {
+    name: 'Crypto Relay (for encrypted cards)',
+    description: 'Relays encrypted communication without breaking encryption. Works against most contactless smart cards including those using 3DES/AES.',
+    requirements: [
+      'Devices capable of relaying at protocol level',
+      'Understanding of target card protocol',
+      'Low-latency communication channel'
+    ],
+    distance: 'Similar to classic relay',
+    detectionMethods: [
+      'Same timing-based detection as classic relay',
+      'Protocol anomaly detection'
+    ],
+    preventionMechanisms: [
+      'Distance bounding is primary defense',
+      'Mixed signal paths (audio + RF)',
+      'Multi-factor authentication'
+    ],
+    difficulty: 'medium'
+  },
+  {
+    name: 'Bluetooth/WiFi Bridge Relay',
+    description: 'Uses Bluetooth or WiFi as the communication bridge between relay endpoints instead of internet, reducing latency.',
+    requirements: [
+      'Two smartphones with NFC + BT/WiFi',
+      'Custom relay application',
+      'Both attackers within range of each other'
+    ],
+    distance: 'Bluetooth ~100m, WiFi ~300m between attackers',
+    detectionMethods: [
+      'Monitor for unexpected BT/WiFi activity',
+      'Network traffic analysis'
+    ],
+    preventionMechanisms: [
+      'Restrict wireless communications in secure areas',
+      'Use shielded environments for critical transactions'
+    ],
+    difficulty: 'easy'
+  }
+];
+
+// ============================================================================
+// ACCESS CONTROL VULNERABILITY ASSESSMENT
+// ============================================================================
+
+interface AccessControlAssessment {
+  readerModel: string;
+  protocol: string;
+  vulnerabilities: Array<{
+    id: string;
+    name: string;
+    severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
+    description: string;
+    exploitComplexity: 'trivial' | 'low' | 'medium' | 'high';
+    remediation: string;
+    references: string[];
+  }>;
+  overallRiskScore: number;
+  recommendations: string[];
+}
+
+/**
+ * Assess access control system vulnerabilities
+ */
+function assessAccessControl(options: {
+  readerModel: string;
+  protocol: string;
+}): AccessControlAssessment {
+  const { readerModel, protocol } = options;
+  const vulnerabilities: AccessControlAssessment['vulnerabilities'] = [];
+
+  // Protocol-specific vulnerabilities
+  switch (protocol.toLowerCase()) {
+    case 'wiegand':
+      vulnerabilities.push({
+        id: 'AC-WG-001',
+        name: 'Unencrypted Wiegand Communication',
+        severity: 'critical',
+        description: 'Wiegand protocol transmits credentials in cleartext over unshielded wires. Easily intercepted with simple hardware.',
+        exploitComplexity: 'trivial',
+        remediation: 'Upgrade to OSDP (Open Supervised Device Protocol) or use encrypted readers',
+        references: ['Wikipedia: Wiegand interface', 'IOActive Wiegand research']
+      });
+      vulnerabilities.push({
+        id: 'AC-WG-002',
+        name: 'Wiegand Replay Attack',
+        severity: 'high',
+        description: 'Captured credential packets can be replayed to gain unauthorized access.',
+        exploitComplexity: 'low',
+        remediation: 'Implement nonces/challenges, use OSDP Secure Channel',
+        references: []
+      });
+      break;
+
+    case 'osdp':
+      vulnerabilities.push({
+        id: 'AC-OSDP-001',
+        name: 'OSDP Implementation Flaws',
+        severity: 'medium',
+        description: 'Some OSDP implementations have been found to have cryptographic weaknesses or fallback to insecure modes.',
+        exploitComplexity: 'medium',
+        remediation: 'Ensure OSDP Secure Channel is properly configured, audit implementation',
+        references: ['Randall Lawrence OSDP research']
+      });
+      break;
+
+    case 'tcpip':
+      vulnerabilities.push({
+        id: 'AC-TCP-001',
+        name: 'IP Reader Network Exposure',
+        severity: 'high',
+        description: 'IP-based readers exposed to network may be accessible from other network segments or even externally.',
+        exploitComplexity: 'low',
+        remediation: 'Segment access control network, implement network ACLs, require VPN for remote management',
+        references: []
+      });
+      break;
+  }
+
+  // Generic vulnerabilities applicable to all systems
+  vulnerabilities.push({
+    id: 'AC-GEN-001',
+    name: 'Card Cloning Risk',
+    severity: protocol.includes('wiegand') || protocol.includes('lf') ? 'critical' : 'medium',
+    description: 'Supported card types may be vulnerable to cloning attacks depending on their security features.',
+    exploitComplexity: 'low',
+    remediation: 'Use cryptographically secure cards (DESFire EV1+, iCLASS SEOS), implement anti-passback',
+    references: []
+  });
+
+  vulnerabilities.push({
+    id: 'AC-GEN-002',
+    name: 'Tailgating/Piggybacking',
+    severity: 'medium',
+    description: 'Physical access control cannot prevent unauthorized individuals following authorized persons through access points.',
+    exploitComplexity: 'trivial',
+    remediation: 'Implement mantrap turnstiles, train guards, use video analytics',
+    references: []
+  });
+
+  // Calculate risk score
+  const severityWeights = { critical: 10, high: 7, medium: 4, low: 2, info: 0 };
+  const riskScore = Math.min(100, vulnerabilities.reduce((sum, v) => sum + severityWeights[v.severity], 0));
+
+  return {
+    readerModel,
+    protocol,
+    vulnerabilities,
+    overallRiskScore: riskScore,
+    recommendations: [
+      riskScore > 30 ? 'URGENT: System has significant security gaps requiring immediate attention' : null,
+      'Conduct regular physical penetration testing',
+      'Review and update card technology every 3-5 years',
+      'Implement multi-factor authentication for sensitive areas',
+      'Maintain audit logs of all access events',
+      'Train staff on social engineering risks'
+    ].filter(Boolean) as string[]
   };
+}
+
+// ============================================================================
+// ROUTE HANDLERS
+// ============================================================================
+
+app.use('*', async (c, next) => {
+  // Run middleware pipeline
+  const request = c.req.raw;
+  const pipeline = middleware.runPipeline(request);
   
+  if (!pipeline.continue) {
+    return pipeline.response!;
+  }
+  
+  await next();
+});
+
+// Health check
+app.get('/', (c) => {
+  return c.json({
+    service: 'RFID/NFC Security Assessment Tool',
+    version: '2.0.0',
+    status: 'operational',
+    endpoints: {
+      cards: '/api/cards',
+      uid: '/api/uid/analyze',
+      ndef: '/api/ndef/*',
+      relay: '/api/relay/*',
+      assessment: '/api/assessment'
+    }
+  });
+});
+
+// Card Types Database
+app.get('/api/cards', (c) => {
+  const query = c.req.query();
+  const tech = query.technology?.toUpperCase() as 'LF' | 'HF' | 'UHF' | undefined;
+  const vendor = query.vendor?.toLowerCase();
+
+  let results = CARD_TYPES;
+  
+  if (tech) {
+    results = results.filter(c => c.technology === tech);
+  }
+  if (vendor) {
+    results = results.filter(c => c.manufacturer.toLowerCase().includes(vendor));
+  }
+
+  return c.json({
+    total: results.length,
+    technologies: [...new Set(CARD_TYPES.map(c => c.technology))],
+    manufacturers: [...new Set(CARD_TYPES.map(c => c.manufacturer))],
+    cards: results.map(c => ({
+      id: c.id,
+      name: c.name,
+      manufacturer: c.manufacturer,
+      frequency: c.frequency,
+      technology: c.technology,
+      encryptionType: c.encryptionType,
+      cloningDifficulty: c.cloningDifficulty,
+      riskScore: c.riskScore,
+      knownVulnerabilities: c.knownVulnerabilities
+    }))
+  });
+});
+
+// Get specific card details
+app.get('/api/cards/:id', (c) => {
+  const id = c.req.param('id');
+  const card = CARD_TYPES.find(c => c.id === id);
+  
+  if (!card) {
+    return c.json({ error: 'Card type not found' }, 404);
+  }
+
+  return c.json(card);
+});
+
+// UID Analysis
+app.post('/api/uid/analyze', async (c) => {
+  const body = await c.req.json() as { uid: string };
+  const result = analyzeUID(body.uid);
   return c.json(result);
 });
 
-// Card Analysis
-app.post('/api/analyze/card', async function(c) {
-  const body = await c.req.json<CardAnalysisRequest>();
-  
-  const analysis = analyzeCard(body.uid, body.cardType || '', body.deepScan, body.includeCryptoAnalysis);
-  
+// Wiegand Parsing
+app.post('/api/wiegand/parse', async (c) => {
+  const body = await c.req.json() as { cardData: number };
+  const result = parseWiegand(body.cardData);
+  return c.json(result);
+});
+
+// NDEF Parsing
+app.post('/api/ndef/parse', async (c) => {
+  const body = await c.req.json() as { hexData: string };
+  const result = parseNDEFMessage(body.hexData);
+  return c.json(result);
+});
+
+// NDEF Generation
+app.post('/api/ndef/generate', async (c) => {
+  const body = await c.req.json() as { uri: string };
+  const ndefHex = generateNDEFUri(body.uri);
   return c.json({
     success: true,
-    request: body,
-    analysis: analysis,
-    timestamp: new Date().toISOString()
+    ndefHex,
+    instructions: 'Write this NDEF message to an NFC tag using appropriate tools'
   });
 });
 
-// Proxmark3 Command Generator
-app.post('/api/tools/proxmark', async function(c) {
-  const cmd = await c.req.json<ProxmarkCommand>();
-  
-  const commands = generateProxmarkCommand(cmd);
-  
+// NDEF Format Info
+app.get('/api/ndef/info', (c) => {
   return c.json({
-    success: true,
-    operation: cmd.operation,
-    technology: cmd.technology,
-    cardType: cmd.cardType,
-    generatedCommands: commands,
-    notes: [
-      'Commands are for Proxmark3 client',
-      'Connect PM3 before executing',
-      'Some commands require specific hardware (RDV2+, RDV4)',
-      'Always verify commands before execution'
-    ],
-    quickReference: {
-      listLf: 'lf search',
-      listHf: 'hf search',
-      help: 'help',
-      exit: 'quit'
+    description: 'NFC Data Exchange Format - standardized message format for NFC',
+    specification: 'NFCForum-TS-NDEF_1.0',
+    recordTypes: TNF_NAMES,
+    wellKnownTypes: WKT_TYPES,
+    uriPrefixes: URI_PREFIXES,
+    maxPayloadSize: {
+      type2: 137, // NTAG213
+      type2_mid: 492, // NTAG215
+      type2_large: 856, // NTAG216
+      type4: 32768 // MIFARE DESFire
     }
   });
 });
 
-// Flipper Zero Operations Generator
-app.post('/api/tools/flipper', async function(c) {
-  const op = await c.req.json<FlipperOperation>();
-  
-  const commands = generateFlipperCommands(op);
-  
+// Relay Attack Information
+app.get('/api/relay/methods', (c) => {
   return c.json({
-    success: true,
-    category: op.category,
-    action: op.action,
-    protocol: op.protocol,
-    flipperCommands: commands,
-    notes: [
-      'Commands for Flipper Zero CLI or GUI',
-      'Update firmware for latest features',
-      'Some features require specific hardware modules'
-    ],
-    commonWorkflows: {
-      readAndSave: ['nfc read', 'Save file to SD card'],
-      simulateSaved: ['Load file from SD card', 'nfc mifare_classic_sim'],
-      bruteForce: ['nfc mifare classic dict_attack', 'Wait for completion']
-    }
-  });
-});
-
-// Card Database
-app.get('/api/cards/database', function(c) {
-  const type = c.req.query('type');
-  const vulnerability = c.req.query('vulnerability');
-  
-  let filtered = CARD_DATABASE;
-  
-  if (type) {
-    filtered = filtered.filter(function(card) { return card.type.toUpperCase() === String(type).toUpperCase(); });
-  }
-  
-  if (vulnerability) {
-    filtered = filtered.filter(function(card) { return card.vulnerability.toUpperCase() === String(vulnerability).toUpperCase(); });
-  }
-  
-  return c.json({
-    success: true,
-    count: filtered.length,
-    cards: filtered,
-    filters: {
-      availableTypes: [...new Set(CARD_DATABASE.map(function(c) { return c.type; }))],
-      availableVulnerabilities: [...new Set(CARD_DATABASE.map(function(c) { return c.vulnerability; }))]
-    }
-  });
-});
-
-// Reader Types Database
-app.get('/api/readers/types', function(c) {
-  const protocol = c.req.query('protocol');
-  
-  let filtered = READER_DATABASE;
-  
-  if (protocol) {
-    filtered = filtered.filter(function(r) { 
-      return r.protocols.some(function(p) { return p.toLowerCase().includes(String(protocol).toLowerCase()); });
-    });
-  }
-  
-  return c.json({
-    success: true,
-    count: filtered.length,
-    readers: filtered,
-    compatibilityMatrix: {
-      headers: ['Reader', 'Proxmark3', 'Flipper Zero', 'ACR122U', 'Chameleon'],
-      rows: READER_DATABASE.map(function(r) {
-        return Object.assign({ reader: r.name }, r.compatibility);
-      })
+    methods: RELAY_ATTACK_METHODS,
+    summary: {
+      totalMethods: RELAY_ATTACK_METHODS.length,
+      easiestMethod: RELAY_ATTACK_METHODS.reduce((a, b) => 
+        a.difficulty === 'easy' ? a : b).name,
+      primaryDefense: 'Distance bounding protocols'
     }
   });
 });
 
 // Access Control Assessment
-app.post('/api/assess/access-control', async function(c) {
-  const req = await c.req.json<AccessControlAssessment>();
-  
-  const assessment = assessAccessControl(req);
-  
+app.post('/api/assessment', async (c) => {
+  const body = await c.req.json() as { readerModel: string; protocol: string };
+  const result = assessAccessControl(body);
+  return c.json(result);
+});
+
+// Cloning Prevention Mechanisms
+app.get('/api/prevention', (c) => {
   return c.json({
-    success: true,
-    assessment: assessment,
-    timestamp: new Date().toISOString(),
-    nextSteps: [
-      'Review CRITICAL findings first',
-      'Create remediation plan for HIGH severity items',
-      'Schedule follow-up assessment after changes',
-      'Document all findings for compliance'
+    mechanisms: [
+      {
+        name: 'Mutual Authentication',
+        description: 'Both card and reader prove identity through challenge-response',
+        effectiveness: 'High',
+        supportedBy: ['MIFARE DESFire', 'iCLASS SEOS', 'FeliCa']
+      },
+      {
+        name: 'Encrypted Communication',
+        description: 'All data exchanged between card and reader is encrypted',
+        effectiveness: 'High',
+        supportedBy: ['MIFARE DESFire', 'MIFARE Plus (SL3)', 'iCLASS SEOS']
+      },
+      {
+        name: 'Secure Unique Key (SUK)',
+        description: 'Each card has unique key derived during personalization',
+        effectiveness: 'Very High',
+        supportedBy: ['MIFARE DESFire', 'Custom solutions']
+      },
+      {
+        name: 'Message Authentication Codes (MAC)',
+        description: 'Each transaction includes integrity verification',
+        effectiveness: 'Medium-High',
+        supportedBy: ['MIFARE DESFire', 'FeliCa']
+      },
+      {
+        name: 'Anti-Cloning Features',
+        description: 'Originality signatures that cannot be copied',
+        effectiveness: 'High',
+        supportedBy: ['NTAG series (NTAG Signature)', 'MIFARE Originality Check']
+      },
+      {
+        name: 'Rolling Code / Sequence Numbers',
+        description: 'Each transaction uses unique value preventing replays',
+        effectiveness: 'High',
+        supportedBy: ['Vehicle immobilizers', 'Some payment systems']
+      },
+      {
+        name: 'Distance Bounding',
+        description: 'Cryptographic protocol proving proximity',
+        effectiveness: 'Very High (against relay)',
+        supportedBy: ['Research implementations', 'Limited commercial deployment']
+      },
+      {
+        name: 'Biometric-on-Card',
+        description: 'Fingerprint stored and matched on card itself',
+        effectiveness: 'Very High',
+        supportedBy: ['MIFARE DESFire-EV2 with biometric', 'Specialized cards']
+      }
+    ],
+    migrationRecommendations: [
+      'Phase out MIFARE Classic and similar deprecated technologies',
+      'Prioritize migration for high-security areas first',
+      'Consider hybrid cards supporting both old and new during transition',
+      'Plan for 5-year card lifecycle replacement',
+      'Budget for reader upgrades alongside card changes'
     ]
   });
 });
 
-// Attack Techniques Reference
-app.get('/api/attacks/techniques', function(c) {
-  const target = c.req.query('target') as keyof typeof ATTACK_TECHNIQUES;
-  
-  if (target && ATTACK_TECHNIQUES[target]) {
-    return c.json({
-      success: true,
-      target: target,
-      techniques: ATTACK_TECHNIQUES[target]
-    });
-  }
-  
+// Tool Command Reference
+app.get('/api/tools/reference', (c) => {
   return c.json({
-    success: true,
-    availableTargets: Object.keys(ATTACK_TECHNIQUES),
-    allTechniques: ATTACK_TECHNIQUES
-  });
-});
-
-// Tools Integration Reference
-app.get('/api/tools/reference', function(c) {
-  const tool = c.req.query('tool');
-  
-  const tools = {
-    proxmark3: {
-      name: 'Proxmark3',
-      description: 'Professional RFID/NFC research tool',
-      versions: ['RDV2', 'RDV3', 'RDV4'],
-      capabilities: {
-        lf: ['Read', 'Simulate', 'Clone', 'Sniff', 'Brute force'],
-        hf: ['Full ISO14443 support', 'Mifare attacks', 'DESFire support'],
-        uhf: ['EPC Gen2 basic support']
+    hardwareTools: [
+      {
+        name: 'Proxmark3',
+        description: 'Open-source RFID/NFC research tool',
+        capabilities: ['LF/HF reading/writing', 'Brute force attacks', 'Relay attacks', 'Sniffing'],
+        url: 'https://github.com/RfidResearchGroup/proxmark3'
       },
-      typicalCommands: {
-        info: 'hw version',
-        lfRead: 'lf search',
-        hfRead: 'hf 14a info',
-        mifareRead: 'hf mf rdbl 0 A FFFFFFFFFF',
-        mifareNested: 'hf mf nested 0 1 A FFFFFFFFFF 0',
-        mifareHardnested: 'hf mf hardnested 0 A FFFFFFFFFF'
+      {
+        name: 'ChameleonUltra',
+        description: 'Modern NFC tool with smartphone app',
+        capabilities: ['NFC simulation', 'Magic card modes', 'UID cloning'],
+        url: 'https://chameleonultra.com'
       },
-      purchaseLinks: ['https://proxmark.com']
-    },
-    chameleongui: {
-      name: 'ChameleonGUI',
-      description: 'GUI for Chameleon Ultra/Ultra Lite NFC dev boards',
-      versions: ['Ultra', 'Ultra Lite'],
-      capabilities: {
-        nfc: ['Type 2/4 emulation', 'Slot management', 'Button configurations'],
-        usb: ['Mass storage drag-and-drop', 'Firmware update']
+      {
+        name: 'Flipper Zero',
+        description: 'Portable multi-tool for hackers',
+        capabilities: ['Sub-GHz RFID', 'NFC', 'Infrared', 'Hardware GPIO'],
+        url: 'https://flipperzero.one'
       },
-      typicalUsage: ['Drag-drop .bin/.json dumps', 'Configure slot buttons', 'Update firmware']
-    },
-    acr122u: {
-      name: 'ACR122U',
-      description: 'NFC Reader/Writer by ACS',
-      versions: ['ACR122U', 'ACR122U-A9', 'ACR1252'],
-      capabilities: {
-        nfc: ['ISO14443-A/B read/write', 'NFC card emulation (some models)'],
-        sdk: ['Java SDK available', 'libnfc support', 'Python via nfcpy']
+      {
+        name: 'ACR122U',
+        description: 'Popular USB NFC reader/writer',
+        capabilities: ['NFC reading/writing', 'LibNFC compatible', 'Affordable'],
+        url: 'https://www.acs.com.hk/en/products/3/acr122u-usb-nfc-reader/'
+      }
+    ],
+    softwareTools: [
+      {
+        name: 'libnfc',
+        description: 'NFC library for various platforms',
+        capabilities: ['Low-level NFC operations', 'Cross-platform', 'API for custom tools'],
+        url: 'https://github.com/nfc-tools/libnfc'
       },
-      libnfcCommands: {
+      {
+        name: 'mfoc',
+        description: 'MIFARE Classic Offline Cracker',
+        capabilities: ['Key recovery from Proxmark dumps', 'Nested attack automation'],
+        url: 'https://github.com/nfc-tools/mfoc'
+      },
+      {
+        name: 'mfcuk',
+        description: 'MIFARE Classic Universal Kit',
+        capabilities: ['Darkside attack', 'Brute force key recovery'],
+        url: 'https://github.com/nfc-tools/mfcuk'
+      }
+    ],
+    exampleCommands: {
+      proxmark: {
+        scan: 'hf search',
+        readUid: 'hf 14a info',
+        dumpClassic: 'hf mf dump',
+        clone: 'hf mf csetuid <uid>'
+      },
+      flipper: {
+        scan: 'nfc scan',
+        read: 'nfc mifare read',
+        emulate: 'nfc mifare class_emulate UID <uid>'
+      },
+      libnfc: {
         list: 'nfc-list',
-        read: 'nfc-mfclassic r a dump.mfd 0 FFFFFFFFFF',
-        write: 'nfc-mfclassic w a dump.mfd 0 FFFFFFFFFF'
+        mfclassic: 'mfclassic r 0 a u.dmp MY_KEY'
       }
-    },
-    flipperZero: {
-      name: 'Flipper Zero',
-      description: 'Portable multi-tool for pentesters',
-      versions: ['All firmware versions'],
-      capabilities: {
-        rfid: ['LF read/simulate (EM4100, HID, AWID)'],
-        nfc: ['HF read/simulate/attack (Mifare, NTAG)'],
-        subghz: ['Radio transmission/reception'],
-        infrared: ['IR remote control']
-      },
-      typicalWorkflow: [
-        'Read card: Hold near and select Read',
-        'Save to file: Save in NFC menu',
-        'Emulate: Select saved file and Emulate'
-      ]
     }
-  };
-  
-  if (tool && tools[tool as keyof typeof tools]) {
-    return c.json({ success: true, tool: tools[tool as keyof typeof tools] });
-  }
-  
-  return c.json({ success: true, tools: tools });
-});
-
-// Wiegand Protocol Analysis
-app.get('/api/protocols/wiegand', function(c) {
-  return c.json({
-    success: true,
-    protocol: 'Wiegand',
-    description: 'Legacy access control protocol used by most card readers',
-    securityRating: 'INSECURE',
-    formats: [
-      {
-        name: 'Wiegand 26',
-        bits: 26,
-        structure: {
-          evenParity: '1 bit (bits 0-12)',
-          facilityCode: '8 bits (bits 1-8)',
-          cardNumber: '16 bits (bits 9-24)',
-          oddParity: '1 bit (bits 13-25)'
-        },
-        maxFacilityCode: 255,
-        maxCardNumber: 65535,
-        vulnerability: 'Easily decoded and cloned'
-      },
-      {
-        name: 'Wiegand 34',
-        bits: 34,
-        structure: {
-          evenParity: '1 bit',
-          facilityCode: '17 bits (1-17)',
-          cardNumber: '16 bits (18-33)',
-          oddParity: '1 bit'
-        },
-        vulnerability: 'Same weaknesses as 26-bit'
-      },
-      {
-        name: 'Wiegand 37',
-        bits: 37,
-        structure: {
-          evenParity: '1 bit',
-          facilityCode: '20 bits (1-20)',
-          cardNumber: '16 bits (21-36)',
-          oddParity: '1 bit'
-        },
-        vulnerability: 'Same weaknesses as 26-bit'
-      }
-    ],
-    attacks: [
-      {
-        name: 'Line Tapping',
-        description: 'Physically connect to data lines to capture card data',
-        difficulty: 'EASY',
-        equipment: ['Oscilloscope', 'Logic analyzer', 'Arduino']
-      },
-      {
-        name: 'Signal Injection',
-        description: 'Inject fake data to gain access',
-        difficulty: 'EASY',
-        equipment: ['Function generator', 'Microcontroller']
-      },
-      {
-        name: 'Voltage Glitching',
-        description: 'Cause reader malfunction to accept invalid data',
-        difficulty: 'MEDIUM',
-        equipment: ['Power supply with fine control']
-      }
-    ],
-    migrationPath: 'Migrate to OSDP with AES-128 encryption'
   });
 });
 
-// OSDP Protocol Information
-app.get('/api/protocols/osdp', function(c) {
-  return c.json({
-    success: true,
-    protocol: 'OSDP (Open Supervised Device Protocol)',
-    version: 'v2 (current)',
-    securityRating: 'SECURE (when properly configured)',
-    features: [
-      'AES-128 encryption',
-      'Secure channel establishment',
-      'Device supervision (heartbeat)',
-      'Bidirectional communication',
-      'Firmware update capability',
-      'Extended message support'
-    ],
-    securityOptions: {
-      secureChannel: {
-        description: 'Encrypts all communication',
-        keyExchange: 'Master key derived session keys',
-        recommended: true
-      },
-      defaultKey: {
-        warning: 'Many deployments use default keys',
-        recommendation: 'Always change default keys'
-      }
-    },
-    vulnerabilities: [
-      'Default key usage (common misconfiguration)',
-      'Downgrade to legacy OSDP v1',
-      'Implementation bugs in some readers',
-      'Physical access to RS-485 bus'
-    ],
-    bestPractices: [
-      'Always enable secure channel',
-      'Change default keys during installation',
-      'Use unique keys per site',
-      'Monitor for OSDP error conditions',
-      'Keep firmware updated',
-      'Audit reader configurations regularly'
-    ]
-  });
+// Export for standalone usage
+export { app, CARD_TYPES, parseNDEFMessage, generateNDEFUri, analyzeUID, assessAccessControl };
+
+// Start server if run directly
+const server = Bun.serve({
+  port: PORT,
+  fetch: app.fetch
 });
 
-// Start Server
-console.log(`
-╔═══════════════════════════════════════════════════════════════╗
-║                                                               ║
-║   🔐 RFID/NFC Security Testing Tool                          ║
-║   SECURITI Enterprise Security Audit Platform                 ║
-║                                                               ║
-║   Service running on port: ${PORT}                              ║
-║                                                               ║
-║   Supported Technologies:                                     ║
-║   • LF RFID (125 kHz): HID Prox, Indala, AWID, EM4100         ║
-║   • HF RFID (13.56 MHz): Mifare Classic, DESFire, NTAG        ║
-║   • UHF RFID (900 MHz): EPC Gen2, Impinj                      ║
-║   • NFC: Type 1-5, HCE, Payment Cards                         ║
-║                                                               ║
-║   ⚠️  FOR AUTHORIZED SECURITY TESTING ONLY                    ║
-║                                                               ║
-╚═══════════════════════════════════════════════════════════════╝
-`);
+logger.info(`RFID/NFC Security Tool started successfully on http://localhost:${PORT}`);
+console.log(`📡 RFID/NFC Security Assessment Tool running on http://localhost:${PORT}`);
 
-serve({ fetch: app.fetch, port: PORT }, function(info) {
-  console.log('🚀 RFID/NFC Cloner service listening on http://localhost:' + info.port);
-});
+export default server;

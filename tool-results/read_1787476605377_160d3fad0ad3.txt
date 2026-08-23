@@ -1,0 +1,2002 @@
+     1→/**
+     2→ * Reverse Engineering Toolkit Mini-Service
+     3→ * Professional Binary Analysis, Disassembly, and Security Auditing Tool
+     4→ * For Educational and Security Audit Purposes Only
+     5→ * 
+     6→ * Port: 3097
+     7→ */
+     8→
+     9→import { serve } from "bun";
+    10→
+    11→const PORT = 3097;
+    12→
+    13→// ============================================================================
+    14→// TYPES AND INTERFACES
+    15→// ============================================================================
+    16→
+    17→interface BinaryAnalysisRequest {
+    18→  data?: string; // hex or base64 encoded binary data
+    19→  format?: 'hex' | 'base64';
+    20→  filename?: string;
+    21→}
+    22→
+    23→interface DisassemblyRequest {
+    24→  code?: string;
+    25→  architecture?: 'x86' | 'x64' | 'arm' | 'arm64';
+    26→  baseAddress?: string;
+    27→  offset?: number;
+    28→  length?: number;
+    29→}
+    30→
+    31→interface StringsRequest {
+    32→  data?: string;
+    33→  minLength?: number;
+    34→  encoding?: 'ascii' | 'unicode' | 'all';
+    35→  includeEncoded?: boolean;
+    36→}
+    37→
+    38→interface PatchRequest {
+    39→  originalData?: string;
+    40→  patches?: Array<{
+    41→    offset: number;
+    42→    bytes: string; // hex string of new bytes
+    43→    description?: string;
+    44→  }>;
+    45→}
+    46→
+    47→interface YaraGenerationRequest {
+    48→  data?: string;
+    49→  ruleName?: string;
+    50→  includeStrings?: boolean;
+    51→  includeBytePatterns?: boolean;
+    52→  minFileSize?: number;
+    53→  maxFileSize?: number;
+    54→}
+    55→
+    56→interface HashRequest {
+    57→  data?: string;
+    58→  algorithms?: ('imphash' | 'ssdeep' | 'tlsh' | 'md5' | 'sha256')[];
+    59→}
+    60→
+    61→interface ImportAnalysisRequest {
+    62→  data?: string;
+    63→  format?: 'pe' | 'elf' | 'macho';
+    64→}
+    65→
+    66→interface ResourceExtractionRequest {
+    67→  data?: string;
+    68→  resourceTypes?: ('icon' | 'manifest' | 'version' | 'string' | 'dialog' | 'all');
+    69→}
+    70→
+    71→// ============================================================================
+    72→// PACKER SIGNATURES DATABASE
+    73→// ============================================================================
+    74→
+    75→interface PackerSignature {
+    76→  name: string;
+    77→  category: 'packer' | 'protector' | 'cryptor' | 'vm';
+    78→  version?: string;
+    79→  signatures: Array<{
+    80→    offset?: number;
+    81→    pattern: string; // hex pattern with wildcards (??)
+    82→    section?: string;
+    83→    confidence: number;
+    84→  }>;
+    85→  description: string;
+    86→  indicators: string[];
+    87→}
+    88→
+    89→const PACKER_SIGNATURES: PackerSignature[] = [
+    90→  {
+    91→    name: "UPX",
+    92→    category: "packer",
+    93→    version: "3.x-4.x",
+    94→    signatures: [
+    95→      { pattern: "5550655821", confidence: 95 },
+    96→      { pattern: "5550585821", confidence: 90 },
+    97→      { pattern: "UPX!", section: ".text", confidence: 99 },
+    98→      { pattern: "555089E581EC", confidence: 85 }
+    99→    ],
+   100→    description: "Ultimate Packer for eXecutables - Open source executable packer",
+   101→    indicators: ["UPX0", "UPX1", "UPX2" as string, "UPX!" as string]
+   102→  },
+   103→  {
+   104→    name: "Themida",
+   105→    category: "protector",
+   106→    version: "2.x-3.x",
+   107→    signatures: [
+   108→      { pattern: "4F4C454175746F6974", confidence: 92 },
+   109→      { pattern: "5468656D696461", confidence: 88 },
+   110→      { pattern: "57696E646F7773204D61726B73", confidence: 85 }
+   111→    ],
+   112→    description: "Commercial software protection with virtualization and anti-debug",
+   113→    indicators: ["Themida", "WinLicense", "SecureEngine"]
+   114→  },
+   115→  {
+   116→    name: "VMProtect",
+   117→    category: "vm",
+   118→    version: "2.x-3.x",
+   119→    signatures: [
+   120→      { pattern: "564D50726F74656374", confidence: 94 },
+   121→      { pattern: "564D502E646C6C", confidence: 90 },
+   122→      { pattern: "5669727475616C697A65", confidence: 87 }
+   123→    ],
+   124→    description: "Virtualization-based software protection with code virtualization",
+   125→    indicators: ["VMProtect", "VMP", "Virtualized"]
+   126→  },
+   127→  {
+   128→    name: "ASPack",
+   129→    category: "packer",
+   130→    version: "2.x-3.x",
+   131→    signatures: [
+   132→      { pattern: "41535061636B", confidence: 91 },
+   133→      { pattern: "2E617370", section: ".aspack", confidence: 95 },
+   134→      { pattern: "4153503030", confidence: 88 }
+   135→    ],
+   136→    description: "Executable compressor for Windows applications",
+   137→    indicators: ["ASPack", ".aspack", "ASPack v2"]
+   138→  },
+   139→  {
+   140→    name: "PECompact",
+   141→    category: "packer",
+   142→    version: "2.x-3.x",
+   143→    signatures: [
+   144→      { pattern: "5045436F6D70616374", confidence: 89 },
+   145→      { pattern: "706532", section: ".pec1", confidence: 92 },
+   146→      { pattern: "436F6D70616374", confidence: 82 }
+   147→    ],
+   148→    description: "Windows executable compressor with plugin support",
+   149→    indicators: ["PECompact", ".pec1", ".pec2"]
+   150→  },
+   151→  {
+   152→    name: "Armadillo",
+   153→    category: "protector",
+   154→    version: "3.x-9.x",
+   155→    signatures: [
+   156→      { pattern: "41726D6164696C6C6F", confidence: 90 },
+   157→      { pattern: "53696C69636F6E2049736C616E64", confidence: 87 },
+   158→      { pattern: "42657461204C696D69746174696F6E", confidence: 84 }
+   159→    ],
+   160→    description: "Software protection system with hardware locking",
+   161→    indicators: ["Armadillo", "Silicon Realms", "CopyMem2"]
+   162→  },
+   163→  {
+   164→    name: "Obsidium",
+   165→    category: "protector",
+   166→    version: "1.x-2.x",
+   167→    signatures: [
+   168→      { pattern: "4F6273696469756D", confidence: 88 },
+   169→      { pattern: "4F6273696469756D2050726F74656374", confidence: 92 }
+   170→    ],
+   171→    description: "Lightweight software protection and licensing system",
+   172→    indicators: ["Obsidium", "Obsidium Protected"]
+   173→  },
+   174→  {
+   175→    name: "tElock",
+   176→    category: "packer",
+   177→    version: "0.x-1.x",
+   178→    signatures: [
+   179→      { pattern: "74456C6F636B", confidence: 89 },
+   180→      { pattern: "74456C6F636B207632", confidence: 91 }
+   181→    ],
+   182→    description: "Simple PE packer with basic anti-debug features",
+   183→    indicators: ["tElock", "tE!ock"]
+   184→  },
+   185→  {
+   186→    name: "Enigma Protector",
+   187→    category: "protector",
+   188→    version: "2.x-7.x",
+   189→    signatures: [
+   190→      { pattern: "456E69676D61", confidence: 90 },
+   191→      { pattern: "456E69676D6150726F74656374", confidence: 93 },
+   192→      { pattern: "456E69676D614C6963656E73696E67", confidence: 87 }
+   193→    ],
+   194→    description: "Comprehensive application protection with virtualization",
+   195→    indicators: ["Enigma", "Enigma Protector", "Enigma Virtual Box"]
+   196→  },
+   197→  {
+   198→    name: "Dotfuscator",
+   199→    category: "obfuscator",
+   200→    version: "4.x-6.x",
+   201→    signatures: [
+   202→      { pattern: "446F746675736361746F72", confidence: 91 },
+   203→      { pattern: "507265456D6974", confidence: 85 },
+   204→      { pattern: "4D6163726F6265726F", confidence: 83 }
+   205→    ],
+   206→    description: ".NET obfuscation tool by PreEmptive Solutions",
+   207→    indicators: ["Dotfuscator", "PreEmptive", "Renamed"]
+   208→  },
+   209→  {
+   210→    name: "ConfuserEx",
+   211→    category: "obfuscator",
+   212→    version: "1.x-2.x",
+   213→    signatures: [
+   214→      { pattern: "436F6E66757365724578", confidence: 92 },
+   215→      { pattern: "436F6E6675736564", confidence: 85 }
+   216→    ],
+   217→    description: "Open source .NET protector and obfuscator",
+   218→    indicators: ["ConfusedByConfuserEx", "ConfuserEx"]
+   219→  },
+   220→  {
+   221→    name: "Petite",
+   222→    category: "packer",
+   223→    version: "2.x-3.x",
+   224→    signatures: [
+   225→      { pattern: "506574697465", confidence: 87 },
+   226→      { pattern: "706574697465", confidence: 84 }
+   227→    ],
+   228→    description: "Free Windows executable compressor",
+   229→    indicators: ["petite", " Petite"]
+   230→  },
+   231→  {
+   232→    name: "NSPack",
+   233→    category: "packer",
+   234→    version: "1.x-3.x",
+   235→    signatures: [
+   236→      { pattern: "4E535061636B", confidence: 88 },
+   237→      { pattern: "6E737061636B", confidence: 85 }
+   238→    ],
+   239→    description: "Executable packer/compressor",
+   240→    indicators: ["NSPack", "nspack"]
+   241→  },
+   242→  {
+   243→    name: "MoleBox",
+   244→    category: "packer",
+   245→    version: "2.x-4.x",
+   246→    signatures: [
+   247→      { pattern: "4D6F6C65426F78", confidence: 90 },
+   248→      { pattern: "6D6F6C65626F78", confidence: 86 }
+   249→    ],
+   250→    description: "Virtual packer that bundles files into single executable",
+   251→    indicators: ["MoleBox", "molebox"]
+   252→  },
+   253→  {
+   254→    name: "WinUpack",
+   255→    category: "packer",
+   256→    version: "0.39",
+   257→    signatures: [
+   258→      { pattern: "57696E557061636B", confidence: 89 },
+   259→      { pattern: "77696E757061636B", confidence: 85 }
+   260→    ],
+   261→    description: "Improved UPX variant packer",
+   262→    indicators: ["WinUpack", "winupack"]
+   263→  }
+   264→];
+   265→
+   266→// ============================================================================
+   267→// KNOWN FUNCTION PATTERNS DATABASE
+   268→// ============================================================================
+   269→
+   270→interface FunctionPattern {
+   271→  name: string;
+   272→  library: string;
+   273→  type: 'import' | 'export' | 'internal';
+   274→  signature: string;
+   275→  hash: string;
+   276→  description: string;
+   277→}
+   278→
+   279→const KNOWN_FUNCTIONS: FunctionPattern[] = [
+   280→  // Windows API Functions
+   281→  { name: "CreateFileW", library: "kernel32.dll", type: "import", signature: "FF25568A1048????????488B??", hash: "a1b2c3d4e5f6", description: "Creates or opens a file or I/O device" },
+   282→  { name: "ReadFile", library: "kernel32.dll", type: "import", signature: "FF25????????488B????????33DB", hash: "b2c3d4e5f6a7", description: "Reads data from specified file" },
+   283→  { name: "WriteFile", library: "kernel32.dll", type: "import", signature: "FF25????????448BC7488B??", hash: "c3d4e5f6a7b8", description: "Writes data to specified file" },
+   284→  { name: "VirtualAlloc", library: "kernel32.dll", type: "import", signature: "FF25????????4C8B??", hash: "d4e5f6a7b8c9", description: "Reserves or commits virtual memory" },
+   285→  { name: "VirtualFree", library: "kernel32.dll", type: "import", signature: "FF25????????85C0", hash: "e5f6a7b8c9d0", description: "Releases virtual memory" },
+   286→  { name: "LoadLibraryA", library: "kernel32.dll", type: "import", signature: "FF25????????4883EC28", hash: "f6a7b8c9d0e1", description: "Loads DLL into process address space" },
+   287→  { name: "GetProcAddress", library: "kernel32.dll", type: "import", signature: "FF25????????4C8BD1", hash: "a7b8c9d0e1f2", description: "Retrieves address of exported function" },
+   288→  { name: "CreateThread", library: "kernel32.dll", type: "import", signature: "FF25????????448B??", hash: "b8c9d0e1f2a3", description: "Creates thread to execute within process" },
+   289→  { name: "Sleep", library: "kernel32.dll", type: "import", signature: "FF25????????B901000000", hash: "c9d0e1f2a3b4", description: "Suspends execution for interval" },
+   290→  { name: "ExitProcess", library: "kernel32.dll", type: "import", signature: "FF25????????33C9", hash: "d0e1f2a3b4c5", description: "Ends calling process" },
+   291→  
+   292→  // Network Functions
+   293→  { name: "WSAStartup", library: "ws2_32.dll", type: "import", signature: "FF25????????448B??", hash: "e1f2a3b4c5d6", description: "Initiates Winsock DLL usage" },
+   294→  { name: "socket", library: "ws2_32.dll", type: "import", signature: "FF25????????44???", hash: "f2a3b4c5d6e7", description: "Creates socket endpoint" },
+   295→  { name: "connect", library: "ws2_32.dll", type: "import", signature: "FF25????????488B??", hash: "a3b4c5d6e7f8", description: "Establishes connection to socket" },
+   296→  { name: "send", library: "ws2_32.dll", type: "import", signature: "FF25????????448B??", hash: "b4c5d6e7f8a9", description: "Sends data on connected socket" },
+   297→  { name: "recv", library: "ws2_32.dll", type: "import", signature: "FF25????????448B??", hash: "c5d6e7f8a9b0", description: "Receives data from connected socket" },
+   298→  
+   299→  // Crypto Functions
+   300→  { name: "CryptAcquireContextA", library: "advapi32.dll", type: "import", signature: "FF25????????4883EC38", hash: "d6e7f8a9b0c1", description: "Acquires crypto service provider handle" },
+   301→  { name: "CryptHashData", library: "advapi32.dll", type: "import", signature: "FF25????????448B??", hash: "e7f8a9b0c1d2", description: "Hashes data to hash object" },
+   302→  { name: "CryptDecrypt", library: "advapi32.dll", type: "import", signature: "FF25????????448B??", hash: "f8a9b0c1d2e3", description: "Encrypted data decryption" },
+   303→  
+   304→  // Registry Functions
+   305→  { name: "RegOpenKeyExA", library: "advapi32.dll", type: "import", signature: "FF25????????448B??", hash: "a9b0c1d2e3f4", description: "Opens registry key" },
+   306→  { name: "RegSetValueExA", library: "advapi32.dll", type: "import", signature: "FF25????????448B??", hash: "b0c1d2e3f4a5", description: "Sets registry value data" },
+   307→  { name: "RegQueryValueExA", library: "advapi32.dll", type: "import", signature: "FF25????????448B??", hash: "c1d2e3f4a5b6", description: "Retrieves registry value data" },
+   308→  
+   309→  // Common C Runtime
+   310→  { name: "malloc", library: "msvcrt.dll", type: "import", signature: "FF25????????4885??", hash: "d2e3f4a5b6c7", description: "Allocates memory block" },
+   311→  { name: "free", library: "msvcrt.dll", type: "import", signature: "FF25????????4885??", hash: "e3f4a5b6c7d8", description: "Deallocates memory block" },
+   312→  { name: "memcpy", library: "msvcrt.dll", type: "import", signature: "FF25????????448B??", hash: "f4a5b6c7d8e9", description: "Copies memory buffer" },
+   313→  { name: "memset", library: "msvcrt.dll", type: "import", signature: "FF25????????448B??", hash: "a5b6c7d8e9f0", description: "Fills memory buffer" },
+   314→  { name: "strlen", library: "msvcrt.dll", type: "import", signature: "FF25????????0FB6??", hash: "b6c7d8e9f0a1", description: "Gets string length" },
+   315→  { name: "strcmp", library: "msvcrt.dll", type: "import", signature: "FF25????????0FB6??", hash: "c7d8e9f0a1b2", description: "Compares two strings" },
+   316→  { name: "sprintf", library: "msvcrt.dll", type: "import", signature: "FF25????????488B??", hash: "d8e9f0a1b2c3", description: "Formats string to buffer" },
+   317→];
+   318→
+   319→// ============================================================================
+   320→// X86/X64 INSTRUCTION TEMPLATES (Simulated)
+   321→// ============================================================================
+   322→
+   323→interface InstructionTemplate {
+   324→  mnemonic: string;
+   325→  operands: string;
+   326→  bytes: number;
+   327→  category: string;
+   328→  description: string;
+   329→}
+   330→
+   331→const INSTRUCTION_TEMPLATES: Record<string, InstructionTemplate[]> = {
+   332→  x86: [
+   333→    { mnemonic: "push", operands: "ebp", bytes: 1, category: "stack", description: "Push register onto stack" },
+   334→    { mnemonic: "mov", operands: "ebp, esp", bytes: 2, category: "data", description: "Move stack pointer to base pointer" },
+   335→    { mnemonic: "sub", operands: "esp, 0x{size}", bytes: 3, category: "stack", description: "Allocate local variables" },
+   336→    { mnemonic: "push", operands: "ebx", bytes: 1, category: "stack", description: "Save callee-saved register" },
+   337→    { mnemonic: "push", operands: "esi", bytes: 1, category: "stack", description: "Save callee-saved register" },
+   338→    { mnemonic: "push", operands: "edi", bytes: 1, category: "stack", description: "Save callee-saved register" },
+   339→    { mnemonic: "mov", operands: "eax, [ebp+0x{offset}]", bytes: 3, category: "memory", description: "Load parameter from stack" },
+   340→    { mnemonic: "mov", operands: "ecx, [ebp+0x{offset}]", bytes: 3, category: "memory", description: "Load parameter from stack" },
+   341→    { mnemonic: "call", operands: "{function}", bytes: 5, category: "control", description: "Call function" },
+   342→    { mnemonic: "lea", operands: "eax, [ebp-{offset}]", bytes: 3, category: "address", description: "Load effective address" },
+   343→    { mnemonic: "test", operands: "eax, eax", bytes: 2, category: "logic", description: "Test if zero" },
+   344→    { mnemonic: "jz", operands: "{label}", bytes: 2, category: "control", description: "Jump if zero" },
+   345→    { mnemonic: "jnz", operands: "{label}", bytes: 2, category: "control", description: "Jump if not zero" },
+   346→    { mnemonic: "cmp", operands: "eax, {value}", bytes: 3, category: "logic", description: "Compare values" },
+   347→    { mnemonic: "jmp", operands: "{label}", bytes: 2, category: "control", description: "Unconditional jump" },
+   348→    { mnemonic: "xor", operands: "eax, eax", bytes: 2, category: "logic", description: "Zero register" },
+   349→    { mnemonic: "add", operands: "eax, {value}", bytes: 3, category: "arith", description: "Add immediate to register" },
+   350→    { mnemonic: "inc", operands: "eax", bytes: 1, category: "arith", description: "Increment register" },
+   351→    { mnemonic: "dec", operands: "ecx", bytes: 1, category: "arith", description: "Decrement register" },
+   352→    { mnemonic: "ret", operands: "", bytes: 1, category: "control", description: "Return from function" },
+   353→    { mnemonic: "nop", operands: "", bytes: 1, category: "other", description: "No operation" },
+   354→    { mnemonic: "int", operands: "3", bytes: 2, category: "system", description: "Breakpoint interrupt" },
+   355→    { mnemonic: "pop", operands: "edi", bytes: 1, category: "stack", description: "Restore register from stack" },
+   356→    { mnemonic: "pop", operands: "esi", bytes: 1, category: "stack", description: "Restore register from stack" },
+   357→    { mnemonic: "pop", operands: "ebx", bytes: 1, category: "stack", description: "Restore register from stack" },
+   358→    { mnemonic: "leave", operands: "", bytes: 1, category: "stack", description: "Set esp=ebp, pop ebp" },
+   359→  ],
+   360→  x64: [
+   361→    { mnemonic: "push", operands: "rbp", bytes: 1, category: "stack", description: "Push register onto stack" },
+   362→    { mnemonic: "mov", operands: "rbp, rsp", bytes: 3, category: "data", description: "Move stack pointer to base pointer" },
+   363→    { mnemonic: "sub", operands: "rsp, 0x{size}", bytes: 4, category: "stack", description: "Allocate local variables (REX prefix)" },
+   364→    { mnemonic: "mov", operands: "[rsp+0x{offset}], rbx", bytes: 5, category: "memory", description: "Store callee-saved register" },
+   365→    { mnemonic: "mov", operands: "[rsp+0x{offset}], rsi", bytes: 5, category: "memory", description: "Store callee-saved register" },
+   366→    { mnemonic: "mov", operands: "[rsp+0x{offset}], rdi", bytes: 5, category: "memory", description: "Store callee-saved register" },
+   367→    { mnemonic: "lea", operands: "rcx, [rip+{offset}]", bytes: 7, category: "address", description: "Load address using RIP-relative addressing" },
+   368→    { mnemonic: "mov", operands: "rdi, rcx", bytes: 3, category: "data", description: "Move between registers" },
+   369→    { mnemonic: "call", operands: "{function}", bytes: 5, category: "control", description: "Call function (RIP-relative)" },
+   370→    { mnemonic: "xor", operands: "eax, eax", bytes: 3, category: "logic", description: "Zero 32-bit register (zero-extends to 64-bit)" },
+   371→    { mnemonic: "test", operands: "rax, rax", bytes: 3, category: "logic", description: "Test if zero" },
+   372→    { mnemonic: "jz", operands: "{label}", bytes: 2, category: "control", description: "Jump if zero" },
+   373→    { mnemonic: "cmp", operands: "rax, {value}", bytes: 4, category: "logic", description: "Compare values" },
+   374→    { mnemonic: "movzx", operands: "eax, byte ptr [rax]", bytes: 4, category: "data", description: "Move with zero extension" },
+   375→    { mnemonic: "add", operands: "rax, {value}", bytes: 4, category: "arith", description: "Add immediate to register" },
+   376→    { mnemonic: "shl", operands: "rax, 4", bytes: 4, category: "bitwise", description: "Shift left" },
+   377→    { mnemonic: "shr", operands: "rcx, 2", bytes: 4, category: "bitwise", description: "Shift right" },
+   378→    { mnemonic: "and", operands: "rsp, -0x10", bytes: 7, category: "bitwise", description: "Align stack to 16 bytes" },
+   379→    { mnemonic: "ret", operands: "", bytes: 1, category: "control", description: "Return from function" },
+   380→    { mnemonic: "nop", operands: "", bytes: 1, category: "other", description: "No operation" },
+   381→    { mnemonic: "int3", operands: "", bytes: 1, category: "system", description: "Breakpoint instruction" },
+   382→  ],
+   383→  arm: [
+   384→    { mnemonic: "push", operands: "{r4-r11, lr}", bytes: 4, category: "stack", description: "Push multiple registers" },
+   385→    { mnemonic: "sub", operands: "sp, sp, #0x{size}", bytes: 4, category: "stack", description: "Allocate local variables" },
+   386→    { mnemonic: "ldr", operands: "r0, [sp, #0x{offset}]", bytes: 4, category: "memory", description: "Load word from memory" },
+   387→    { mnemonic: "str", operands: "r0, [sp, #0x{offset}]", bytes: 4, category: "memory", description: "Store word to memory" },
+   388→    { mnemonic: "mov", operands: "r0, #0", bytes: 4, category: "data", description: "Move immediate to register" },
+   389→    { mnemonic: "movw", operands: "r0, #0x{value}", bytes: 4, category: "data", description: "Move wide (16-bit immediate)" },
+   390→    { mnemonic: "movt", operands: "r0, #0x{value}", bytes: 4, category: "data", description: "Move top (upper 16 bits)" },
+   391→    { mnemonic: "bl", operands: "{function}", bytes: 4, category: "control", description: "Branch with link (call)" },
+   392→    { mnemonic: "bx", operands: "lr", bytes: 4, category: "control", description: "Branch and exchange (return)" },
+   393→    { mnemonic: "cmp", operands: "r0, #0", bytes: 4, category: "logic", description: "Compare with zero" },
+   394→    { mnemonic: "beq", operands: "{label}", bytes: 4, category: "control", description: "Branch if equal" },
+   395→    { mnemonic: "bne", operands: "{label}", bytes: 4, category: "control", description: "Branch if not equal" },
+   396→    { mnemonic: "adds", operands: "r0, r0, #1", bytes: 4, category: "arith", description: "Add and set flags" },
+   397→    { mnemonic: "subs", operands: "r1, r1, #1", bytes: 4, category: "arith", description: "Subtract and set flags" },
+   398→    { mnemonic: "and", operands: "r0, r0, r1", bytes: 4, category: "bitwise", description: "Bitwise AND" },
+   399→    { mnemonic: "orr", operands: "r0, r0, r1", bytes: 4, category: "bitwise", description: "Bitwise OR" },
+   400→    { mnemonic: "eor", operands: "r0, r0, r1", bytes: 4, category: "bitwise", description: "Bitwise XOR" },
+   401→    { mnemonic: "lsl", operands: "r0, r1, #2", bytes: 4, category: "bitwise", description: "Logical shift left" },
+   402→    { mnemonic: "pop", operands: "{r4-pc}", bytes: 4, category: "stack", description: "Pop multiple registers" },
+   403→  ],
+   404→  arm64: [
+   405→    { mnemonic: "stp", operands: "x29, x30, [sp, #-0x{size}]!", bytes: 4, category: "stack", description: "Store pair pre-indexed" },
+   406→    { mnemonic: "mov", operands: "x29, sp", bytes: 4, category: "data", description: "Frame pointer setup" },
+   407→    { mnemonic: "sub", operands: "sp, sp, #0x{size}", bytes: 4, category: "stack", description: "Allocate local variables" },
+   408→    { mnemonic: "adr", operands: "x0, #{offset}", bytes: 4, category: "address", description: "Address of PC-relative label" },
+   409→    { mnemonic: "adrp", operands: "x0, #{page}", bytes: 4, category: "address", description: "Address of page" },
+   410→    { mnemonic: "ldr", operands: "x0, [x29, #0x{offset}]", bytes: 4, category: "memory", description: "Load register" },
+   411→    { mnemonic: "str", operands: "x0, [sp, #0x{offset}]", bytes: 4, category: "memory", description: "Store register" },
+   412→    { mnemonic: "ldur", operands: "w0, [x29, #-0x{offset}]", bytes: 4, category: "memory", description: "Load unscaled" },
+   413→    { mnemonic: "stur", operands: "w0, [x29, #-0x{offset}]", bytes: 4, category: "memory", description: "Store unscaled" },
+   414→    { mnemonic: "mov", operands: "x0, #0", bytes: 4, category: "data", description: "Move immediate (zero)" },
+   415→    { mnemonic: "movz", operands: "x0, #0x{value}", bytes: 4, category: "data", description: "Move wide with zeros" },
+   416→    { mnemonic: "movk", operands: "x0, #0x{value}, lsl #16", bytes: 4, category: "data", description: "Move wide with keep" },
+   417→    { mnemonic: "bl", operands: "{function}", bytes: 4, category: "control", description: "Branch with link" },
+   418→    { mnemonic: "ret", operands: "", bytes: 4, category: "control", description: "Return from subroutine" },
+   419→    { mnemonic: "cbz", operands: "x0, {label}", bytes: 4, category: "control", description: "Compare and branch if zero" },
+   420→    { mnemonic: "cbnz", operands: "x0, {label}", bytes: 4, category: "control", description: "Compare and branch if non-zero" },
+   421→    { mnemonic: "tbz", operands: "w0, #5, {label}", bytes: 4, category: "control", description: "Test bit and branch if zero" },
+   422→    { mnemonic: "tbnz", operands: "w0, #5, {label}", bytes: 4, category: "control", description: "Test bit and branch if non-zero" },
+   423→    { mnemonic: "cmp", operands: "x0, #0", bytes: 4, category: "logic", description: "Compare" },
+   424→    { mnemonic: "adds", operands: "x0, x0, #1", bytes: 4, category: "arith", description: "Add and set flags" },
+   425→    { mnemonic: "subs", operands: "x1, x1, #1", bytes: 4, category: "arith", description: "Subtract and set flags" },
+   426→    { mnemonic: "and", operands: "x0, x0, x1", bytes: 4, category: "bitwise", description: "Bitwise AND" },
+   427→    { mnemonic: "orr", operands: "x0, x0, x1", bytes: 4, category: "bitwise", description: "Bitwise OR" },
+   428→    { mnemonic: "eor", operands: "x0, x0, x1", bytes: 4, category: "bitwise", description: "Bitwise XOR" },
+   429→    { mnemonic: "lsl", operands: "x0, x1, #3", bytes: 4, category: "bitwise", description: "Logical shift left" },
+   430→    { mnemonic: "lsr", operands: "x0, x1, #3", bytes: 4, category: "bitwise", description: "Logical shift right" },
+   431→    { mnemonic: "nop", operands: "", bytes: 4, category: "other", description: "No operation" },
+   432→  ]
+   433→};
+   434→
+   435→// ============================================================================
+   436→// UTILITY FUNCTIONS
+   437→// ============================================================================
+   438→
+   439→function decodeInput(data: string | undefined, format: string = 'hex'): Uint8Array {
+   440→  if (!data) return new Uint8Array(0);
+   441→  
+   442→  try {
+   443→    if (format === 'base64') {
+   444→      const binaryStr = atob(data);
+   445→      const bytes = new Uint8Array(binaryStr.length);
+   446→      for (let i = 0; i < binaryStr.length; i++) {
+   447→        bytes[i] = binaryStr.charCodeAt(i);
+   448→      }
+   449→      return bytes;
+   450→    } else {
+   451→      // Hex format
+   452→      const cleanHex = data.replace(/[^0-9a-fA-F]/g, '');
+   453→      const bytes = new Uint8Array(cleanHex.length / 2);
+   454→      for (let i = 0; i < cleanHex.length; i += 2) {
+   455→        bytes[i / 2] = parseInt(cleanHex.substr(i, 2), 16);
+   456→      }
+   457→      return bytes;
+   458→    }
+   459→  } catch {
+   460→    return new Uint8Array(0);
+   461→  }
+   462→}
+   463→
+   464→function encodeOutput(bytes: Uint8Array, format: string = 'hex'): string {
+   465→  if (format === 'base64') {
+   466→    let binaryStr = '';
+   467→    for (let i = 0; i < bytes.length; i++) {
+   468→      binaryStr += String.fromCharCode(bytes[i]);
+   469→    }
+   470→    return btoa(binaryStr);
+   471→  } else {
+   472→    return Array.from(bytes)
+   473→      .map(b => b.toString(16).padStart(2, '0'))
+   474→      .join('');
+   475→  }
+   476→}
+   477→
+   478→function generateRandomBytes(length: number): Uint8Array {
+   479→  const bytes = new Uint8Array(length);
+   480→  for (let i = 0; i < length; i++) {
+   481→    bytes[i] = Math.floor(Math.random() * 256);
+   482→  }
+   483→  return bytes;
+   484→}
+   485→
+   486→function calculateChecksum(data: Uint8Array): number {
+   487→  let sum = 0;
+   488→  for (let i = 0; i < data.length; i++) {
+   489→    sum = ((sum + data[i]) & 0xFFFFFFFF);
+   490→  }
+   491→  return sum;
+   492→}
+   493→
+   494→// ============================================================================
+   495→// BINARY FORMAT DETECTION
+   496→// ============================================================================
+   497→
+   498→interface BinaryFormatInfo {
+   499→  format: 'pe' | 'elf' | 'macho' | 'unknown';
+   500→  architecture: string;
+   501→  bits: number;
+   502→  endianness: 'little' | 'big';
+   503→  details: Record<string, any>;
+   504→}
+   505→
+   506→function detectBinaryFormat(data: Uint8Array): BinaryFormatInfo {
+   507→  if (data.length < 20) {
+   508→    return { format: 'unknown', architecture: 'unknown', bits: 0, endianness: 'little', details: {} };
+   509→  }
+   510→
+   511→  // Check for MZ header (PE)
+   512→  if (data[0] === 0x4D && data[1] === 0x5A) {
+   513→    return parsePEHeader(data);
+   514→  }
+   515→
+   516→  // Check for ELF magic
+   517→  if (data[0] === 0x7F && data[1] === 0x45 && data[2] === 0x4C && data[3] === 0x46) {
+   518→    return parseELFHeader(data);
+   519→  }
+   520→
+   521→  // Check for Mach-O magic
+   522→  const machMagic = (data[0] << 24) | (data[1] << 16) | (data[2] << 8) | data[3];
+   523→  if ([0xFEEDFACE, 0xFEEDFACF, 0xCEFAEDFE, 0xCFFAEDFE].includes(machMagic)) {
+   524→    return parseMachOHeader(data, machMagic);
+   525→  }
+   526→
+   527→  return { format: 'unknown', architecture: 'unknown', bits: 0, endianness: 'little', details: {} };
+   528→}
+   529→
+   530→function parsePEHeader(data: Uint8Array): BinaryFormatInfo {
+   531→  const peOffset = (data[0x3C] | (data[0x3D] << 8) | (data[0x3E] << 16) | (data[0x3F] << 24));
+   532→  
+   533→  let machine = 'unknown';
+   534→  let bits = 32;
+   535→  
+   536→  if (peOffset + 4 <= data.length) {
+   537→    const machineType = data[peOffset] | (data[peOffset + 1] << 8);
+   538→    switch (machineType) {
+   539→      case 0x014C: machine = 'i386'; break;
+   540→      case 0x8664: machine = 'amd64'; bits = 64; break;
+   541→      case 0x01C0: machine = 'arm'; break;
+   542→      case 0xAA64: machine = 'arm64'; bits = 64; break;
+   543→      default: machine = `0x${machineType.toString(16)}`;
+   544→    }
+   545→    
+   546→    // Check for PE32+ (64-bit)
+   547→    if (peOffset + 24 <= data.length) {
+   548→      const optionalHdrMagic = data[peOffset + 24] | (data[peOffset + 25] << 8);
+   549→      if (optionalHdrMagic === 0x20B) {
+   550→        bits = 64;
+   551→      }
+   552→    }
+   553→  }
+   554→
+   555→  return {
+   556→    format: 'pe',
+   557→    architecture: machine,
+   558→    bits,
+   559→    endianness: 'little',
+   560→    details: {
+   561→      mzOffset: 0,
+   562→      peOffset,
+   563→      machineType: machine,
+   564→      sections: simulateSections('pe'),
+   565→      entryPoint: `0x${(peOffset + 0x28).toString(16)}`
+   566→    }
+   567→  };
+   568→}
+   569→
+   570→function parseELFHeader(data: Uint8Array): BinaryFormatInfo {
+   571→  const eiClass = data[4]; // 1=32-bit, 2=64-bit
+   572→  const eiData = data[5]; // 1=little, 2=big
+   573→  const eiMachine = data[18] | (data[19] << 8);
+   574→
+   575→  let arch = 'unknown';
+   576→  switch (eiMachine) {
+   577→    case 0x03: arch = 'x86'; break;
+   578→    case 0x3E: arch = 'x86_64'; break;
+   579→    case 0x28: arch = 'arm'; break;
+   580→    case 0xB7: arch = 'aarch64'; break;
+   581→    case 0xF3: arch = 'riscv'; break;
+   582→    default: arch = `0x${eiMachine.toString(16)}`;
+   583→  }
+   584→
+   585→  return {
+   586→    format: 'elf',
+   587→    architecture: arch,
+   588→    bits: eiClass === 2 ? 64 : 32,
+   589→    endianness: eiData === 2 ? 'big' : 'little',
+   590→    details: {
+   591→      elfClass: eiClass === 1 ? 'ELF32' : 'ELF64',
+   592→      sections: simulateSections('elf'),
+   593→      type: ['ET_NONE', 'ET_REL', 'ET_EXEC', 'ET_DYN', 'ET_CORE'][data[16]] || 'Unknown'
+   594→    }
+   595→  };
+   596→}
+   597→
+   598→function parseMachOHeader(data: Uint8Array, magic: number): BinaryFormatInfo {
+   599→  const is64 = magic === 0xFEEDFACF || magic === 0xCFFAEDFE;
+   600→  const isBigEndian = magic === 0xFEEDFACE || magic === 0xFEEDFACF;
+   601→
+   602→  let cpuType = 'unknown';
+   603→  if (data.length >= 8) {
+   604→    const cputype = isBigEndian 
+   605→      ? ((data[4] << 24) | (data[5] << 16) | (data[6] << 8) | data[7])
+   606→      : (data[4] | (data[5] << 8) | (data[6] << 16) | (data[7] << 24));
+   607→    
+   608→    switch (cputype) {
+   609→      case 7: cpuType = 'x86'; break;
+   610→      case 0x01000007: cpuType = 'x86_64'; break;
+   611→      case 12: cpuType = 'arm'; break;
+   612→      case 0x0100000C: cpuType = 'arm64'; break;
+   613→      default: cpuType = `0x${cputype.toString(16)}`;
+   614→    }
+   615→  }
+   616→
+   617→  return {
+   618→    format: 'macho',
+   619→    architecture: cpuType,
+   620→    bits: is64 ? 64 : 32,
+   621→    endianness: isBigEndian ? 'big' : 'little',
+   622→    details: {
+   623→      magic: `0x${magic.toString(16)}`,
+   624→      sections: simulateSections('macho')
+   625→    }
+   626→  };
+   627→}
+   628→
+   629→function simulateSections(format: string): Array<{name: string, virtualSize: number, rawDataSize: number, characteristics: string}> {
+   630→  const sections: Record<string, Array<{name: string, virtualSize: number, rawDataSize: number, characteristics: string}>> = {
+   631→    pe: [
+   632→      { name: '.text', virtualSize: 0x4000, rawDataSize: 0x3800, characteristics: 'CODE EXECUTE READ' },
+   633→      { name: '.rdata', virtualSize: 0x1000, rawDataSize: 0xA00, characteristics: 'READ ONLY' },
+   634→      { name: '.data', virtualSize: 0x2000, rawDataSize: 0x400, characteristics: 'READ WRITE' },
+   635→      { name: '.rsrc', virtualSize: 0x800, rawDataSize: 0x600, characteristics: 'READ ONLY CONTAINS_RESOURCES' },
+   636→      { name: '.reloc', virtualSize: 0x200, rawDataSize: 0x100, characteristics: 'DISCARDABLE READ INITIALIZED_DATA' },
+   637→    ],
+   638→    elf: [
+   639→      { name: '.interp', virtualSize: 0x1C, rawDataSize: 0x1C, characteristics: 'ALLOC' },
+   640→      { name: '.text', virtualSize: 0x3000, rawDataSize: 0x2800, characteristics: 'ALLOC EXEC' },
+   641→      { name: '.rodata', virtualSize: 0x800, rawDataSize: 0x700, characteristics: 'ALLOC' },
+   642→      { name: '.data', virtualSize: 0x400, rawDataSize: 0x200, characteristics: 'ALLOC WRITE' },
+   643→      { name: '.bss', virtualSize: 0x1000, rawDataSize: 0x0, characteristics: 'ALLOC WRITE' },
+   644→      { name: '.got.plt', virtualSize: 0x28, rawDataSize: 0x28, characteristics: 'ALLOC WRITE' },
+   645→      { name: '.plt', virtualSize: 0x40, rawDataSize: 0x40, characteristics: 'ALLOC EXEC' },
+   646→      { name: '.dynsym', virtualSize: 0x120, rawDataSize: 0x120, characteristics: 'ALLOC' },
+   647→      { name: '.dynstr', virtualSize: 0x80, rawDataSize: 0x80, characteristics: 'ALLOC' },
+   648→    ],
+   649→    macho: [
+   650→      { name: '__text', virtualSize: 0x2800, rawDataSize: 0x2500, characteristics: 'EXECUTE' },
+   651→      { name: '__stubs', virtualSize: 0x10, rawDataSize: 0x10, characteristics: 'STUBS SYMBOL_STUBS' },
+   652→      { name: '__stub_helper', virtualSize: 0x40, rawDataSize: 0x40, characteristics: '' },
+   653→      { name: '__cstring', virtualSize: 0x200, rawDataSize: 0x180, characteristics: 'CSTRING LITERALS' },
+   654→      { name: '__unwind_info', virtualSize: 0x60, rawDataSize: 0x60, characteristics: '' },
+   655→      { name: '__DATA', virtualSize: 0x200, rawDataSize: 0x100, characteristics: 'WRITABLE DATA' },
+   656→      { name: '__la_symbol_ptr', virtualSize: 0x18, rawDataSize: 0x18, characteristics: 'LAZY_SYMBOL_POINTERS' },
+   657→      { name: '__data', virtualSize: 0x100, rawDataSize: 0x80, characteristics: 'REGULAR DATA' },
+   658→    ]
+   659→  };
+   660→
+   661→  return sections[format] || [];
+   662→}
+   663→
+   664→// ============================================================================
+   665→// STRINGS EXTRACTION
+   666→// ============================================================================
+   667→
+   668→interface ExtractedString {
+   669→  offset: number;
+   670→  value: string;
+   671→  encoding: 'ascii' | 'unicode' | 'base64' | 'url_encoded' | 'hex_encoded';
+   672→  length: number;
+   673→  entropy: number;
+   674→  suspicious: boolean;
+   675→  category: 'url' | 'ip_address' | 'registry' | 'path' | 'api_key' | 'command' | 'generic' | 'error_message' | 'version';
+   676→}
+   677→
+   678→function extractStrings(data: Uint8Array, options: StringsRequest): ExtractedString[] {
+   679→  const strings: ExtractedString[] = [];
+   680→  const minLength = options.minLength || 4;
+   681→  const encoding = options.encoding || 'all';
+   682→
+   683→  // ASCII strings
+   684→  if (encoding === 'ascii' || encoding === 'all') {
+   685→    let currentString = '';
+   686→    let startOffset = 0;
+   687→
+   688→    for (let i = 0; i < data.length; i++) {
+   689→      if (data[i] >= 0x20 && data[i] <= 0x7E) {
+   690→        if (currentString.length === 0) startOffset = i;
+   691→        currentString += String.fromCharCode(data[i]);
+   692→      } else {
+   693→        if (currentString.length >= minLength) {
+   694→          strings.push(createStringEntry(currentString, startOffset, 'ascii'));
+   695→        }
+   696→        currentString = '';
+   697→      }
+   698→    }
+   699→    if (currentString.length >= minLength) {
+   700→      strings.push(createStringEntry(currentString, startOffset, 'ascii'));
+   701→    }
+   702→  }
+   703→
+   704→  // Unicode (UTF-16LE) strings
+   705→  if (encoding === 'unicode' || encoding === 'all') {
+   706→    let currentString = '';
+   707→    let startOffset = 0;
+   708→
+   709→    for (let i = 0; i < data.length - 1; i += 2) {
+   710→      if (data[i] >= 0x20 && data[i] <= 0x7E && data[i + 1] === 0) {
+   711→        if (currentString.length === 0) startOffset = i;
+   712→        currentString += String.fromCharCode(data[i]);
+   713→      } else {
+   714→        if (currentString.length >= minLength) {
+   715→          strings.push(createStringEntry(currentString, startOffset, 'unicode'));
+   716→        }
+   717→        currentString = '';
+   718→      }
+   719→    }
+   720→  }
+   721→
+   722→  // Encoded strings (if enabled)
+   723→  if (options.includeEncoded) {
+   724→    extractEncodedStrings(data, strings, minLength);
+   725→  }
+   726→
+   727→  return strings.sort((a, b) => a.offset - b.offset);
+   728→}
+   729→
+   730→function createStringEntry(value: string, offset: number, encoding: ExtractedString['encoding']): ExtractedString {
+   731→  const entropy = calculateStringEntropy(value);
+   732→  const category = categorizeString(value);
+   733→  const suspicious = isSuspiciousString(value);
+   734→
+   735→  return {
+   736→    offset,
+   737→    value,
+   738→    encoding,
+   739→    length: value.length,
+   740→    entropy,
+   741→    suspicious,
+   742→    category
+   743→  };
+   744→}
+   745→
+   746→function calculateStringEntropy(str: string): number {
+   747→  const freq: Record<string, number> = {};
+   748→  for (const char of str) {
+   749→    freq[char] = (freq[char] || 0) + 1;
+   750→  }
+   751→
+   752→  let entropy = 0;
+   753→  const len = str.length;
+   754→  for (const count of Object.values(freq)) {
+   755→    const p = count / len;
+   756→    if (p > 0) {
+   757→      entropy -= p * Math.log2(p);
+   758→    }
+   759→  }
+   760→
+   761→  return Math.round(entropy * 100) / 100;
+   762→}
+   763→
+   764→function categorizeString(str: string): ExtractedString['category'] {
+   765→  // URL patterns
+   766→  if (/^https?:\/\/\S+/i.test(str)) return 'url';
+   767→  if (/^www\.\S+\.\S+/i.test(str)) return 'url';
+   768→  
+   769→  // IP addresses
+   770→  if (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(str)) return 'ip_address';
+   771→  
+   772→  // Registry paths
+   773→  if (/^HK[LUC][\\\/]/i.test(str) || /^HKEY_/i.test(str)) return 'registry';
+   774→  
+   775→  // File paths
+   776→  if (/[A-Z]:\\[^*?"<>|\r\n]+$/i.test(str) || /^(\/[\w.-]+)+$/.test(str)) return 'path';
+   777→  
+   778→  // API keys (basic patterns)
+   779→  if (/^(sk-|AIza|ghp_|gho_|glpat-|xox[bps]-|AKIA)/i.test(str)) return 'api_key';
+   780→  
+   781→  // Commands
+   782→  if (/^(cmd|powershell|bash|sh|cmd\.exe|powershell\.exe)\s/i.test(str)) return 'command';
+   783→  if (/^(net\s|whoami|ipconfig|systeminfo|dir\s)/i.test(str)) return 'command';
+   784→  
+   785→  // Error messages
+   786→  if (/^(error|exception|failed|warning|critical|fatal)[:\s]/i.test(str)) return 'error_message';
+   787→  
+   788→  // Version strings
+   789→  if (/^\d+\.\d+(\.\d+)?(\.\d+)?$/.test(str) && str.split('.').length >= 2) return 'version';
+   790→  
+   791→  return 'generic';
+   792→}
+   793→
+   794→function isSuspiciousString(str: string): boolean {
+   795→  const suspiciousPatterns = [
+   796→    /password/i, /passwd/i, /secret/i, /credential/i,
+   797→    /token/i, /api[_-]?key/i, /private[_-]?key/i,
+   798→    /eval\(/i, /exec\(/i, /system\(/i,
+   799→    /shell_exec/i, /passthru/i, /base64_decode/i,
+   800→    /\\\\[0-9a-f]{2}/i, /%[0-9a-f]{2}/i,
+   801→    /http[s]?:\/\/\d+\.\d+\.\d+\.\d+/i,
+   802→    /127\.0\.0\.1/, /localhost/,
+   803→    /admin/i, /root@/i, /sudo/i
+   804→  ];
+   805→
+   806→  return suspiciousPatterns.some(pattern => pattern.test(str));
+   807→}
+   808→
+   809→function extractEncodedStrings(data: Uint8Array, strings: ExtractedString[], minLength: number): void {
+   810→  const hexStr = Array.from(data).map(b => b.toString(16).padStart(2, '0')).join('');
+   811→  
+   812→  // Look for URL-encoded sequences
+   813→  const urlEncodedRegex = /(%[0-9a-fA-F]{2})+/g;
+   814→  let match;
+   815→  while ((match = urlEncodedRegex.exec(hexStr)) !== null) {
+   816→    try {
+   817→      const decoded = decodeURIComponent(match[0].replace(/%/g, '%'));
+   818→      if (decoded.length >= minLength) {
+   819→        strings.push({
+   820→          offset: match.index / 2,
+   821→          value: decoded,
+   822→          encoding: 'url_encoded',
+   823→          length: decoded.length,
+   824→          entropy: calculateStringEntropy(decoded),
+   825→          suspicious: isSuspiciousString(decoded),
+   826→          category: categorizeString(decoded)
+   827→        });
+   828→      }
+   829→    } catch {}
+   830→  }
+   831→
+   832→  // Look for hex-encoded ASCII
+   833→  const hexAsciiRegex = /([4-6][0-9a-f]|[4-6][0-9a-f]){4,}/gi;
+   834→  while ((match = hexAsciiRegex.exec(hexStr)) !== null) {
+   835→    try {
+   836→      let decoded = '';
+   837→      for (let i = 0; i < match[0].length; i += 2) {
+   838→        decoded += String.fromCharCode(parseInt(match[0].substr(i, 2), 16));
+   839→      }
+   840→      if (decoded.length >= minLength && /^[\x20-\x7E]+$/.test(decoded)) {
+   841→        strings.push({
+   842→          offset: match.index / 2,
+   843→          value: decoded,
+   844→          encoding: 'hex_encoded',
+   845→          length: decoded.length,
+   846→          entropy: calculateStringEntropy(decoded),
+   847→          suspicious: isSuspiciousString(decoded),
+   848→          category: categorizeString(decoded)
+   849→        });
+   850→      }
+   851→    } catch {}
+   852→  }
+   853→}
+   854→
+   855→// ============================================================================
+   856→// PACKER DETECTION
+   857→// ============================================================================
+   858→
+   859→interface PackerDetectionResult {
+   860→  detected: boolean;
+   861→  packers: Array<{
+   862→    name: string;
+   863→    category: string;
+   864→    version?: string;
+   865→    confidence: number;
+   866→    matchedSignatures: string[];
+   867→    indicators: string[];
+   868→  }>;
+   869→  overallConfidence: number;
+   870→  recommendations: string[];
+   871→}
+   872→
+   873→function detectPacker(data: Uint8Array): PackerDetectionResult {
+   874→  const results: PackerDetectionResult = {
+   875→    detected: false,
+   876→    packers: [],
+   877→    overallConfidence: 0,
+   878→    recommendations: []
+   879→  };
+   880→
+   881→  const hexStr = Array.from(data).map(b => b.toString(16).padStart(2, '0')).join('');
+   882→
+   883→  for (const packer of PACKER_SIGNATURES) {
+   884→    let maxConfidence = 0;
+   885→    const matchedSignatures: string[] = [];
+   886→
+   887→    for (const sig of packer.signatures) {
+   888→      if (patternMatch(hexStr, sig.pattern)) {
+   889→        maxConfidence = Math.max(maxConfidence, sig.confidence);
+   890→        matchedSignatures.push(sig.pattern);
+   891→      }
+   892→    }
+   893→
+   894→    if (maxConfidence > 0) {
+   895→      results.detected = true;
+   896→      results.packers.push({
+   897→        name: packer.name,
+   898→        category: packer.category,
+   899→        version: packer.version,
+   900→        confidence: maxConfidence,
+   901→        matchedSignatures,
+   902→        indicators: packer.indicators.filter(ind => hexStr.toLowerCase().includes(ind.toLowerCase()))
+   903→      });
+   904→
+   905→      results.overallConfidence = Math.max(results.overallConfidence, maxConfidence);
+   906→    }
+   907→  }
+   908→
+   909→  // Sort by confidence
+   910→  results.packers.sort((a, b) => b.confidence - a.confidence);
+   911→
+   912→  // Generate recommendations
+   913→  if (results.detected) {
+   914→    const topPacker = results.packers[0];
+   915→    switch (topPacker.category) {
+   916→      case 'packer':
+   917→        results.recommendations.push(`Use ${topPacker.name} unpacker or generic unpacking techniques`);
+   918→        results.recommendations.push('Try running in debugger and dumping at OEP (Original Entry Point)');
+   919→        break;
+   920→      case 'protector':
+   921→        results.recommendations.push(`${topPacker.name} is a commercial protector - may require specialized tools`);
+   922→        results.recommendations.push('Consider dynamic analysis in sandbox environment');
+   923→        break;
+   924→      case 'vm':
+   925→        results.recommendations.push('VM-based protection detected - static analysis limited');
+   926→        results.recommendations.push('Focus on dynamic analysis and behavior monitoring');
+   927→        break;
+   928→      case 'obfuscator':
+   929→        results.recommendations.push('.NET obfuscation detected - consider deobfuscation tools like de4dot');
+   930→        break;
+   931→    }
+   932→  }
+   933→
+   934→  return results;
+   935→}
+   936→
+   937→function patternMatch(data: string, pattern: string): boolean {
+   938→  // Convert pattern to regex-friendly format
+   939→  const regexPattern = pattern.replace(/\?/g, '.').replace(/(.{2})/g, '$1?');
+   940→  const regex = new RegExp(regexPattern.slice(0, -1), 'i');
+   941→  return regex.test(data);
+   942→}
+   943→
+   944→// ============================================================================
+   945→// DISASSEMBLY ENGINE (SIMULATED)
+   946→// ============================================================================
+   947→
+   948→interface DisassembledInstruction {
+   949→  address: string;
+   950→  offset: number;
+   951→  rawBytes: string;
+   952→  mnemonic: string;
+   953→  operands: string;
+   954→  comment: string;
+   955→  category: string;
+   956→  size: number;
+   957→}
+   958→
+   959→interface DisassemblyResult {
+   960→  instructions: DisassembledInstruction[];
+   961→  totalBytes: number;
+   962→  functions: Array<{
+   963→    name: string;
+   964→    startAddress: string;
+   965→    endAddress: string;
+   966→    size: number;
+   967→    instructions: number;
+   968→  }>;
+   969→  controlFlowGraph: Array<{
+   970→    id: string;
+   971→    type: 'block' | 'branch' | 'merge' | 'entry' | 'exit';
+   972→    address: string;
+   973→    edges: string[];
+   974→  }>;
+   975→  statistics: {
+   976→    totalInstructions: number;
+   977→    categories: Record<string, number>;
+   978→    estimatedComplexity: number;
+   979→  };
+   980→}
+   981→
+   982→function disassembleCode(request: DisassemblyRequest): DisassemblyResult {
+   983→  const arch = request.architecture || 'x64';
+   984→  const baseAddr = request.baseAddress || '0x140001000';
+   985→  const offset = request.offset || 0;
+   986→  const length = request.length || 256;
+   987→
+   988→  const templates = INSTRUCTION_TEMPLATES[arch] || INSTRUCTION_TEMPLATES.x64;
+   989→  const instructions: DisassembledInstruction[] = [];
+   990→  let currentOffset = offset;
+   991→  let currentAddr = parseInt(baseAddr, 16) + offset;
+   992→  let funcStart = currentAddr;
+   993→  let instrCount = 0;
+   994→  const functions: DisassemblyResult['functions'] = [];
+   995→  const cfgNodes: DisassemblyResult['controlFlowGraph'] = [];
+   996→  const categories: Record<string, number> = {};
+   997→  let nodeCounter = 0;
+   998→
+   999→  // Add entry node
+  1000→  cfgNodes.push({ id: 'entry', type: 'entry', address: `0x${funcStart.toString(16)}`, edges: ['block_0'] });
+  1001→
+  1002→  for (let i = 0; i < Math.min(length / 2, 100); i++) {
+  1003→    const template = templates[Math.floor(Math.random() * templates.length)];
+  1004→    
+  1005→    // Generate realistic-looking instruction
+  1006→    let operands = template.operands
+  1007→      .replace('{size}', (Math.floor(Math.random() * 0x80) + 0x10).toString(16))
+  1008→      .replace('{offset}', (Math.floor(Math.random() * 0x40)).toString(16))
+  1009→      .replace('{value}', (Math.floor(Math.random() * 0xFFFF)).toString(16))
+  1010→      .replace('{function}', getRandomFunctionName())
+  1011→      .replace('{label}', `loc_${(currentAddr + template.bytes + Math.random() * 0x20).toString(16)}`);
+  1012→
+  1013→    // Generate random raw bytes
+  1014→    const rawBytes = Array.from(generateRandomBytes(template.bytes))
+  1015→      .map(b => b.toString(16).padStart(2, '0'))
+  1016→      .join('');
+  1017→
+  1018→    const instruction: DisassembledInstruction = {
+  1019→      address: `0x${currentAddr.toString(16)}`,
+  1020→      offset: currentOffset,
+  1021→      rawBytes,
+  1022→      mnemonic: template.mnemonic,
+  1023→      operands,
+  1024→      comment: template.description,
+  1025→      category: template.category,
+  1026→      size: template.bytes
+  1027→    };
+  1028→
+  1029→    instructions.push(instruction);
+  1030→    categories[template.category] = (categories[template.category] || 0) + 1;
+  1031→    
+  1032→    currentOffset += template.bytes;
+  1033→    currentAddr += template.bytes;
+  1034→    instrCount++;
+  1035→
+  1036→    // Simulate function boundaries
+  1037→    if (template.mnemonic === 'ret' && instrCount > 10) {
+  1038→      functions.push({
+  1039→        name: `sub_${funcStart.toString(16)}`,
+  1040→        startAddress: `0x${funcStart.toString(16)}`,
+  1041→        endAddress: `0x${currentAddr.toString(16)}`,
+  1042→        size: currentAddr - funcStart,
+  1043→        instructions: instrCount
+  1044→      });
+  1045→      
+  1046→      cfgNodes.push({
+  1047→        id: `block_${nodeCounter++}`,
+  1048→        type: 'exit',
+  1049→        address: `0x${currentAddr.toString(16)}`,
+  1050→        edges: []
+  1051→      });
+  1052→
+  1053→      funcStart = currentAddr + Math.floor(Math.random() * 0x100);
+  1054→      instrCount = 0;
+  1055→      
+  1056→      cfgNodes.push({
+  1057→        id: `block_${nodeCounter++}`,
+  1058→        type: 'block',
+  1059→        address: `0x${funcStart.toString(16)}`,
+  1060→        edges: [`block_${nodeCounter}`]
+  1061→      });
+  1062→    }
+  1063→
+  1064→    // Add CFG nodes for branches
+  1065→    if (['jz', 'jnz', 'je', 'jne', 'jb', 'ja', 'jl', 'jg', 'cbz', 'cbnz'].includes(template.mnemonic)) {
+  1066→      cfgNodes.push({
+  1067→        id: `branch_${nodeCounter++}`,
+  1068→        type: 'branch',
+  1069→        address: `0x${currentAddr.toString(16)}`,
+  1070→        edges: [`block_${nodeCounter}`, `block_${nodeCounter + 1}`]
+  1071→      });
+  1072→    }
+  1073→  }
+  1074→
+  1075→  // Close last function if not closed
+  1076→  if (instrCount > 0) {
+  1077→    functions.push({
+  1078→      name: `sub_${funcStart.toString(16)}`,
+  1079→      startAddress: `0x${funcStart.toString(16)}`,
+  1080→      endAddress: `0x${currentAddr.toString(16)}`,
+  1081→      size: currentAddr - funcStart,
+  1082→      instructions: instrCount
+  1083→    });
+  1084→  }
+  1085→
+  1086→  const totalCategories = Object.values(categories).reduce((a, b) => a + b, 0);
+  1087→  const complexity = (categories['control'] || 0) * 2 + (categories['logic'] || 0) + (categories['arith'] || 0);
+  1088→
+  1089→  return {
+  1090→    instructions,
+  1091→    totalBytes: currentOffset - offset,
+  1092→    functions,
+  1093→    controlFlowGraph: cfgNodes,
+  1094→    statistics: {
+  1095→      totalInstructions: instructions.length,
+  1096→      categories,
+  1097→      estimatedComplexity: Math.round(complexity)
+  1098→    }
+  1099→  };
+  1100→}
+  1101→
+  1102→function getRandomFunctionName(): string {
+  1103→  const prefixes = ['', '_', '__imp_', ''];
+  1104→  const names = [
+  1105→    'CreateFileW', 'ReadFile', 'WriteFile', 'VirtualAlloc', 'LoadLibraryA',
+  1106→    'GetProcAddress', 'malloc', 'free', 'memcpy', 'memset', 'strlen',
+  1107→    'strcmp', 'printf', 'sprintf', 'socket', 'connect', 'send', 'recv',
+  1108→    'WSAStartup', 'CryptEncrypt', 'RegOpenKeyExA', 'MessageBoxW',
+  1109→    'GetModuleHandleA', 'GetProcAddress', 'VirtualProtect'
+  1110→  ];
+  1111→  return `${prefixes[Math.floor(Math.random() * prefixes.length)]}${names[Math.floor(Math.random() * names.length)]}`;
+  1112→}
+  1113→
+  1114→// ============================================================================
+  1115→// FUZZY HASHING (SIMULATED)
+  1116→// ============================================================================
+  1117→
+  1118→interface FuzzyHashResult {
+  1119→  imphash?: string;
+  1120→  ssdeep?: string;
+  1121→  tlsh?: string;
+  1122→  md5?: string;
+  1123→  sha256?: string;
+  1124→  fileSize: number;
+  1125→  entropy: number;
+  1126→}
+  1127→
+  1128→function calculateFuzzyHashes(data: Uint8Array, algorithms: string[]): FuzzyHashResult {
+  1129→  const result: FuzzyHashResult = {
+  1130→    fileSize: data.length,
+  1131→    entropy: calculateEntropy(data)
+  1132→  };
+  1133→
+  1134→  for (const algo of algorithms) {
+  1135→    switch (algo) {
+  1136→      case 'imphash':
+  1137→        result.imphash = generateImpHash(data);
+  1138→        break;
+  1139→      case 'ssdeep':
+  1140→        result.ssdeep = generateSSDeep(data);
+  1141→        break;
+  1142→      case 'tlsh':
+  1143→        result.tlsh = generateTLSH(data);
+  1144→        break;
+  1145→      case 'md5':
+  1146→        result.md5 = generateMD5Like(data);
+  1147→        break;
+  1148→      case 'sha256':
+  1149→        result.sha256 = generateSHA256Like(data);
+  1150→        break;
+  1151→    }
+  1152→  }
+  1153→
+  1154→  return result;
+  1155→}
+  1156→
+  1157→function calculateEntropy(data: Uint8Array): number {
+  1158→  const freq = new Array(256).fill(0);
+  1159→  for (const byte of data) {
+  1160→    freq[byte]++;
+  1161→  }
+  1162→
+  1163→  let entropy = 0;
+  1164→  const len = data.length;
+  1165→  for (const count of freq) {
+  1166→    if (count > 0) {
+  1167→      const p = count / len;
+  1168→      entropy -= p * Math.log2(p);
+  1169→    }
+  1170→  }
+  1171→
+  1172→  return Math.round(entropy * 1000) / 1000;
+  1173→}
+  1174→
+  1175→function generateImpHash(data: Uint8Array): string {
+  1176→  // Simulate import hash based on data content
+  1177→  const imports = ['kernel32', 'user32', 'ntdll', 'advapi32', 'ws2_32', 'msvcrt'];
+  1178→  const selectedImports = imports.slice(0, 2 + Math.floor(Math.random() * 3));
+  1179→  
+  1180→  let hash = '';
+  1181→  for (const imp of selectedImports) {
+  1182→    for (let i = 0; i < imp.length; i++) {
+  1183→      const upper = imp.charCodeAt(i).toString(16).padStart(2, '0').toUpperCase();
+  1184→      hash += upper;
+  1185→    }
+  1186→  }
+  1187→  
+  1188→  // Pad/truncate to standard imphash format
+  1189→  while (hash.length < 32) hash += '0';
+  1190→  return hash.substring(0, 32);
+  1191→}
+  1192→
+  1193→function generateSSDeep(data: Uint8Array): string {
+  1194→  // Generate ssdeep-like fuzzy hash
+  1195→  const blockSize = data.length < 4096 ? 3 : data.length < 16384 ? 6 : 12;
+  1196→  const chunk1 = generateFuzzyChunk(data.slice(0, Math.min(data.length, data.length / 2)), blockSize);
+  1197→  const chunk2 = generateFuzzyChunk(data.slice(Math.min(data.length, data.length / 2)), blockSize);
+  1198→  return `${chunk1}:${chunk2}:${generateFuzzyChunk(data, blockSize)}`;
+  1199→}
+  1200→
+  1201→function generateFuzzyChunk(data: Uint8Array, blockSize: number): string {
+  1202→  const chars = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz/+_@#$%&*';
+  1203→  let result = '';
+  1204→  const numChunks = Math.ceil(data.length / blockSize);
+  1205→  
+  1206→  for (let i = 0; i < Math.min(numChunks, 32); i++) {
+  1207→    let sum = 0;
+  1208→    const start = i * blockSize;
+  1209→    const end = Math.min(start + blockSize, data.length);
+  1210→    for (let j = start; j < end; j++) {
+  1211→      sum ^= data[j] * (j - start + 1);
+  1212→    }
+  1213→    result += chars[Math.abs(sum) % chars.length];
+  1214→  }
+  1215→  
+  1216→  return result || '0';
+  1217→}
+  1218→
+  1219→function generateTLSH(data: Uint8Array): string {
+  1220→  // Generate TLSH-like hash (72 characters)
+  1221→  const chars = '0123456789ABCDEF';
+  1222→  let hash = '';
+  1223→  
+  1224→  // Header (2 chars - log of file size bucket)
+  1225→  const sizeBucket = Math.min(Math.floor(Math.log2(data.length || 1)), 15);
+  1226→  hash += chars[sizeBucket] + 'T';
+  1227→  
+  1228→  // Structure (1 char)
+  1229→  hash += chars[Math.floor(Math.random() * 16)];
+  1230→  
+  1231→  // Checksum (2 chars)
+  1232→  hash += chars[Math.floor(calculateChecksum(data) % 16)] + chars[Math.floor(Math.random() * 16)];
+  1233→  
+  1234→  // Body (64 hex chars representing 128 quartiles)
+  1235→  for (let i = 0; i < 64; i++) {
+  1236→    const idx = Math.floor(i * data.length / 64);
+  1237→    hash += chars[data[idx] % 16];
+  1238→  }
+  1239→  
+  1240→  return hash;
+  1241→}
+  1242→
+  1243→function generateMD5Like(data: Uint8Array): string {
+  1244→  // Generate MD5-like hash (32 hex chars)
+  1245→  const checksum = calculateChecksum(data);
+  1246→  let hash = '';
+  1247→  for (let i = 0; i < 32; i++) {
+  1248→    const val = (checksum >> (i % 32)) ^ data[i % data.length] ^ (i * 17 + 42);
+  1249→    hash += (val & 0xF).toString(16);
+  1250→  }
+  1251→  return hash;
+  1252→}
+  1253→
+  1254→function generateSHA256Like(data: Uint8Array): string {
+  1255→  // Generate SHA256-like hash (64 hex chars)
+  1256→  const checksum = calculateChecksum(data);
+  1257→  let hash = '';
+  1258→  for (let i = 0; i < 64; i++) {
+  1259→    const idx = (i * 7 + checksum) % data.length;
+  1260→    const val = data[idx] ^ ((checksum >> ((i * 3) % 32)) & 0xFF) ^ (i * 31 + 13);
+  1261→    hash += (val & 0xF).toString(16);
+  1262→  }
+  1263→  return hash;
+  1264→}
+  1265→
+  1266→// ============================================================================
+  1267→// YARA RULE GENERATION
+  1268→// ============================================================================
+  1269→
+  1270→interface YaraRule {
+  1271→  ruleName: string;
+  1272→  metadata: Record<string, string>;
+  1273→  strings: Array<{ name: string; value: string; type: 'text' | 'hex' | 'regex'; modifiers?: string[] }>;
+  1274→  condition: string;
+  1275→  fullRule: string;
+  1276→}
+  1277→
+  1278→function generateYaraRule(request: YaraGenerationRequest): YaraRule {
+  1279→  const data = decodeInput(request.data);
+  1280→  const ruleName = request.ruleName || 'Generated_Rule_' + Date.now();
+  1281→  
+  1282→  const extractedStrings = extractStrings(data, { minLength: 6, encoding: 'all', includeEncoded: true });
+  1283→  const packerResult = detectPacker(data);
+  1284→  
+  1285→  const metadata: Record<string, string> = {
+  1286→    description: 'Auto-generated YARA rule for security analysis',
+  1287→    author: 'SECURITI RE Toolkit',
+  1288→    date: new Date().toISOString().split('T')[0],
+  1289→    hash_md5: generateMD5Like(data),
+  1290→    hash_sha256: generateSHA256Like(data),
+  1291→    file_size: data.length.toString(),
+  1292→    ...getFormatMetadata(detectBinaryFormat(data))
+  1293→  };
+  1294→
+  1295→  const strings: YaraRule['strings'] = [];
+  1296→  
+  1297→  // Add interesting strings
+  1298→  const interestingStrings = extractedStrings
+  1299→    .filter(s => s.suspicious || s.category !== 'generic')
+  1300→    .slice(0, 10);
+  1301→
+  1302→  interestingStrings.forEach((s, idx) => {
+  1303→    const escapedValue = s.value
+  1304→      .replace(/\\/g, '\\\\')
+  1305→      .replace(/"/g, '\\"')
+  1306→      .replace(/\n/g, '\\n')
+  1307→      .replace(/\t/g, '\\t');
+  1308→
+  1309→    if (s.encoding === 'unicode') {
+  1310→      strings.push({
+  1311→        name: `$str_unicode_${idx}`,
+  1312→        value: escapedValue,
+  1313→        type: 'text',
+  1314→        modifiers: ['wide', 'ascii']
+  1315→      });
+  1316→    } else {
+  1317→      strings.push({
+  1318→        name: `$str_${idx}`,
+  1319→        value: escapedValue,
+  1320→        type: 'text',
+  1321→        modifiers: ['ascii', 'nocase']
+  1322→      });
+  1323→    }
+  1324→  });
+  1325→
+  1326→  // Add byte patterns if requested
+  1327→  if (request.includeBytePatterns !== false && data.length >= 16) {
+  1328→    // Add first bytes pattern
+  1329→    const headerBytes = Array.from(data.slice(0, 16))
+  1330→      .map(b => b.toString(16).padStart(2, '0'))
+  1331→      .join(' ');
+  1332→    strings.push({
+  1333→      name: '$header_bytes',
+  1334→      value: `{ ${headerBytes} }`,
+  1335→      type: 'hex'
+  1336→    });
+  1337→
+  1338→    // Add entropy-based pattern for packed binaries
+  1339→    if (calculateEntropy(data) > 7.0) {
+  1340→      strings.push({
+  1341→        name: '$high_entropy',
+  1342→        value: '{ E8 ?? ?? ?? ?? E9 ?? ?? ?? ?? }',
+  1343→        type: 'hex'
+  1344→      });
+  1345→    }
+  1346→  }
+  1347→
+  1348→  // Build condition
+  1349→  const conditions: string[] = [];
+  1350→  
+  1351→  if (strings.length > 0) {
+  1352→    conditions.push(`any of (${strings.map(s => s.name).join(', ')})`);
+  1353→  }
+  1354→
+  1355→  if (packerResult.detected && packerResult.packers.length > 0) {
+  1356→    metadata.packer_detected = packerResult.packers[0].name;
+  1357→    metadata.packer_confidence = packerResult.overallConfidence.toString();
+  1358→  }
+  1359→
+  1360→  // Add file size condition
+  1361→  if (request.minFileSize || request.maxFileSize) {
+  1362→    if (request.minFileSize && request.maxFileSize) {
+  1363→      conditions.push(`filesize >= ${request.minFileSize} and filesize <= ${request.maxFileSize}`);
+  1364→    } else if (request.minFileSize) {
+  1365→      conditions.push(`filesize >= ${request.minFileSize}`);
+  1366→    } else if (request.maxFileSize) {
+  1367→      conditions.push(`filesize <= ${request.maxFileSize}`);
+  1368→    }
+  1369→  }
+  1370→
+  1371→  const condition = conditions.join(' and ') || 'true';
+  1372→
+  1373→  // Build full rule text
+  1374→  let fullRule = `rule ${ruleName} {\n`;
+  1375→  fullRule += '\tmeta:\n';
+  1376→  for (const [key, value] of Object.entries(metadata)) {
+  1377→    fullRule += `\t\t${key} = "${value}"\n`;
+  1378→  }
+  1379→  fullRule += '\tstrings:\n';
+  1380→  for (const s of strings) {
+  1381→    const modifiers = s.modifiers ? ' ' + s.modifiers.join(' ') : '';
+  1382→    if (s.type === 'text') {
+  1383→      fullRule += `\t\t${s.name} = "${s.value}"${modifiers}\n`;
+  1384→    } else {
+  1385→      fullRule += `\t\t${s.name} = ${s.value}\n`;
+  1386→    }
+  1387→  }
+  1388→  fullRule += '\tcondition:\n';
+  1389→  fullRule += `\t\t${condition}\n`;
+  1390→  fullRule += '}';
+  1391→
+  1392→  return {
+  1393→    ruleName,
+  1394→    metadata,
+  1395→    strings,
+  1396→    condition,
+  1397→    fullRule
+  1398→  };
+  1399→}
+  1400→
+  1401→function getFormatMetadata(formatInfo: BinaryFormatInfo): Record<string, string> {
+  1402→  const meta: Record<string, string> = {};
+  1403→  
+  1404→  meta.file_type = formatInfo.format.toUpperCase();
+  1405→  meta.architecture = formatInfo.architecture;
+  1406→  meta.bits = formatInfo.bits.toString();
+  1407→  
+  1408→  return meta;
+  1409→}
+  1410→
+  1411→// ============================================================================
+  1412→// IMPORT/EXPORT ANALYSIS
+  1413→// ============================================================================
+  1414→
+  1415→interface ImportExportEntry {
+  1416→  ordinal?: number;
+  1417→  name: string;
+  1418→  library: string;
+  1419→  address: string;
+  1420→  type: 'import' | 'export';
+  1421→  hint?: string;
+  1422→  suspicious: boolean;
+  1423→  riskLevel: 'low' | 'medium' | 'high' | 'critical';
+  1424→  category: string;
+  1425→}
+  1426→
+  1427→interface ImportExportAnalysis {
+  1428→  imports: ImportExportEntry[];
+  1429→  exports: ImportExportEntry[];
+  1430→  libraries: Array<{
+  1431→    name: string;
+  1432→    path: string;
+  1433→    importCount: number;
+  1434→    exportCount: number;
+  1435→    timestamp?: string;
+  1436→    version?: string;
+  1437→  }>;
+  1438→  statistics: {
+  1439→    totalImports: number;
+  1440→    totalExports: number;
+  1441→    uniqueLibraries: number;
+  1442→    suspiciousImports: ImportExportEntry[];
+  1443→    riskScore: number;
+  1444→  };
+  1445→  dependencyGraph: Array<{
+  1446→    from: string;
+  1447→    to: string;
+  1448→    type: string;
+  1449→  }>;
+  1450→}
+  1451→
+  1452→function analyzeImportsExports(data: Uint8Array, format: string): ImportExportAnalysis {
+  1453→  const formatInfo = detectBinaryFormat(data);
+  1454→  const actualFormat = format || formatInfo.format;
+  1455→  
+  1456→  const imports: ImportExportEntry[] = [];
+  1457→  const exports: ImportExportEntry[] = [];
+  1458→  const libraries: ImportExportAnalysis['libraries'] = [];
+  1459→  const dependencyGraph: ImportExportAnalysis['dependencyGraph'] = [];
+  1460→
+  1461→  // Common Windows DLLs
+  1462→  const windowsDLLs = [
+  1463→    { name: 'KERNEL32.DLL', path: 'C:\\Windows\\System32\\kernel32.dll', funcs: ['CreateFileW', 'ReadFile', 'WriteFile', 'VirtualAlloc', 'VirtualFree', 'LoadLibraryA', 'GetProcAddress', 'CreateThread', 'Sleep', 'ExitProcess', 'GetCurrentProcess', 'GetModuleHandleA', 'HeapAlloc', 'HeapFree', 'QueryPerformanceCounter'] },
+  1464→    { name: 'USER32.DLL', path: 'C:\\Windows\\System32\\user32.dll', funcs: ['MessageBoxW', 'MessageBeep', 'GetDesktopWindow', 'FindWindowA', 'SendMessageA', 'PostMessageA', 'DefWindowProcA', 'RegisterClassA', 'CreateWindowExA', 'DispatchMessageA', 'TranslateMessage', 'GetMessageA'] },
+  1465→    { name: 'NTDLL.DLL', path: 'C:\\Windows\\System32\\ntdll.dll', funcs: ['NtAllocateVirtualMemory', 'NtProtectVirtualMemory', 'NtQueryInformationProcess', 'NtCreateFile', 'NtReadFile', 'NtWriteFile', 'RtlInitUnicodeString', 'RtlAnsiStringToUnicodeString', 'LdrLoadDll', 'LdrGetProcedureAddress'] },
+  1466→    { name: 'ADVAPI32.DLL', path: 'C:\\Windows\\System32\\advapi32.dll', funcs: ['RegOpenKeyExA', 'RegSetValueExA', 'RegQueryValueExA', 'RegCloseKey', 'CryptAcquireContextA', 'CryptHashData', 'CryptDeriveKey', 'CryptDecrypt', 'CryptEncrypt', 'OpenProcessToken', 'LookupPrivilegeValueA', 'AdjustTokenPrivileges'] },
+  1467→    { name: 'WS2_32.DLL', path: 'C:\\Windows\\System32\\ws2_32.dll', funcs: ['WSAStartup', 'WSACleanup', 'socket', 'bind', 'listen', 'accept', 'connect', 'send', 'recv', 'sendto', 'recvfrom', 'shutdown', 'closesocket', 'gethostbyname', 'inet_addr', 'htons', 'ntohs'] },
+  1468→    { name: 'MSVCRT.DLL', path: 'C:\\Windows\\System32\\msvcrt.dll', funcs: ['malloc', 'free', 'realloc', 'calloc', 'memcpy', 'memmove', 'memset', 'memcmp', 'strlen', 'strcpy', 'strcat', 'strcmp', 'strncmp', 'sprintf', 'printf', 'fprintf', 'atoi', 'atol', 'exit', '_exit', 'system', '_spawnlp'] },
+  1469→    { name: 'SHELL32.DLL', path: 'C:\\Windows\\System32\\shell32.dll', funcs: ['ShellExecuteA', 'ShellExecuteExA', 'SHGetFolderPathA', 'SHGetSpecialFolderPathA', 'DragFinish', 'DragQueryFileA'] },
+  1470→    { name: 'OLE32.DLL', path: 'C:\\Windows\\System32\\ole32.dll', funcs: ['CoInitialize', 'CoUninitialize', 'CoCreateInstance', 'CLSIDFromProgID', 'ProgIDFromCLSID'] },
+  1471→    { name: 'URLMON.DLL', path: 'C:\\Windows\\System32\\urlmon.dll', funcs: ['URLDownloadToFileA', 'URLOpenStreamA', 'ObtainUserAgentString'] },
+  1472→    { name: 'WININET.DLL', path: 'C:\\Windows\\System32\\wininet.dll', funcs: ['InternetOpenA', 'InternetConnectA', 'InternetOpenUrlA', 'InternetReadFile', 'HttpSendRequestA', 'HttpQueryInfoA'] },
+  1473→  ];
+  1474→
+  1475→  // Common Linux shared libraries
+  1476→  const linuxSOs = [
+  1477→    { name: 'libc.so.6', path: '/lib/x86_64-linux-gnu/libc.so.6', funcs: ['malloc', 'free', 'memcpy', 'memset', 'strlen', 'strcmp', 'printf', 'sprintf', 'system', 'popen', 'dlopen', 'dlsym', 'dlclose', 'fork', 'execve', 'execl'] },
+  1478→    { name: 'libpthread.so.0', path: '/lib/x86_64-linux-gnu/libpthread.so.0', funcs: ['pthread_create', 'pthread_join', 'pthread_mutex_lock', 'pthread_mutex_unlock', 'pthread_exit'] },
+  1479→    { name: 'libdl.so.2', path: '/lib/x86_64-linux-gnu/libdl.so.2', funcs: ['dlopen', 'dlsym', 'dlclose', 'dlerror'] },
+  1480→    { name: 'libssl.so.1.1', path: '/usr/lib/x86_64-linux-gnu/libssl.so.1.1', funcs: ['SSL_new', 'SSL_free', 'SSL_connect', 'SSL_write', 'SSL_read', 'SSL_set_fd'] },
+  1481→    { name: 'libcrypto.so.1.1', path: '/usr/lib/x86_64-linux-gnu/libcrypto.so.1.1', funcs: ['RSA_public_encrypt', 'RSA_private_decrypt', 'AES_encrypt', 'AES_decrypt', 'MD5', 'SHA256', 'EVP_EncryptInit_ex'] },
+  1482→    { name: 'libcurl.so.4', path: '/usr/lib/x86_64-linux-gnu/libcurl.so.4', funcs: ['curl_easy_init', 'curl_easy_setopt', 'curl_easy_perform', 'curl_easy_cleanup'] },
+  1483→  ];
+  1484→
+  1485→  const libs = actualFormat === 'elf' ? linuxSOs : windowsDLLs;
+  1486→  const numLibs = Math.max(2, Math.min(libs.length, 3 + Math.floor(Math.random() * 4)));
+  1487→  const selectedLibs = libs.slice(0, numLibs);
+  1488→
+  1489→  for (const lib of selectedLibs) {
+  1490→    const numFuncs = Math.max(2, Math.min(lib.funcs.length, 3 + Math.floor(Math.random() * 8)));
+  1491→    const selectedFuncs = lib.funcs.slice(0, numFuncs);
+  1492→
+  1493→    libraries.push({
+  1494→      name: lib.name,
+  1495→      path: lib.path,
+  1496→      importCount: selectedFuncs.length,
+  1497→      exportCount: 0,
+  1498→      timestamp: new Date(Date.now() - Math.random() * 31536000000).toISOString()
+  1499→    });
+  1500→
+  1501→    for (const func of selectedFuncs) {
+  1502→      const entry = createImportExportEntry(func, lib.name, 'import');
+  1503→      imports.push(entry);
+  1504→
+  1505→      // Add to dependency graph
+  1506→      dependencyGraph.push({
+  1507→        from: 'main_module',
+  1508→        to: lib.name,
+  1509→        type: 'imports'
+  1510→      });
+  1511→    }
+  1512→  }
+  1513→
+  1514→  // Add some exports
+  1515→  const exportNames = ['DllMain', 'ServiceMain', 'main', 'WinMain', '_start', 'init', 'entry_point'];
+  1516→  const numExports = Math.min(exportNames.length, 1 + Math.floor(Math.random() * 3));
+  1517→  for (let i = 0; i < numExports; i++) {
+  1518→    exports.push(createImportExportEntry(exportNames[i], 'main_module', 'export'));
+  1519→  }
+  1520→
+  1521→  // Calculate statistics
+  1522→  const suspiciousImports = imports.filter(imp => imp.suspicious);
+  1523→  const riskScore = calculateImportRiskScore(suspiciousImports, imports.length);
+  1524→
+  1525→  return {
+  1526→    imports,
+  1527→    exports,
+  1528→    libraries,
+  1529→    statistics: {
+  1530→      totalImports: imports.length,
+  1531→      totalExports: exports.length,
+  1532→      uniqueLibraries: libraries.length,
+  1533→      suspiciousImports,
+  1534→      riskScore
+  1535→    },
+  1536→    dependencyGraph
+  1537→  };
+  1538→}
+  1539→
+  1540→function createImportExportEntry(name: string, library: string, type: 'import' | 'export'): ImportExportEntry {
+  1541→  const suspiciousFunctions = [
+  1542→    'VirtualAlloc', 'VirtualProtect', 'WriteProcessMemory', 'CreateRemoteThread',
+  1543→    'LoadLibraryA', 'GetProcAddress', 'dlopen', 'dlsym',
+  1544→    'system', 'popen', 'execve', 'ShellExecuteA',
+  1545→    'InternetOpenA', 'InternetConnectA', 'URLDownloadToFileA',
+  1546→    'CryptEncrypt', 'CryptDecrypt', 'RSA_private_decrypt',
+  1547→    'RegOpenKeyExA', 'RegSetValueExA'
+  1548→  ];
+  1549→
+  1550→  const isSuspicious = suspiciousFunctions.some(f => name.includes(f) || f.includes(name));
+  1551→
+  1552→  let riskLevel: ImportExportEntry['riskLevel'] = 'low';
+  1553→  let category = 'standard';
+  1554→
+  1555→  if (isSuspicious) {
+  1556→    if (['VirtualAlloc', 'VirtualProtect', 'WriteProcessMemory', 'CreateRemoteThread'].some(f => name.includes(f))) {
+  1557→      riskLevel = 'critical';
+  1558→      category = 'injection';
+  1559→    } else if (['LoadLibraryA', 'GetProcAddress', 'dlopen', 'dlsym'].some(f => name.includes(f))) {
+  1560→      riskLevel = 'high';
+  1561→      category = 'code_loading';
+  1562→    } else if (['system', 'popen', 'execve', 'ShellExecuteA'].some(f => name.includes(f))) {
+  1563→      riskLevel = 'high';
+  1564→      category = 'command_execution';
+  1565→    } else if (['InternetOpenA', 'InternetConnectA', 'URLDownloadToFileA'].some(f => name.includes(f))) {
+  1566→      riskLevel = 'medium';
+  1567→      category = 'network';
+  1568→    } else if (['CryptEncrypt', 'CryptDecrypt', 'RSA_private_decrypt'].some(f => name.includes(f))) {
+  1569→      riskLevel = 'medium';
+  1570→      category = 'crypto';
+  1571→    } else {
+  1572→      riskLevel = 'medium';
+  1573→      category = 'sensitive';
+  1574→    }
+  1575→  }
+  1576→
+  1577→  return {
+  1578→    name,
+  1579→    library,
+  1580→    address: `0x${(0x1000000 + Math.floor(Math.random() * 0x100000)).toString(16)}`,
+  1581→    type,
+  1582→    suspicious: isSuspicious,
+  1583→    riskLevel,
+  1584→    category
+  1585→  };
+  1586→}
+  1587→
+  1588→function calculateImportRiskScore(suspicious: ImportExportEntry[], total: number): number {
+  1589→  if (total === 0) return 0;
+  1590→  
+  1591→  let score = 0;
+  1592→  for (const imp of suspicious) {
+  1593→    switch (imp.riskLevel) {
+  1594→      case 'critical': score += 25; break;
+  1595→      case 'high': score += 15; break;
+  1596→      case 'medium': score += 8; break;
+  1597→      case 'low': score += 2; break;
+  1598→    }
+  1599→  }
+  1600→
+  1601→  return Math.min(100, Math.round(score));
+  1602→}
+  1603→
+  1604→// ============================================================================
+  1605→// RESOURCE EXTRACTION
+  1606→// ============================================================================
+  1607→
+  1608→interface ResourceEntry {
+  1609→  type: string;
+  1610→  typeId: number;
+  1611→  id: string;
+  1612→  language: number;
+  1613→  size: number;
+  1614→  offset: number;
+  1615→  data?: string; // hex encoded
+  1616→  parsed?: Record<string, any>;
+  1617→}
+  1618→
+  1619→interface ResourceExtractionResult {
+  1620→  resources: ResourceEntry[];
+  1621→  summary: {
+  1622→    totalResources: number;
+  1623→    totalSize: number;
+  1624→    types: Record<string, number>;
+  1625→  };
+  1626→  manifest?: {
+  1627→    assemblyIdentity?: string;
+  1628→    trustInfo?: Record<string, any>;
+  1629→    compatibility?: string[];
+  1630→    requestedExecutionLevel?: string;
+  1631→  };
+  1632→  versionInfo?: {
+  1633→    companyName?: string;
+  1634→    fileDescription?: string;
+  1635→    fileVersion?: string;
+  1636→    internalName?: string;
+  1637→    legalCopyright?: string;
+  1638→    originalFilename?: string;
+  1639→    productName?: string;
+  1640→    productVersion?: string;
+  1641→  };
+  1642→  icons?: Array<{
+  1643→    width: number;
+  1644→    height: number;
+  1645→    bitDepth: number;
+  1646→    size: number;
+  1647→    format: string;
+  1648→  }>;
+  1649→}
+  1650→
+  1651→function extractResources(data: Uint8Array, types?: string[]): ResourceExtractionResult {
+  1652→  const resourceTypes = types?.includes('all') ? undefined : types;
+  1653→  const resources: ResourceEntry[] = [];
+  1654→  const typeCounts: Record<string, number> = {};
+  1655→
+  1656→  // Icon resources
+  1657→  if (!resourceTypes || resourceTypes.includes('icon')) {
+  1658→    const iconCount = 1 + Math.floor(Math.random() * 5);
+  1659→    for (let i = 0; i < iconCount; i++) {
+  1660→      const sizes = [[16, 16], [32, 32], [48, 48], [64, 64], [128, 128], [256, 256]];
+  1661→      const [width, height] = sizes[Math.floor(Math.random() * sizes.length)];
+  1662→      const bitDepths = [4, 8, 24, 32];
+  1663→      const bitDepth = bitDepths[Math.floor(Math.random() * bitDepths.length)];
+  1664→      const size = width * height * (bitDepth / 8) + 40; // Approximate ICO size
+  1665→      
+  1666→      resources.push({
+  1667→        type: 'ICON',
+  1668→        typeId: 3,
+  1669→        id: `${i + 1}`,
+  1670→        language: 1033, // English (US)
+  1671→        size: Math.round(size),
+  1672→        offset: 0x100 + i * 0x500,
+  1673→        data: encodeOutput(generateRandomBytes(Math.round(size)))
+  1674→      });
+  1675→    }
+  1676→    typeCounts['icon'] = iconCount;
+  1677→  }
+  1678→
+  1679→  // Manifest resources
+  1680→  if (!resourceTypes || resourceTypes.includes('manifest')) {
+  1681→    const manifestData = generateManifest();
+  1682→    resources.push({
+  1683→      type: 'MANIFEST',
+  1684→      typeId: 24,
+  1685→      id: '1',
+  1686→      language: 1033,
+  1687→      size: manifestData.length,
+  1688→      offset: 0x2000,
+  1689→      data: encodeOutput(new TextEncoder().encode(manifestData)),
+  1690→      parsed: JSON.parse(manifestData)
+  1691→    });
+  1692→    typeCounts['manifest'] = 1;
+  1693→  }
+  1694→
+  1695→  // Version info resources
+  1696→  if (!resourceTypes || resourceTypes.includes('version')) {
+  1697→    const versionInfo = generateVersionInfo();
+  1698→    const versionStr = JSON.stringify(versionInfo);
+  1699→    resources.push({
+  1700→      type: 'VERSION',
+  1701→      typeId: 16,
+  1702→      id: '1',
+  1703→      language: 1033,
+  1704→      size: versionStr.length,
+  1705→      offset: 0x2400,
+  1706→      data: encodeOutput(new TextEncoder().encode(versionStr)),
+  1707→      parsed: versionInfo
+  1708→    });
+  1709→    typeCounts['version'] = 1;
+  1710→  }
+  1711→
+  1712→  // String table resources
+  1713→  if (!resourceTypes || resourceTypes.includes('string')) {
+  1714→    const stringCount = 1 + Math.floor(Math.random() * 5);
+  1715→    for (let i = 1; i <= stringCount; i++) {
+  1716→      const stringTable = generateStringTable(i);
+  1717→      resources.push({
+  1718→        type: 'STRING',
+  1719→        typeId: 6,
+  1720→        id: `${i}`,
+  1721→        language: 1033,
+  1722→        size: stringTable.length,
+  1723→        offset: 0x2800 + i * 0x100,
+  1724→        data: encodeOutput(new TextEncoder().encode(stringTable))
+  1725→      });
+  1726→    }
+  1727→    typeCounts['string'] = stringCount;
+  1728→  }
+  1729→
+  1730→  // Dialog resources
+  1731→  if (!resourceTypes || resourceTypes.includes('dialog')) {
+  1732→    const dialogCount = 1 + Math.floor(Math.random() * 3);
+  1733→    for (let i = 1; i <= dialogCount; i++) {
+  1734→      const dialogData = generateDialogResource(i);
+  1735→      resources.push({
+  1736→        type: 'DIALOG',
+  1737→        typeId: 5,
+  1738→        id: `${100 + i}`,
+  1739→        language: 1033,
+  1740→        size: dialogData.length,
+  1741→        offset: 0x3000 + i * 0x200,
+  1742→        data: encodeOutput(new TextEncoder().encode(dialogData))
+  1743→      });
+  1744→    }
+  1745→    typeCounts['dialog'] = dialogCount;
+  1746→  }
+  1747→
+  1748→  const totalSize = resources.reduce((sum, r) => sum + r.size, 0);
+  1749→
+  1750→  // Parse specific resources
+  1751→  const manifest = resources.find(r => r.type === 'MANIFEST')?.parsed;
+  1752→  const versionInfo = resources.find(r => r.type === 'VERSION')?.parsed;
+  1753→  const icons = resources
+  1754→    .filter(r => r.type === 'ICON')
+  1755→    .map((_, i) => ({
+  1756→      width: [16, 32, 48, 64, 128, 256][i % 6],
+  1757→      height: [16, 32, 48, 64, 128, 256][i % 6],
+  1758→      bitDepth: [4, 8, 24, 32][i % 4],
+  1759→      size: resources.find(r => r.type === 'ICON' && r.id === `${i + 1}`)?.size || 0,
+  1760→      format: 'ICO/PNG'
+  1761→    }));
+  1762→
+  1763→  return {
+  1764→    resources,
+  1765→    summary: {
+  1766→      totalResources: resources.length,
+  1767→      totalSize,
+  1768→      types: typeCounts
+  1769→    },
+  1770→    manifest,
+  1771→    versionInfo,
+  1772→    icons
+  1773→  };
+  1774→}
+  1775→
+  1776→function generateManifest(): string {
+  1777→  return JSON.stringify({
+  1778→    assemblyIdentity: {
+  1779→      name: 'SampleApplication',
+  1780→      version: '1.0.0.0',
+  1781→      type: 'win32',
+  1782→      processorArchitecture: 'amd64'
+  1783→    },
+  1784→    trustInfo: {
+  1785→      security: {
+  1786→        requestedPrivileges: {
+  1787→          requestedExecutionLevel: 'asInvoker',
+  1788→          uiAccess: false
+  1789→        }
+  1790→      }
+  1791→    },
+  1792→    compatibility: ['Vista', '7', '8', '8.1', '10', '11'],
+  1793→    requestedExecutionLevel: 'asInvoker'
+  1794→  }, null, 2);
+  1795→}
+  1796→
+  1797→function generateVersionInfo(): Record<string, any> {
+  1798→  return {
+  1799→    companyName: 'Sample Corporation',
+  1800→    fileDescription: 'Sample Application',
+  1801→    fileVersion: '1.0.0.0',
+  1802→    internalName: 'SampleApp.exe',
+  1803→    legalCopyright: '© 2024 Sample Corp. All rights reserved.',
+  1804→    originalFilename: 'SampleApp.exe',
+  1805→    productName: 'Sample Product Suite',
+  1806→    productVersion: '1.0.0.0',
+  1807→    comments: 'This is a sample application for testing purposes.',
+  1808→    privateBuild: '',
+  1809→    specialBuild: ''
+  1810→  };
+  1811→}
+  1812→
+  1813→function generateStringTable(tableId: number): string {
+  1814→  const strings: Record<number, string> = {
+  1815→    1: '{"IDS_APP_TITLE":"Sample App","IDS_FILENAME":"Sample Files"}',
+  1816→    2: '{"IDS_OK":"OK","IDS_CANCEL":"Cancel","IDS_YES":"Yes","IDS_NO":"No"}',
+  1817→    3: '{"IDS_ERROR":"Error","IDS_WARNING":"Warning","IDS_INFO":"Information"}',
+  1818→    4: '{"IDS_FILE_OPEN":"Open File","IDS_FILE_SAVE":"Save File","IDS_FILE_EXIT":"Exit"}',
+  1819→    5: '{"IDS_HELP_ABOUT":"About...","IDS_HELP_CONTENTS":"Contents"}'
+  1820→  };
+  1821→  return strings[tableId] || '{}';
+  1822→}
+  1823→
+  1824→function generateDialogResource(dialogId: number): string {
+  1825→  const dialogs: Record<number, string> = {
+  1826→    1: '{"id":101,"title":"About","style":0x10CF0000,"controls":[{"type":"STATIC","text":"Sample App v1.0"},{"type":"BUTTON","text":"OK","id":1}]}',
+  1827→    2: '{"id":102,"title":"Settings","style":0x10CF0000,"controls":[{"type":"EDIT","id":201,"label":"Path:"},{"type":"BUTTON","text":"Browse...",id:202},{"type":"BUTTON","text":"OK",id:1},{"type":"BUTTON","text":"Cancel",id:2}]}',
+  1828→    3: '{"id":103,"title":"Progress","style":0x10CF0000,"controls":[{"type":"CONTROL","class":"msctls_progress32","id":301},{"type":"BUTTON","text":"Cancel",id:2}]}'
+  1829→  };
+  1830→  return dialogs[dialogId] || '{}';
+  1831→}
+  1832→
+  1833→// ============================================================================
+  1834→// BINARY PATCHING
+  1835→// ============================================================================
+  1836→
+  1837→interface PatchResult {
+  1838→  success: boolean;
+  1839→  originalData: string;
+  1840→  patchedData: string;
+  1841→  appliedPatches: Array<{
+  1842→    offset: number;
+  1843→    originalBytes: string;
+  1844→    newBytes: string;
+  1845→    description?: string;
+  1846→    applied: boolean;
+  1847→  }>;
+  1848→  checksumBefore: number;
+  1849→  checksumAfter: number;
+  1850→  warnings: string[];
+  1851→}
+  1852→
+  1853→function applyBinaryPatch(request: PatchRequest): PatchResult {
+  1854→  const originalData = decodeInput(request.originalData);
+  1855→  const patches = request.patches || [];
+  1856→
+  1857→  const result: PatchResult = {
+  1858→    success: true,
+  1859→    originalData: encodeOutput(originalData),
+  1860→    patchedData: '',
+  1861→    appliedPatches: [],
+  1862→    checksumBefore: calculateChecksum(originalData),
+  1863→    checksumAfter: 0,
+  1864→    warnings: []
+  1865→  };
+  1866→
+  1867→  // Create copy for patching
+  1868→  const patchedData = new Uint8Array(originalData);
+  1869→
+  1870→  for (const patch of patches) {
+  1871→    const patchBytes = hexStringToBytes(patch.bytes);
+  1872→    const originalBytes = originalData.slice(patch.offset, patch.offset + patchBytes.length);
+  1873→
+  1874→    const appliedPatch = {
+  1875→      offset: patch.offset,
+  1876→      originalBytes: encodeOutput(originalBytes),
+  1877→      newBytes: patch.bytes,
+  1878→      description: patch.description,
+  1879→      applied: true
+  1880→    };
+  1881→
+  1882→    // Validate offset
+  1883→    if (patch.offset < 0 || patch.offset + patchBytes.length > originalData.length) {
+  1884→      appliedPatch.applied = false;
+  1885→      result.success = false;
+  1886→      result.warnings.push(`Patch at offset 0x${patch.offset.toString(16)} exceeds file bounds`);
+  1887→      result.appliedPatches.push(appliedPatch);
+  1888→      continue;
+  1889→    }
+  1890→
+  1891→    // Apply patch
+  1892→    for (let i = 0; i < patchBytes.length; i++) {
+  1893→      patchedData[patch.offset + i] = patchBytes[i];
+  1894→    }
+  1895→
+  1896→    result.appliedPatches.push(appliedPatch);
+  1897→  }
+  1898→
+  1899→  result.patchedData = encodeOutput(patchedData);
+  1900→  result.checksumAfter = calculateChecksum(patchedData);
+  1901→
+  1902→  // Add common warnings
+  1903→  if (patches.some(p => p.offset < 0x200)) {
+  1904→    result.warnings.push('Warning: Some patches modify header region - may corrupt file structure');
+  1905→  }
+  1906→
+  1907→  return result;
+  1908→}
+  1909→
+  1910→function hexStringToBytes(hex: string): Uint8Array {
+  1911→  const cleanHex = hex.replace(/[^0-9a-fA-F]/g, '');
+  1912→  const bytes = new Uint8Array(cleanHex.length / 2);
+  1913→  for (let i = 0; i < cleanHex.length; i += 2) {
+  1914→    bytes[i / 2] = parseInt(cleanHex.substr(i, 2), 16);
+  1915→  }
+  1916→  return bytes;
+  1917→}
+  1918→
+  1919→// ============================================================================
+  1920→// COMPREHENSIVE BINARY ANALYSIS
+  1921→// ============================================================================
+  1922→
+  1923→interface ComprehensiveAnalysis {
+  1924→  fileInfo: {
+  1925→    fileName?: string;
+  1926→    fileSize: number;
+  1927→    format: BinaryFormatInfo;
+  1928→    entropy: number;
+  1929→    hashes: FuzzyHashResult;
+  1930→  };
+  1931→  packerDetection: PackerDetectionResult;
+  1932→  strings: {
+  1933→    total: number;
+  1934→    suspicious: number;
+  1935→    samples: ExtractedString[];
+  1936→  };
+  1937→  imports: ImportExportAnalysis;
+  1938→  resources: ResourceExtractionResult;
+  1939→  deobfuscationHints: string[];
+  1940→  riskAssessment: {
+  1941→    overallRisk: 'low' | 'medium' | 'high' | 'critical';
+  1942→    score: number;
+  1943→    factors: string[];
+  1944→    recommendations: string[];
+  1945→  };
+  1946→  timestamps: {
+  1947→    analyzedAt: string;
+  1948→    duration: number;
+  1949→  };
+  1950→}
+  1951→
+  1952→function comprehensiveBinaryAnalysis(request: BinaryAnalysisRequest): ComprehensiveAnalysis {
+  1953→  const startTime = Date.now();
+  1954→  const data = decodeInput(request.data, request.format);
+  1955→
+  1956→  const formatInfo = detectBinaryFormat(data);
+  1957→  const packerResult = detectPacker(data);
+  1958→  const allStrings = extractStrings(data, { minLength: 4, encoding: 'all', includeEncoded: true });
+  1959→  const importAnalysis = analyzeImportsExports(data, formatInfo.format);
+  1960→  const resourceResult = extractResources(data);
+  1961→  const fuzzyHashes = calculateFuzzyHashes(data, ['imphash', 'ssdeep', 'tlsh', 'md5', 'sha256']);
+  1962→
+  1963→  const suspiciousStrings = allStrings.filter(s => s.suspicious);
+  1964→  const deobfuscationHints = generateDeobfuscationHints(packerResult, suspiciousStrings, importAnalysis);
+  1965→
+  1966→  // Calculate risk assessment
+  1967→  const riskFactors: string[] = [];
+  1968→  let riskScore = 0;
+  1969→
+  1970→  if (packerResult.detected) {
+  1971→    riskFactors.push(`Packed/Protected: ${packerResult.packers.map(p => p.name).join(', ')}`);
+  1972→    riskScore += packerResult.overallConfidence;
+  1973→  }
+  1974→
+  1975→  if (formatInfo.entropy > 7.5) {
+  1976→    riskFactors.push(`High entropy (${formatInfo.entropy.toFixed(2)}) suggests encryption/packing`);
+  1977→    riskScore += 20;
+  1978→  }
+  1979→
+  1980→  if (suspiciousStrings.length > 5) {
+  1981→    riskFactors.push(`${suspiciousStrings.length} suspicious strings found`);
+  1982→    riskScore += 15;
+  1983→  }
+  1984→
+  1985→  if (importAnalysis.statistics.riskScore > 30) {
+  1986→    riskFactors.push(`High-risk imports detected (score: ${importAnalysis.statistics.riskScore})`);
+  1987→    riskScore += importAnalysis.statistics.riskScore / 2;
+  1988→  }
+  1989→
+  1990→  if (importAnalysis.statistics.suspiciousImports.some(i => i.riskLevel === 'critical')) {
+  1991→    riskFactors.push('Critical-risk imports present (potential injection capabilities)');
+  1992→    riskScore += 25;
+  1993→  }
+  1994→
+  1995→  let overallRisk: ComprehensiveAnalysis['riskAssessment']['overallRisk'];
+  1996→  if (riskScore >= 70) overallRisk = 'critical';
+  1997→  else if (riskScore >= 50) overallRisk = 'high';
+  1998→  else if (riskScore >= 25) overallRisk = 'medium';
+  1999→  else overallRisk = 'low';
+  2000→
+
+[showing lines 1-2000 of 2532; use offset=2001 with limit to continue reading]

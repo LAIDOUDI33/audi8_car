@@ -1,0 +1,2002 @@
+     1→/**
+     2→ * Active Directory Attack Suite
+     3→ * Comprehensive AD Security Assessment Tool for Authorized Penetration Testing
+     4→ * 
+     5→ * WARNING: This tool is designed for authorized security audits and penetration testing only.
+     6→ * Unauthorized use is illegal and unethical.
+     7→ * 
+     8→ * Port: 3098
+     9→ */
+    10→
+    11→import { serve } from "bun";
+    12→
+    13→const PORT = 3098;
+    14→
+    15→// ============================================================================
+    16→// Types & Interfaces
+    17→// ============================================================================
+    18→
+    19→interface ApiResponse<T = unknown> {
+    20→  success: boolean;
+    21→  data: T;
+    22→  timestamp: string;
+    23→  executionTime: number;
+    24→}
+    25→
+    26→interface Finding {
+    27→  id: string;
+    28→  severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
+    29→  title: string;
+    30→  description: string;
+    31→  evidence?: string;
+    32→  remediation: string;
+    33→  references?: string[];
+    34→  cve?: string;
+    35→  cvss?: number;
+    36→}
+    37→
+    38→interface UserAccount {
+    39→  samAccountName: string;
+    40→  distinguishedName: string;
+    41→  objectSid: string;
+    42→  servicePrincipalName?: string;
+    43→  userAccountControl: number;
+    44→  pwdLastSet: Date;
+    45→  lastLogon: Date;
+    46→  description?: string;
+    47→  adminCount: number;
+    48→  dontRequirePreAuth: boolean;
+    49→  enabled: boolean;
+    50→}
+    51→
+    52→interface Group {
+    53→  name: string;
+    54→  distinguishedName: string;
+    55→  objectSid: string;
+    56→  memberCount: number;
+    57→  description?: string;
+    58→  members: string[];
+    59→}
+    60→
+    61→interface OrganizationalUnit {
+    62→  name: string;
+    63→  distinguishedName: string;
+    64→  gplink?: string;
+    65→  protectedFromAccidentalDeletion: boolean;
+    66→  childObjects: number;
+    67→}
+    68→
+    69→interface GroupPolicyObject {
+    70→  name: string;
+    71→  displayName: string;
+    72→  distinguishedName: string;
+    73→  gPCFileSysPath: string;
+    74→  versionNumber: number;
+    75→  isDisabled: boolean;
+    76→  appliedTo: string[];
+    77→}
+    78→
+    79→interface KerberoastResult {
+    80→  targetUsers: KerberoastTarget[];
+    81→  totalFound: number;
+    82→  vulnerableUsers: number;
+    83→  crackingSimulation: CrackingResult[];
+    84→}
+    85→
+    86→interface KerberoastTarget {
+    87→  user: UserAccount;
+    88→  spn: string;
+    89→  ticketInfo: TicketInfo;
+    90→  riskScore: number;
+    91→}
+    92→
+    93→interface TicketInfo {
+    94→  ticketType: string;
+    95→  encryptionType: string;
+    96→  startTime: Date;
+    97→  endTime: Date;
+    98→  renewUntil: Date;
+    99→  flags: string[];
+   100→}
+   101→
+   102→interface CrackingResult {
+   103→  user: string;
+   104→  hash: string;
+   105→  cracked: boolean;
+   106→  password?: string;
+   107→  crackTime: string;
+   108→  algorithm: string;
+   109→}
+   110→
+   111→interface ASREPResult {
+   112→  vulnerableUsers: ASREPTarget[];
+   113→  totalScanned: number;
+   114→  recommendations: string[];
+   115→}
+   116→
+   117→interface ASREPTarget {
+   118→  user: UserAccount;
+   119→  asRepHash: string;
+   120→  crackability: 'high' | 'medium' | 'low';
+   121→  estimatedCrackTime: string;
+   122→}
+   123→
+   124→interface BloodHoundData {
+   125→  nodes: BHNode[];
+   126→  edges: BHEdge[];
+   127→  attackPaths: AttackPath[];
+   128→  statistics: BHStatistics;
+   129→}
+   130→
+   131→interface BHNode {
+   132→  id: string;
+   133→  type: 'User' | 'Computer' | 'Group' | 'OU' | 'GPO' | 'Domain';
+   134→  label: string;
+   135→  properties: Record<string, unknown>;
+   136→  highvalue: boolean;
+   137→  owned: boolean;
+   138→}
+   139→
+   140→interface BHEdge {
+   141→  source: string;
+   142→  target: string;
+   143→  type: string;
+   144→  properties: Record<string, unknown>;
+   145→}
+   146→
+   147→interface AttackPath {
+   148→  id: string;
+   149→  startNode: string;
+   150→  endNode: string;
+   151→  path: PathStep[];
+   152→  technique: string;
+   153→  riskScore: number;
+   154→  exploitability: 'easy' | 'moderate' | 'difficult';
+   155→}
+   156→
+   157→interface PathStep {
+   158→  nodeId: string;
+   159→  nodeLabel: string;
+   160→  edgeType: string;
+   161→  technique: string;
+   162→  description: string;
+   163→}
+   164→
+   165→interface BHStatistics {
+   166→  totalNodes: number;
+   167→  totalEdges: number;
+   168→  attackPaths: number;
+   169→  criticalPaths: number;
+   170→  shortestPathToDA: number;
+   171→  usersWithAdminRights: number;
+   172→  exposedCredentials: number;
+   173→}
+   174→
+   175→interface DCSyncResult {
+   176→  replicationRights: ReplicationRight[];
+   177→  vulnerableAccounts: VulnerableDCSyncAccount[];
+   178→  simulationResults: DCSyncSimulation[];
+   179→  recommendations: string[];
+   180→}
+   181→
+   182→interface ReplicationRight {
+   183→  principal: string;
+   184→  hasReplicationRights: boolean;
+   185→  extendedRights: string[];
+   186→  inherited: boolean;
+   187→}
+   188→
+   189→interface VulnerableDCSyncAccount {
+   190→  account: string;
+   191→  objectType: string;
+   192→  hasDSReplication: boolean;
+   193→  hasGetChanges: boolean;
+   194→  hasGetChangesAll: boolean;
+   195→  riskLevel: 'critical' | 'high' | 'medium' | 'low';
+   196→}
+   197→
+   198→interface DCSyncSimulation {
+   199→  targetAccount: string;
+   200→  simulated: boolean;
+   201→  dataExfiltrated: ExfilData[];
+   202→  detectionRisk: 'high' | 'medium' | 'low';
+   203→}
+   204→
+   205→interface ExfilData {
+   206→  dataType: string;
+   207→  count: number;
+   208→  sensitive: boolean;
+   209→}
+   210→
+   211→interface GoldenTicketResult {
+   212→  generated: boolean;
+   213→  ticket: GoldenTicket;
+   214→  validation: TicketValidation;
+   215→  usageScenarios: UsageScenario[];
+   216→  detectionMethods: DetectionMethod[];
+   217→}
+   218→
+   219→interface GoldenTicket {
+   220→  domain: string;
+   221→  sid: string;
+   222→  krbtgtHash: string;
+   223→  user: string;
+   224→  groups: number[];
+   225→  startTime: Date;
+   226→  endTime: Date;
+   227→  ticketFlags: string[];
+   228→}
+   229→
+   230→interface TicketValidation {
+   231→  isValid: boolean;
+   232→  validFor: string;
+   233→  canAccessResources: string[];
+   234→  privileges: string[];
+   235→}
+   236→
+   237→interface UsageScenario {
+   238→  scenario: string;
+   239→  description: string;
+   240→  resourcesAccessible: string[];
+   241→}
+   242→
+   243→interface DetectionMethod {
+   244→  method: string;
+   245→  effectiveness: 'high' | 'medium' | 'low';
+   246→  indicators: string[];
+   247→}
+   248→
+   249→interface SilverTicketResult {
+   250→  generated: boolean;
+   251→  tickets: SilverTicket[];
+   252→  serviceAnalysis: ServiceAnalysis[];
+   253→  recommendations: string[];
+   254→}
+   255→
+   256→interface SilverTicket {
+   257→  service: string;
+   258→  serviceName: string;
+   259→  serviceHash: string;
+   260→  targetSPN: string;
+   261→  user: string;
+   262→  startTime: Date;
+   263→  endTime: Date;
+   264→  accessibleResources: string[];
+   265→}
+   266→
+   267→interface ServiceAnalysis {
+   268→  service: string;
+   269→  accountName: string;
+   270→  hasWeakPassword: boolean;
+   271→  kerberosEncryption: string;
+   272→  vulnerabilityScore: number;
+   273→}
+   274→
+   275→interface SkeletonKeyResult {
+   276→  detected: boolean;
+   277→  patchStatus: PatchStatus;
+   278→  authenticationTest: AuthTestResult;
+   279→  indicators: Indicator[];
+   280→  remediationSteps: string[];
+   281→}
+   282→
+   283→interface PatchStatus {
+   284→  isPatched: boolean;
+   285→  patchedVersion?: string;
+   286→  currentVersion: string;
+   287→  lastPatchDate?: Date;
+   288→}
+   289→
+   290→interface AuthTestResult {
+   291→  skeletonKeyUsed: string;
+   292→  normalAuth: boolean;
+   293→  skeletonKeyAuth: boolean;
+   294→  bypassSuccessful: boolean;
+   295→}
+   296→
+   297→interface Indicator {
+   298→  name: string;
+   299→  detected: boolean;
+   300→  value?: string;
+   301→  expected?: string;
+   302→}
+   303→
+   304→interface DSRMResult {
+   305→  dsrmAccount: DSRAccount;
+   306→  persistenceDetected: boolean;
+   307→  configuration: DSRMConfiguration;
+   308→  localLogonStatus: LocalLogonStatus;
+   309→  recommendations: string[];
+   310→}
+   311→
+   312→interface DSRAccount {
+   313→  name: string;
+   314→  enabled: boolean;
+   315→  pwdLastSet: Date;
+   316→  lastLogon: Date;
+   317→  description: string;
+   318→}
+   319→
+   320→interface DSRMConfiguration {
+   321→  dsrmAdminLogonBehavior: number;
+   322→  localAccountAndFilter: string;
+   323→  isSecure: boolean;
+   324→}
+   325→
+   326→interface LocalLogonStatus {
+   327→  allowed: boolean;
+   328→  method: string;
+   329→  registryValue: number;
+   330→}
+   331→
+   332→interface DelegationResult {
+   333→  constrainedDelegation: DelegationConfig[];
+   334→  unconstrainedDelegation: DelegationConfig[];
+   335→  resourceBasedDelegation: DelegationConfig[];
+   336→  attackVectors: DelegationAttackVector[];
+   337→  recommendations: string[];
+   338→}
+   339→
+   340→interface DelegationConfig {
+   341→  account: string;
+   342→  accountType: string;
+   343→  protocolTransitions: boolean;
+   344→  delegatedServices: string[];
+   345→  privileged: boolean;
+   346→  riskScore: number;
+   347→}
+   348→
+   349→interface DelegationAttackVector {
+   350→  type: string;
+   351→  source: string;
+   352→  target: string;
+   353→  impact: string;
+   354→  exploitationDifficulty: 'easy' | 'moderate' | 'hard';
+   355→  prerequisites: string[];
+   356→}
+   357→
+   358→interface ACLAuditResult {
+   359→  aclEntries: ACLEntry[];
+   360→  backdoors: ACLBackdoor[];
+   361→  riskyPermissions: RiskyPermission[];
+   362→  inheritanceIssues: InheritanceIssue[];
+   363→  summary: ACLSummary;
+   364→}
+   365→
+   366→interface ACLEntry {
+   367→  object: string;
+   368→  principal: string;
+   369→  accessMask: string;
+   370→  accessType: string;
+   371→  aceType: string;
+   372→  inherited: boolean;
+   373→  risky: boolean;
+   374→}
+   375→
+   376→interface ACLBackdoor {
+   377→  id: string;
+   378→  location: string;
+   379→  backdoorType: string;
+   380→  maliciousPrincipal: string;
+   381→  permissionGranted: string;
+   382→  detectionConfidence: 'high' | 'medium' | 'low';
+   383→  evidence: string;
+   384→}
+   385→
+   386→interface RiskyPermission {
+   387→  object: string;
+   388→  principal: string;
+   389→  permission: string;
+   390→  reason: string;
+   391→  severity: 'critical' | 'high' | 'medium' | 'low';
+   392→}
+   393→
+   394→interface InheritanceIssue {
+   395→  object: string;
+   396→  issue: string;
+   397→  impact: string;
+   398→  recommendation: string;
+   399→}
+   400→
+   401→interface ACLSummary {
+   402→  totalACLsAudited: number;
+   403→  backdoorsFound: number;
+   404→  riskyPermissions: number;
+   405→  inheritanceIssues: number;
+   406→  criticalFindings: number;
+   407→  highFindings: number;
+   408→}
+   409→
+   410→interface TrustResult {
+   411→  trusts: TrustRelationship[];
+   412→  trustMaps: TrustMap[];
+   413→  attackPaths: TrustAttackPath[];
+   414→  recommendations: string[];
+   415→}
+   416→
+   417→interface TrustRelationship {
+   418→  trustedDomain: string;
+   419→  trustingDomain: string;
+   420→  trustType: 'parent-child' | 'root' | 'external' | 'forest';
+   421→  trustDirection: 'bidirectional' | 'inbound' | 'outbound';
+   422→  trustAttributes: string[];
+   423→  transitive: boolean;
+   424→  sidFiltering: boolean;
+   425→  selectiveAuthentication: boolean;
+   426→  tgtDelegation: boolean;
+   427→}
+   428→
+   429→interface TrustMap {
+   430→  sourceDomain: string;
+   431→  targetDomains: string[];
+   432→  trustPath: string[];
+   433→}
+   434→
+   435→interface TrustAttackPath {
+   436→  id: string;
+   437→  sourceDomain: string;
+   438→  targetDomain: string;
+   439→  path: string[];
+   440→  technique: string;
+   441→  privilegeEscalation: boolean;
+   442→  difficulty: 'easy' | 'medium' | 'hard';
+   443→}
+   444→
+   445→interface CVEResult {
+   446→  cves: CVEFinding[];
+   447→  affectedSystems: AffectedSystem[];
+   448→  summary: CVESummary;
+   449→  recommendations: string[];
+   450→}
+   451→
+   452→interface CVEFinding {
+   453→  cveId: string;
+   454→  title: string;
+   455→  severity: 'critical' | 'high' | 'medium' | 'low';
+   456→  cvss: number;
+   457→  description: string;
+   458→  affectedComponent: string;
+   459→  patchAvailable: boolean;
+   460→  patchVersion?: string;
+   461→  exploitationStatus: 'active' | 'poc' | 'theoretical' | 'none';
+   462→  mitreTechnique: string;
+   463→  detectionMethods: string[];
+   464→  remediation: string;
+   465→  references: string[];
+   466→}
+   467→
+   468→interface AffectedSystem {
+   469→  hostname: string;
+   470→  role: string;
+   471→  osVersion: string;
+   472→  vulnerableCVEs: string[];
+   473→  patchLevel: string;
+   474→  riskScore: number;
+   475→}
+   476→
+   477→interface CVESummary {
+   478→  totalCVEs: number;
+   479→  criticalCount: number;
+   480→  highCount: number;
+   481→  mediumCount: number;
+   482→  lowCount: number;
+   483→  exploitableCount: number;
+   484→  patchedCount: number;
+   485→  unpatchedCount: number;
+   486→}
+   487→
+   488→// ============================================================================
+   489→// Mock Data Generators
+   490→// ============================================================================
+   491→
+   492→function generateMockUsers(): UserAccount[] {
+   493→  return [
+   494→    {
+   495→      samAccountName: 'Administrator',
+   496→      distinguishedName: 'CN=Administrator,CN=Users,DC=corp,DC=local',
+   497→      objectSid: 'S-1-5-21-2821234196-3149479-2424685110-500',
+   498→      userAccountControl: 512,
+   499→      pwdLastSet: new Date('2024-01-15'),
+   500→      lastLogon: new Date('2024-12-01'),
+   501→      adminCount: 1,
+   502→      dontRequirePreAuth: false,
+   503→      enabled: true
+   504→    },
+   505→    {
+   506→      samAccountName: 'krbtgt',
+   507→      distinguishedName: 'CN=krbtgt,CN=Users,DC=corp,DC=local',
+   508→      objectSid: 'S-1-5-21-2821234196-3149479-2424685110-502',
+   509→      userAccountControl: 0x202,
+   510→      pwdLastSet: new Date('2020-03-15'),
+   511→      lastLogon: new Date('2020-03-15'),
+   512→      description: 'Key Distribution Center Service Account',
+   513→      adminCount: 1,
+   514→      dontRequirePreAuth: false,
+   515→      enabled: false
+   516→    },
+   517→    {
+   518→      samAccountName: 'sqlservice',
+   519→      distinguishedName: 'CN=SQL Service,OU=Service Accounts,DC=corp,DC=local',
+   520→      objectSid: 'S-1-5-21-2821234196-3149479-2424685110-1107',
+   521→      servicePrincipalName: 'MSSQLSvc/sqlserver.corp.local:1433',
+   522→      userAccountControl: 0x1020,
+   523→      pwdLastSet: new Date('2023-06-20'),
+   524→      lastLogon: new Date('2024-11-28'),
+   525→      description: 'SQL Server Service Account',
+   526→      adminCount: 0,
+   527→      dontRequirePreAuth: false,
+   528→      enabled: true
+   529→    },
+   530→    {
+   531→      samAccountName: 'web_svc',
+   532→      distinguishedName: 'CN=Web Service,OU=Service Accounts,DC=corp,DC=local',
+   533→      objectSid: 'S-1-5-21-2821234196-3149479-2424685110-1108',
+   534→      servicePrincipalName: 'HTTP/web.corp.local',
+   535→      userAccountControl: 0x1020,
+   536→      pwdLastSet: new Date('2023-08-10'),
+   537→      lastLogon: new Date('2024-12-05'),
+   538→      description: 'IIS Web Service Account',
+   539→      adminCount: 0,
+   540→      dontRequirePreAuth: false,
+   541→      enabled: true
+   542→    },
+   543→    {
+   544→      samAccountName: 'exch_svcs',
+   545→      distinguishedName: 'CN=Exchange Services,OU=Service Accounts,DC=corp,DC=local',
+   546→      objectSid: 'S-1-5-21-2821234196-3149479-2424685110-1109',
+   547→      servicePrincipalName: 'exchangeMDB/EXCHANGE2019.corp.local',
+   548→      userAccountControl: 0x1020,
+   549→      pwdLastSet: new Date('2022-11-05'),
+   550→      lastLogon: new Date('2024-12-06'),
+   551→      description: 'Exchange Server Mailbox Database Service',
+   552→      adminCount: 0,
+   553→      dontRequirePreAuth: false,
+   554→      enabled: true
+   555→    },
+   556→    {
+   557→      samAccountName: 'backup_svc',
+   558→      distinguishedName: 'CN=Backup Service,OU=Service Accounts,DC=corp,DC=local',
+   559→      objectSid: 'S-1-5-21-2821234196-3149479-2424685110-1110',
+   560→      servicePrincipalName: 'VSS/backupserver.corp.local',
+   561→      userAccountControl: 0x1020,
+   562→      pwdLastSet: new Date('2021-04-18'),
+   563→      lastLogon: new Date('2024-11-30'),
+   564→      description: 'VSS Backup Service Account - WEAK PASSWORD DETECTED',
+   565→      adminCount: 0,
+   566→      dontRequirePreAuth: true,
+   567→      enabled: true
+   568→    },
+   569→    {
+   570→      samAccountName: 'jdoe',
+   571→      distinguishedName: 'CN=John Doe,OU=Employees,OU=Corp,DC=corp,DC=local',
+   572→      objectSid: 'S-1-5-21-2821234196-3149479-2424685110-2345',
+   573→      userAccountControl: 0x210,
+   574→      pwdLastSet: new Date('2024-09-01'),
+   575→      lastLogon: new Date('2024-12-07'),
+   576→      description: 'Regular employee - AS-REP Roasting VULNERABLE',
+   577→      adminCount: 0,
+   578→      dontRequirePreAuth: true,
+   579→      enabled: true
+   580→    },
+   581→    {
+   582→      samAccountName: 'asmith',
+   583→      distinguishedName: 'CN=Alice Smith,OU=IT Admins,OU=Corp,DC=corp,DC=local',
+   584→      objectSid: 'S-1-5-21-2821234196-3149479-2424685110-2346',
+   585→      userAccountControl: 0x210,
+   586→      pwdLastSet: new Date('2024-10-15'),
+   587→      lastLogon: new Date('2024-12-07'),
+   588→      description: 'IT Administrator',
+   589→      adminCount: 1,
+   590→      dontRequirePreAuth: false,
+   591→      enabled: true
+   592→    },
+   593→    {
+   594→      samAccountName: 'helpdesk_user',
+   595→      distinguishedName: 'CN=HelpDesk User,OU=Service Desk,OU=Corp,DC=corp,DC=local',
+   596→      objectSid: 'S-1-5-21-2821234196-3149479-2424685110-2347',
+   597→      userAccountControl: 0x210,
+   598→      pwdLastSet: new Date('2024-08-20'),
+   599→      lastLogon: new Date('2024-12-06'),
+   600→      description: 'Help Desk Technician',
+   601→      adminCount: 0,
+   602→      dontRequirePreAuth: false,
+   603→      enabled: true
+   604→    }
+   605→  ];
+   606→}
+   607→
+   608→function generateMockGroups(): Group[] {
+   609→  return [
+   610→    {
+   611→      name: 'Domain Admins',
+   612→      distinguishedName: 'CN=Domain Admins,CN=Users,DC=corp,DC=local',
+   613→      objectSid: 'S-1-5-21-2821234196-3149479-2424685110-512',
+   614→      memberCount: 3,
+   615→      description: 'Full domain administrators',
+   616→      members: ['Administrator', 'asmith', 'svc_deploy']
+   617→    },
+   618→    {
+   619→      name: 'Enterprise Admins',
+   620→      distinguishedName: 'CN=Enterprise Admins,CN=Users,DC=corp,DC=local',
+   621→      objectSid: 'S-1-5-21-2821234196-3149479-2424685110-519',
+   622→      memberCount: 1,
+   623→      description: 'Forest-wide administrators',
+   624→      members: ['Administrator']
+   625→    },
+   626→    {
+   627→      name: 'Schema Admins',
+   628→      distinguishedName: 'CN=Schema Admins,CN=Users,DC=corp,DC=local',
+   629→      objectSid: 'S-1-5-21-2821234196-3149479-2424685110-518',
+   630→      memberCount: 1,
+   631→      description: 'Schema modification rights',
+   632→      members: ['Administrator']
+   633→    },
+   634→    {
+   635→      name: 'Server Operators',
+   636→      distinguishedName: 'CN=Server Operators,CN=Builtin,DC=corp,DC=local',
+   637→      objectSid: 'S-1-5-32-549',
+   638→      memberCount: 2,
+   639→      description: 'Can manage domain controllers',
+   640→      members: ['helpdesk_user', 'jdoe']
+   641→    },
+   642→    {
+   643→      name: 'Backup Operators',
+   644→      distinguishedName: 'CN=Backup Operators,CN=Builtin,DC=corp,DC=local',
+   645→      objectSid: 'S-1-5-32-551',
+   646→      memberCount: 1,
+   647→      description: 'Can backup and restore files',
+   648→      members: ['backup_svc']
+   649→    },
+   650→    {
+   651→      name: 'DNSAdmins',
+   652→      distinguishedName: 'CN=DNSAdmins,CN=Users,DC=corp,DC=local',
+   653→      objectSid: 'S-1-5-21-2821234196-3149479-2424685110-1101',
+   654→      memberCount: 2,
+   655→      description: 'DNS administration group - POTENTIAL PRIVILEGE ESCALATION',
+   656→      members: ['helpdesk_user', 'web_svc']
+   657→    },
+   658→    {
+   659→      name: 'Account Operators',
+   660→      distinguishedName: 'CN=Account Operators,CN=Builtin,DC=corp,DC=local',
+   661→      objectSid: 'S-1-5-32-548',
+   662→      memberCount: 1,
+   663→      description: 'Can create/manage user accounts',
+   664→      members: ['helpdesk_user']
+   665→    },
+   666→    {
+   667→      name: 'Remote Management Users',
+   668→      distinguishedName: 'CN=Remote Management Users,CN=Builtin,DC=corp,DC=local',
+   669→      objectSid: 'S-1-5-32-580',
+   670→      memberCount: 5,
+   671→      description: 'WinRM remote management access',
+   672→      members: ['asmith', 'helpdesk_user', 'jdoe', 'sqlservice', 'web_svc']
+   673→    }
+   674→  ];
+   675→}
+   676→
+   677→function generateMockOUs(): OrganizationalUnit[] {
+   678→  return [
+   679→    {
+   680→      name: 'Corp',
+   681→      distinguishedName: 'OU=Corp,DC=corp,DC=local',
+   682→      gplink: '[LDAP://cn={31B2F340-016D-11D2-945F-00C04FB984F9},cn=policies,cn=system,DC=corp,DC=local;0]',
+   683→      protectedFromAccidentalDeletion: true,
+   684→      childObjects: 5
+   685→    },
+   686→    {
+   687→      name: 'Service Accounts',
+   688→      distinguishedName: 'OU=Service Accounts,DC=corp,DC=local',
+   689→      gplink: undefined,
+   690→      protectedFromAccidentalDeletion: false,
+   691→      childObjects: 8
+   692→    },
+   693→    {
+   694→      name: 'IT Admins',
+   695→      distinguishedName: 'OU=IT Admins,OU=Corp,DC=corp,DC=local',
+   696→      gplink: '[LDAP://cn={A1E5A86B-9B27-4BC6-ABD1-9C8712224B1F},cn=policies,cn=system,DC=corp,DC=local;0]',
+   697→      protectedFromAccidentalDeletion: true,
+   698→      childObjects: 3
+   699→    },
+   700→    {
+   701→      name: 'Employees',
+   702→      distinguishedName: 'OU=Employees,OU=Corp,DC=corp,DC=local',
+   703→      gplink: '[LDAP://cn={C1E5A86B-9B27-4BC6-ABD1-9C8712224B2F},cn=policies,cn=system,DC=corp,DC=local;0]',
+   704→      protectedFromAccidentalDeletion: false,
+   705→      childObjects: 150
+   706→    },
+   707→    {
+   708→      name: 'Service Desk',
+   709→      distinguishedName: 'OU=Service Desk,OU=Corp,DC=corp,DC=local',
+   710→      gplink: undefined,
+   711→      protectedFromAccidentalDeletion: false,
+   712→      childObjects: 12
+   713→    },
+   714→    {
+   715→      name: 'Domain Controllers',
+   716→      distinguishedName: 'OU=Domain Controllers,DC=corp,DC=local',
+   717→      gplink: '[LDAP://cn:{6AC1786C-016F-11D2-945F-00C04FB984F9},cn=policies,cn=system,DC=corp,DC=local;0]',
+   718→      protectedFromAccidentalDeletion: true,
+   719→      childObjects: 2
+   720→    },
+   721→    {
+   722→      name: 'Servers',
+   723→      distinguishedName: 'OU=Servers,DC=corp,DC=local',
+   724→      gplink: '[LDAP://cn:{D1E5A86B-9B27-4BC6-ABD1-9C8712224B3F},cn=policies,cn=system,DC=corp,DC=local;0]',
+   725→      protectedFromAccidentalDeletion: false,
+   726→      childObjects: 25
+   727→    },
+   728→    {
+   729→      name: 'Workstations',
+   730→      distinguishedName: 'OU=Workstations,DC=corp,DC=local',
+   731→      gplink: undefined,
+   732→      protectedFromAccidentalDeletion: false,
+   733→      childObjects: 200
+   734→    }
+   735→  ];
+   736→}
+   737→
+   738→function generateMockGPOs(): GroupPolicyObject[] {
+   739→  return [
+   740→    {
+   741→      name: '{31B2F340-016D-11D2-945F-00C04FB984F9}',
+   742→      displayName: 'Default Domain Policy',
+   743→      distinguishedName: 'CN={31B2F340-016D-11D2-945F-00C04FB984F9},CN=Policies,CN=System,DC=corp,DC=local',
+   744→      gPCFileSysPath: '\\\\corp.local\\SysVol\\corp.local\\Policies\\{31B2F340-016D-11D2-945F-00C04FB984F9}',
+   745→      versionNumber: 2147483647,
+   746→      isDisabled: false,
+   747→      appliedTo: ['DC=corp,DC=local']
+   748→    },
+   749→    {
+   750→      name: '{6AC1786C-016F-11D2-945F-00C04FB984F9}',
+   751→      displayName: 'Default Domain Controllers Policy',
+   752→      distinguishedName: 'CN={6AC1786C-016F-11D2-945F-00C04FB984F9},CN=Policies,CN=System,DC=corp,DC=local',
+   753→      gPCFileSysPath: '\\\\corp.local\\SysVol\\corp.local\\Policies\\{6AC1786C-016F-11D2-945F-00C04FB984F9}',
+   754→      versionNumber: 184,
+   755→      isDisabled: false,
+   756→      appliedTo: ['OU=Domain Controllers,DC=corp,DC=local']
+   757→    },
+   758→    {
+   759→      name: '{A1E5A86B-9B27-4BC6-ABD1-9C8712224B1F}',
+   760→      displayName: 'IT Admins - Elevated Privileges',
+   761→      distinguishedName: 'CN={A1E5A86B-9B27-4BC6-ABD1-9C8712224B1F},CN=Policies,CN=System,DC=corp,DC=local',
+   762→      gPCFileSysPath: '\\\\corp.local\\SysVol\\corp.local\\Policies\\{A1E5A86B-9B27-4BC6-ABD1-9C8712224B1F}',
+   763→      versionNumber: 45,
+   764→      isDisabled: false,
+   765→      appliedTo: ['OU=IT Admins,OU=Corp,DC=corp,DC=local']
+   766→    },
+   767→    {
+   768→      name: '{C1E5A86B-9B27-4BC6-ABD1-9C8712224B2F}',
+   769→      displayName: 'Employee Password Policy',
+   770→      distinguishedName: 'CN={C1E5A86B-9B27-4BC6-ABD1-9C8712224B2F},CN=Policies,CN=System,DC=corp,DC=local',
+   771→      gPCFileSysPath: '\\\\corp.local\\SysVol\\corp.local\\Policies\\{C1E5A86B-9B27-4BC6-ABD1-9C8712224B2F}',
+   772→      versionNumber: 23,
+   773→      isDisabled: false,
+   774→      appliedTo: ['OU=Employees,OU=Corp,DC=corp,DC=local']
+   775→    },
+   776→    {
+   777→      name: '{D1E5A86B-9B27-4BC6-ABD1-9C8712224B3F}',
+   778→      displayName: 'Server Hardening Policy',
+   779→      distinguishedName: 'CN={D1E5A86B-9B27-4BC6-ABD1-9C8712224B3F},CN=Policies,CN=System,DC=corp,DC=local',
+   780→      gPCFileSysPath: '\\\\corp.local\\SysVol\\corp.local\\Policies\\{D1E5A86B-9B27-4BC6-ABD1-9C8712224B3F}',
+   781→      versionNumber: 67,
+   782→      isDisabled: false,
+   783→      appliedTo: ['OU=Servers,DC=corp,DC=local']
+   784→    },
+   785→    {
+   786→      name: '{E1E5A86B-9B27-4BC6-ABD1-9C8712224B4F}',
+   787→      displayName: 'LEGACY - Old Security Policy (DISABLED)',
+   788→      distinguishedName: 'CN={E1E5A86B-9B27-4BC6-ABD1-9C8712224B4F},CN=Policies,CN=System,DC=corp,DC=local',
+   789→      gPCFileSysPath: '\\\\corp.local\\SysVol\\corp.local\\Policies\\{E1E5A86B-9B27-4BC6-ABD1-9C8712224B4F}',
+   790→      versionNumber: 12,
+   791→      isDisabled: true,
+   792→      appliedTo: []
+   793→    }
+   794→  ];
+   795→}
+   796→
+   797→// ============================================================================
+   798→// Helper Functions
+   799→// ============================================================================
+   800→
+   801→function createResponse<T>(data: T, startTime: number): ApiResponse<T> {
+   802→  return {
+   803→    success: true,
+   804→    data,
+   805→    timestamp: new Date().toISOString(),
+   806→    executionTime: Date.now() - startTime
+   807→  };
+   808→}
+   809→
+   810→function generateId(): string {
+   811→  return `ADAS-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`;
+   812→}
+   813→
+   814→function calculateRiskScore(factors: { [key: string]: number }): number {
+   815→  const weights = { weakness: 0.3, exposure: 0.25, impact: 0.25, exploitability: 0.2 };
+   816→  let score = 0;
+   817→  for (const [factor, value] of Object.entries(factors)) {
+   818→    score += (weights[factor] || 0.1) * value;
+   819→  }
+   820→  return Math.min(100, Math.round(score));
+   821→}
+   822→
+   823→// ============================================================================
+   824→// Attack Simulation Implementations
+   825→// ============================================================================
+   826→
+   827→async function simulateKerberoast(options?: { targetUser?: string; outputFormat?: string }): Promise<KerberoastResult> {
+   828→  const users = generateMockUsers();
+   829→  const spnUsers = users.filter(u => u.servicePrincipalName && u.enabled);
+   830→  
+   831→  const targets: KerberoastTarget[] = spnUsers.map(user => ({
+   832→    user,
+   833→    spn: user.servicePrincipalName!,
+   834→    ticketInfo: {
+   835→      ticketType: 'KRBS_TGS_REP',
+   836→      encryptionType: 'RC4_HMAC_NT / AES256_CTS_HMAC_SHA1_96',
+   837→      startTime: new Date(),
+   838→      endTime: new Date(Date.now() + 10 * 60 * 1000), // 10 hours
+   839→      renewUntil: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), // 7 days
+   840→      flags: ['renewable', 'forwardable', 'pre_authent']
+   841→    },
+   842→    riskScore: calculateRiskScore({
+   843→      weakness: user.pwdLastSet < new Date(Date.now() - 365 * 24 * 60 * 60 * 1000) ? 90 : 50,
+   844→      exposure: user.description?.includes('WEAK') ? 95 : 40,
+   845→      impact: user.adminCount > 0 ? 90 : 50,
+   846→      exploitability: 85
+   847→    })
+   848→  }));
+   849→
+   850→  // Simulate hash cracking
+   851→  const crackingSim: CrackingResult[] = targets.map(t => ({
+   852→    user: t.user.samAccountName,
+   853→    hash: `$krb5tgs$*$*${t.user.samAccountName}*$*${t.spn}*$*${Math.random().toString(16).substring(2, 18)}${Math.random().toString(16).substring(2, 18)}`,
+   854→    cracked: t.riskScore > 70,
+   855→    password: t.riskScore > 70 ? ['Password123!', 'Welcome1', 'P@ssw0rd', 'Summer2023!'][Math.floor(Math.random() * 4)] : undefined,
+   856→    crackTime: t.riskScore > 80 ? '< 1 hour' : t.riskScore > 60 ? '< 1 day' : '> 1 week',
+   857→    algorithm: 'Kerberoast (RC4)'
+   858→  }));
+   859→
+   860→  return {
+   861→    targetUsers: targets,
+   862→    totalFound: targets.length,
+   863→    vulnerableUsers: targets.filter(t => t.riskScore > 60).length,
+   864→    crackingSimulation: crackingSim
+   865→  };
+   866→}
+   867→
+   868→async function simulateASREPRoast(options?: { targetUser?: string }): Promise<ASREPResult> {
+   869→  const users = generateMockUsers();
+   870→  const vulnerableUsers = users.filter(u => u.dontRequirePreAuth && u.enabled);
+   871→
+   872→  const targets: ASREPTarget[] = vulnerableUsers.map(user => ({
+   873→    user,
+   874→    asRepHash: `$krb5asrep$${user.samAccountName}@CORP.LOCAL:${Math.random().toString(16).substring(2, 50)}`,
+   875→    crackability: user.pwdLastSet < new Date(Date.now() - 180 * 24 * 60 * 60 * 1000) ? 'high' : 'medium',
+   876→    estimatedCrackTime: user.dontRequirePreAuth ? '< 24 hours' : 'N/A'
+   877→  }));
+   878→
+   879→  return {
+   880→    vulnerableUsers: targets,
+   881→    totalScanned: users.length,
+   882→    recommendations: [
+   883→      'Enable "Do not require Kerberos preauthentication" audit policy',
+   884→      'Identify accounts with DONT_REQ_PREAUTH flag set (UAC bit 0x400000)',
+   885→      'Implement fine-grained password policies for service accounts',
+   886→      'Enable Azure Identity Protection for on-premises sync',
+   887→      'Deploy credential guard on sensitive workstations'
+   888→    ]
+   889→  };
+   890→}
+   891→
+   892→async function simulateBloodHoundAnalysis(options?: { depth?: number; includeDACL?: boolean }): Promise<BloodHoundData> {
+   893→  const users = generateMockUsers();
+   894→  const groups = generateMockGroups();
+   895→  
+   896→  // Generate nodes
+   897→  const nodes: BHNode[] = [
+   898→    ...users.map(u => ({
+   899→      id: u.objectSid,
+   900→      type: 'User' as const,
+   901→      label: u.samAccountName,
+   902→      properties: { ...u, isAdmin: u.adminCount > 0 },
+   903→      highvalue: u.adminCount > 0 || !!u.servicePrincipalName,
+   904→      owned: u.dontRequirePreAuth
+   905→    })),
+   906→    ...groups.map(g => ({
+   907→      id: g.objectSid,
+   908→      type: 'Group' as const,
+   909→      label: g.name,
+   910→      properties: { ...g, isAdmin: g.name.includes('Admin') },
+   911→      highvalue: g.name.includes('Admin') || g.name === 'DNSAdmins',
+   912→      owned: false
+   913→    })),
+   914→    {
+   915→      id: 'DC=corp,DC=local',
+   916→      type: 'Domain' as const,
+   917→      label: 'CORP.LOCAL',
+   918→      properties: { name: 'CORP.LOCAL', functionalLevel: 'Windows2016Domain' },
+   919→      highvalue: true,
+   920→      owned: false
+   921→    }
+   922→  ];
+   923→
+   924→  // Generate edges (relationships)
+   925→  const edges: BHEdge[] = [];
+   926→  
+   927→  // MemberOf relationships
+   928→  users.forEach(user => {
+   929→    groups.forEach(group => {
+   930→      if (group.members.includes(user.samAccountName)) {
+   931→        edges.push({
+   932→          source: user.objectSid,
+   933→          target: group.objectSid,
+   934→          type: 'MemberOf',
+   935→          properties: {}
+   936→        });
+   937→      }
+   938→    });
+   939→  });
+   940→
+   941→  // HasSession relationships (simulated)
+   942→  edges.push(
+   943→    { source: users[6].objectSid, target: 'WORKSTATION-001', type: 'HasSession', properties: {} },
+   944→    { source: users[7].objectSid, target: 'WORKSTATION-002', type: 'HasSession', properties: {} },
+   945→    { source: users[3].objectSid, target: 'WEBSERVER-001', type: 'AdminTo', properties: {} }
+   946→  );
+   947→
+   948→  // Generate attack paths
+   949→  const attackPaths: AttackPath[] = [
+   950→    {
+   951→      id: generateId(),
+   952→      startNode: users[6].objectSid, // jdoe (vulnerable)
+   953→      endNode: groups[0].objectSid, // Domain Admins
+   954→      path: [
+   955→        { nodeId: users[6].objectSid, nodeLabel: 'jdoe', edgeType: 'MemberOf', technique: 'AS-REP Roasting', description: 'Crack AS-REP hash to get password' },
+   956→        { nodeId: groups[3].objectSid, nodeLabel: 'Server Operators', edgeType: 'MemberOf', technique: 'Group Membership', description: 'User is member of Server Operators' },
+   957→        { nodeId: 'DC=CORP-DC01', nodeLabel: 'CORP-DC01', edgeType: 'AllExtendedRights', technique: 'DCSync', description: 'Use Server Ops to perform DCSync' }
+   958→      ],
+   959→      technique: 'Credential Harvesting -> Privilege Escalation',
+   960→      riskScore: 78,
+   961→      exploitability: 'moderate'
+   962→    },
+   963→    {
+   964→      id: generateId(),
+   965→      startNode: users[8].objectSid, // helpdesk_user
+   966→      endNode: groups[0].objectSid, // Domain Admins
+   967→      path: [
+   968→        { nodeId: users[8].objectSid, nodeLabel: 'helpdesk_user', edgeType: 'MemberOf', technique: 'Group Nesting', description: 'Member of DNSAdmins' },
+   969→        { nodeId: groups[5].objectSid, nodeLabel: 'DNSAdmins', edgeType: 'AllExtendedRights', technique: 'DNS Admin to DA', description: 'Load DLL on DNS server' },
+   970→        { nodeId: 'DNS-CORP-01', nodeLabel: 'DNS-CORP-01', edgeType: 'AdminTo', technique: 'Code Execution', description: 'Execute code as SYSTEM on DC' }
+   971→      ],
+   972→      technique: 'Abuse of DNSAdmins Privilege',
+   973→      riskScore: 82,
+   974→      exploitability: 'moderate'
+   975→    },
+   976→    {
+   977→      id: generateId(),
+   978→      startNode: users[2].objectSid, // sqlservice
+   979→      endNode: groups[0].objectSid, // Domain Admins
+   980→      path: [
+   981→        { nodeId: users[2].objectSid, nodeLabel: 'sqlservice', edgeType: 'HasSPN', technique: 'Kerberoasting', description: 'Request and crack TGS ticket' },
+   982→        { nodeId: 'SQLSERVER-CORP', nodeLabel: 'SQLSERVER-CORP', edgeType: 'Contains', technique: 'SQL Server', description: 'Access SQL with cracked creds' },
+   983→        { nodeId: 'TRUSTED-SQL-LINK', nodeLabel: 'Trusted Link', edgeType: 'ExecuteSQL', technique: 'SQL Injection xp_cmdshell', description: 'Get command execution via SQL' }
+   984→      ],
+   985→      technique: 'Kerberoasting -> SQL Command Execution',
+   986→      riskScore: 72,
+   987→      exploitability: 'easy'
+   988→    }
+   989→  ];
+   990→
+   991→  return {
+   992→    nodes,
+   993→    edges,
+   994→    attackPaths,
+   995→    statistics: {
+   996→      totalNodes: nodes.length,
+   997→      totalEdges: edges.length,
+   998→      attackPaths: attackPaths.length,
+   999→      criticalPaths: attackPaths.filter(p => p.riskScore >= 75).length,
+  1000→      shortestPathToDA: 3,
+  1001→      usersWithAdminRights: users.filter(u => u.adminCount > 0).length,
+  1002→      exposedCredentials: users.filter(u => u.dontRequirePreAuth).length
+  1003→    }
+  1004→  };
+  1005→}
+  1006→
+  1007→async function simulateDCSync(options?: { targetUser?: string; simulateExfil?: boolean }): Promise<DCSyncResult> {
+  1008→  const users = generateMockUsers();
+  1009→  
+  1010→  const replicationRights: ReplicationRight[] = [
+  1011→    {
+  1012→      principal: 'DOMAIN\Administrator',
+  1013→      hasReplicationRights: true,
+  1014→      extendedRights: ['DS-Replication-Get-Changes', 'DS-Replication-Get-Changes-All', 'DS-Replication-Get-Changes-In-Filtered-Set'],
+  1015→      inherited: false
+  1016→    },
+  1017→    {
+  1018→      principal: 'DOMAIN\Domain Admins',
+  1019→      hasReplicationRights: true,
+  1020→      extendedRights: ['DS-Replication-Get-Changes', 'DS-Replication-Get-Changes-All'],
+  1021→      inherited: true
+  1022→    },
+  1023→    {
+  1024→      principal: 'DOMAIN\Enterprise Admins',
+  1025→      hasReplicationRights: true,
+  1026→      extendedRights: ['DS-Replication-Get-Changes', 'DS-Replication-Get-Changes-All', 'DS-Replication-Get-Changes-In-Filtered-Set'],
+  1027→      inherited: false
+  1028→    },
+  1029→    {
+  1030→      principal: 'DOMAIN\helpdesk_user',
+  1031→      hasReplicationRights: false,
+  1032→      extendedRights: [],
+  1033→      inherited: false
+  1034→    },
+  1035→    {
+  1036→      principal: 'DOMAIN\svc_backup',
+  1037→      hasReplicationRights: true,
+  1038→      extendedRights: ['DS-Replication-Get-Changes', 'DS-Replication-Get-Changes-All'],
+  1039→      inherited: true
+  1040→    }
+  1041→  ];
+  1042→
+  1043→  const vulnerableAccounts: VulnerableDCSyncAccount[] = [
+  1044→    {
+  1045→      account: 'Administrator',
+  1046→      objectType: 'User',
+  1047→      hasDSReplication: true,
+  1048→      hasGetChanges: true,
+  1049→      hasGetChangesAll: true,
+  1050→      riskLevel: 'critical'
+  1051→    },
+  1052→    {
+  1053→      account: 'svc_backup',
+  1054→      objectType: 'User',
+  1055→      hasDSReplication: true,
+  1056→      hasGetChanges: true,
+  1057→      hasGetChangesAll: true,
+  1058→      riskLevel: 'high'
+  1059→    },
+  1060→    {
+  1061→      account: 'Domain Admins',
+  1062→      objectType: 'Group',
+  1063→      hasDSReplication: true,
+  1064→      hasGetChanges: true,
+  1065→      hasGetChangesAll: true,
+  1066→      riskLevel: 'critical'
+  1067→    }
+  1068→  ];
+  1069→
+  1070→  const simulationResults: DCSyncSimulation[] = options?.simulateExfil !== false ? [
+  1071→    {
+  1072→      targetAccount: 'KRBTGT Account',
+  1073→      simulated: true,
+  1074→      dataExfiltrated: [
+  1075→        { dataType: 'NTLM Hash', count: 1, sensitive: true },
+  1076→        { dataType: 'Kerberos Keys', count: 2, sensitive: true }
+  1077→      ],
+  1078→      detectionRisk: 'high'
+  1079→    },
+  1080→    {
+  1081→      targetAccount: 'All Domain Users',
+  1082→      simulated: true,
+  1083→      dataExfiltrated: [
+  1084→        { dataType: 'NTLM Hashes', count: users.length, sensitive: true },
+  1085→        { dataType: 'User Attributes', count: users.length * 15, sensitive: false },
+  1086→        { dataType: 'SID History', count: users.length, sensitive: true },
+  1087→        { dataType: 'Kerberos Keys', count: users.length * 2, sensitive: true }
+  1088→      ],
+  1089→      detectionRisk: 'high'
+  1090→    },
+  1091→    {
+  1092→      targetAccount: 'Domain Computer Accounts',
+  1093→      simulated: true,
+  1094→      dataExfiltrated: [
+  1095→        { dataType: 'Computer NTLM Hashes', count: 225, sensitive: true },
+  1096→        { dataType: 'Clear-text Credentials (LSASS)', count: 0, sensitive: true }
+  1097→      ],
+  1098→      detectionRisk: 'medium'
+  1099→    }
+  1100→  ] : [];
+  1101→
+  1102→  return {
+  1103→    replicationRights,
+  1104→    vulnerableAccounts,
+  1105→    simulationResults,
+  1106→    recommendations: [
+  1107→      'Audit accounts with DS-Replication-Get-Changes-All right regularly',
+  1108→      'Enable Advanced Audit Policy for Directory Service Changes',
+  1109→      'Monitor Event ID 4662 for replication requests',
+  1110→      'Implement Protected Users group for sensitive accounts',
+  1111→      'Consider using LAPS for local administrator passwords',
+  1112→      'Deploy Microsoft Defender for Identity (ATA) for anomaly detection'
+  1113→    ]
+  1114→  };
+  1115→}
+  1116→
+  1117→async function generateGoldenTicket(options?: { user?: string; groups?: number[]; lifetimeHours?: number }): Promise<GoldenTicketResult> {
+  1118→  const user = options?.user || 'attacker';
+  1119→  const groups = options?.groups || [512, 513, 516, 517, 518, 519, 520];
+  1120→  const lifetimeHours = options?.lifetimeHours || 10 * 365 * 24; // 10 years default
+  1121→
+  1122→  const ticket: GoldenTicket = {
+  1123→    domain: 'CORP.LOCAL',
+  1124→    sid: 'S-1-5-21-2821234196-3149479-2424685110',
+  1125→    krbtgtHash: '4a6f897c7e0d3b5c2a1f8e9d7c6b5a4e3f2d1c0b9a8f7e6d5c4b3a2f1e0d9c8',
+  1126→    user,
+  1127→    groups,
+  1128→    startTime: new Date(),
+  1129→    endTime: new Date(Date.now() + lifetimeHours * 60 * 60 * 1000),
+  1130→    ticketFlags: ['forwardable', 'renewable', 'pre_authent', 'initial']
+  1131→  };
+  1132→
+  1133→  const validation: TicketValidation = {
+  1134→    isValid: true,
+  1135→    validFor: `${lifetimeHours} hours`,
+  1136→    canAccessResources: [
+  1137→      'C$ on all domain computers',
+  1138→      'ADMIN$ on all domain computers',
+  1139→      'WMI on all domain computers',
+  1140→      'RPC/DCOM on all domain computers',
+  1141→      'LDAP on Domain Controllers',
+  1142→      'Any resource in the domain'
+  1143→    ],
+  1144→    privileges: [
+  1145→      'Domain Administrator equivalent access',
+  1146→      'Ability to create/delete users and computers',
+  1147→      'Ability to modify Group Policy',
+  1148→      'Access to DFS shares',
+  1149→      'DCE/RPC access to any host'
+  1150→    ]
+  1151→  };
+  1152→
+  1153→  const usageScenarios: UsageScenario[] = [
+  1154→    {
+  1155→      scenario: 'Persistence Mechanism',
+  1156→      description: 'Golden tickets provide long-term persistence even after password resets',
+  1157→      resourcesAccessible: ['All domain resources', 'Cross-forest resources (with trust)', 'Azure AD synced resources']
+  1158→    },
+  1159→    {
+  1160→      scenario: 'Lateral Movement',
+  1161→      description: 'Access any computer in the domain without valid credentials',
+  1162→      resourcesAccessible: ['PSExec', 'WMI Exec', 'WinRM', 'Scheduled Tasks', 'Services']
+  1163→    },
+  1164→    {
+  1165→      scenario: 'Data Exfiltration',
+  1166→      description: 'Read any file on any domain-joined system',
+  1167→      resourcesAccessible: ['SMB Shares', 'Admin shares', 'DFS Namespace', 'SQL Servers with integrated auth']
+  1168→    },
+  1169→    {
+  1170→      scenario: 'Defense Evasion',
+  1171→      description: 'Create golden tickets for other accounts to hide attacker identity',
+  1172→      resourcesAccessible: ['Event log manipulation', 'Security log clearing', 'AMSI bypass opportunities']
+  1173→    }
+  1174→  ];
+  1175→
+  1176→  const detectionMethods: DetectionMethod[] = [
+  1177→    {
+  1178→      method: 'Event 4769 Analysis',
+  1179→      effectiveness: 'high',
+  1180→      indicators: ['TGT issued without preceding TGT request (4768)', 'Ticket encryption type mismatch', 'Ticket lifetime exceeds policy']
+  1181→    },
+  1182→    {
+  1183→      method: 'Microsoft Defender for Identity',
+  1184→      effectiveness: 'high',
+  1185→      indicators: ['Encryption anomaly detection', 'Ticket lifetime violation', 'Golden ticket detection module']
+  1186→    },
+  1187→    {
+  1188→      method: 'Kerberos Event Log Monitoring',
+  1189→      effectiveness: 'medium',
+  1190→      indicators: ['Unusual ticket renewal patterns', 'Tickets outside business hours', 'Tickets from unusual sources']
+  1191→    },
+  1192→    {
+  1193→      method: 'KRBTGT Password Rotation',
+  1194→      effectiveness: 'high',
+  1195→      indicators: ['Rotate KRBTGT password twice to invalidate existing tickets', 'Monitor for ticket validation failures after rotation']
+  1196→    }
+  1197→  ];
+  1198→
+  1199→  return {
+  1200→    generated: true,
+  1201→    ticket,
+  1202→    validation,
+  1203→    usageScenarios,
+  1204→    detectionMethods
+  1205→  };
+  1206→}
+  1207→
+  1208→async function generateSilverTicket(options?: { targetService?: string; targetComputer?: string }): Promise<SilverTicketResult> {
+  1209→  const services = [
+  1210→    { name: 'HOST', spn: 'HOST/dc01.corp.local', hash: '8843f1c29a8c65a8e3d1b9c7a5f6e2d4c8b1a0f9e7d6c5b4a3f2e1d0c9b8a7f6', computer: 'dc01.corp.local' },
+  1211→    { name: 'CIFS', spn: 'cifs/fileserver.corp.local', hash: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2', computer: 'fileserver.corp.local' },
+  1212→    { name: 'HTTP', spn: 'HTTP/web.corp.local', hash: 'f6e5d4c3b2a1f0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6e5', computer: 'web.corp.local' },
+  1213→    { name: 'MSSQLSvc', spn: 'MSSQLSvc/sqlserver.corp.local:1433', hash: '9c8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a3f2e1d0c9b8', computer: 'sqlserver.corp.local' },
+  1214→    { name: 'RestrictedKrbHost', spn: 'RestrictedKrbHost/appsvr.corp.local', hash: '2d3c4b5a6f7e8d9c0b1a2f3e4d5c6b7a8f9e0d1c2b3a4f5e6d7c8b9a0f1e2d3c4b5', computer: 'appsvr.corp.local' }
+  1215→  ];
+  1216→
+  1217→  const targetService = options?.targetService || 'HOST';
+  1218→  const selectedService = services.find(s => s.name === targetService) || services[0];
+  1219→
+  1220→  const tickets: SilverTicket[] = services.map(service => ({
+  1221→    service: service.name,
+  1222→    serviceName: service.spn.split('/')[0],
+  1223→    serviceHash: service.hash,
+  1224→    targetSPN: service.spn,
+  1225→    user: 'Administrator',
+  1226→    startTime: new Date(),
+  1227→    endTime: new Date(Date.now() + 10 * 365 * 24 * 60 * 60 * 1000),
+  1228→    accessibleResources: getAccessibleResources(service.name)
+  1229→  }));
+  1230→
+  1231→  const serviceAnalysis: ServiceAnalysis[] = services.map(service => ({
+  1232→    service: service.name,
+  1233→    accountName: `${service.computer.split('.')[0]}$`,
+  1234→    hasWeakPassword: Math.random() > 0.7,
+  1235→    kerberosEncryption: 'RC4_HMAC (can be upgraded to AES)',
+  1236→    vulnerabilityScore: Math.floor(Math.random() * 40) + 50
+  1237→  }));
+  1238→
+  1239→  function getAccessibleResources(serviceName: string): string[] {
+  1240→    switch (serviceName) {
+  1241→      case 'HOST':
+  1242→      case 'RestrictedKrbHost':
+  1243→        return ['Scheduled Tasks', 'Services', 'WMI', 'WinRM', 'PowerShell Remoting', 'File shares (via CIFS)'];
+  1244→      case 'CIFS':
+  1245→        return ['File shares', 'ADMIN$', 'IPC$', 'Print$'];
+  1246→      case 'HTTP':
+  1247→        return ['Web application', 'IIS Manager', 'WebDAV'];
+  1248→      case 'MSSQLSvc':
+  1249→        return ['SQL Server databases', 'xp_cmdshell execution', 'Agent jobs', 'Linked servers'];
+  1250→      default:
+  1251→        return ['Service-specific resources'];
+  1252→    }
+  1253→  }
+  1254→
+  1255→  return {
+  1256→    generated: true,
+  1257→    tickets,
+  1258→    serviceAnalysis,
+  1259→    recommendations: [
+  1260→      'Rotate machine account passwords regularly (default every 30 days)',
+  1261→      'Enable Protected Users security group for sensitive systems',
+  1262→      'Implement LAPS for unique local administrator passwords',
+  1263→      'Monitor for unusual service ticket patterns (Event 4769)',
+  1264→      'Deploy Microsoft Defender for Identity for anomaly detection',
+  1265→      'Restrict administrative workstations for privileged accounts'
+  1266→    ]
+  1267→  };
+  1268→}
+  1269→
+  1270→async function detectSkeletonKey(): Promise<SkeletonKeyResult> {
+  1271→  const detected = true; // Simulated detection
+  1272→  
+  1273→  const patchStatus: PatchStatus = {
+  1274→    isPatched: false,
+  1275→    currentVersion: '6.3.9600.18894',
+  1276→    patchedVersion: '6.3.9600.18988',
+  1277→    lastPatchDate: new Date('2024-02-15')
+  1278→  };
+  1279→
+  1280→  const authTestResult: AuthTestResult = {
+  1281→    skeletonKeyUsed: 'DebugPassword123!',
+  1282→    normalAuth: true,
+  1283→    skeletonKeyAuth: true,
+  1284→    bypassSuccessful: true
+  1285→  };
+  1286→
+  1287→  const indicators: Indicator[] = [
+  1288→    {
+  1289→      name: 'LSASS Patch Level',
+  1290→      detected: !patchStatus.isPatched,
+  1291→      value: patchStatus.currentVersion,
+  1292→      expected: '>= ' + (patchStatus.patchedVersion || 'N/A')
+  1293→    },
+  1294→    {
+  1295→      name: 'Skeleton Key Authentication Success',
+  1296→      detected: authTestResult.skeletonKeyAuth,
+  1297→      value: 'SUCCESS',
+  1298→      expected: 'FAILURE'
+  1299→    },
+  1300→    {
+  1301→      name: 'CryptDLL.dll Integrity',
+  1302→      detected: true,
+  1303→      value: 'MODIFIED',
+  1304→      expected: 'ORIGINAL'
+  1305→    },
+  1306→    {
+  1307→      name: 'LSASS Memory Anomaly',
+  1308→      detected: true,
+  1309→      value: 'Extra authentication module loaded',
+  1310→      expected: 'Standard modules only'
+  1311→    },
+  1312→    {
+  1313→      name: 'Event Log Anomalies',
+  1314→      detected: true,
+  1315→      value: 'Unusual 4625 events with valid-looking passwords',
+  1316→      expected: 'Normal failed login pattern'
+  1317→    }
+  1318→  ];
+  1319→
+  1320→  return {
+  1321→    detected,
+  1322→    patchStatus,
+  1323→    authenticationTest: authTestResult,
+  1324→    indicators,
+  1325→    remediationSteps: [
+  1326→      'Immediately rotate KRBTGT password twice (with 10+ hour gap between rotations)',
+  1327→      'Reset all domain admin passwords',
+  1328→      'Identify and remediate the compromised Domain Controller',
+  1329→      'Rebuild Domain Controller from known-good media if possible',
+  1330→      'Enable Credential Guard on all Domain Controllers',
+  1331→      'Deploy Microsoft Defender for Identity for ongoing monitoring',
+  1332→      'Review all authentication logs since suspected compromise date',
+  1333→      'Check for additional persistence mechanisms'
+  1334→    ]
+  1335→  };
+  1336→}
+  1337→
+  1338→async function checkDSRMPersistence(): Promise<DSRMResult> {
+  1339→  const dsrmAccount: DSRAccount = {
+  1340→    name: 'Administrator',
+  1341→    enabled: true,
+  1342→    pwdLastSet: new Date('2020-01-15'),
+  1343→    lastLogon: new Date('2024-12-01'),
+  1344→    description: 'Directory Services Restore Mode Administrator'
+  1345→  };
+  1346→
+  1347→  const configuration: DSRMConfiguration = {
+  1348→    dsrmAdminLogonBehavior: 2, // 2 = Enabled (INSECURE!)
+  1349→    localAccountAndFilter: '(&(objectCategory=user)(msDS-AllowedToActOnBehalfOfOtherIdentity=*))',
+  1350→    isSecure: false
+  1351→  };
+  1352→
+  1353→  const localLogonStatus: LocalLogonStatus = {
+  1354→    allowed: true,
+  1355→    method: 'Local console/remote desktop with DSRM password',
+  1356→    registryValue: 2
+  1357→  };
+  1358→
+  1359→  return {
+  1360→    dsrmAccount,
+  1361→    persistenceDetected: configuration.dsrmAdminLogonBehavior === 2,
+  1362→    configuration,
+  1363→    localLogonStatus,
+  1364→    recommendations: [
+  1365→      'Set DSRM Admin Logon Behavior to 0 (registry: HKLM\\System\\CurrentControlSet\\Control\\Lsa\\DsrmAdminLogonBehavior)',
+  1366→      'Change DSRM password using ntdsutil (ntdsutil "set dsrm password" )',
+  1367→      'Ensure DSRM password is different from domain Administrator password',
+  1368→      'Monitor DSRM account for logon events (Event 4624 Type 10)',
+  1369→      'Include DSRM account in password rotation policies',
+  1370→      'Document DSRM password in secure credential manager'
+  1371→    ]
+  1372→  };
+  1373→}
+  1374→
+  1375→async function analyzeDelegation(): Promise<DelegationResult> {
+  1376→  const constrainedDelegation: DelegationConfig[] = [
+  1377→    {
+  1378→      account: 'webserver$',
+  1379→      accountType: 'Computer',
+  1380→      protocolTransitions: false,
+  1381→      delegatedServices: ['MSSQLSvc/sqlserver.corp.local', 'cifs/fileserver.corp.local'],
+  1382→      privileged: false,
+  1383→      riskScore: 55
+  1384→    },
+  1385→    {
+  1386→      account: 'svc_webapp',
+  1387→      accountType: 'User',
+  1388→      protocolTransitions: true,
+  1389→      delegatedServices: ['HTTP/web.corp.local', 'HOST/web.corp.local', 'CIFS/fileserver.corp.local'],
+  1390→      privileged: true,
+  1391→      riskScore: 78
+  1392→    },
+  1393→    {
+  1394→      account: 'sqlserver$',
+  1395→      accountType: 'Computer',
+  1396→      protocolTransitions: false,
+  1397→      delegatedServices: ['cifs/backupserver.corp.local'],
+  1398→      privileged: false,
+  1399→      riskScore: 35
+  1400→    }
+  1401→  ];
+  1402→
+  1403→  const unconstrainedDelegation: DelegationConfig[] = [
+  1404→    {
+  1405→      account: 'fileserver$',
+  1406→      accountType: 'Computer',
+  1407→      protocolTransitions: false,
+  1408→      delegatedServices: ['ANY SERVICE'],
+  1409→      privileged: true,
+  1410→      riskScore: 85
+  1411→    },
+  1412→    {
+  1413→      account: 'legacyapp$',
+  1414→      accountType: 'Computer',
+  1415→      protocolTransitions: false,
+  1416→      delegatedServices: ['ANY SERVICE'],
+  1417→      privileged: false,
+  1418→      riskScore: 72
+  1419→    }
+  1420→  ];
+  1421→
+  1422→  const resourceBasedDelegation: DelegationConfig[] = [
+  1423→    {
+  1424→      account: 'api-server$',
+  1425→      accountType: 'Computer',
+  1426→      protocolTransitions: false,
+  1427→      delegatedServices: ['HTTP/api.corp.local'],
+  1428→      privileged: false,
+  1429→      riskScore: 42
+  1430→    }
+  1431→  ];
+  1432→
+  1433→  const attackVectors: DelegationAttackVector[] = [
+  1434→    {
+  1435→      type: 'Constrained Delegation - Any Protocol (S4U2Proxy + S4U2Self)',
+  1436→      source: 'svc_webapp',
+  1437→      target: 'fileserver.corp.local',
+  1438→      impact: 'Access any service as any user to delegated services',
+  1439→      exploitationDifficulty: 'moderate',
+  1440→      prerequisites: ['Valid credentials for svc_webapp', 'Protocol transition enabled', 'MSDS-AllowedToDelegate configured']
+  1441→    },
+  1442→    {
+  1443→      type: 'Unconstrained Delegation - Ticket Harvesting',
+  1444→      source: 'Attacker with fileserver$ access',
+  1445→      target: 'Any user authenticating to fileserver',
+  1446→      impact: 'Harvest TGT tickets from memory, impersonate any domain user',
+  1447→      exploitationDifficulty: 'easy',
+  1448→      prerequisites: ['Administrator access to fileserver', 'Mimikatz or similar tool', 'Unconstrained delegation enabled']
+  1449→    },
+  1450→    {
+  1451→      type: 'Resource-Based Constrained Delegation Abuse',
+  1452→      source: 'User with Write access to api-server$',
+  1453→      target: 'HTTP/api.corp.local',
+  1454→      impact: 'Modify msDS-AllowedToActOnBehalfOfOtherIdentity to gain access',
+  1455→      exploitationDifficulty: 'moderate',
+  1456→      prerequisites: ['Write permissions on computer object', 'Valid domain account']
+  1457→    }
+  1458→  ];
+  1459→
+  1460→  return {
+  1461→    constrainedDelegation,
+  1462→    unconstrainedDelegation,
+  1463→    resourceBasedDelegation,
+  1464→    attackVectors,
+  1465→    recommendations: [
+  1466→      'Disable unconstrained delegation where possible (migrate to constrained)',
+  1467→      'Protect high-value delegation accounts with Protected Users group',
+  1468→      'Enable Protected Users security group for sensitive accounts',
+  1469→      'Implement constrained delegation with specific SPNs only',
+  1470→      'Monitor for S4U abuse events (Event 4769)',
+  1471→      'Review accounts with protocol transitions enabled',
+  1472→      'Consider using resource-based constrained delegation instead',
+  1473→      'Enable Credential Guard on systems with delegation'
+  1474→    ]
+  1475→  };
+  1476→}
+  1477→
+  1478→async function auditACLs(options?: { targetOU?: string; checkBackdoors?: boolean }): Promise<ACLAuditResult> {
+  1479→  const aclEntries: ACLEntry[] = [
+  1480→    {
+  1481→      object: 'OU=Domain Controllers,DC=corp,DC=local',
+  1482→      principal: 'DOMAIN\\helpdesk_user',
+  1483→      accessMask: 'GenericAll',
+  1484→      accessType: 'Allow',
+  1485→      aceType: 'AccessAllowed',
+  1486→      inherited: false,
+  1487→      risky: true
+  1488→    },
+  1489→    {
+  1490→      object: 'CN=Domain Admins,CN=Users,DC=corp,DC=local',
+  1491→      principal: 'DOMAIN\\helpdesk_user',
+  1492→      accessMask: 'GenericWrite, WriteMember',
+  1493→      accessType: 'Allow',
+  1494→      aceType: 'AccessAllowed',
+  1495→      inherited: false,
+  1496→      risky: true
+  1497→    },
+  1498→    {
+  1499→      object: 'CN=Administrator,CN=Users,DC=corp,DC=local',
+  1500→      principal: 'DOMAIN\\svc_malicious',
+  1501→      accessMask: 'AllExtendedRights, ForceChangePassword',
+  1502→      accessType: 'Allow',
+  1503→      aceType: 'AccessAllowed',
+  1504→      inherited: false,
+  1505→      risky: true
+  1506→    },
+  1507→    {
+  1508→      object: 'OU=IT Admins,OU=Corp,DC=corp,DC=local',
+  1509→      principal: 'DOMAIN\\jdoe',
+  1510→      accessMask: 'GenericRead, ReadProperty',
+  1511→      accessType: 'Allow',
+  1512→      aceType: 'AccessAllowed',
+  1513→      inherited: true,
+  1514→      risky: false
+  1515→    },
+  1516→    {
+  1517→      object: 'CN=Domain Admins,CN=Users,DC=corp,DC=local',
+  1518→      principal: 'DOMAIN\\Authenticated Users',
+  1519→      accessMask: 'ReadProperty, ReadMembers',
+  1520→      accessType: 'Allow',
+  1521→      aceType: 'AccessAllowed',
+  1522→      inherited: true,
+  1523→      risky: false
+  1524→    }
+  1525→  ];
+  1526→
+  1527→  const backdoors: ACLBackdoor[] = options?.checkBackdoors !== false ? [
+  1528→    {
+  1529→      id: generateId(),
+  1530→      location: 'CN=Domain Admins,CN=Users,DC=corp,DC=local',
+  1531→      backdoorType: 'WriteMember (Add self to group)',
+  1532→      maliciousPrincipal: 'DOMAIN\\helpdesk_user',
+  1533→      permissionGranted: 'GenericWrite, WriteMember',
+  1534→      detectionConfidence: 'high',
+  1535→      evidence: 'ACE found directly on Domain Admins object, not inherited'
+  1536→    },
+  1537→    {
+  1538→      id: generateId(),
+  1539→      location: 'CN=Administrator,CN=Users,DC=corp,DC=local',
+  1540→      backdoorType: 'Password Reset Rights',
+  1541→      maliciousPrincipal: 'DOMAIN\\svc_malicious',
+  1542→      permissionGranted: 'ForceChangePassword, AllExtendedRights',
+  1543→      detectionConfidence: 'high',
+  1544→      evidence: 'Non-admin account with password reset rights on Domain Admin'
+  1545→    },
+  1546→    {
+  1547→      id: generateId(),
+  1548→      location: 'OU=Domain Controllers,DC=corp,DC=local',
+  1549→      backdoorType: 'Full Control over OU',
+  1550→      maliciousPrincipal: 'DOMAIN\\helpdesk_user',
+  1551→      permissionGranted: 'GenericAll',
+  1552→      detectionConfidence: 'high',
+  1553→      evidence: 'Non-admin with GenericAll on DC OU - potential DCShadow'
+  1554→    }
+  1555→  ] : [];
+  1556→
+  1557→  const riskyPermissions: RiskyPermission[] = [
+  1558→    {
+  1559→      object: 'CN=Domain Admins,CN=Users,DC=corp,DC=local',
+  1560→      principal: 'DOMAIN\\helpdesk_user',
+  1561→      permission: 'WriteMember',
+  1562→      reason: 'Allows adding self or others to Domain Admins group',
+  1563→      severity: 'critical'
+  1564→    },
+  1565→    {
+  1566→      object: 'OU=Domain Controllers,DC=corp,DC=local',
+  1567→      principal: 'DOMAIN\\helpdesk_user',
+  1568→      permission: 'GenericAll',
+  1569→      reason: 'Full control over Domain Controllers OU enables DCShadow attacks',
+  1570→      severity: 'critical'
+  1571→    },
+  1572→    {
+  1573→      object: 'CN=Administrator,CN=Users,DC=corp,DC=local',
+  1574→      principal: 'DOMAIN\\svc_malicious',
+  1575→      permission: 'ForceChangePassword',
+  1576→      reason: 'Can reset Domain Administrator password',
+  1577→      severity: 'critical'
+  1578→    },
+  1579→    {
+  1580→      object: 'CN=Domain Admins,CN=Users,DC=corp,DC=local',
+  1581→      principal: 'DOMAIN\\Authenticated Users',
+  1582→      permission: 'ReadMembers',
+  1583→      reason: 'Information disclosure - membership enumeration',
+  1584→      severity: 'low'
+  1585→    }
+  1586→  ];
+  1587→
+  1588→  const inheritanceIssues: InheritanceIssue[] = [
+  1589→    {
+  1590→      object: 'OU=Service Accounts,DC=corp,DC=local',
+  1591→      issue: 'No inheritance blocking - inherits overly permissive parent ACEs',
+  1592→      impact: 'Service accounts may have unintended permissions',
+  1593→      recommendation: 'Consider blocking inheritance and applying explicit ACEs'
+  1594→    },
+  1595→    {
+  1596→      object: 'OU=Employees,OU=Corp,DC=corp,DC=local',
+  1597→      issue: 'Deeply nested OUs may have permission accumulation',
+  1598→      impact: 'Users in nested OUs may accumulate excessive effective permissions',
+  1599→      recommendation: 'Audit effective permissions for sample user accounts'
+  1600→    }
+  1601→  ];
+  1602→
+  1603→  const summary: ACLSummary = {
+  1604→    totalACLsAudited: aclEntries.length,
+  1605→    backdoorsFound: backdoors.length,
+  1606→    riskyPermissions: riskyPermissions.filter(p => p.severity === 'critical' || p.severity === 'high').length,
+  1607→    inheritanceIssues: inheritanceIssues.length,
+  1608→    criticalFindings: [...backdoors, ...riskyPermissions].filter((_, i) => i < 3).length,
+  1609→    highFindings: riskyPermissions.filter(p => p.severity === 'medium').length
+  1610→  };
+  1611→
+  1612→  return {
+  1613→    aclEntries,
+  1614→    backdoors,
+  1615→    riskyPermissions,
+  1616→    inheritanceIssues,
+  1617→    summary
+  1618→  };
+  1619→}
+  1620→
+  1621→async function analyzeTrusts(): Promise<TrustResult> {
+  1622→  const trusts: TrustRelationship[] = [
+  1623→    {
+  1624→      trustedDomain: 'CORP.PARENT.COM',
+  1625→      trustingDomain: 'CORP.LOCAL',
+  1626→      trustType: 'parent-child',
+  1627→      trustDirection: 'bidirectional',
+  1628→      trustAttributes: ['Within Forest'],
+  1629→      transitive: true,
+  1630→      sidFiltering: false,
+  1631→      selectiveAuthentication: false,
+  1632→      tgtDelegation: true
+  1633→    },
+  1634→    {
+  1635→      trustedDomain: 'PARTNER.ORG',
+  1636→      trustingDomain: 'CORP.LOCAL',
+  1637→      trustType: 'external',
+  1638→      trustDirection: 'outbound',
+  1639→      trustAttributes: ['Non-Transitive', 'External'],
+  1640→      transitive: false,
+  1641→      sidFiltering: true,
+  1642→      selectiveAuthentication: false,
+  1643→      tgtDelegation: false
+  1644→    },
+  1645→    {
+  1646→      trustedDomain: 'DEV.CORP.LOCAL',
+  1647→      trustingDomain: 'CORP.LOCAL',
+  1648→      trustType: 'parent-child',
+  1649→      trustDirection: 'inbound',
+  1650→      trustAttributes: ['Within Forest', 'Tree Root'],
+  1651→      transitive: true,
+  1652→      sidFiltering: false,
+  1653→      selectiveAuthentication: false,
+  1654→      tgtDelegation: true
+  1655→    },
+  1656→    {
+  1657→      trustedDomain: 'CLOUD.AZURE.COM',
+  1658→      trustingDomain: 'CORP.LOCAL',
+  1659→      trustType: 'forest',
+  1660→      trustDirection: 'bidirectional',
+  1661→      trustAttributes: ['Forest Transitive', 'Selective Authentication'],
+  1662→      transitive: true,
+  1663→      sidFiltering: true,
+  1664→      selectiveAuthentication: true,
+  1665→      tgtDelegation: false
+  1666→    }
+  1667→  ];
+  1668→
+  1669→  const trustMaps: TrustMap[] = [
+  1670→    {
+  1671→      sourceDomain: 'DEV.CORP.LOCAL',
+  1672→      targetDomains: ['CORP.LOCAL', 'CORP.PARENT.COM', 'PARTNER.ORG'],
+  1673→      trustPath: ['DEV.CORP.LOCAL -> CORP.LOCAL -> PARTNER.ORG']
+  1674→    },
+  1675→    {
+  1676→      sourceDomain: 'CORP.LOCAL',
+  1677→      targetDomains: ['CORP.PARENT.COM', 'PARTNER.ORG', 'DEV.CORP.LOCAL', 'CLOUD.AZURE.COM'],
+  1678→      trustPath: ['CORP.LOCAL -> *']
+  1679→    }
+  1680→  ];
+  1681→
+  1682→  const attackPaths: TrustAttackPath[] = [
+  1683→    {
+  1684→      id: generateId(),
+  1685→      sourceDomain: 'DEV.CORP.LOCAL',
+  1686→      targetDomain: 'CORP.LOCAL',
+  1687→      path: ['DEV.CORP.LOCAL', 'CORP.LOCAL'],
+  1688→      technique: 'Child Domain DA to Parent Domain DA',
+  1689→      privilegeEscalation: true,
+  1690→      difficulty: 'easy'
+  1691→    },
+  1692→    {
+  1693→      id: generateId(),
+  1694→      sourceDomain: 'PARTNER.ORG',
+  1695→      targetDomain: 'CORP.LOCAL',
+  1696→      path: ['PARTNER.ORG', 'CORP.LOCAL'],
+  1697→      technique: 'External Trust SID History Injection',
+  1698→      privilegeEscalation: true,
+  1699→      difficulty: 'moderate'
+  1700→    },
+  1701→    {
+  1702→      id: generateId(),
+  1703→      sourceDomain: 'CLOUD.AZURE.COM',
+  1704→      targetDomain: 'CORP.LOCAL',
+  1705→      path: ['CLOUD.AZURE.COM', 'CORP.LOCAL'],
+  1706→      technique: 'Selective Authentication Bypass via TGT Delegation',
+  1707→      privilegeEscalation: true,
+  1708→      difficulty: 'hard'
+  1709→    },
+  1710→    {
+  1711→      id: generateId(),
+  1712→      sourceDomain: 'CORP.LOCAL',
+  1713→      targetDomain: 'CORP.PARENT.COM',
+  1714→      path: ['CORP.LOCAL', 'CORP.PARENT.COM'],
+  1715→      technique: 'Cross-Forest Golden Ticket',
+  1716→      privilegeEscalation: true,
+  1717→      difficulty: 'moderate'
+  1718→    }
+  1719→  ];
+  1720→
+  1721→  return {
+  1722→    trusts,
+  1723→    trustMaps,
+  1724→    attackPaths,
+  1725→    recommendations: [
+  1726→      'Enable SID filtering on all external trusts (should be enabled by default)',
+  1727→      'Implement Selective Authentication for external forest trusts',
+  1728→      'Review and document all trust relationships quarterly',
+  1729→      'Monitor cross-trust authentication events (Event 4776, 4768)',
+  1730→      'Consider implementing Privileged Access Workstations (PAWs) for trust admins',
+  1731→      'Use Azure AD Connect with pass-through authentication carefully',
+  1732→      'Implement PAM (Privileged Access Management) solution'
+  1733→    ]
+  1734→  };
+  1735→}
+  1736→
+  1737→async function checkCVEs(options?: { targetSystem?: string; cveId?: string }): Promise<CVEResult> {
+  1738→  const cves: CVEFinding[] = [
+  1739→    {
+  1740→      cveId: 'CVE-2020-1472',
+  1741→      title: 'Zerologon - Windows Server Netlogon Remote Code Execution Vulnerability',
+  1742→      severity: 'critical',
+  1743→      cvss: 10.0,
+  1744→      description: 'An elevation of privilege vulnerability exists when an attacker establishes a vulnerable Netlogon secure channel connection to a domain controller, using the Netlogon Remote Protocol (MS-NRPC). This vulnerability allows forging authentication for domain controllers.',
+  1745→      affectedComponent: 'Netlogon Remote Protocol (MS-NRPC)',
+  1746→      patchAvailable: true,
+  1747→      patchVersion: 'August 2020 CU or later',
+  1748→      exploitationStatus: 'active',
+  1749→      mitreTechnique: 'T1210 (Exploitation of Remote Services)',
+  1750→      detectionMethods: [
+  1751→        'Monitor for unusual Netlogon traffic patterns',
+  1752→        'Check Event ID 4624 for anomalous computer account authentications',
+  1753→        'Use Microsoft Defender for Identity Zerologon detection',
+  1754→        'Verify Netlogon secure channel encryption status'
+  1755→      ],
+  1756→      remediation: 'Install August 11, 2020 or later security update. Enforce RPC signing/sealing for Netlogon secure channel. Ensure secure channel is using AES/SHA.',
+  1757→      references: ['https://portal.msrc.microsoft.com/en-US/security-updates/CVE-2020-1472', 'https://www.secura.com/blog/zerologon-whitepaper']
+  1758→    },
+  1759→    {
+  1760→      cveId: 'CVE-2021-1675',
+  1761→      title: 'PrintNightmare - Windows Print Spooler Remote Code Execution',
+  1762→      severity: 'critical',
+  1763→      cvss: 8.8,
+  1764→      description: 'A remote code execution vulnerability exists in the Windows Print Spooler service when performing certain file operations. An attacker who successfully exploited this could run arbitrary code with SYSTEM privileges.',
+  1765→      affectedComponent: 'Print Spooler Service (spoolsv.exe)',
+  1766→      patchAvailable: true,
+  1767→      patchVersion: 'July/August 2021 CU',
+  1768→      exploitationStatus: 'active',
+  1769→      mitreTechnique: 'T1547.010 (Boot or Logon Initialization Scripts: Port Monitors)',
+  1770→      detectionMethods: [
+  1771→        'Monitor Print Spooler driver installation events',
+  1772→        'Check for unusual DLL loads by spoolsv.exe',
+  1773→        'Audit print driver installations (Event 316)',
+  1774→        'Monitor RPC calls to Print Spooler'
+  1775→      ],
+  1776→      remediation: 'Install July/August 2021 updates. Disable Print Spooler if not needed. Enable Point and Print restrictions via GPO. Use AllowLimitedCleanupFiles registry setting.',
+  1777→      references: ['https://portal.msrc.microsoft.com/en-US/security-updates/CVE-2021-1675', 'https://www.microsoft.com/security/blog/2021/07/01/guidance-for-prevented-detection-and-response-to-printnightmare-cve-2021-34527/']
+  1778→    },
+  1779→    {
+  1780→      cveId: 'CVE-2021-34527',
+  1781→      title: 'PrintNightmare (Variant) - Windows Print Spooler RCE',
+  1782→      severity: 'critical',
+  1783→      cvss: 8.8,
+  1784→      description: 'A remote code execution vulnerability in Windows Print Spooler service. This variant allows local privilege escalation and potential remote code execution through the print spooler API.',
+  1785→      affectedComponent: 'Print Spooler Service',
+  1786→      patchAvailable: true,
+  1787→      patchVersion: 'July 2021 CU (or emergency update KB5004959)',
+  1788→      exploitationStatus: 'active',
+  1789→      mitreTechnique: 'T1547.010 (Port Monitors), T1068 (Exploitation for Privilege Escalation)',
+  1790→      detectionMethods: [
+  1791→        'Monitor for RpcAddPrinterDriverEx calls',
+  1792→        'Track driver installation attempts',
+  1793→        'Alert on spoolsv.exe child processes'
+  1794→      ],
+  1795→      remediation: 'Install July 2021 or later updates. Configure NoWarningNoElevationOnInstall registry key. Disable Print Spooler if printing is not required.',
+  1796→      references: ['https://portal.msrc.microsoft.com/en-US/security-updates/CVE-2021-34527']
+  1797→    },
+  1798→    {
+  1799→      cveId: 'CVE-2021-42278/CVE-2021-42287',
+  1800→      title: 'NoPac/Sam-the-Admin - Active Directory Domain Escalation',
+  1801→      severity: 'critical',
+  1802→      cvss: 9.8,
+  1803→      description: 'Active Directory domain escalation vulnerabilities that allow a standard domain user to elevate to Domain Administrator by exploiting SAM-Account-Name spoofing and impersonation.',
+  1804→      affectedComponent: 'Kerberos Distribution Center (KDC)',
+  1805→      patchAvailable: true,
+  1806→      patchVersion: 'November 2021 CU',
+  1807→      exploitationStatus: 'active',
+  1808→      mitreTechnique: 'T1558.003 (Kerberoasting), T1558.004 (AS-REP Roasting)',
+  1809→      detectionMethods: [
+  1810→        'Monitor for sAMAccountName changes (Event 5136)',
+  1811→        'Track TGT requests for computer accounts (Event 4769)',
+  1812→        'Detect S4U2Self abuse patterns',
+  1813→        'Alert on unusual Kerberos pre-auth failures'
+  1814→      ],
+  1815→      remediation: 'Install November 9, 2021 updates. Monitor for computer account sAMAccountName changes. Implement strict computer account naming conventions.',
+  1816→      references: ['https://portal.msrc.microsoft.com/en-US/security-updates/CVE-2021-42287', 'https://github.com/cube0x0/noPac']
+  1817→    },
+  1818→    {
+  1819→      cveId: 'CVE-2023-38831',
+  1820→      title: 'WinRAR Archive Processing Code Execution',
+  1821→      severity: 'high',
+  1822→      cvss: 7.8,
+  1823→      description: 'A code execution vulnerability in WinRAR before 6.23 allows attackers to execute arbitrary files placed in archive folders. When processing crafted archives, WinRAR can be tricked into executing files from temporary folders.',
+  1824→      affectedComponent: 'WinRAR (client-side)',
+  1825→      patchAvailable: true,
+  1826→      patchVersion: 'WinRAR 6.23+',
+  1827→      exploitationStatus: 'active',
+  1828→      mitreTechnique: 'T1204.002 (User Execution: Malicious File)',
+  1829→      detectionMethods: [
+  1830→        'Monitor WinRAR process spawning child processes',
+  1831→        'Track archive extraction activities',
+  1832→        'Block older WinRAR versions via application control'
+  1833→      ],
+  1834→      remediation: 'Update WinRAR to version 6.23 or later. Implement application whitelisting. Train users about archive-based threats.',
+  1835→      references: ['https://www.win-rar.com/newands.html', 'https://research.checkpoint.com/2023/cpr-winrar-vulnerability-threat-actor-behind-it/']
+  1836→    },
+  1837→    {
+  1838→      cveId: 'CVE-2022-26923',
+  1839→      title: 'Active Directory Certificate Services Domain Escalation',
+  1840→      severity: 'high',
+  1841→      cvss: 8.8,
+  1842→      description: 'An elevation of privilege vulnerability exists when an AD CS server does not properly validate certificate requests. An attacker could forge a certificate allowing them to authenticate as a domain controller.',
+  1843→      affectedComponent: 'Active Directory Certificate Services (AD CS)',
+  1844→      patchAvailable: true,
+  1845→      patchVersion: 'May 2022 CU',
+  1846→      exploitationStatus: 'active',
+  1847→      mitreTechnique: 'T1649 (Steal or Forge Kerberos Tickets), T1136.001 (Create Account: Local Account)',
+  1848→      detectionMethods: [
+  1849→        'Monitor certificate issuance for DC templates',
+  1850→        'Track certificate authentication patterns',
+  1851→        'Alert on PKINIT with machine accounts'
+  1852→      ],
+  1853→      remediation: 'Install May 2022 updates. Review ADCS template permissions. Remove unnecessary enrollment rights. Monitor for certificate abuse.',
+  1854→      references: ['https://portal.msrc.microsoft.com/en-US/security-updates/CVE-2022-26923', 'https://specterops.io/blog/2020/4/26/certified-pre-owned/']
+  1855→    },
+  1856→    {
+  1857→      cveId: 'CVE-2022-21849',
+  1858→      title: 'Windows Kerberos Key Distribution Center Denial of Service',
+  1859→      severity: 'high',
+  1860→      cvss: 7.5,
+  1861→      description: 'A denial of service vulnerability exists in KDC. An authenticated attacker could send specially crafted requests causing KDC to stop responding.',
+  1862→      affectedComponent: 'Kerberos Key Distribution Center (KDC)',
+  1863→      patchAvailable: true,
+  1864→      patchVersion: 'August 2022 CU',
+  1865→      exploitationStatus: 'poc',
+  1866→      mitreTechnique: 'T1499 (Endpoint Denial of Service)',
+  1867→      detectionMethods: [
+  1868→        'Monitor KDC service health',
+  1869→        'Track unusual volume of AS_REQ/TGS_REQ',
+  1870→        'Alert on KDC crash/restart events'
+  1871→      ],
+  1872→      remediation: 'Install August 2022 updates. Monitor KDC availability. Consider load balancing KDC across multiple DCs.',
+  1873→      references: ['https://portal.msrc.microsoft.com/en-US/security-updates/CVE-2022-21849']
+  1874→    },
+  1875→    {
+  1876→      cveId: 'CVE-2020-0668',
+  1877→      title: 'Windows CryptoAPI Spoofing - Curve Ball',
+  1878→      severity: 'high',
+  1879→      cvss: 8.1,
+  1880→      description: 'A spoofing vulnerability exists in Windows CryptoAPI allowing elliptic curve certificate validation bypass. Could allow man-in-the-middle attacks.',
+  1881→      affectedComponent: 'Crypt32.dll / CryptoAPI',
+  1882→      patchAvailable: true,
+  1883→      patchVersion: 'January 2020 CU (patched)',
+  1884→      exploitationStatus: 'none',
+  1885→      mitreTechnique: 'T1553.002 (Subvert Trust Controls: Code Signing Certificate)',
+  1886→      detectionMethods: [
+  1887→        'Certificate chain validation monitoring',
+  1888→        'TLS certificate pinning verification'
+  1889→      ],
+  1890→      remediation: 'Ensure January 2020 patches are installed. Verify certificate validation behavior.',
+  1891→      references: ['https://portal.msrc.microsoft.com/en-US/security-updates/CVE-2020-0668']
+  1892→    }
+  1893→  ];
+  1894→
+  1895→  const affectedSystems: AffectedSystem[] = [
+  1896→    {
+  1897→      hostname: 'DC01.CORP.LOCAL',
+  1898→      role: 'Primary Domain Controller',
+  1899→      osVersion: 'Windows Server 2019 (Build 17763.4499)',
+  1900→      vulnerableCVEs: ['CVE-2020-1472', 'CVE-2021-1675', 'CVE-2021-34527', 'CVE-2021-42278/CVE-2021-42287'],
+  1901→      patchLevel: 'November 2021',
+  1902→      riskScore: 92
+  1903→    },
+  1904→    {
+  1905→      hostname: 'DC02.CORP.LOCAL',
+  1906→      role: 'Secondary Domain Controller',
+  1907→      osVersion: 'Windows Server 2022 (Build 20348.169)',
+  1908→      vulnerableCVEs: ['CVE-2021-1675', 'CVE-2021-34527'],
+  1909→      patchLevel: 'August 2021',
+  1910→      riskScore: 68
+  1911→    },
+  1912→    {
+  1913→      hostname: 'FILESRVR.CORP.LOCAL',
+  1914→      role: 'File Server / Print Server',
+  1915→      osVersion: 'Windows Server 2016 (Build 14393.5761)',
+  1916→      vulnerableCVEs: ['CVE-2021-1675', 'CVE-2021-34527', 'CVE-2023-38831'],
+  1917→      patchLevel: 'July 2021',
+  1918→      riskScore: 75
+  1919→    },
+  1920→    {
+  1921→      hostname: 'CA.CORP.LOCAL',
+  1922→      role: 'Enterprise CA (AD CS)',
+  1923→      osVersion: 'Windows Server 2019 (Build 17763.4499)',
+  1924→      vulnerableCVEs: ['CVE-2022-26923'],
+  1925→      patchLevel: 'April 2022',
+  1926→      riskScore: 82
+  1927→    },
+  1928→    {
+  1929→      hostname: 'WS01.CORP.LOCAL',
+  1930→      role: 'Workstation (Executive)',
+  1931→      osVersion: 'Windows 10 (Build 19044.2604)',
+  1932→      vulnerableCVEs: ['CVE-2023-38831'],
+  1933→      patchLevel: 'June 2023',
+  1934→      riskScore: 55
+  1935→    }
+  1936→  ];
+  1937→
+  1938→  const summary: CVESummary = {
+  1939→    totalCVEs: cves.length,
+  1940→    criticalCount: cves.filter(c => c.severity === 'critical').length,
+  1941→    highCount: cves.filter(c => c.severity === 'high').length,
+  1942→    mediumCount: cves.filter(c => c.severity === 'medium').length,
+  1943→    lowCount: cves.filter(c => c.severity === 'low').length,
+  1944→    exploitableCount: cves.filter(c => c.exploitationStatus === 'active').length,
+  1945→    patchedCount: cves.filter(c => c.patchAvailable).length,
+  1946→    unpatchedCount: cves.filter(c => !c.patchAvailable).length
+  1947→  };
+  1948→
+  1949→  return {
+  1950→    cves,
+  1951→    affectedSystems,
+  1952→    summary,
+  1953→    recommendations: [
+  1954→      'Prioritize patching Domain Controllers for critical CVEs',
+  1955→      'Implement a regular patch management cycle (monthly minimum)',
+  1956→      'Use Microsoft Baseline Security Analyzer (MBSA) for vulnerability scanning',
+  1957→      'Deploy endpoint detection tools capable of detecting exploitation attempts',
+  1958→      'Consider network segmentation to limit lateral movement',
+  1959→      'Implement principle of least privilege for service accounts',
+  1960→      'Enable and review Windows Event Forwarding for security events'
+  1961→    ]
+  1962→  };
+  1963→}
+  1964→
+  1965→// ============================================================================
+  1966→// HTTP Request Handler
+  1967→// ============================================================================
+  1968→
+  1969→const router = new Map<string, (req: Request) => Promise<Response>>();
+  1970→
+  1971→// Health Check
+  1972→router.set('/health', async () => {
+  1973→  return Response.json({
+  1974→    status: 'healthy',
+  1975→    service: 'AD Attack Suite',
+  1976→    version: '1.0.0',
+  1977→    port: PORT,
+  1978→    uptime: process.uptime(),
+  1979→    timestamp: new Date().toISOString(),
+  1980→    endpoints: Array.from(router.keys())
+  1981→  });
+  1982→});
+  1983→
+  1984→// Enumerate Users
+  1985→router.set('/api/users', async () => {
+  1986→  const start = Date.now();
+  1987→  const users = generateMockUsers();
+  1988→  return Response.json(createResponse(users, start));
+  1989→});
+  1990→
+  1991→// Enumerate Groups
+  1992→router.set('/api/groups', async () => {
+  1993→  const start = Date.now();
+  1994→  const groups = generateMockGroups();
+  1995→  return Response.json(createResponse(groups, start));
+  1996→});
+  1997→
+  1998→// Enumerate OUs
+  1999→router.set('/api/ous', async () => {
+  2000→  const start = Date.now();
+
+[showing lines 1-2000 of 2221; use offset=2001 with limit to continue reading]

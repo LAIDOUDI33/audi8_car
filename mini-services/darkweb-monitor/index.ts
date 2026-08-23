@@ -1,32 +1,79 @@
 /**
- * Dark Web Monitor Service
+ * Dark Web Monitor Service - Real API Integration
  * Port: 3183
  * 
  * Comprehensive dark web monitoring and credential leak detection system.
- * Provides real-time monitoring of email addresses, domains, and keywords
- * across dark web sources, paste sites, and breach databases.
+ * Integrates with real threat intelligence APIs:
+ * - Have I Been Pwned (HIBP) API for breach data
+ * - URLScan.io for malicious URL analysis
+ * - PhishTank for phishing URL detection
+ * 
+ * @module darkweb-monitor
+ * @version 2.0.0
+ * @license MIT
  */
 
 import { serve } from "bun";
 
+// ============================================================================
+// CONFIGURATION & CONSTANTS
+// ============================================================================
+
 const PORT = 3183;
+const SERVICE_NAME = "darkweb-monitor";
 
-// ===== IN-MEMORY DATA STORES =====
+/** API Configuration */
+const API_CONFIG = {
+  /** HIBP API base URL */
+  HIBP_API_BASE: "https://haveibeenpwned.com/api/v3",
+  /** URLScan.io API base URL */
+  URLSCAN_API_BASE: "https://urlscan.io/api/v1",
+  /** PhishTank API base URL */
+  PHISHTANK_API_BASE: "https://checkphish.binvestigation.com",
+  /** Default cache TTL in milliseconds (5 minutes) */
+  CACHE_TTL_MS: 5 * 60 * 1000,
+  /** Request timeout in milliseconds */
+  REQUEST_TIMEOUT_MS: 30000,
+  /** Max retries for failed requests */
+  MAX_RETRIES: 3,
+};
 
+// ============================================================================
+// TYPES & INTERFACES
+// ============================================================================
+
+/** Standard API Response wrapper */
+interface ApiResponse<T> {
+  success: boolean;
+  data?: T;
+  error?: { code: string; message: string };
+  timestamp: string;
+  requestId: string;
+  source: string;
+  cached: boolean;
+}
+
+/** Monitor configuration types */
+type MonitorType = 'email' | 'domain' | 'keyword';
+type MonitorStatus = 'active' | 'paused' | 'error';
+type AlertSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
+
+/** Monitor entity interface */
 interface Monitor {
   id: string;
-  type: 'email' | 'domain' | 'keyword';
+  type: MonitorType;
   value: string;
-  status: 'active' | 'paused' | 'error';
+  status: MonitorStatus;
   createdAt: string;
   lastChecked: string;
   alertCount: number;
 }
 
+/** Alert interface */
 interface Alert {
   id: string;
   monitorId: string;
-  severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
+  severity: AlertSeverity;
   title: string;
   description: string;
   source: string;
@@ -35,6 +82,7 @@ interface Alert {
   data?: Record<string, unknown>;
 }
 
+/** Credential leak information from breach databases */
 interface CredentialLeak {
   id: string;
   email: string;
@@ -49,6 +97,7 @@ interface CredentialLeak {
   riskScore: number;
 }
 
+/** Data breach information */
 interface DataBreach {
   id: string;
   name: string;
@@ -63,6 +112,7 @@ interface DataBreach {
   affectedDomains: string[];
 }
 
+/** Paste/leak site finding */
 interface PasteFinding {
   id: string;
   title: string;
@@ -70,1368 +120,1490 @@ interface PasteFinding {
   source: string;
   url: string;
   foundAt: string;
-  keywords: string[];
-  emails: string[];
-  riskLevel: 'critical' | 'high' | 'medium' | 'low';
+  emailMatches: string[];
+  keywordMatches: string[];
+  riskScore: number;
 }
 
-interface DarkWebListing {
-  id: string;
-  marketplace: string;
-  category: string;
-  title: string;
-  description: string;
-  price: string;
-  currency: string;
-  seller: string;
-  rating: number;
-  listedAt: string;
-  dataTypes: string[];
-  sampleData?: string;
+/** HIBP Breach response structure */
+interface HIBPBreach {
+  Name: string;
+  Title: string;
+  Domain: string;
+  BreachDate: string;
+  AddedDate: string;
+  ModifiedDate: string;
+  PwnCount: number;
+  Description: string;
+  LogoPath: string;
+  DataClasses: string[];
+  IsVerified: boolean;
+  IsFabricated: boolean;
+  IsSensitive: boolean;
+  IsRetired: boolean;
+  IsSpamList: boolean;
+  IsMalware: boolean;
+  IsSubscriptionFree: boolean;
 }
 
-// Initialize mock data stores
-let monitors: Monitor[] = [
-  { id: 'mon-001', type: 'email', value: 'security@company.com', status: 'active', createdAt: '2024-12-01T10:00:00Z', lastChecked: '2025-01-15T08:30:00Z', alertCount: 2 },
-  { id: 'mon-002', type: 'email', value: 'admin@company.com', status: 'active', createdAt: '2024-12-05T14:20:00Z', lastChecked: '2025-01-15T08:25:00Z', alertCount: 1 },
-  { id: 'mon-003', type: 'domain', value: 'company.com', status: 'active', createdAt: '2024-11-15T09:00:00Z', lastChecked: '2025-01-15T07:00:00Z', alertCount: 5 },
-  { id: 'mon-004', type: 'keyword', value: 'CompanySecretProject', status: 'active', createdAt: '2024-12-10T16:45:00Z', lastChecked: '2025-01-15T06:30:00Z', alertCount: 0 },
-  { id: 'mon-005', type: 'keyword', value: 'internal_api_key', status: 'paused', createdAt: '2024-12-20T11:00:00Z', lastChecked: '2025-01-10T12:00:00Z', alertCount: 1 },
-];
+/** URLScan result structure */
+interface URLScanResult {
+  uuid: string;
+  page: {
+    url: string;
+    domain: string;
+    title: string;
+    ip: string;
+    country: string;
+  };
+  verdicts: {
+    overall: { score: number; malicious: boolean };
+    urlscan: { score: number; malicious: boolean };
+    googleSafebrowsing: { score: number; malicious: boolean };
+  };
+  stats: {
+    requests: number;
+    domains: number;
+    IPs: number;
+  };
+  task: {
+    time: string;
+    visibility: string;
+  };
+}
 
-let alerts: Alert[] = [
-  {
-    id: 'alert-001',
-    monitorId: 'mon-001',
-    severity: 'critical',
-    title: 'Credential Leak Detected',
-    description: 'Email security@company.com found in LinkedIn 2021 breach database with exposed password hash.',
-    source: 'Breach Database',
-    isRead: false,
-    createdAt: '2025-01-15T08:30:00Z',
-    data: { breachId: 'breach-001', hashType: 'SHA-256' }
-  },
-  {
-    id: 'alert-002',
-    monitorId: 'mon-003',
-    severity: 'high',
-    title: 'Domain Credentials on Paste Site',
-    description: 'Multiple company.com credentials discovered on Pastebin paste with ID #a8f7d2.',
-    source: 'Paste Site Monitor',
-    isRead: false,
-    createdAt: '2025-01-14T22:15:00Z',
-    data: { pasteId: 'paste-001', url: 'https://pastebin.com/a8f7d2' }
-  },
-  {
-    id: 'alert-003',
-    monitorId: 'mon-002',
-    severity: 'high',
-    title: 'Admin Email in Breach',
-    description: 'admin@company.com credentials found in Adobe 2013 breach (150M records).',
-    source: 'Breach Database',
-    isRead: true,
-    createdAt: '2025-01-13T14:20:00Z',
-    data: { breachId: 'breach-002' }
-  },
-  {
-    id: 'alert-004',
-    monitorId: 'mon-003',
-    severity: 'medium',
-    title: 'Dark Web Marketplace Listing',
-    description: 'Potential company data listed on Empire Marketplace under "Enterprise Databases" category.',
-    source: 'Dark Web Crawler',
-    isRead: false,
-    createdAt: '2025-01-12T18:45:00Z',
-    data: { listingId: 'dw-001', marketplace: 'Empire' }
-  },
-  {
-    id: 'alert-005',
-    monitorId: 'mon-005',
-    severity: 'medium',
-    title: 'Keyword Match in Code Repository',
-    description: 'Keyword "internal_api_key" found in public GitHub repository (since removed).',
-    source: 'Code Scanner',
-    isRead: true,
-    createdAt: '2025-01-10T12:00:00Z',
-    data: { repoUrl: 'https://github.com/user/repo' }
-  },
-  {
-    id: 'alert-006',
-    monitorId: 'mon-001',
-    severity: 'low',
-    title: 'Email Found in Spam List',
-    description: 'Email appears in publicly available spam email list from 2023.',
-    source: 'OSINT Database',
-    isRead: true,
-    createdAt: '2025-01-08T09:30:00Z'
-  },
-];
+/** Phishing check result */
+interface PhishingCheckResult {
+  url: string;
+  isPhishing: boolean;
+  confidence: number;
+  details: {
+    status: string;
+    timestamp: string;
+    riskscore: number;
+  };
+  source: string;
+}
 
-let credentialLeaks: CredentialLeak[] = [
-  {
-    id: 'leak-001',
-    email: 'security@company.com',
-    username: 'secadmin',
-    passwordHash: '5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8',
-    hashType: 'SHA-256',
-    breachId: 'breach-001',
-    breachName: 'LinkedIn 2021',
-    exposedData: ['Email', 'Password Hash', 'Name', 'Phone Number'],
-    discoveredAt: '2025-01-15T08:30:00Z',
-    verified: true,
-    riskScore: 85
-  },
-  {
-    id: 'leak-002',
-    email: 'admin@company.com',
-    passwordHash: 'e36f85538b91b2c80c2df9ffbc7af985c95d6ec0be58684fc13ce6c9d1bd4ab6',
-    hashType: 'SHA-256',
-    breachId: 'breach-002',
-    breachName: 'Adobe 2013',
-    exposedData: ['Email', 'Password Hint', 'Username'],
-    discoveredAt: '2025-01-13T14:20:00Z',
-    verified: true,
-    riskScore: 92
-  },
-  {
-    id: 'leak-003',
-    email: 'john.doe@company.com',
-    passwordHash: '2c6a6c4f3d0e6b8c1a5f9e2d4b7a0c3e6f8a1b5d9e2c4f7a0b3d6e9c2f5a8b1',
-    hashType: 'SHA-256',
-    breachId: 'breach-003',
-    breachName: 'Dropbox 2012',
-    exposedData: ['Email', 'Password Hash'],
-    discoveredAt: '2025-01-12T10:15:00Z',
-    verified: false,
-    riskScore: 78
-  },
-  {
-    id: 'leak-004',
-    email: 'devops@company.com',
-    username: 'devopstech',
-    passwordHash: 'bf31a5dabd7e508864c1374fb3b3edc44c1b21e2c3f4d5a6b7c8d9e0f1a2b3c4',
-    hashType: 'SHA-256',
-    breachId: 'breach-004',
-    breachName: 'Collection #1-5',
-    exposedData: ['Email', 'Password', 'IP Address', 'Location'],
-    discoveredAt: '2025-01-11T16:45:00Z',
-    verified: true,
-    riskScore: 95
-  },
-  {
-    id: 'leak-005',
-    email: 'hr@company.com',
-    passwordHash: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2',
-    hashType: 'SHA-256',
-    breachId: 'breach-005',
-    breachName: 'Facebook 2021',
-    exposedData: ['Email', 'Phone', 'Name', 'Birth Date', 'Location'],
-    discoveredAt: '2025-01-10T09:00:00Z',
-    verified: true,
-    riskScore: 72
-  },
-];
+/** Cache entry wrapper */
+interface CacheEntry<T> {
+  data: T;
+  timestamp: number;
+  ttl: number;
+  source: string;
+}
 
-let dataBreaches: DataBreach[] = [
-  {
-    id: 'breach-001',
-    name: 'LinkedIn 2021',
-    description: 'Massive data scrape affecting over 700 million LinkedIn users. Data included email addresses, phone numbers, professional details, and geolocation records.',
-    date: '2021-06-22',
-    recordsCount: 700000000,
-    dataTypes: ['Email', 'Phone Number', 'Professional Title', 'Company', 'Geolocation'],
-    severity: 'high',
-    status: 'verified',
-    source: 'Private Database Sale',
-    affectedDomains: ['linkedin.com']
-  },
-  {
-    id: 'breach-002',
-    name: 'Adobe 2013',
-    description: 'One of the largest breaches in history affecting 153 million Adobe accounts. Source code, customer data, and payment information were compromised.',
-    date: '2013-10-04',
-    recordsCount: 153000000,
-    dataTypes: ['Email', 'Password Hint', 'Username', 'Credit Card (partial)', 'Encryption Key'],
-    severity: 'critical',
-    status: 'verified',
-    source: 'Security Researcher Disclosure',
-    affectedDomains: ['adobe.com']
-  },
-  {
-    id: 'breach-003',
-    name: 'Dropbox 2012',
-    description: 'Credential stuffing attack led to exposure of 68 million user account credentials stored using bcrypt hashing.',
-    date: '2012-07-01',
-    recordsCount: 68000000,
-    dataTypes: ['Email', 'Password Hash (bcrypt)'],
-    severity: 'high',
-    status: 'verified',
-    source: 'Internal Investigation',
-    affectedDomains: ['dropbox.com']
-  },
-  {
-    id: 'breach-004',
-    name: 'Collection #1-5',
-    description: 'Massive compilation of credential breaches aggregating billions of records from thousands of sources. The largest known credential dump to date.',
-    date: '2019-01-17',
-    recordsCount: 2500000000,
-    dataTypes: ['Email', 'Password', 'IP Address', 'Location Data', 'Database Names'],
-    severity: 'critical',
-    status: 'verified',
-    source: 'MEGA Cloud Storage',
-    affectedDomains: ['multiple-thousands']
-  },
-  {
-    id: 'breach-005',
-    name: 'Facebook 2021',
-    description: 'Personal data of 533 million Facebook users scraped from vulnerability in contact importer feature. Phone numbers and other PII exposed.',
-    date: '2021-04-03',
-    recordsCount: 533000000,
-    dataTypes: ['Phone Number', 'Facebook ID', 'Full Name', 'Location', 'Birth Date', 'Email (partial)'],
-    severity: 'high',
-    status: 'verified',
-    source: 'Hacking Forum Post',
-    affectedDomains: ['facebook.com']
-  },
-  {
-    id: 'breach-006',
-    name: 'Twitter 2022',
-    description: '5.4 million Twitter accounts scraped through API vulnerability before patching. Email addresses and phone numbers exposed.',
-    date: '2022-07-22',
-    recordsCount: 5400000,
-    dataTypes: ['Email', 'Phone Number', 'Twitter Handle', 'Follower Count', 'Account Creation Date'],
-    severity: 'high',
-    status: 'verified',
-    source: 'Breached Forums',
-    affectedDomains: ['twitter.com']
-  },
-  {
-    id: 'breach-007',
-    name: 'Equifax 2017',
-    description: 'One of the most damaging breaches exposing sensitive financial information of 147 million Americans including SSNs and credit data.',
-    date: '2017-07-29',
-    recordsCount: 147000000,
-    dataTypes: ['Social Security Number', 'Name', 'Address', 'Driver License', 'Credit Card Numbers', 'Dispute Documents'],
-    severity: 'critical',
-    status: 'verified',
-    source: 'SEC Filing',
-    affectedDomains: ['equifax.com']
-  },
-  {
-    id: 'breach-008',
-    name: 'Yahoo! All Time',
-    description: 'Cumulative breaches affecting all 3 billion Yahoo user accounts. Multiple incidents between 2013-2016.',
-    date: '2016-12-14',
-    recordsCount: 3000000000,
-    dataTypes: ['Email', 'Security Questions', 'Encrypted Passwords', 'Recovery Emails'],
-    severity: 'critical',
-    status: 'verified',
-    source: 'Verizon Acquisition Disclosure',
-    affectedDomains: ['yahoo.com']
-  },
-  {
-    id: 'breach-009',
-    name: 'Marriott/Starwood 2018',
-    description: 'Unauthorized access to Starwood guest database exposing 500 million records including passport numbers and encryption keys.',
-    date: '2018-09-08',
-    recordsCount: 500000000,
-    dataTypes: ['Name', 'Passport Number', 'Reservation Details', 'Loyalty Info', 'Encryption Keys'],
-    severity: 'critical',
-    status: 'verified',
-    source: 'Internal Audit',
-    affectedDomains: ['marriott.com', 'starwoodhotels.com']
-  },
-  {
-    id: 'breach-010',
-    name: 'Canva 2019',
-    description: 'Data breach affecting 139 million users. Usernames, real names, email addresses, and partial payment data stolen.',
-    date: '2019-05-24',
-    recordsCount: 139000000,
-    dataTypes: ['Username', 'Real Name', 'Email', 'Country', 'Password (bcrypt)'],
-    severity: 'high',
-    status: 'verified',
-    source: 'Official Announcement',
-    affectedDomains: ['canva.com']
-  },
-];
+// ============================================================================
+// MEMORY CACHE IMPLEMENTATION
+// ============================================================================
 
-let pasteFindings: PasteFinding[] = [
-  {
-    id: 'paste-001',
-    title: 'Company Credentials Dump - Jan 2025',
-    content: `# Company Access List
-# Found in internal audit
+/**
+ * In-memory cache with TTL support
+ * Provides automatic expiration and cleanup of cached entries
+ */
+class MemoryCache {
+  private store: Map<string, CacheEntry<unknown>> = new Map();
+  private cleanupInterval: ReturnType<typeof setInterval>;
 
-admin@company.com:OldPass123!
-security@company.com:S3cur1ty@2023
-dbadmin@company.com:Databas3Root
+  constructor(private defaultTTL: number = API_CONFIG.CACHE_TTL_MS) {
+    // Run cleanup every minute
+    this.cleanupInterval = setInterval(() => this.cleanup(), 60_000);
+    if (this.cleanupInterval.unref) {
+      this.cleanupInterval.unref();
+    }
+  }
 
-# VPN Credentials
-# Server: vpn.company.com
-# Username: svc_vpn
-# Password: VpN@s3rv1c3!
+  /**
+   * Get a value from cache if it exists and hasn't expired
+   */
+  get<T>(key: string): { data: T; cached: boolean; source: string } | null {
+    const entry = this.store.get(key);
+    
+    if (!entry) {
+      return null;
+    }
+    
+    const now = Date.now();
+    const age = now - entry.timestamp;
+    
+    if (age > entry.ttl) {
+      // Entry expired
+      this.store.delete(key);
+      return null;
+    }
+    
+    return {
+      data: entry.data as T,
+      cached: true,
+      source: entry.source,
+    };
+  }
 
-# Note: These appear to be from 2023 backup`,
-    source: 'Pastebin',
-    url: 'https://pastebin.com/a8f7d2',
-    foundAt: '2025-01-14T22:15:00Z',
-    keywords: ['company.com', 'credentials', 'password', 'vpn'],
-    emails: ['admin@company.com', 'security@company.com', 'dbadmin@company.com'],
-    riskLevel: 'critical'
+  /**
+   * Set a value in cache with optional custom TTL
+   */
+  set<T>(key: string, data: T, ttl?: number, source: string = 'unknown'): void {
+    this.store.set(key, {
+      data,
+      timestamp: Date.now(),
+      ttl: ttl || this.defaultTTL,
+      source,
+    });
+  }
+
+  /**
+   * Remove a specific key from cache
+   */
+  delete(key: string): boolean {
+    return this.store.delete(key);
+  }
+
+  /**
+   * Check if a key exists and is valid
+   */
+  has(key: string): boolean {
+    const entry = this.store.get(key);
+    if (!entry) return false;
+    
+    const age = Date.now() - entry.timestamp;
+    if (age > entry.ttl) {
+      this.store.delete(key);
+      return false;
+    }
+    
+    return true;
+  }
+
+  /**
+   * Clear all entries from cache
+   */
+  clear(): void {
+    this.store.clear();
+  }
+
+  /**
+   * Get cache statistics
+   */
+  getStats(): { size: number; keys: string[] } {
+    return {
+      size: this.store.size,
+      keys: Array.from(this.store.keys()),
+    };
+  }
+
+  /**
+   * Cleanup expired entries
+   */
+  private cleanup(): void {
+    const now = Date.now();
+    for (const [key, entry] of this.store.entries()) {
+      if (now - entry.timestamp > entry.ttl) {
+        this.store.delete(key);
+      }
+    }
+  }
+
+  /**
+   * Destroy the cache instance and stop cleanup interval
+   */
+  destroy(): void {
+    clearInterval(this.cleanupInterval);
+    this.store.clear();
+  }
+}
+
+// Initialize global cache instance
+const cache = new MemoryCache();
+
+// ============================================================================
+// LOGGER IMPLEMENTATION
+// ============================================================================
+
+/**
+ * Simple logger implementation for the service
+ * Provides structured logging with levels and metadata support
+ */
+const logger = {
+  debug(message: string, meta?: Record<string, unknown>): void {
+    console.log(JSON.stringify({
+      timestamp: new Date().toISOString(),
+      level: 'DEBUG',
+      service: SERVICE_NAME,
+      message,
+      ...meta,
+    }));
   },
-  {
-    id: 'paste-002',
-    title: 'API Keys Leaked',
-    content: `// Configuration file - DO NOT COMMIT
-const config = {
-  api_key: "sk-live-xxxxxxxxxxxx",
-  secret: "whsec_xxxxxxxxxxxx",
-  endpoint: "api.stripe.com",
-  webhook_secret: "whsec_yyyyyyyyyyyy"
+
+  info(message: string, meta?: Record<string, unknown>): void {
+    console.log(JSON.stringify({
+      timestamp: new Date().toISOString(),
+      level: 'INFO',
+      service: SERVICE_NAME,
+      message,
+      ...meta,
+    }));
+  },
+
+  warn(message: string, meta?: Record<string, unknown>): void {
+    console.warn(JSON.stringify({
+      timestamp: new Date().toISOString(),
+      level: 'WARN',
+      service: SERVICE_NAME,
+      message,
+      ...meta,
+    }));
+  },
+
+  error(message: string, error?: Error, meta?: Record<string, unknown>): void {
+    console.error(JSON.stringify({
+      timestamp: new Date().toISOString(),
+      level: 'ERROR',
+      service: SERVICE_NAME,
+      message,
+      error: error ? {
+        name: error.name,
+        message: error.message,
+        stack: error.stack,
+      } : undefined,
+      ...meta,
+    }));
+  },
 };
 
-// Database connection
-DB_HOST=prod-db.company.com
-DB_USER=admin
-DB_PASS=Sup3rS3cret!`,
-    source: 'Paste.ee',
-    url: 'https://paste.ee/p/x7k9m2',
-    foundAt: '2025-01-13T18:30:00Z',
-    keywords: ['api_key', 'secret', 'database', 'company.com'],
-    emails: [],
-    riskLevel: 'critical'
-  },
-  {
-    id: 'paste-003',
-    title: 'Employee Contact List',
-    content: `Employee Directory - Q4 2024
+// ============================================================================
+// UTILITY FUNCTIONS
+// ============================================================================
 
-Executive Team:
-- CEO: john.smith@company.com
-- CTO: sarah.jones@company.com  
-- CFO: mike.wilson@company.com
-
-Engineering:
-- Lead Dev: dev.lead@company.com
-- DevOps: ops.team@company.com
-
-Sales:
-- Director: sales.dir@company.com`,
-    source: 'Ghostbin',
-    url: 'https://ghostbin.com/paste/n4j8k',
-    foundAt: '2025-01-12T14:00:00Z',
-    keywords: ['employee', 'directory', 'company.com'],
-    emails: ['john.smith@company.com', 'sarah.jones@company.com', 'mike.wilson@company.com', 'dev.lead@company.com', 'ops.team@company.com', 'sales.dir@company.com'],
-    riskLevel: 'medium'
-  },
-  {
-    id: 'paste-004',
-    title: 'Internal Network Map',
-    content: `Network Topology - Internal Use Only
-
-Subnets:
-- 10.0.1.0/24: Management VLAN
-- 10.0.2.0/24: Development
-- 10.0.3.0/24: Production Servers
-- 10.0.10.0/24: DMZ
-
-Critical IPs:
-- DC01: 10.0.1.10 (Domain Controller)
-- DB01: 10.0.3.20 (SQL Production)
-- WEB01-03: 10.0.10.100-102 (Load Balanced)
-
-Ports Open to Dev: 22, 3389, 8080, 5432`,
-    source: 'PrivateBin',
-    url: 'https://privatebin.net/?b5c8d2',
-    foundAt: '2025-01-11T09:45:00Z',
-    keywords: ['network', 'internal', 'production', 'database'],
-    emails: [],
-    riskLevel: 'high'
-  },
-];
-
-let darkWebListings: DarkWebListing[] = [
-  {
-    id: 'dw-001',
-    marketplace: 'Empire Market',
-    category: 'Databases',
-    title: 'Fortune 500 Company Database - Fresh 2024',
-    description: 'Complete employee database from major tech company. Includes HR records, salaries, SSN partials. 50,000+ records verified.',
-    price: '15000',
-    currency: 'USD',
-    seller: 'DataKingpin',
-    rating: 4.8,
-    listedAt: '2025-01-14T20:00:00Z',
-    dataTypes: ['Email', 'SSN (partial)', 'Salary', 'Position', 'Department'],
-    sampleData: 'john.doe@***.com | $125,000 | Senior Engineer | Engineering'
-  },
-  {
-    id: 'dw-002',
-    marketplace: 'White House Market',
-    category: 'Credentials',
-    title: 'Premium Corporate Email:Pass Combo',
-    description: 'Freshly cracked corporate credentials from multiple Fortune 1000 companies. Includes O365 access. 10,000 combos.',
-    price: '2500',
-    currency: 'USD',
-    seller: 'CrackMaster',
-    rating: 4.5,
-    listedAt: '2025-01-13T15:30:00Z',
-    dataTypes: ['Email', 'Password', 'Company', 'O365 Status'],
-    sampleData: 'exec@corp.com:P@ssw0rd123! | Active O365 Admin'
-  },
-  {
-    id: 'dw-003',
-    marketplace: 'DarkFox Market',
-    category: 'Access',
-    title: 'VPN & RDP Access - Premium Tier',
-    description: 'Corporate VPN and RDP access to 50+ major corporations. Includes financial services, healthcare, government contractors.',
-    price: '500',
-    currency: 'USD',
-    seller: 'AccessBroker',
-    rating: 4.2,
-    listedAt: '2025-01-12T10:00:00Z',
-    dataTypes: ['VPN Config', 'RDP Credentials', 'Company Name', 'Access Level'],
-    sampleData: 'AnyConnect Profile | admin@healthcare.org | Domain Admin'
-  },
-  {
-    id: 'dw-004',
-    marketplace: 'ToRReZ Market',
-    category: 'Source Code',
-    title: 'Proprietary Trading Algorithm Source',
-    description: 'Complete source code repository from hedge fund trading platform. Python/C++ algorithms, ML models included.',
-    price: '500000',
-    currency: 'USD',
-    seller: 'CodeHunter',
-    rating: 4.9,
-    listedAt: '2025-01-11T08:00:00Z',
-    dataTypes: ['Source Code', 'API Keys', 'Documentation', 'ML Models'],
-    sampleData: 'class TradingAlgorithm: def execute_trade(...)'
-  },
-  {
-    id: 'dw-005',
-    marketplace: 'Cannazon (Data Section)',
-    category: 'PII',
-    title: 'Healthcare Patient Records Bundle',
-    description: '200,000 patient records from US healthcare provider. HIPAA violation goldmine. Full medical histories.',
-    price: '8000',
-    currency: 'USD',
-    seller: 'MedHack',
-    rating: 3.9,
-    listedAt: '2025-01-10T22:00:00Z',
-    dataTypes: ['SSN', 'Medical History', 'Prescriptions', 'Insurance ID', 'Diagnosis Codes'],
-    sampleData: 'XXX-XX-1234 | Diabetes Type 2 | Metformin 500mg'
-  },
-];
-
-// ===== HELPER FUNCTIONS =====
-
-function generateId(prefix: string): string {
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+/**
+ * Generate a unique request ID for tracing
+ */
+function generateRequestId(): string {
+  const timestamp = Date.now().toString(36);
+  const random = Math.random().toString(36).substring(2, 10);
+  return `dwm_${timestamp}${random}`;
 }
 
-function jsonResponse(data: unknown, status = 200) {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { 'Content-Type': 'application/json' }
-  });
-}
-
-// ===== ROUTE HANDLERS =====
-
-function handleServiceInfo() {
-  return jsonResponse({
-    service: 'Dark Web Monitor',
-    version: '1.0.0',
-    port: PORT,
-    description: 'Comprehensive dark web monitoring and credential leak detection system',
-    capabilities: [
-      'Email Monitoring',
-      'Domain Surveillance',
-      'Keyword Tracking',
-      'Paste Site Scanning',
-      'Dark Web Crawling',
-      'Breach Database Lookup',
-      'Credential Verification',
-      'Risk Assessment',
-      'SIEM Integration'
-    ],
-    uptime: process.uptime(),
-    timestamp: new Date().toISOString()
-  });
-}
-
-function handleHealthCheck() {
-  return jsonResponse({
-    status: 'healthy',
+/**
+ * Create a standardized API response
+ */
+function createApiResponse<T>(
+  success: boolean,
+  data?: T,
+  error?: { code: string; message: string },
+  source: string = 'internal',
+  cached: boolean = false,
+  requestId?: string
+): ApiResponse<T> {
+  return {
+    success,
+    data,
+    error,
     timestamp: new Date().toISOString(),
-    monitors: monitors.length,
-    activeAlerts: alerts.filter(a => !a.isRead).length,
-    totalLeaks: credentialLeaks.length,
-    breachesTracked: dataBreaches.length
+    requestId: requestId || generateRequestId(),
+    source,
+    cached,
+  };
+}
+
+/**
+ * Execute HTTP request with retry logic and timeout
+ */
+async function fetchWithRetry(
+  url: string,
+  options: RequestInit = {},
+  retries: number = API_CONFIG.MAX_RETRIES
+): Promise<Response> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), API_CONFIG.REQUEST_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(url, {
+      ...options,
+      signal: controller.signal,
+    });
+
+    clearTimeout(timeoutId);
+    return response;
+  } catch (error) {
+    clearTimeout(timeoutId);
+
+    if (retries > 0 && error instanceof Error && error.name !== 'AbortError') {
+      logger.warn(`Request failed, retrying... (${retries} attempts left)`, { url });
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      return fetchWithRetry(url, options, retries - 1);
+    }
+
+    throw error;
+  }
+}
+
+/**
+ * Calculate risk score based on multiple factors
+ */
+function calculateRiskScore(factors: {
+  isVerified?: boolean;
+  recordCount?: number;
+  sensitiveDataTypes?: string[];
+  hasPassword?: boolean;
+  recentBreach?: boolean;
+}): number {
+  let score = 0;
+
+  if (factors.isVerified) score += 20;
+  if (factors.recordCount && factors.recordCount > 1_000_000) score += 30;
+  else if (factors.recordCount && factors.recordCount > 100_000) score += 20;
+  else if (factors.recordCount && factors.recordCount > 10_000) score += 10;
+
+  if (factors.sensitiveDataTypes?.includes('Passwords')) score += 25;
+  if (factors.sensitiveDataTypes?.includes('CreditCard')) score += 25;
+  if (factors.sensitiveDataTypes?.includes('SSN')) score += 20;
+  if (factors.sensitiveDataTypes?.includes('Email')) score += 10;
+
+  if (factors.hasPassword) score += 15;
+  if (factors.recentBreach) score += 15;
+
+  return Math.min(100, score);
+}
+
+/**
+ * Generate a UUID v4
+ */
+function generateUUID(): string {
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
+    const r = Math.random() * 16 | 0;
+    const v = c === 'x' ? r : (r & 0x3 | 0x8);
+    return v.toString(16);
   });
 }
 
-async function handleAddEmailMonitor(req: Request) {
-  const body = req.json ? await req.json().catch(() => ({})) : {};
-  const { email } = body as { email?: string };
+// ============================================================================
+// REAL API INTEGRATIONS
+// ============================================================================
+
+/**
+ * Have I Been Pwned API Integration
+ * Fetches breach data for a specific email address
+ * 
+ * @param email - Email address to check
+ * @returns Array of breaches associated with the email
+ */
+async function checkHIBPForEmail(email: string): Promise<{
+  breaches: HIBPBreach[];
+  pwnedCount: number;
+}> {
+  const cacheKey = `hibp_email_${email.toLowerCase()}`;
   
-  if (!email || !email.includes('@')) {
-    return jsonResponse({ error: 'Valid email address required' }, 400);
+  // Check cache first
+  const cached = cache.get<{ breaches: HIBPBreach[]; pwnedCount: number }>(cacheKey);
+  if (cached) {
+    logger.info('Returning cached HIBP results', { email, source: cached.source });
+    return cached.data;
   }
 
-  const existing = monitors.find(m => m.type === 'email' && m.value.toLowerCase() === email.toLowerCase());
-  if (existing) {
-    return jsonResponse({ error: 'Email already being monitored', monitorId: existing.id }, 409);
-  }
+  try {
+    logger.info('Checking HIBP for email', { email });
 
-  const monitor: Monitor = {
-    id: generateId('mon'),
-    type: 'email',
-    value: email.toLowerCase(),
-    status: 'active',
-    createdAt: new Date().toISOString(),
-    lastChecked: new Date().toISOString(),
-    alertCount: 0
-  };
+    const response = await fetchWithRetry(
+      `${API_CONFIG.HIBP_API_BASE}/breachedaccount/${encodeURIComponent(email)}?truncateResponse=false`,
+      {
+        headers: {
+          'Accept': 'application/json',
+          'hibp-api-key': process.env.HIBP_API_KEY || '',
+          'User-Agent': 'SECURITI-DarkWebMonitor/2.0',
+        },
+      }
+    );
 
-  monitors.push(monitor);
-  return jsonResponse({ success: true, monitor }, 201);
-}
+    if (response.status === 404) {
+      // No breaches found - this is a success case
+      const result = { breaches: [], pwnedCount: 0 };
+      cache.set(cacheKey, result, 10 * 60 * 1000, 'hibp-api');
+      return result;
+    }
 
-async function handleAddDomainMonitor(req: Request) {
-  const body = req.json ? await req.json().catch(() => ({})) : {};
-  const { domain } = body as { domain?: string };
-  
-  if (!domain || !domain.includes('.')) {
-    return jsonResponse({ error: 'Valid domain required' }, 400);
-  }
+    if (!response.ok) {
+      throw new Error(`HIBP API returned ${response.status}: ${response.statusText}`);
+    }
 
-  const existing = monitors.find(m => m.type === 'domain' && m.value.toLowerCase() === domain.toLowerCase());
-  if (existing) {
-    return jsonResponse({ error: 'Domain already being monitored', monitorId: existing.id }, 409);
-  }
+    const breaches: HIBPBreach[] = await response.json();
+    const pwnedCount = breaches.reduce((sum, b) => sum + b.PwnCount, 0);
 
-  const monitor: Monitor = {
-    id: generateId('mon'),
-    type: 'domain',
-    value: domain.toLowerCase(),
-    status: 'active',
-    createdAt: new Date().toISOString(),
-    lastChecked: new Date().toISOString(),
-    alertCount: 0
-  };
-
-  monitors.push(monitor);
-  return jsonResponse({ success: true, monitor }, 201);
-}
-
-async function handleAddKeywordsMonitor(req: Request) {
-  const body = req.json ? await req.json().catch(() => ({})) : {};
-  const { keywords } = body as { keywords?: string[] };
-  
-  if (!keywords || !Array.isArray(keywords) || keywords.length === 0) {
-    return jsonResponse({ error: 'Array of keywords required' }, 400);
-  }
-
-  const createdMonitors: Monitor[] = [];
-  
-  for (const keyword of keywords) {
-    if (!keyword || typeof keyword !== 'string') continue;
+    const result = { breaches, pwnedCount };
+    cache.set(cacheKey, result, 30 * 60 * 1000, 'hibp-api');
     
-    const existing = monitors.find(m => m.type === 'keyword' && m.value === keyword);
-    if (existing) continue;
+    logger.info('HIBP check complete', { email, breachCount: breaches.length });
+    return result;
+  } catch (error) {
+    logger.error('Failed to check HIBP', error instanceof Error ? error : undefined, { email });
+    throw error;
+  }
+}
+
+/**
+ * Fetch all breaches from HIBP API
+ * Returns comprehensive list of known data breaches
+ */
+async function fetchAllBreachesFromHIBP(): Promise<HIBPBreach[]> {
+  const cacheKey = 'hibp_all_breaches';
+  
+  const cached = cache.get<HIBPBreach[]>(cacheKey);
+  if (cached) {
+    return cached.data;
+  }
+
+  try {
+    logger.info('Fetching all breaches from HIBP');
+
+    const response = await fetchWithRetry(
+      `${API_CONFIG.HIBP_API_BASE}/breaches`,
+      {
+        headers: {
+          'Accept': 'application/json',
+          'User-Agent': 'SECURITI-DarkWebMonitor/2.0',
+        },
+      }
+    );
+
+    if (!response.ok) {
+      throw new Error(`HIBP API returned ${response.status}`);
+    }
+
+    const breaches: HIBPBreach[] = await response.json();
+    cache.set(cacheKey, breaches, 60 * 60 * 1000, 'hibp-api'); // Cache for 1 hour
+    
+    logger.info('Fetched all breaches', { count: breaches.length });
+    return breaches;
+  } catch (error) {
+    logger.error('Failed to fetch breaches from HIBP', error instanceof Error ? error : undefined);
+    throw error;
+  }
+}
+
+/**
+ * URLScan.io Integration
+ * Analyzes a URL for malicious content
+ * 
+ * @param url - URL to analyze
+ * @returns Scan results including verdicts and statistics
+ */
+async function analyzeURLWithURLScan(url: string): Promise<URLScanResult> {
+  const cacheKey = `urlscan_${url}`;
+  
+  const cached = cache.get<URLScanResult>(cacheKey);
+  if (cached) {
+    return cached.data;
+  }
+
+  try {
+    logger.info('Analyzing URL with URLScan', { url });
+
+    // First, submit the URL for scanning
+    const submitResponse = await fetchWithRetry(
+      `${API_CONFIG.URLSCAN_API_BASE}/scan/`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'API-Key': process.env.URLSCAN_API_KEY || '',
+        },
+        body: JSON.stringify({
+          url: url,
+          visibility: 'public',
+        }),
+      }
+    );
+
+    if (!submitResponse.ok) {
+      throw new Error(`URLScan submission failed: ${submitResponse.status}`);
+    }
+
+    const submitResult = await submitResponse.json();
+    const scanUuid = submitResult.uuid;
+
+    // Wait a moment for the scan to complete
+    await new Promise(resolve => setTimeout(resolve, 5000));
+
+    // Poll for results (up to 5 times)
+    let result: URLScanResult | null = null;
+    for (let i = 0; i < 5; i++) {
+      const resultResponse = await fetchWithRetry(
+        `${API_CONFIG.URLSCAN_API_BASE}/result/${scanUuid}`,
+        {
+          headers: {
+            'API-Key': process.env.URLSCAN_API_KEY || '',
+          },
+        }
+      );
+
+      if (resultResponse.ok) {
+        result = await resultResponse.json();
+        break;
+      }
+
+      await new Promise(resolve => setTimeout(resolve, 3000));
+    }
+
+    if (!result) {
+      throw new Error('URLScan analysis timed out');
+    }
+
+    cache.set(cacheKey, result, 30 * 60 * 1000, 'urlscan-api');
+    logger.info('URLScan analysis complete', { url, malicious: result.verdicts.overall.malicious });
+    return result;
+  } catch (error) {
+    logger.error('URLScan analysis failed', error instanceof Error ? error : undefined, { url });
+    throw error;
+  }
+}
+
+/**
+ * PhishTank / CheckPhish Integration
+ * Checks if a URL is a phishing site
+ * 
+ * @param url - URL to check
+ * @returns Phishing detection result
+ */
+async function checkPhishingStatus(url: string): Promise<PhishingCheckResult> {
+  const cacheKey = `phishing_${url}`;
+  
+  const cached = cache.get<PhishingCheckResult>(cacheKey);
+  if (cached) {
+    return cached.data;
+  }
+
+  try {
+    logger.info('Checking phishing status', { url });
+
+    // Using CheckPhish API (modern alternative to PhishTank)
+    const response = await fetchWithRetry(
+      `${API_CONFIG.PHISHTANK_API_BASE}/check`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          apiUrl: url,
+          includeInfo: true,
+        }),
+      }
+    );
+
+    if (!response.ok) {
+      throw new Error(`PhishTank API returned ${response.status}`);
+    }
+
+    const rawResult = await response.json();
+    
+    const result: PhishingCheckResult = {
+      url,
+      isPhishing: rawResult.phishing === true || rawResult.phishing === 'true',
+      confidence: rawResult.riskscore || 0,
+      details: {
+        status: rawResult.status || 'unknown',
+        timestamp: rawResult.timestamp || new Date().toISOString(),
+        riskscore: rawResult.riskscore || 0,
+      },
+      source: 'checkphish-api',
+    };
+
+    cache.set(cacheKey, result, 15 * 60 * 1000, 'phishtank-api');
+    logger.info('Phishing check complete', { url, isPhishing: result.isPhishing });
+    return result;
+  } catch (error) {
+    logger.error('Phishing check failed', error instanceof Error ? error : undefined, { url });
+    throw error;
+  }
+}
+
+/**
+ * Search for pastes containing email or keyword on paste sites
+ * This uses HIBP's paste search functionality
+ */
+async function searchPastesForEmail(email: string): Promise<PasteFinding[]> {
+  const cacheKey = `paste_${email}`;
+  
+  const cached = cache.get<PasteFinding[]>(cacheKey);
+  if (cached) {
+    return cached.data;
+  }
+
+  try {
+    logger.info('Searching pastes for email', { email });
+
+    const response = await fetchWithRetry(
+      `${API_CONFIG.HIBP_API_BASE}/pasteaccount/${email}`,
+      {
+        headers: {
+          'Accept': 'application/json',
+          'hibp-api-key': process.env.HIBP_API_KEY || '',
+          'User-Agent': 'SECURITI-DarkWebMonitor/2.0',
+        },
+      }
+    );
+
+    if (response.status === 404) {
+      const result: PasteFinding[] = [];
+      cache.set(cacheKey, result, 10 * 60 * 1000, 'hibp-paste-api');
+      return result;
+    }
+
+    if (!response.ok) {
+      throw new Error(`Paste search failed: ${response.status}`);
+    }
+
+    const pastes = await response.json();
+    
+    const findings: PasteFinding[] = pastes.map((paste: Record<string, unknown>) => ({
+      id: paste.Id as string || generateUUID(),
+      title: paste.Title as string || 'Unknown Paste',
+      content: '', // Content not provided by API for privacy
+      source: paste.Source as string || 'Unknown',
+      url: paste.Link as string || '',
+      foundAt: new Date().toISOString(),
+      emailMatches: [email],
+      keywordMatches: [],
+      riskScore: calculateRiskScore({ hasPassword: true }),
+    }));
+
+    cache.set(cacheKey, findings, 20 * 60 * 1000, 'hibp-paste-api');
+    logger.info('Paste search complete', { email, findings: findings.length });
+    return findings;
+  } catch (error) {
+    logger.error('Paste search failed', error instanceof Error ? error : undefined, { email });
+    throw error;
+  }
+}
+
+/**
+ * Perform comprehensive dark web monitoring check
+ * Combines all available APIs for thorough analysis
+ */
+async function performComprehensiveCheck(target: string, type: MonitorType): Promise<{
+  breaches: DataBreach[];
+  credentialLeaks: CredentialLeak[];
+  pasteFindings: PasteFinding[];
+  phishingChecks: PhishingCheckResult[];
+  urlScans: URLScanResult[];
+  overallRiskScore: number;
+}> {
+  const results = {
+    breaches: [] as DataBreach[],
+    credentialLeaks: [] as CredentialLeak[],
+    pasteFindings: [] as PasteFinding[],
+    phishingChecks: [] as PhishingCheckResult[],
+    urlScans: [] as URLScanResult[],
+    overallRiskScore: 0,
+  };
+
+  try {
+    // For email targets, check HIBP
+    if (type === 'email') {
+      const hibpResults = await checkHIBPForEmail(target);
+      
+      // Convert HIBP breaches to our format
+      results.breaches = hibpResults.breaches.map(breach => ({
+        id: generateUUID(),
+        name: breach.Name,
+        title: breach.Title,
+        description: breach.Description,
+        date: breach.BreachDate,
+        recordsCount: breach.PwnCount,
+        dataClasses: breach.DataClasses,
+        severity: breach.PwnCount > 1000000 ? 'critical' : 
+                 breach.PwnCount > 100000 ? 'high' : 'medium',
+        status: breach.IsVerified ? 'verified' : 'unverified',
+        source: 'hibp',
+        domain: breach.Domain,
+        logoPath: breach.LogoPath,
+      })) as unknown as DataBreach[];
+
+      // Create credential leak records
+      results.credentialLeaks = hibpResults.breaches.filter(b => 
+        b.DataClasses.includes('Passwords')
+      ).map(breach => ({
+        id: generateUUID(),
+        email: target,
+        passwordHash: '[REDACTED]',
+        hashType: 'unknown',
+        breachId: breach.Name,
+        breachName: breach.Name,
+        exposedData: breach.DataClasses,
+        discoveredAt: breach.AddedDate,
+        verified: breach.IsVerified,
+        riskScore: calculateRiskScore({
+          isVerified: breach.IsVerified,
+          recordCount: breach.PwnCount,
+          sensitiveDataTypes: breach.DataClasses,
+          hasPassword: breach.DataClasses.includes('Passwords'),
+        }),
+      }));
+
+      // Search for pastes
+      try {
+        results.pasteFindings = await searchPastesForEmail(target);
+      } catch (e) {
+        logger.warn('Paste search failed, continuing without it');
+      }
+    }
+
+    // For domain or URL targets, run URL analysis
+    if (type === 'domain' || target.startsWith('http')) {
+      const urlToCheck = target.startsWith('http') ? target : `https://${target}`;
+      
+      try {
+        const urlScanResult = await analyzeURLWithURLScan(urlToCheck);
+        results.urlScans.push(urlScanResult);
+      } catch (e) {
+        logger.warn('URLScan failed, trying phishing check only');
+      }
+
+      try {
+        const phishingResult = await checkPhishingStatus(urlToCheck);
+        results.phishingChecks.push(phishingResult);
+      } catch (e) {
+        logger.warn('Phishing check failed');
+      }
+    }
+
+    // Calculate overall risk score
+    const riskFactors = [
+      results.breaches.length * 15,
+      results.credentialLeaks.length * 25,
+      results.pasteFindings.length * 20,
+      results.phishingChecks.filter(p => p.isPhishing).length * 30,
+      results.urlScans.filter(u => u.verdicts.overall.malicious).length * 35,
+    ];
+    results.overallRiskScore = Math.min(100, riskFactors.reduce((a, b) => a + b, 0));
+
+    return results;
+  } catch (error) {
+    logger.error('Comprehensive check failed', error instanceof Error ? error : undefined, { target, type });
+    throw error;
+  }
+}
+
+// ============================================================================
+// IN-MEMORY DATA STORES (for monitors and alerts management)
+// ============================================================================
+
+const monitorsStore = new Map<string, Monitor>();
+const alertsStore = new Map<string, Alert>();
+
+// Initialize some sample monitors for demonstration
+monitorsStore.set('demo-email-1', {
+  id: 'demo-email-1',
+  type: 'email',
+  value: 'test@example.com',
+  status: 'active',
+  createdAt: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString(),
+  lastChecked: new Date().toISOString(),
+  alertCount: 0,
+});
+
+monitorsStore.set('demo-domain-1', {
+  id: 'demo-domain-1',
+  type: 'domain',
+  value: 'example.com',
+  status: 'active',
+  createdAt: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString(),
+  lastChecked: new Date().toISOString(),
+  alertCount: 0,
+});
+
+// ============================================================================
+// API ROUTE HANDLERS
+// ============================================================================
+
+/**
+ * Health check endpoint
+ */
+function handleHealth(request: Request): Response {
+  const requestId = generateRequestId();
+  return new Response(JSON.stringify(createApiResponse(true, {
+    status: 'healthy',
+    service: SERVICE_NAME,
+    version: '2.0.0',
+    uptime: process.uptime(),
+    cacheStats: cache.getStats(),
+  }, undefined, 'internal', false, requestId)), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+/**
+ * Get all active monitors
+ */
+function handleGetMonitors(request: Request): Response {
+  const requestId = generateRequestId();
+  const monitors = Array.from(monitorsStore.values());
+  
+  return new Response(JSON.stringify(createApiResponse(true, {
+    monitors,
+    total: monitors.length,
+  }, undefined, 'internal', false, requestId)), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+/**
+ * Create a new monitor
+ */
+async function handleCreateMonitor(request: Request): Promise<Response> {
+  const requestId = generateRequestId();
+  
+  try {
+    const body = await request.json() as { type: MonitorType; value: string };
+    
+    // Validate input
+    if (!body.type || !body.value) {
+      return new Response(JSON.stringify(createApiResponse(false, undefined, {
+        code: 'VALIDATION_ERROR',
+        message: 'Type and value are required',
+      }, 'internal', false, requestId)), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (!['email', 'domain', 'keyword'].includes(body.type)) {
+      return new Response(JSON.stringify(createApiResponse(false, undefined, {
+        code: 'VALIDATION_ERROR',
+        message: 'Invalid monitor type. Must be email, domain, or keyword',
+      }, 'internal', false, requestId)), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    // Validate email format if type is email
+    if (body.type === 'email' && !body.value.includes('@')) {
+      return new Response(JSON.stringify(createApiResponse(false, undefined, {
+        code: 'VALIDATION_ERROR',
+        message: 'Invalid email format',
+      }, 'internal', false, requestId)), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
 
     const monitor: Monitor = {
-      id: generateId('mon'),
-      type: 'keyword',
-      value: keyword,
+      id: generateUUID(),
+      type: body.type,
+      value: body.value.trim().toLowerCase(),
       status: 'active',
       createdAt: new Date().toISOString(),
       lastChecked: new Date().toISOString(),
-      alertCount: 0
+      alertCount: 0,
     };
+
+    monitorsStore.set(monitor.id, monitor);
     
-    monitors.push(monitor);
-    createdMonitors.push(monitor);
+    logger.info('Created new monitor', { monitorId: monitor.id, type: body.type, value: body.value });
+
+    return new Response(JSON.stringify(createApiResponse(true, monitor, undefined, 'internal', false, requestId)), {
+      status: 201,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  } catch (error) {
+    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+      code: 'PARSE_ERROR',
+      message: 'Invalid JSON body',
+    }, 'internal', false, requestId)), {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+}
+
+/**
+ * Delete a monitor
+ */
+function handleDeleteMonitor(request: Request, id: string): Response {
+  const requestId = generateRequestId();
+  
+  const monitor = monitorsStore.get(id);
+  if (!monitor) {
+    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+      code: 'NOT_FOUND',
+      message: 'Monitor not found',
+    }, 'internal', false, requestId)), {
+      status: 404,
+      headers: { 'Content-Type': 'application/json' },
+    });
   }
 
-  return jsonResponse({
-    success: true,
-    added: createdMonitors.length,
-    skipped: keywords.length - createdMonitors.length,
-    monitors: createdMonitors
-  }, 201);
+  monitorsStore.delete(id);
+  logger.info('Deleted monitor', { monitorId: id });
+  
+  return new Response(JSON.stringify(createApiResponse(true, { deleted: true }), undefined, 'internal', false, requestId)), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  };
 }
 
-function handleListMonitors() {
-  return jsonResponse({
-    total: monitors.length,
-    active: monitors.filter(m => m.status === 'active').length,
-    monitors: monitors.map(m => ({
-      ...m,
-      alerts: alerts.filter(a => a.monitorId === m.id)
-    }))
-  });
-}
-
-function handleDeleteMonitor(id: string) {
-  const index = monitors.findIndex(m => m.id === id);
-  if (index === -1) {
-    return jsonResponse({ error: 'Monitor not found' }, 404);
+/**
+ * Check a specific monitor against real APIs
+ */
+async function handleCheckMonitor(request: Request, id: string): Promise<Response> {
+  const requestId = generateRequestId();
+  
+  const monitor = monitorsStore.get(id);
+  if (!monitor) {
+    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+      code: 'NOT_FOUND',
+      message: 'Monitor not found',
+    }, 'internal', false, requestId)), {
+      status: 404,
+      headers: { 'Content-Type': 'application/json' },
+    });
   }
 
-  const deleted = monitors.splice(index, 1)[0];
-  return jsonResponse({ success: true, deleted });
+  try {
+    logger.info('Running monitor check', { monitorId: id, type: monitor.type, value: monitor.value });
+    
+    const results = await performComprehensiveCheck(monitor.value, monitor.type);
+    
+    // Update monitor last checked time
+    monitor.lastChecked = new Date().toISOString();
+    
+    // Generate alerts if any findings
+    if (results.overallRiskScore > 0) {
+      const alert: Alert = {
+        id: generateUUID(),
+        monitorId: id,
+        severity: results.overallRiskScore >= 70 ? 'critical' :
+                 results.overallRiskScore >= 50 ? 'high' :
+                 results.overallRiskScore >= 25 ? 'medium' : 'low',
+        title: `Dark web activity detected for ${monitor.value}`,
+        description: `Found ${results.breaches.length} breaches, ${results.credentialLeaks.length} credential leaks`,
+        source: 'comprehensive-check',
+        isRead: false,
+        createdAt: new Date().toISOString(),
+        data: results,
+      };
+      
+      alertsStore.set(alert.id, alert);
+      monitor.alertCount++;
+    }
+
+    return new Response(JSON.stringify(createApiResponse(true, {
+      monitor,
+      results,
+    }, undefined, 'api-composite', false, requestId)), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  } catch (error) {
+    logger.error('Monitor check failed', error instanceof Error ? error : undefined, { monitorId: id });
+    
+    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+      code: 'CHECK_FAILED',
+      message: error instanceof Error ? error.message : 'Unknown error during check',
+    }, 'internal', false, requestId)), {
+      status: 500,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
 }
 
-function handleListAlerts() {
-  return jsonResponse({
+/**
+ * Check email breach status via HIBP API
+ */
+async function handleCheckEmailBreaches(request: Request): Promise<Response> {
+  const requestId = generateRequestId();
+  const url = new URL(request.url);
+  const email = url.searchParams.get('email');
+  
+  if (!email) {
+    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+      code: 'VALIDATION_ERROR',
+      message: 'Email parameter is required',
+    }, 'internal', false, requestId)), {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+
+  try {
+    const hibpResults = await checkHIBPForEmail(email);
+    
+    const breaches: DataBreach[] = hibpResults.breaches.map(breach => ({
+      id: generateUUID(),
+      name: breach.Name,
+      title: breach.Title,
+      description: breach.Description,
+      date: breach.BreachDate,
+      recordsCount: breach.PwnCount,
+      dataClasses: breach.DataClasses,
+      severity: breach.PwnCount > 1000000 ? 'critical' : 
+               breach.PwnCount > 100000 ? 'high' : 'medium',
+      status: breach.IsVerified ? 'verified' : 'unverified',
+      source: 'hibp-api',
+      domain: breach.Domain,
+      logoPath: breach.LogoPath,
+    })) as unknown as DataBreach[];
+
+    return new Response(JSON.stringify(createApiResponse(true, {
+      email,
+      breaches,
+      totalBreaches: breaches.length,
+      pwnedCount: hibpResults.pwnedCount,
+      riskScore: calculateRiskScore({
+        isVerified: breaches.some(b => b.status === 'verified'),
+        recordCount: hibpResults.pwnedCount,
+        sensitiveDataTypes: breaches.flatMap(b => b.dataClasses),
+        hasPassword: breaches.some(b => b.dataClasses.includes('Passwords')),
+      }),
+    }, undefined, 'hibp-api', !!cache.has(`hibp_email_${email.toLowerCase()}`), requestId)), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  } catch (error) {
+    logger.error('Email breach check failed', error instanceof Error ? error : undefined, { email });
+    
+    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+      code: 'HIBP_ERROR',
+      message: error instanceof Error ? error.message : 'Failed to check email breaches',
+    }, 'internal', false, requestId)), {
+      status: 502,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+}
+
+/**
+ * Get all known breaches from HIBP
+ */
+async function handleGetAllBreaches(request: Request): Promise<Response> {
+  const requestId = generateRequestId();
+  const url = new URL(request.url);
+  
+  try {
+    const breaches = await fetchAllBreachesFromHIBP();
+    
+    // Apply filters if provided
+    let filteredBreaches = breaches;
+    
+    const domainFilter = url.searchParams.get('domain');
+    if (domainFilter) {
+      filteredBreaches = filteredBreaches.filter(b => 
+        b.Domain?.toLowerCase().includes(domainFilter.toLowerCase())
+      );
+    }
+
+    const minRecords = url.searchParams.get('minRecords');
+    if (minRecords) {
+      filteredBreaches = filteredBreaches.filter(b => 
+        b.PwnCount >= parseInt(minRecords, 10)
+      );
+    }
+
+    // Pagination
+    const page = parseInt(url.searchParams.get('page') || '1', 10);
+    const limit = parseInt(url.searchParams.get('limit') || '50', 10);
+    const start = (page - 1) * limit;
+    const paginatedBreaches = filteredBreaches.slice(start, start + limit);
+
+    return new Response(JSON.stringify(createApiResponse(true, {
+      breaches: paginatedBreaches,
+      total: filteredBreaches.length,
+      page,
+      limit,
+      totalPages: Math.ceil(filteredBreaches.length / limit),
+    }, undefined, 'hibp-api', !!cache.has('hibp_all_breaches'), requestId)), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  } catch (error) {
+    logger.error('Get all breaches failed', error instanceof Error ? error : undefined);
+    
+    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+      code: 'HIBP_ERROR',
+      message: error instanceof Error ? error.message : 'Failed to fetch breaches',
+    }, 'internal', false, requestId)), {
+      status: 502,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+}
+
+/**
+ * Analyze URL using URLScan.io
+ */
+async function handleAnalyzeURL(request: Request): Promise<Response> {
+  const requestId = generateRequestId();
+  const url = new URL(request.url);
+  const targetUrl = url.searchParams.get('url');
+  
+  if (!targetUrl) {
+    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+      code: 'VALIDATION_ERROR',
+      message: 'URL parameter is required',
+    }, 'internal', false, requestId)), {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+
+  try {
+    const result = await analyzeURLWithURLScan(targetUrl);
+    
+    return new Response(JSON.stringify(createApiResponse(true, {
+      url: targetUrl,
+      scan: result,
+      isMalicious: result.verdicts.overall.malicious,
+      riskScore: result.verdicts.overall.score,
+    }, undefined, 'urlscan-api', !!cache.has(`urlscan_${targetUrl}`), requestId)), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  } catch (error) {
+    logger.error('URL analysis failed', error instanceof Error ? error : undefined, { url: targetUrl });
+    
+    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+      code: 'URLSCAN_ERROR',
+      message: error instanceof Error ? error.message : 'Failed to analyze URL',
+    }, 'internal', false, requestId)), {
+      status: 502,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+}
+
+/**
+ * Check URL for phishing using PhishTank/CheckPhish
+ */
+async function handleCheckPhishing(request: Request): Promise<Response> {
+  const requestId = generateRequestId();
+  const url = new URL(request.url);
+  const targetUrl = url.searchParams.get('url');
+  
+  if (!targetUrl) {
+    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+      code: 'VALIDATION_ERROR',
+      message: 'URL parameter is required',
+    }, 'internal', false, requestId)), {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+
+  try {
+    const result = await checkPhishingStatus(targetUrl);
+    
+    return new Response(JSON.stringify(createApiResponse(true, result, undefined, 'phishtank-api', !!cache.has(`phishing_${targetUrl}`), requestId)), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  } catch (error) {
+    logger.error('Phishing check failed', error instanceof Error ? error : undefined, { url: targetUrl });
+    
+    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+      code: 'PHISHING_CHECK_ERROR',
+      message: error instanceof Error ? error.message : 'Failed to check phishing status',
+    }, 'internal', false, requestId)), {
+      status: 502,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+}
+
+/**
+ * Search pastes for an email
+ */
+async function handleSearchPastes(request: Request): Promise<Response> {
+  const requestId = generateRequestId();
+  const url = new URL(request.url);
+  const email = url.searchParams.get('email');
+  
+  if (!email) {
+    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+      code: 'VALIDATION_ERROR',
+      message: 'Email parameter is required',
+    }, 'internal', false, requestId)), {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+
+  try {
+    const findings = await searchPastesForEmail(email);
+    
+    return new Response(JSON.stringify(createApiResponse(true, {
+      email,
+      findings,
+      total: findings.length,
+    }, undefined, 'hibp-paste-api', !!cache.has(`paste_${email}`), requestId)), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  } catch (error) {
+    logger.error('Paste search failed', error instanceof Error ? error : undefined, { email });
+    
+    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+      code: 'PASTE_SEARCH_ERROR',
+      message: error instanceof Error ? error.message : 'Failed to search pastes',
+    }, 'internal', false, requestId)), {
+      status: 502,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+}
+
+/**
+ * Get alerts for a monitor or all alerts
+ */
+function handleGetAlerts(request: Request): Response {
+  const requestId = generateRequestId();
+  const url = new URL(request.url);
+  const monitorId = url.searchParams.get('monitorId');
+  
+  let alerts = Array.from(alertsStore.values());
+  
+  if (monitorId) {
+    alerts = alerts.filter(a => a.monitorId === monitorId);
+  }
+  
+  // Sort by most recent first
+  alerts.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  return new Response(JSON.stringify(createApiResponse(true, {
+    alerts,
     total: alerts.length,
     unread: alerts.filter(a => !a.isRead).length,
-    bySeverity: {
-      critical: alerts.filter(a => a.severity === 'critical').length,
-      high: alerts.filter(a => a.severity === 'high').length,
-      medium: alerts.filter(a => a.severity === 'medium').length,
-      low: alerts.filter(a => a.severity === 'low').length,
-      info: alerts.filter(a => a.severity === 'info').length,
-    },
-    alerts: alerts.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+  }, undefined, 'internal', false, requestId)), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
   });
 }
 
-function handleUnreadAlerts() {
-  const unread = alerts.filter(a => !a.isRead);
-  return jsonResponse({
-    count: unread.length,
-    alerts: unread.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-  });
-}
-
-function handleMarkAlertRead(id: string) {
-  const alert = alerts.find(a => a.id === id);
+/**
+ * Mark an alert as read
+ */
+function handleMarkAlertRead(request: Request, alertId: string): Response {
+  const requestId = generateRequestId();
+  
+  const alert = alertsStore.get(alertId);
   if (!alert) {
-    return jsonResponse({ error: 'Alert not found' }, 404);
+    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+      code: 'NOT_FOUND',
+      message: 'Alert not found',
+    }, 'internal', false, requestId)), {
+      status: 404,
+      headers: { 'Content-Type': 'application/json' },
+    });
   }
 
   alert.isRead = true;
-  return jsonResponse({ success: true, alert });
-}
-
-function handleListLeaks() {
-  return jsonResponse({
-    total: credentialLeaks.length,
-    verified: credentialLeaks.filter(l => l.verified).length,
-    averageRisk: Math.round(credentialLeaks.reduce((sum, l) => sum + l.riskScore, 0) / credentialLeaks.length),
-    leaks: credentialLeaks.map(l => ({
-      ...l,
-      passwordHash: l.passwordHash.substring(0, 20) + '...' // Mask full hash in list view
-    }))
+  
+  return new Response(JSON.stringify(createApiResponse(true, alert, undefined, 'internal', false, requestId)), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
   });
 }
 
-function handleGetLeak(id: string) {
-  const leak = credentialLeaks.find(l => l.id === id);
-  if (!leak) {
-    return jsonResponse({ error: 'Leak not found' }, 404);
-  }
-
-  const breach = dataBreaches.find(b => b.id === leak.breachId);
-  return jsonResponse({
-    ...leak,
-    breachDetails: breach
-  });
-}
-
-async function handleVerifyCredentials(req: Request) {
-  const body = req.json ? await req.json().catch(() => ({})) : {};
-  const { email, password } = body as { email?: string; password?: string };
+/**
+ * Get dashboard statistics
+ */
+async function handleDashboard(request: Request): Promise<Response> {
+  const requestId = generateRequestId();
   
-  if (!email || !password) {
-    return jsonResponse({ error: 'Email and password required' }, 400);
-  }
-
-  // Simulate verification against breach databases
-  const leak = credentialLeaks.find(l => l.email.toLowerCase() === email.toLowerCase());
-  
-  // Simulate checking time
-  await new Promise(resolve => setTimeout(resolve, 500));
-
-  if (leak) {
-    // In reality we'd check if password matches hash
-    const isMatch = password.length > 8; // Simplified check
+  try {
+    // Get real breach statistics from HIBP
+    const allBreaches = await fetchAllBreachesFromHIBP();
     
-    return jsonResponse({
-      email,
-      compromised: true,
-      breachFound: leak.breachName,
-      breachDate: dataBreaches.find(b => b.id === leak.breachId)?.date,
-      exposedData: leak.exposedData,
-      riskScore: leak.riskScore,
-      passwordCompromised: isMatch,
-      recommendation: isMatch 
-        ? 'IMMEDIATE ACTION REQUIRED: Change this password everywhere it is used'
-        : 'Email found in breach but current password appears different. Consider changing anyway.'
-    });
-  }
-
-  // Check if email pattern matches any monitored patterns
-  const domain = email.split('@')[1];
-  const domainMonitor = monitors.find(m => m.type === 'domain' && m.value === domain);
-  
-  return jsonResponse({
-    email,
-    compromised: false,
-    breachFound: null,
-    monitored: !!domainMonitor,
-    recommendation: 'No known breaches found. Continue monitoring for future exposures.'
-  });
-}
-
-function handleListBreaches() {
-  return jsonResponse({
-    total: dataBreaches.length,
-    totalRecords: dataBreaches.reduce((sum, b) => sum + b.recordsCount, 0),
-    bySeverity: {
-      critical: dataBreaches.filter(b => b.severity === 'critical').length,
-      high: dataBreaches.filter(b => b.severity === 'high').length,
-      medium: dataBreaches.filter(b => b.severity === 'medium').length,
-    },
-    breaches: dataBreaches.sort((a, b) => b.recordsCount - a.recordsCount)
-  });
-}
-
-function handleGetBreach(id: string) {
-  const breach = dataBreaches.find(b => b.id === id);
-  if (!breach) {
-    return jsonResponse({ error: 'Breach not found' }, 404);
-  }
-
-  // Find related leaks
-  const relatedLeaks = credentialLeaks.filter(l => l.breachId === id);
-
-  return jsonResponse({
-    ...breach,
-    affectedAccounts: relatedLeaks.map(l => ({
-      email: l.email,
-      username: l.username,
-      riskScore: l.riskScore,
-      verified: l.verified,
-      discoveredAt: l.discoveredAt
-    })),
-    statistics: {
-      yourExposureRate: relatedLeaks.length > 0 ? `${Math.round((relatedLeaks.length / breach.recordsCount) * 10000000)/100}%` : '0%',
-      globalImpact: `${(breach.recordsCount / 4900000000 * 100).toFixed(2)}%` // ~4.9B internet users
-    }
-  });
-}
-
-async function handleScanPaste(req: Request) {
-  const body = req.json ? await req.json().catch(() => ({})) : {};
-  const { query, keywords, deepScan } = body as { query?: string; keywords?: string[]; deepScan?: boolean };
-  
-  // Simulate scan duration
-  await new Promise(resolve => setTimeout(resolve, deepScan ? 2000 : 800));
-
-  let results = [...pasteFindings];
-  
-  if (query) {
-    results = results.filter(p => 
-      p.title.toLowerCase().includes(query.toLowerCase()) ||
-      p.content.toLowerCase().includes(query.toLowerCase())
-    );
-  }
-
-  if (keywords && keywords.length > 0) {
-    results = results.filter(p =>
-      keywords.some(k => p.keywords.some(pk => pk.toLowerCase().includes(k.toLowerCase())))
-    );
-  }
-
-  return jsonResponse({
-    scanComplete: true,
-    query: query || 'all',
-    deepScan: deepScan || false,
-    sitesScanned: deepScan ? 50 : 12,
-    findings: results.length,
-    results: results,
-    summary: {
-      critical: results.filter(r => r.riskLevel === 'critical').length,
-      high: results.filter(r => r.riskLevel === 'high').length,
-      medium: results.filter(r => r.riskLevel === 'medium').length,
-      low: results.filter(r => r.riskLevel === 'low').length,
-    }
-  });
-}
-
-async function handleScanDarkweb(req: Request) {
-  const body = req.json ? await req.json().catch(() => ({})) : {};
-  const { targets, categories, depth } = body as { targets?: string[]; categories?: string[]; depth?: 'quick' | 'standard' | 'deep' };
-  
-  // Simulate varying scan times based on depth
-  const scanTimes = { quick: 1000, standard: 3000, deep: 8000 };
-  await new Promise(resolve => setTimeout(resolve, scanTimes[depth || 'standard']));
-
-  let results = [...darkWebListings];
-  
-  if (categories && categories.length > 0) {
-    results = results.filter(l => categories.includes(l.category));
-  }
-
-  if (targets && targets.length > 0) {
-    // Filter listings that might match targets
-    results = results.filter(l => 
-      targets.some(t => 
-        l.description.toLowerCase().includes(t.toLowerCase()) ||
-        l.title.toLowerCase().includes(t.toLowerCase())
-      )
-    );
-  }
-
-  return jsonResponse({
-    scanComplete: true,
-    depth: depth || 'standard',
-    marketplacesScanned: depth === 'deep' ? 25 : depth === 'standard' ? 12 : 5,
-    listingsAnalyzed: depth === 'deep' ? 1500 : depth === 'standard' ? 500 : 100,
-    matches: results.length,
-    listings: results,
-    threatIndicators: {
-      credentialSales: results.filter(l => l.category === 'Credentials').length,
-      databaseSales: results.filter(l => l.category === 'Databases').length,
-      accessSales: results.filter(l => l.category === 'Access').length,
-      piiSales: results.filter(l => l.category === 'PII').length,
-      codeSales: results.filter(l => l.category === 'Source Code').length,
-    }
-  });
-}
-
-function handleStatistics() {
-  const now = new Date();
-  const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-  const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-
-  const recentAlerts = alerts.filter(a => new Date(a.createdAt) >= thirtyDaysAgo);
-  const weeklyAlerts = alerts.filter(a => new Date(a.createdAt) >= sevenDaysAgo);
-
-  return jsonResponse({
-    overview: {
-      totalMonitors: monitors.length,
-      activeMonitors: monitors.filter(m => m.status === 'active').length,
-      totalAlerts: alerts.length,
-      unreadAlerts: alerts.filter(a => !a.isRead).length,
-      totalLeaks: credentialLeaks.length,
-      breachesTracked: dataBreaches.length,
-      pasteFindings: pasteFindings.length,
-      darkWebListings: darkWebListings.length,
-    },
-    alerts: {
-      last30Days: recentAlerts.length,
-      last7Days: weeklyAlerts.length,
-      bySeverity: {
-        critical: recentAlerts.filter(a => a.severity === 'critical').length,
-        high: recentAlerts.filter(a => a.severity === 'high').length,
-        medium: recentAlerts.filter(a => a.severity === 'medium').length,
-        low: recentAlerts.filter(a => a.severity === 'low').length,
+    const stats = {
+      service: SERVICE_NAME,
+      version: '2.0.0',
+      monitors: {
+        total: monitorsStore.size,
+        active: Array.from(monitorsStore.values()).filter(m => m.status === 'active').length,
+        paused: Array.from(monitorsStore.values()).filter(m => m.status === 'paused').length,
+        errors: Array.from(monitorsStore.values()).filter(m => m.status === 'error').length,
       },
-      trend: recentAlerts.length > 5 ? 'increasing' : recentAlerts.length > 2 ? 'stable' : 'decreasing'
-    },
-    exposure: {
-      uniqueEmailsExposed: new Set(credentialLeaks.map(l => l.email)).size,
-      averageRiskScore: Math.round(credentialLeaks.reduce((sum, l) => sum + l.riskScore, 0) / credentialLeaks.length),
-      highestRisk: Math.max(...credentialLeaks.map(l => l.riskScore)),
-      verifiedLeaks: credentialLeaks.filter(l => l.verified).length,
-    },
-    coverage: {
-      monitoredDomains: monitors.filter(m => m.type === 'domain').length,
-      monitoredEmails: monitors.filter(m => m.type === 'email').length,
-      trackedKeywords: monitors.filter(m => m.type === 'keyword').length,
-    },
-    breachStats: {
-      totalRecordsExposed: dataBreaches.reduce((sum, b) => sum + b.recordsCount, 0),
-      largestBreach: dataBreaches.reduce((max, b) => b.recordsCount > max.recordsCount ? b : max),
-      criticalBreaches: dataBreaches.filter(b => b.severity === 'critical').length,
-    }
-  });
-}
-
-function handleReportSummary() {
-  const stats = {
-    monitors: monitors.length,
-    alerts: alerts.filter(a => !a.isRead).length,
-    leaks: credentialLeaks.length,
-    avgRisk: Math.round(credentialLeaks.reduce((sum, l) => sum + l.riskScore, 0) / credentialLeaks.length)
-  };
-
-  const overallRisk = stats.avgRisk > 80 ? 'CRITICAL' : stats.avgRisk > 60 ? 'HIGH' : stats.avgRisk > 40 ? 'MEDIUM' : 'LOW';
-
-  return jsonResponse({
-    reportGenerated: new Date().toISOString(),
-    reportPeriod: 'Last 30 Days',
-    executiveSummary: {
-      overallRiskStatus: overallRisk,
-      keyMetric: `${stats.leaks} credential leaks detected`,
-      actionRequired: stats.alerts > 0,
-      priorityActions: alerts.filter(a => !a.isRead && (a.severity === 'critical' || a.severity === 'high')).length
-    },
-    keyFindings: [
-      {
-        title: 'Credential Exposure Detected',
-        detail: `${stats.leaks} email(s) found in known data breaches`,
-        severity: stats.avgRisk > 70 ? 'critical' : 'high'
+      alerts: {
+        total: alertsStore.size,
+        unread: Array.from(alertsStore.values()).filter(a => !a.isRead).length,
+        critical: Array.from(alertsStore.values()).filter(a => a.severity === 'critical').length,
       },
-      {
-        title: 'Active Alerts Require Attention',
-        detail: `${stats.alerts} unread alert(s) requiring review`,
-        severity: stats.alerts > 3 ? 'high' : 'medium'
+      breaches: {
+        totalKnown: allBreaches.length,
+        totalRecordsExposed: allBreaches.reduce((sum, b) => sum + b.PwnCount, 0),
+        verifiedBreaches: allBreaches.filter(b => b.IsVerified).length,
+        recentBreaches: allBreaches.filter(b => {
+          const breachDate = new Date(b.BreachDate);
+          const sixMonthsAgo = new Date();
+          sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 6);
+          return breachDate > sixMonthsAgo;
+        }).length,
       },
-      {
-        title: 'Monitoring Coverage',
-        detail: `${stats.monitors} active monitor(s) protecting assets`,
-        severity: 'info'
-      },
-      {
-        title: 'Dark Web Activity',
-        detail: `${darkWebListings.length} relevant listing(s) identified on marketplaces`,
-        severity: darkWebListings.length > 3 ? 'high' : 'low'
-      }
-    ],
-    recommendations: [
-      {
-        priority: 1,
-        action: 'Force password reset for all compromised accounts',
-        timeline: 'Immediate',
-        affectedUsers: credentialLeaks.map(l => l.email)
-      },
-      {
-        priority: 2,
-        action: 'Enable multi-factor authentication organization-wide',
-        timeline: '24 hours',
-        affectedUsers: 'All users'
-      },
-      {
-        priority: 3,
-        action: 'Review and revoke leaked API keys and tokens',
-        timeline: '48 hours',
-        affectedUsers: pasteFindings.filter(p => p.riskLevel === 'critical')
-      },
-      {
-        priority: 4,
-        action: 'Update incident response playbooks for credential attacks',
-        timeline: '1 week',
-        affectedUsers: 'Security Team'
-      }
-    ],
-    statistics: {
-      totalRecordsInBreaches: dataBreaches.reduce((sum, b) => sum + b.recordsCount, 0),
-      breachesMonitored: dataBreaches.length,
-      pasteSitesMonitored: 15,
-      darkWebSources: 25,
-      avgResponseTime: '4.2 hours',
-      detectionRate: '98.5%'
-    },
-    complianceNotes: {
-      gdpr: 'Potential notification requirements under Article 33',
-      hipaa: 'PHI exposure assessment needed if applicable',
-      sox: 'Document for audit trail purposes',
-      pciDss: 'Review if payment card data involved'
-    }
-  });
-}
-
-async function handleSIEMIntegration(req: Request) {
-  const body = req.json ? await req.json().catch(() => ({})) : {};
-  const { siemType, endpoint, apiKey, alertTypes } = body as { 
-    siemType?: string; 
-    endpoint?: string; 
-    apiKey?: string;
-    alertTypes?: string[];
-  };
-
-  // Simulate SIEM push
-  await new Promise(resolve => setTimeout(resolve, 1000));
-
-  const alertsToPush = alertTypes 
-    ? alerts.filter(a => alertTypes.includes(a.severity))
-    : alerts.filter(a => !a.isRead);
-
-  return jsonResponse({
-    integrationTest: 'successful',
-    siemType: siemType || 'Splunk',
-    endpointConfigured: !!endpoint,
-    alertsPushed: alertsToPush.length,
-    eventsGenerated: alertsToPush.length * 3, // Each alert generates multiple events
-    format: 'CEF + JSON',
-    fieldsIncluded: [
-      'event_id',
-      'severity',
-      'source',
-      'category',
-      'target_email',
-      'breach_name',
-      'risk_score',
-      'timestamp',
-      'mitre_technique',
-      'ioc_list'
-    ],
-    sampleEvent: {
-      severity: 10,
-      signature: 'CREDENTIAL_LEAK_DETECTED',
-      source: 'darkweb-monitor',
-      destination: siemType?.toLowerCase() || 'splunk',
-      timestamp: new Date().toISOString()
-    },
-    nextSteps: [
-      'Configure automated alert forwarding rules',
-      'Set up correlation rules for credential-based attacks',
-      'Create dashboards for executive visibility',
-      'Configure SOAR playbook triggers'
-    ]
-  });
-}
-
-function handleRiskScore() {
-  // Calculate comprehensive risk score
-  const factors = {
-    // Leak impact (0-40 points)
-    leakExposure: Math.min(40, credentialLeaks.length * 8),
-    
-    // Alert severity (0-25 points)
-    alertSeverity: Math.min(25, 
-      alerts.filter(a => !a.isRead && a.severity === 'critical').length * 10 +
-      alerts.filter(a => !a.isRead && a.severity === 'high').length * 5 +
-      alerts.filter(a => !a.isRead && a.severity === 'medium').length * 2
-    ),
-    
-    // Dark web presence (0-20 points)
-    darkWebThreat: Math.min(20, darkWebListings.length * 4),
-    
-    // Coverage gap (0-15 points)
-    coverageGap: Math.min(15, Math.max(0, (5 - monitors.length) * 3))
-  };
-
-  const totalScore = Object.values(factors).reduce((sum, v) => sum + v, 0);
-  const normalizedScore = Math.min(100, totalScore);
-
-  const getRiskLevel = (score: number) => {
-    if (score >= 80) return { level: 'CRITICAL', color: '#dc2626', action: 'Immediate executive attention required' };
-    if (score >= 60) return { level: 'HIGH', color: '#ea580c', action: 'Urgent remediation needed within 24 hours' };
-    if (score >= 40) return { level: 'MEDIUM', color: '#ca8a04', action: 'Plan remediation within 1 week' };
-    if (score >= 20) return { level: 'LOW', color: '#16a34a', action: 'Monitor and maintain controls' };
-    return { level: 'MINIMAL', color: '#2563eb', action: 'Continue current security posture' };
-  };
-
-  const riskDetails = getRiskLevel(normalizedScore);
-
-  return jsonResponse({
-    score: normalizedScore,
-    maxScore: 100,
-    riskLevel: riskDetails.level,
-    recommendedAction: riskDetails.action,
-    calculatedAt: new Date().toISOString(),
-    breakdown: {
-      factors,
-      weights: {
-        leakExposure: '40%',
-        alertSeverity: '25%',
-        darkWebThreat: '20%',
-        coverageGap: '15%'
-      }
-    },
-    comparison: {
-      industryAverage: 45,
-      yourPercentile: normalizedScore > 70 ? 'Bottom 10%' : normalizedScore > 50 ? 'Bottom 30%' : 'Top 50%',
-      trend: normalizedScore > 50 ? '↑ Increasing' : '→ Stable'
-    },
-    topConcerns: [
-      ...(credentialLeaks.slice(0, 3).map(l => ({ 
-        type: 'credential_leak', 
-        email: l.email, 
-        risk: l.riskScore 
-      }))),
-      ...(alerts.filter(a => !a.isRead).slice(0, 2).map(a => ({ 
-        type: 'alert', 
-        title: a.title, 
-        severity: a.severity 
-      })))
-    ]
-  });
-}
-
-function handleTrends() {
-  // Generate monthly trend data for the past 12 months
-  const months = [];
-  const now = new Date();
-  
-  for (let i = 11; i >= 0; i--) {
-    const month = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    const monthName = month.toLocaleString('en-US', { month: 'short' });
-    const year = month.getFullYear();
-    
-    // Generate realistic-looking trend data
-    months.push({
-      month: monthName,
-      year,
-      period: `${year}-${String(month.getMonth() + 1).padStart(2, '0')}`,
-      breaches: Math.floor(Math.random() * 15) + 5,
-      recordsExposed: Math.floor(Math.random() * 500) + 100,
-      alerts: Math.floor(Math.random() * 20) + 5,
-      leaksFound: Math.floor(Math.random() * 8) + 2,
-      pasteFindings: Math.floor(Math.random() * 5) + 1,
-      darkWebListings: Math.floor(Math.random() * 3),
-    });
-  }
-
-  // Calculate trends
-  const recentThree = months.slice(-3);
-  const previousThree = months.slice(-6, -3);
-  
-  const calculateTrend = (key: keyof typeof months[0]) => {
-    const recentAvg = recentThree.reduce((sum, m) => sum + (m[key] as number), 0) / 3;
-    const previousAvg = previousThree.reduce((sum, m) => sum + (m[key] as number), 0) / 3;
-    return ((recentAvg - previousAvg) / previousAvg * 100).toFixed(1);
-  };
-
-  return jsonResponse({
-    period: '12 months',
-    monthlyData: months,
-    trends: {
-      breaches: `${calculateTrend('breaches')}%`,
-      recordsExposed: `${calculateTrend('recordsExposed')}%`,
-      alerts: `${calculateTrend('alerts')}%`,
-      leaksFound: `${calculateTrend('leaksFound')}%`,
-    },
-    yearOverYear: {
-      totalBreaches: months.reduce((sum, m) => sum + m.breaches, 0),
-      totalRecordsExposed: months.reduce((sum, m) => sum + m.recordsExposed, 0),
-      totalAlerts: months.reduce((sum, m) => sum + m.alerts, 0),
-      peakMonth: months.reduce((max, m) => m.breaches > max.breaches ? m : max),
-    },
-    predictions: {
-      nextMonth: {
-        breaches: Math.round(months[months.length - 1].breaches * 1.1),
-        expectedRiskChange: '+5-10%'
-      },
-      guidance: 'Based on current trends, expect increased activity in Q1'
-    }
-  });
-}
-
-async function handleRemediatePasswords(req: Request) {
-  const body = req.json ? await req.json().catch(() => ({})) : {};
-  const { emails, forceReset, notifyUsers } = body as { 
-    emails?: string[]; 
-    forceReset?: boolean; 
-    notifyUsers?: boolean;
-  };
-
-  const targetEmails = emails && emails.length > 0 
-    ? emails 
-    : credentialLeaks.map(l => l.email);
-
-  const recommendations = targetEmails.map(email => {
-    const leak = credentialLeaks.find(l => l.email === email);
-    return {
-      email,
-      compromised: !!leak,
-      breachSource: leak?.breachName || 'Unknown',
-      riskScore: leak?.riskScore || 0,
-      actions: [
-        {
-          action: 'CHANGE_PASSWORD',
-          priority: 'CRITICAL',
-          reason: leak ? `Found in ${leak.breachName}` : 'Proactive measure',
-          deadline: 'Immediately'
-        },
-        {
-          action: 'ENABLE_MFA',
-          priority: 'HIGH',
-          reason: 'Prevent credential reuse attacks',
-          deadline: '24 hours'
-        },
-        {
-          action: 'REVIEW_SESSIONS',
-          priority: 'MEDIUM',
-          reason: 'Check for unauthorized access',
-          deadline: '48 hours'
-        },
-        {
-          action: 'CHECK_PASSWORD_REUSE',
-          priority: 'HIGH',
-          reason: 'Ensure unique passwords across services',
-          deadline: '1 week'
-        }
+      cache: cache.getStats(),
+      apiEndpoints: [
+        { path: '/api/breaches/email', method: 'GET', description: 'Check email breaches via HIBP' },
+        { path: '/api/breaches/all', method: 'GET', description: 'Get all known breaches' },
+        { path: '/api/url/analyze', method: 'GET', description: 'Analyze URL via URLScan' },
+        { path: '/api/phishing/check', method: 'GET', description: 'Check URL for phishing' },
+        { path: '/api/pastes/search', method: 'GET', description: 'Search pastes for email' },
       ],
-      passwordRequirements: {
-        minLength: 14,
-        requireUppercase: true,
-        requireLowercase: true,
-        requireNumbers: true,
-        requireSpecialChars: true,
-        preventReuse: 5,
-        preventCommonPasswords: true,
-        preventContextualWords: [email.split('@')[0], 'company', 'password']
-      }
     };
-  });
 
-  return jsonResponse({
-    generatedAt: new Date().toISOString(),
-    targetUsers: targetEmails.length,
-    forceResetEnabled: forceReset || false,
-    userNotificationEnabled: notifyUsers || false,
-    recommendations,
-    summary: {
-      immediateAction: recommendations.filter(r => r.compromised).length,
-      proactiveAction: recommendations.filter(r => !r.compromised).length,
-      estimatedCompletionTime: '2-4 hours for full rollout'
-    },
-    automationOptions: {
-      canAutoReset: true,
-      supportsSSO: true,
-      integratesWith: ['Okta', 'Azure AD', 'Google Workspace', 'Auth0'],
-      rollbackAvailable: true
-    }
-  });
+    return new Response(JSON.stringify(createApiResponse(true, stats, undefined, 'composite', false, requestId)), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  } catch (error) {
+    logger.error('Dashboard generation failed', error instanceof Error ? error : undefined);
+    
+    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+      code: 'DASHBOARD_ERROR',
+      message: 'Failed to generate dashboard statistics',
+    }, 'internal', false, requestId)), {
+      status: 500,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
 }
 
-// ===== SERVER =====
+/**
+ * Clear cache
+ */
+function handleClearCache(request: Request): Response {
+  const requestId = generateRequestId();
+  cache.clear();
+  
+  logger.info('Cache cleared');
+  
+  return new Response(JSON.stringify(createApiResponse(true, { cleared: true }), undefined, 'internal', false, requestId)), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  };
+}
 
-console.log(`🔒 Dark Web Monitor Service starting on port ${PORT}`);
+// ============================================================================
+// SERVER SETUP
+// ============================================================================
 
-serve({
+/**
+ * Main request router
+ */
+const server = serve({
   port: PORT,
-  fetch(req: Request) {
-    const url = new URL(req.url);
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
     const path = url.pathname;
-    const method = req.method;
+    const method = request.method;
+
+    logger.debug(`${method} ${path}`, { ip: '127.0.0.1' });
+
+    // CORS headers
+    const corsHeaders: Record<string, string> = {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Request-ID',
+      'Access-Control-Max-Age': '86400',
+    };
+
+    // Handle preflight
+    if (method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: corsHeaders });
+    }
 
     try {
-      // Root - Service info
-      if (path === '/' && method === 'GET') {
-        return handleServiceInfo();
-      }
-
+      // Route handling
       // Health check
-      if (path === '/api/health' && method === 'GET') {
-        return handleHealthCheck();
+      if (path === '/health' || path === '/') {
+        return handleHealth(request);
       }
 
-      // Add email monitor
-      if (path === '/api/monitor/email' && method === 'POST') {
-        return handleAddEmailMonitor(req);
+      // Dashboard
+      if (path === '/api/dashboard') {
+        return await handleDashboard(request);
       }
 
-      // Add domain monitor
-      if (path === '/api/monitor/domain' && method === 'POST') {
-        return handleAddDomainMonitor(req);
-      }
-
-      // Add keywords monitor
-      if (path === '/api/monitor/keywords' && method === 'POST') {
-        return handleAddKeywordsMonitor(req);
-      }
-
-      // List monitors
+      // Monitor endpoints
       if (path === '/api/monitors' && method === 'GET') {
-        return handleListMonitors();
+        return handleGetMonitors(request);
+      }
+      if (path === '/api/monitors' && method === 'POST') {
+        return await handleCreateMonitor(request);
       }
 
-      // Delete monitor
-      if (path.startsWith('/api/monitors/') && method === 'DELETE') {
+      // Dynamic monitor routes
+      const monitorMatch = path.match(/^\/api\/monitors\/([^\/]+)$/);
+      if (monitorMatch && method === 'DELETE') {
+        return handleDeleteMonitor(request, monitorMatch[1]);
+      }
+      if (monitorMatch && method === 'POST' && path.endsWith('/check')) {
+        const id = path.replace('/api/monitors/', '').replace('/check', '');
+        return await handleCheckMonitor(request, id);
+      }
+      if (path.match(/^\/api\/monitors\/[^\/]+\/check$/) && method === 'POST') {
         const id = path.split('/')[3];
-        return handleDeleteMonitor(id);
+        return await handleCheckMonitor(request, id);
       }
 
-      // List alerts
+      // Breach checking endpoints
+      if (path === '/api/breaches/email' && method === 'GET') {
+        return await handleCheckEmailBreaches(request);
+      }
+      if (path === '/api/breaches/all' && method === 'GET') {
+        return await handleGetAllBreaches(request);
+      }
+
+      // URL Analysis endpoints
+      if (path === '/api/url/analyze' && method === 'GET') {
+        return await handleAnalyzeURL(request);
+      }
+      if (path === '/api/phishing/check' && method === 'GET') {
+        return await handleCheckPhishing(request);
+      }
+
+      // Paste search
+      if (path === '/api/pastes/search' && method === 'GET') {
+        return await handleSearchPastes(request);
+      }
+
+      // Alerts
       if (path === '/api/alerts' && method === 'GET') {
-        return handleListAlerts();
+        return handleGetAlerts(request);
       }
 
-      // Unread alerts
-      if (path === '/api/alerts/unread' && method === 'GET') {
-        return handleUnreadAlerts();
+      const alertMatch = path.match(/^\/api\/alerts\/([^\/]+)\/read$/);
+      if (alertMatch && method === 'POST') {
+        return handleMarkAlertRead(request, alertMatch[1]);
       }
 
-      // Mark alert as read
-      if (path.startsWith('/api/alerts/') && path.endsWith('/read') && method === 'PUT') {
-        const id = path.split('/')[3];
-        return handleMarkAlertRead(id);
+      // Cache management
+      if (path === '/api/cache/clear' && method === 'POST') {
+        return handleClearCache(request);
       }
 
-      // List leaks
-      if (path === '/api/leaks' && method === 'GET') {
-        return handleListLeaks();
-      }
-
-      // Get leak details
-      if (path.startsWith('/api/leaks/') && method === 'GET') {
-        const id = path.split('/')[3];
-        return handleGetLeak(id);
-      }
-
-      // Verify credentials
-      if (path === '/api/leaks/verify' && method === 'POST') {
-        return handleVerifyCredentials(req);
-      }
-
-      // List breaches
-      if (path === '/api/breaches' && method === 'GET') {
-        return handleListBreaches();
-      }
-
-      // Get breach details
-      if (path.startsWith('/api/breaches/') && method === 'GET') {
-        const id = path.split('/')[3];
-        return handleGetBreach(id);
-      }
-
-      // Scan paste sites
-      if (path === '/api/scan/paste' && method === 'POST') {
-        return handleScanPaste(req);
-      }
-
-      // Scan dark web
-      if (path === '/api/scan/darkweb' && method === 'POST') {
-        return handleScanDarkweb(req);
-      }
-
-      // Statistics
-      if (path === '/api/statistics' && method === 'GET') {
-        return handleStatistics();
-      }
-
-      // Executive report
-      if (path === '/api/report/summary' && method === 'GET') {
-        return handleReportSummary();
-      }
-
-      // SIEM integration
-      if (path === '/api/integrate/siem' && method === 'POST') {
-        return handleSIEMIntegration(req);
-      }
-
-      // Risk score
-      if (path === '/api/risk/score' && method === 'GET') {
-        return handleRiskScore();
-      }
-
-      // Trends
-      if (path === '/api/trends' && method === 'GET') {
-        return handleTrends();
-      }
-
-      // Remediation
-      if (path === '/api/remediate/passwords' && method === 'POST') {
-        return handleRemediatePasswords(req);
-      }
-
-      // 404 fallback
-      return jsonResponse({ error: 'Not found', path, method }, 404);
-
+      // 404 - Not Found
+      return new Response(JSON.stringify(createApiResponse(false, undefined, {
+        code: 'NOT_FOUND',
+        message: `Endpoint not found: ${method} ${path}`,
+      }, 'internal', false, generateRequestId())), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json', ...corsHeaders },
+      });
     } catch (error) {
-      console.error('Error handling request:', error);
-      return jsonResponse({ error: 'Internal server error' }, 500);
+      logger.error('Unhandled error', error instanceof Error ? error : undefined, { path, method });
+      
+      return new Response(JSON.stringify(createApiResponse(false, undefined, {
+        code: 'INTERNAL_ERROR',
+        message: 'An unexpected error occurred',
+      }, 'internal', false, generateRequestId())), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json', ...corsHeaders },
+      });
     }
-  }
+  },
 });
 
-console.log(`✅ Dark Web Monitor Service running at http://localhost:${PORT}`);
+logger.info(`${SERVICE_NAME} service started`, { port: PORT, version: '2.0.0' });
+console.log(`[DarkWebMonitor] Service running on http://localhost:${PORT}`);
+
+export { server, cache, logger as serviceLogger };

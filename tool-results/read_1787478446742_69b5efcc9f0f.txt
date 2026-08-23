@@ -1,0 +1,1945 @@
+     1→/**
+     2→ * Vehicle CAN Bus Security Testing Tool
+     3→ * SECURITI Enterprise Security Audit Platform - Automotive Cybersecurity Module
+     4→ * Port: 3146
+     5→ * 
+     6→ * Features:
+     7→ * - CAN 2.0A/B frame structure analysis
+     8→ * - Attack technique simulation (DoS, spoofing, replay, fuzzing)
+     9→ * - Vehicle system targeting (ECU, ABS, doors, etc.)
+    10→ * - Tool command generation (ICSim, candump, SavvyCAN)
+    11→ * - Security assessment and ECU hardening
+    12→ */
+    13→
+    14→import { serve } from "bun";
+    15→
+    16→const PORT = 3146;
+    17→
+    18→// ============================================================================
+    19→// TYPES & INTERFACES
+    20→// ============================================================================
+    21→
+    22→interface CANFrame {
+    23→  id: string;
+    24→  idHex: string;
+    25→  isExtended: boolean;
+    26→  dlc: number;
+    27→  data: string[];
+    28→  dataHex: string;
+    29→  timestamp: string;
+    30→  bus: string;
+    31→  flags?: string;
+    32→}
+    33→
+    34→interface CaptureConfig {
+    35→  interface: string;
+    36→  filters?: string[];
+    37→  duration?: number;
+    38→  maxFrames?: number;
+    39→  extended?: boolean;
+    40→}
+    41→
+    42→interface InjectionPayload {
+    43→  id: string;
+    44→  data: string[];
+    45→  interval?: number;
+    46→  count?: number;
+    47→  bus?: string;
+    48→}
+    49→
+    50→interface FuzzingConfig {
+    51→  targetId: string;
+    52→  strategy: 'sequential' | 'random' | 'mutation' | 'bitflip';
+    53→  range?: { start: string; end: string };
+    54→  mutationsPerId?: number;
+    55→  delayMs?: number;
+    56→}
+    57→
+    58→interface TrafficAnalysis {
+    59→  frames: CANFrame[];
+    60→  analyzePatterns: boolean;
+    61→  detectAnomalies: boolean;
+    62→  identifyEcu: boolean;
+    63→}
+    64→
+    65→interface ECUSecurityAssessment {
+    66→  vehicleMake?: string;
+    67→  vehicleModel?: string;
+    68→  year?: number;
+    69→  testModules?: string[];
+    70→}
+    71→
+    72→interface ToolCommandRequest {
+    73→  tool: 'icsim' | 'candump' | 'cansend' | 'cangen' | 'savvycan' | 'wireshark' | 'canalyzer';
+    74→  options: Record<string, string | boolean | number>;
+    75→}
+    76→
+    77→interface SecurityAssessmentReport {
+    78→  overallScore: number;
+    79→  categories: AssessmentCategory[];
+    80→  recommendations: Recommendation[];
+    81→  timestamp: string;
+    82→}
+    83→
+    84→interface AssessmentCategory {
+    85→  name: string;
+    86→  score: number;
+    87→  findings: Finding[];
+    88→}
+    89→
+    90→interface Finding {
+    91→  severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
+    92→  title: string;
+    93→  description: string;
+    94→  remediation: string;
+    95→}
+    96→
+    97→interface Recommendation {
+    98→  priority: number;
+    99→  title: string;
+   100→  description: string;
+   101→  implementation: string;
+   102→}
+   103→
+   104→// ============================================================================
+   105→// CAN FRAME LIBRARY (Common Automotive CAN IDs)
+   106→// ============================================================================
+   107→
+   108→const CAN_FRAME_LIBRARY = {
+   109→  standardFrames: [
+   110→    { id: "0x000", name: "Reserved/Zero Frame", description: "Base frame, often used for testing", ecu: "Test" },
+   111→    { id: "0x0A0", name: "Steering Wheel Controls", description: "Button presses from steering wheel", ecu: "Body Control Module" },
+   112→    { id: "0x0C0", name: "Pedal Position (Accelerator)", description: "Accelerator pedal sensor data", ecu: "Engine Control Unit" },
+   113→    { id: "0x0D0", name: "Brake Pedal Position", description: "Brake pedal switch and position", ecu: "ABS/Brake System" },
+   114→    { id: "0x0E0", name: "Gear Selector Position", description: "Current gear selection (P,R,N,D)", ecu: "Transmission" },
+   115→    { id: "0x100", name: "Throttle Position", description: "Throttle body position feedback", ecu: "Engine Control Unit" },
+   116→    { id: "0x120", name: "Engine RPM", description: "Engine speed in RPM", ecu: "Engine Control Unit" },
+   117→    { id: "0x140", name: "Vehicle Speed", description: "Wheel speed / vehicle speed", ecu: "ABS/Instrument Cluster" },
+   118→    { id: "0x160", name: "Engine Temperature", description: "Coolant temperature reading", ecu: "Engine Control Unit" },
+   119→    { id: "0x180", name: "Fuel Level", description: "Fuel tank level sensor", ecu: "Instrument Cluster" },
+   120→    { id: "0x1A0", name: "Oil Pressure", description: "Engine oil pressure sensor", ecu: "Engine Control Unit" },
+   121→    { id: "0x1C0", name: "Battery Voltage", description: "System voltage monitoring", ecu: "Body Control Module" },
+   122→    { id: "0x200", name: "Door Status (Driver)", description: "Driver door open/closed/lock status", ecu: "Body Control Module" },
+   123→    { id: "0x201", name: "Door Status (Passenger)", description: "Passenger door status", ecu: "Body Control Module" },
+   124→    { id: "0x202", name: "Door Status (Rear Left)", description: "Rear left door status", ecu: "Body Control Module" },
+   125→    { id: "0x203", name: "Door Status (Rear Right)", description: "Rear right door status", ecu: "Body Control Module" },
+   126→    { id: "0x210", name: "Window Control (Driver)", description: "Driver window up/down/position", ecu: "Body Control Module" },
+   127→    { id: "0x211", name: "Window Control (Passenger)", description: "Passenger window control", ecu: "Body Control Module" },
+   128→    { id: "0x220", name: "Lock/Unlock Command", description: "Central locking system control", ecu: "Body Control Module" },
+   129→    { id: "0x230", name: "Mirror Control", description: "Side mirror adjustment", ecu: "Body Control Module" },
+   130→    { id: "0x240", name: "Light Control (Headlights)", description: "Headlight on/off/high/low beam", ecu: "Body Control Module" },
+   131→    { id: "0x241", name: "Light Control (Turn Signals)", description: "Turn signal indicator status", ecu: "Body Control Module" },
+   132→    { id: "0x250", name: "Wiper Control", description: "Windshield wiper control", ecu: "Body Control Module" },
+   133→    { id: "0x260", name: "Horn Control", description: "Horn activation", ecu: "Body Control Module" },
+   134→    { id: "0x280", name: "Seat Position (Driver)", description: "Driver seat memory/adjustment", ecu: "Body Control Module" },
+   135→    { id: "0x2A0", name: "Trunk/Hatch Release", description: "Trunk release command", ecu: "Body Control Module" },
+   136→    { id: "0x300", name: "ABS Wheel Speed (FL)", description: "Front left wheel speed sensor", ecu: "ABS Module" },
+   137→    { id: "0x301", name: "ABS Wheel Speed (FR)", description: "Front right wheel speed sensor", ecu: "ABS Module" },
+   138→    { id: "0x302", name: "ABS Wheel Speed (RL)", description: "Rear left wheel speed sensor", ecu: "ABS Module" },
+   139→    { id: "0x303", name: "ABS Wheel Speed (RR)", description: "Rear right wheel speed sensor", ecu: "ABS Module" },
+   140→    { id: "0x320", name: "Brake Pressure", description: "Hydraulic brake pressure", ecu: "ABS Module" },
+   141→    { id: "0x340", name: "Traction Control Status", description: "TCS active/inactive state", ecu: "ABS/Stability Control" },
+   142→    { id: "0x360", name: "Stability Control Status", description: "ESP/DSC intervention status", ecu: "Stability Control" },
+   143→    { id: "0x380", name: "Airbag Status", description: "SRS system readiness/status", ecu: "Airbag Module" },
+   144→    { id: "0x3A0", name: "Seatbelt Status", description: "Seatbelt buckle sensors", ecu: "Airbag Module" },
+   145→    { id: "0x400", name: "TPMS Pressure (FL)", description: "Tire pressure front left", ecu: "TPMS Module" },
+   146→    { id: "0x401", name: "TPMS Pressure (FR)", description: "Tire pressure front right", ecu: "TPMS Module" },
+   147→    { id: "0x402", name: "TPMS Pressure (RL)", description: "Tire pressure rear left", ecu: "TPMS Module" },
+   148→    { id: "0x403", name: "TPMS Pressure (RR)", description: "Tire pressure rear right", ecu: "TPMS Module" },
+   149→    { id: "0x420", name: "TPMS Temperature", description: "Tire temperature readings", ecu: "TPMS Module" },
+   150→    { id: "0x440", name: "TPMS Warning", description: "Low pressure warning trigger", ecu: "TPMS Module" },
+   151→    { id: "0x480", name: "Key Fob Status", description: "Key presence/authentication", ecu: "Immobilizer" },
+   152→    { id: "0x4A0", name: "Immobilizer Challenge", description: "Security challenge/response", ecu: "Immobilizer" },
+   153→    { id: "0x4C0", name: "Remote Start Command", description: "Key fob remote start signal", ecu: "Immobilizer/ECU" },
+   154→    { id: "0x500", name: "OBD-II Request", description: "Diagnostic request message", ecu: "OBD-II Gateway" },
+   155→    { id: "0x501", name: "OBD-II Response", description: "Diagnostic response message", ecu: "OBD-II Gateway" },
+   156→    { id: "0x520", name: "DTC Request", description: "Trouble code query", ecu: "All ECUs" },
+   157→    { id: "0x540", name: "VIN Request", description: "Vehicle Identification Number query", ecu: "OBD-II Gateway" },
+   158→    { id: "0x560", name: "ECU Reset", description: "Reset/restart ECU command", ecu: "All ECUs" },
+   159→    { id: "0x600", name: "Infotainment Volume", description: "Audio volume control", ecu: "Infotainment System" },
+   160→    { id: "0x610", name: "Radio Station/Frequency", description: "Radio tuner control", ecu: "Infotainment System" },
+   161→    { id: "0x620", name: "Climate Control Temp", description: "HVAC temperature setting", ecu: "Climate Control" },
+   162→    { id: "0x621", name: "Climate Control Fan", description: "Fan speed setting", ecu: "Climate Control" },
+   163→    { id: "0x622", name: "Climate Control Mode", description: "AC/Heat/Defrost mode", ecu: "Climate Control" },
+   164→    { id: "0x640", name: "Navigation Data", description: "GPS/navigation info display", ecu: "Infotainment System" },
+   165→    { id: "0x660", name: "Phone Connectivity", description: "Bluetooth/hands-free status", ecu: "Infotainment System" },
+   166→    { id: "0x680", name: "Display Brightness", description: "Instrument cluster brightness", ecu: "Instrument Cluster" },
+   167→    { id: "0x6A0", name: "Odometer Reading", description: "Total mileage storage", ecu: "Instrument Cluster" },
+   168→    { id: "0x700", name: "Instrument Cluster Gauges", description: "Gauge positions/values", ecu: "Instrument Cluster" },
+   169→    { id: "0x710", name: "Warning Lights", description: "Dashboard warning indicators", ecu: "Instrument Cluster" },
+   170→    { id: "0x720", name: "Check Engine Light", description: "MIL (Malfunction Indicator Lamp)", ecu: "Instrument Cluster" },
+   171→    { id: "0x730", name: "Turn Signal Indicators", description: "Dashboard turn signal lights", ecu: "Instrument Cluster" },
+   172→    { id: "0x740", name: "Door Ajar Warning", description: "Open door indicator", ecu: "Instrument Cluster" },
+   173→    { id: "0x7DF", name: "OBD-II Functional Broadcast", description: "Broadcast to all ECUs", ecu: "OBD-II Gateway" }
+   174→  ],
+   175→  extendedFrames: [
+   176→    { id: "0x18DAF110", name: "ECU1 Response (Engine)", description: "ECU address 0x10 response", ecu: "Engine Control Unit" },
+   177→    { id: "0x18DAF120", name: "ECU2 Response (Transmission)", description: "ECU address 0x20 response", ecu: "Transmission" },
+   178→    { id: "0x18DAF130", name: "ECU3 Response (ABS)", description: "ECU address 0x30 response", ecu: "ABS Module" },
+   179→    { id: "0x18DAF140", name: "ECU4 Response (SRS/Airbag)", description: "ECU address 0x40 response", ecu: "Airbag Module" },
+   180→    { id: "0x18DAF150", name: "ECU5 Response (Instrument)", description: "ECU address 0x50 response", ecu: "Instrument Cluster" },
+   181→    { id: "0x18DAF160", name: "ECU6 Response (Gateway)", description: "ECU address 0x60 response", ecu: "Central Gateway" },
+   182→    { id: "0x18DAF170", name: "ECU7 Response (Body)", description: "ECU address 0x70 response", ecu: "Body Control Module" },
+   183→    { id: "0x18DB33F1", name: "UDS Diagnostic Request", description: "Unified Diagnostic Services request", ecu: "OBD-II Gateway" },
+   184→    { id: "0x18DEF100", name: "Manufacturer Specific 1", description: "OEM proprietary message 1", ecu: "Various" },
+   185→    { id: "0x18DEF200", name: "Manufacturer Specific 2", description: "OEM proprietary message 2", ecu: "Various" }
+   186→  ],
+   187→  errorFrames: [
+   188→    { type: "Bit Error", code: "0x01", description: "Node monitors bit level while transmitting, detects mismatch" },
+   189→    { type: "Stuff Error", code: "0x02", description: "6 consecutive equal bits detected without stuffing" },
+   190→    { type: "CRC Error", code: "0x03", description: "Calculated CRC doesn't match received CRC" },
+   191→    { type: "Form Error", code: "0x04", description: "Fixed-format fields contain illegal values" },
+   192→    { type: "ACK Error", code: "0x05", description: "Transmitter didn't receive ACK delimiter dominant" },
+   193→    { type: "Bit Dominance Error", code: "0x06", description: "Attempt to send recessive but monitored dominant" }
+   194→  ]
+   195→};
+   196→
+   197→// ============================================================================
+   198→// SUPPORTED VEHICLES DATABASE
+   199→// ============================================================================
+   200→
+   201→const SUPPORTED_VEHICLES = [
+   202→  {
+   203→    make: "Toyota",
+   204→    model: "Camry",
+   205→    years: [2018, 2019, 2020, 2021, 2022, 2023, 2024],
+   206→    protocol: "CAN 11-bit 500kbps",
+   207→    obdPort: "OBD-II under dashboard",
+   208→    knownVulnerabilities: ["Unauthenticated UDS access", "Weak key fob rolling code"],
+   209→    ecus: ["Engine", "Transmission", "ABS", "SRS", "BCM", "EPS", "TPMS"],
+   210→    notes: "Common target for research, well-documented CAN matrix"
+   211→  },
+   212→  {
+   213→    make: "Honda",
+   214→    model: "Civic",
+   215→    years: [2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023],
+   216→    protocol: "CAN 11-bit 500kbps",
+   217→    obdPort: "OBD-II under dashboard",
+   218→    knownVulnerabilities: ["Gateway bypass possible", "DTC clearing without auth"],
+   219→    ecus: ["Engine", "Transmission", "ABS", "SRS", "BCM", "IMMO"],
+   220→    notes: "Honda-G protocol for diagnostics"
+   221→  },
+   222→  {
+   223→    make: "Ford",
+   224→    model: "F-150",
+   225→    years: [2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023],
+   226→    protocol: "HS-CAN 500kbps / MS-CAN 125kbps",
+   227→    obdPort: "OBD-II under dashboard",
+   228→    knownVulnerabilities: ["MSCAN access via gateway", "Unlocked UDS services"],
+   229→    ecus: ["PCM", "ABS", "SRS", "RCM", "IPC", "PAM", "FCIM"],
+   230→    notes: "Dual CAN bus architecture common in Ford vehicles"
+   231→  },
+   232→  {
+   233→    make: "Chevrolet",
+   234→    model: "Malibu",
+   235→    years: [2016, 2017, 2018, 2019, 2020, 2021, 2022],
+   236→    protocol: "CAN 11-bit 500kbps / GMLAN",
+   237→    obdPort: "OBD-II under dashboard",
+   238→    knownVulnerabilities: ["GMLAN SW-CAN access", "Remote exploit vectors"],
+   239→    ecus: ["ECM", "TCM", "EBCM", "SDM", "BCM", "HCM", "Radio"],
+   240→    notes: "GM LAN architecture with multiple sub-buses"
+   241→  },
+   242→  {
+   243→    make: "BMW",
+   244→    model: "3 Series",
+   245→    years: [2012, 2013, 2014, 2015, 2016, 2017, 2018, 2019],
+   246→    protocol: "PT-CAN 500kbps / K-CAN 100kbps",
+   247→    obdPort: "OBD-II under dashboard",
+   248→    knownVulnerabilities: ["Central Gateway weaknesses", "Comfort bus access"],
+   249→    ecus: ["DME", "EGS", "DSC", "ACSM", "FZD", "KOMBI", "Footwell"],
+   250→    notes: "Complex multi-bus architecture with gateways"
+   251→  },
+   252→  {
+   253→    make: "Mercedes-Benz",
+   254→    model: "C-Class",
+   255→    years: [2015, 2016, 2017, 2018, 2019, 2020, 2021],
+   256→    protocol: "CAN-BUS-C 500kbps / CAN-BUS-B 125kbps",
+   257→    obdPort: "OBD-II under dashboard",
+   258→    knownVulnerabilities: ["Diagnosis channel exposure", "Keyless entry relay"],
+   259→    ecus: ["ME-SFI", "ESM", "ESP", "AIRBAG", "SAM", "COMAND", "IC"],
+   260→    notes: "German engineering with extensive diagnostics"
+   261→  },
+   262→  {
+   263→    make: "Tesla",
+   264→    model: "Model 3",
+   265→    years: [2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024],
+   266→    protocol: "CAN 2.0B 500kbps / Ethernet (DOIP)",
+   267→    obdPort: "OBD-II + wireless access",
+   268→    knownVulnerabilities: ["BLE vulnerabilities", "WiFi attack surface", "OTA update risks"],
+   269→    ecus: ["ICE", "MCU", "BMS", "EPB", "SAS", "AP", "DI"],
+   270→    notes: "High-tech vehicle with significant attack surface"
+   271→  },
+   272→  {
+   273→    make: "Volkswagen",
+   274→    model: "Golf",
+   275→    years: [2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023],
+   276→    protocol: "CAN 500kbps / LIN sub-bus",
+   277→    obdPort: "OBD-II under dashboard",
+   278→    knownVulnerabilities: ["MQB platform common issues", "Immobilizer bypass"],
+   279→    ecus: ["ECU", "TCU", "ABS/ESC", "Airbag", "BCM", "Gateway", "MMI"],
+   280→    notes: "MQB platform shares architecture across models"
+   281→  },
+   282→  {
+   283→    make: "Nissan",
+   284→    model: "Altima",
+   285→    years: [2016, 2017, 2018, 2019, 2020, 2021, 2022],
+   286→    protocol: "CAN-B 500kbps / CAN-C (AV)",
+   287→    obdPort: "OBD-II under dashboard",
+   288→    knownVulnerabilities: ["CAN-C bus access", "Weak encryption keys"],
+   289→    ecus: ["ECM", "TCM", "ABS/VDC", "IPDM", "BCM", "AV Control"],
+   290→    notes: "Separate AV CAN bus for infotainment"
+   291→  },
+   292→  {
+   293→    make: "Hyundai",
+   294→    model: "Sonata",
+   295→    years: [2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022],
+   296→    protocol: "CAN 500kbps / MS-CAN 125kbps",
+   297→    obdPort: "OBD-II under dashboard",
+   298→    knownVulnerabilities: ["Smart key replay", "USB port exploits"],
+   299→    ecus: ["ECM", "TCM", "ABS/ESC", "SRS", "BCM", "AVN", "SMK"],
+   300→    notes: "Modern Hyundai with BlueLink connectivity"
+   301→  }
+   302→];
+   303→
+   304→// ============================================================================
+   305→// ATTACK TECHNIQUES DATABASE
+   306→// ============================================================================
+   307→
+   308→const ATTACK_TECHNIQUES = [
+   309→  {
+   310→    id: "bus-flooding",
+   311→    name: "Bus Flooding (DoS)",
+   312→    category: "Denial of Service",
+   313→    severity: "Critical",
+   314→    description: "Overwhelm the CAN bus with high-priority frames to prevent legitimate communication",
+   315→    method: "Send continuous 0x000 ID frames at maximum rate",
+   316→    detection: "Monitor bus load percentage (>90% indicates flooding)",
+   317→    mitigation: "Rate limiting, priority-based filtering, IDS alerts",
+   318→    commands: [
+   319→      "cansend can0 000#00.00.00.00.00.00.00.00 -i 0.001",
+   320→      "cangen can0 -g 0 -I 000 -D i -l 8"
+   321→    ]
+   322→  },
+   323→  {
+   324→    id: "frame-spoofing",
+   325→    name: "Frame Spoofing/Injection",
+   326→    category: "Injection",
+   327→    severity: "Critical",
+   328→    description: "Inject malicious frames that appear to come from legitimate ECUs",
+   329→    method: "Craft frames with legitimate-looking IDs and data payloads",
+   330→    detection: "Frame timing analysis, sequence number verification",
+   331→    mitigation: "Message authentication codes (MAC), ECU fingerprinting",
+   332→    commands: [
+   333→      "cansend can0 140#FF.00.00.00 -伪造车速信号",
+   334→      "cansend can0 0C0#FF.FF.FF.FF -油门全开注入"
+   335→    ]
+   336→  },
+   337→  {
+   338→    id: "replay-attack",
+   339→    name: "Replay Attack",
+   340→    category: "Injection",
+   341→    severity: "High",
+   342→    description: "Record legitimate CAN frames and replay them later to trigger actions",
+   343→    method: "Capture frames with candump, then replay with cansend or cplay",
+   344→    detection: "Timestamp analysis, freshness counters, nonces",
+   345→    mitigation: "Time-stamped messages, rolling codes, challenge-response",
+   346→    commands: [
+   347→      "candump can0 -t z -l captured.log",
+   348→      "cplay can0 captured.log"
+   349→    ]
+   350→  },
+   351→  {
+   352→    id: "fuzzing-canids",
+   353→    name: "CAN ID Fuzzing",
+   354→    category: "Fuzzing",
+   355→    severity: "Medium",
+   356→    description: "Systematically test different CAN IDs to discover undocumented functions",
+   357→    method: "Iterate through ID ranges while monitoring ECU responses",
+   358→    detection: "Unexpected ECU behavior, new frame appearances",
+   359→    mitigation: "Whitelist allowed IDs, monitor for unknown IDs",
+   360→    commands: [
+   361→      "cangen can0 -g 1 -I R:000-7FF -L 1-8",
+   362→      "for i in $(seq 0 2047); do cansend can0 $(printf '%03X' $i)#FF; done"
+   363→    ]
+   364→  },
+   365→  {
+   366→    id: "dtc-manipulation",
+   367→    name: "DTC Manipulation",
+   368→    category: "Diagnostic",
+   369→    severity: "High",
+   370→    description: "Clear or inject diagnostic trouble codes to hide evidence of tampering",
+   371→    method: "Use UDS service 0x14 (clear DTC) or manipulate stored codes",
+   372→    detection: "Audit logs, DTC history tracking",
+   373→    mitigation: "Secure DTC storage, authentication for clear operations",
+   374→    commands: [
+   375→      "isotpsend can0 7DF#02 14 FF 00 00 00 00 00 00",
+   376→      "isotprecv can0 7E8 -t"
+   377→    ]
+   378→  },
+   379→  {
+   380→    id: "ecu-reprogramming",
+   381→    name: "ECU Reprogramming Attack",
+   382→    category: "Firmware",
+   383→    severity: "Critical",
+   384→    description: "Exploit UDS programming services to upload malicious firmware",
+   385→    method: "Use UDS 0x34 (Download), 0x36 (Transfer), 0x37 (Exit)",
+   386→    detection: "Firmware integrity checks, secure boot verification",
+   387→    mitigation: "Code signing, secure boot chain, authentication required",
+   388→    commands: [
+   389→      "isotpsend can0 7DF#02 34 00 44 00 00 00 00 00",
+   390→      "isotpstream can0 7E8 malicious_firmware.bin"
+   391→    ]
+   392→  },
+   393→  {
+   394→    id: "keyfob-replay",
+   395→    name: "Key Fob Signal Replay",
+   396→    category: "Physical/Radio",
+   397→    severity: "High",
+   398→    description: "Capture and replay keyless entry signals to unlock/start vehicle",
+   399→    method: "Use SDR or specialized hardware to capture 433MHz/315MHz signals",
+   400→    detection: "Signal strength analysis, timing checks, distance bounding",
+   401→    mitigation: "Rolling codes, encrypted signals, relay attack detection",
+   402→    commands: [
+   403→      "rtl_433 -f 433.92M -s 1M captured_signals.cu8",
+   404→      "hackrf_transfer -t captured_signals.cu8 -f 433920000 -x 20"
+   405→    ]
+   406→  },
+   407→  {
+   408→    id: "suspend-injection",
+   409→    name: "Suspension Attack",
+   410→    category: "Man-in-the-Middle",
+   411→    severity: "High",
+   412→    description: "Insert device between ECUs to modify or drop messages",
+   413→    method: "Use CAN bridge/shark cable with modification capabilities",
+   414→    detection: "Timing anomalies, message integrity verification",
+   415→    mitigation: "End-to-end encryption, physical security of wiring",
+   416→    commands: [
+   417→      "cansniffer can0 -m (monitor mode)",
+   418→      "canbridge can0 can1 --modify-rule '140:*:data[0]=0xFF'"
+   419→    ]
+   420→  }
+   421→];
+   422→
+   423→// ============================================================================
+   424→// ECU HARDENING CHECKLIST
+   425→// ============================================================================
+   426→
+   427→const ECU_HARDENING_CHECKLIST = [
+   428→  {
+   429→    category: "Secure Boot",
+   430→    items: [
+   431→      { check: "Cryptographic signature verification on boot", status: "required", cwe: "CWE-353" },
+   432→      { check: "Root of trust established in hardware", status: "required", cwe: "CWE-1181" },
+   433→      { check: "Secure boot chain validation", status: "required", cwe: "CWE-1314" },
+   434→      { check: "Anti-rollback protection enabled", status: "recommended", cwe: "CWE-358" },
+   435→      { check: "Debug ports disabled in production", status: "recommended", cwe: "CWE-494" }
+   436→    ]
+   437→  },
+   438→  {
+   439→    category: "Communication Security",
+   440→    items: [
+   441→      { check: "CAN message authentication (SecOC/CMS)", status: "required", cwe: "CWE-326" },
+   442→      { check: "TLS/SSL for external communications", status: "required", cwe: "CWE-295" },
+   443→      { check: "Message freshness/timestamps", status: "required", cwe: "CWE-367" },
+   444→      { check: "IDS/IPS integration for anomaly detection", status: "recommended", cwe: "CWE-693" },
+   445→      { check: "Gateway filtering between bus segments", status: "required", cwe: "CWE-923" }
+   446→    ]
+   447→  },
+   448→  {
+   449→    category: "Access Control",
+   450→    items: [
+   451→      { check: "Authentication for UDS services", status: "required", cwe: "CWE-287" },
+   452→      { check: "Role-based access control implementation", status: "required", cwe: "CWE-284" },
+   453→      { check: "Security level enforcement per service", status: "required", cwe: "CWE-732" },
+   454→      { check: "Session timeout mechanisms", status: "recommended", cwe: "CWE-613" },
+   455→      { check: "Failed attempt lockout policies", status: "recommended", cwe: "CWE-307" }
+   456→    ]
+   457→  },
+   458→  {
+   459→    category: "Data Protection",
+   460→    items: [
+   461→      { check: "Sensitive data encryption at rest", status: "required", cwe: "CWE-311" },
+   462→      { check: "Secure key storage (HSM/TPM)", status: "required", cwe: "CWE-321" },
+   463→      { check: "Memory corruption protections", status: "required", cwe: "CWE-119" },
+   464→      { check: "Secure random number generation", status: "required", cwe: "CWE-330" },
+   465→      { check: "Data minimization practices", status: "recommended", cwe: "CWE-1035" }
+   466→    ]
+   467→  },
+   468→  {
+   469→    category: "Firmware Security",
+   470→    items: [
+   471→      { check: "Code signing for all firmware updates", status: "required", cwe: "CWE-494" },
+   472→      { check: "Secure OTA update mechanism", status: "required", cwe: "CWE-494" },
+   473→      { check: "Firmware integrity verification", status: "required", cwe: "CWE-1241" },
+   474→      { check: "Secure debug interface configuration", status: "recommended", cwe: "CWE-494" },
+   475→      { check: "Decommissioning/wipe capabilities", status: "recommended", cwe: "CWE-1240" }
+   476→    ]
+   477→  },
+   478→  {
+   479→    category: "Monitoring & Logging",
+   480→    items: [
+   481→      { check: "Comprehensive audit logging", status: "required", cwe: "CWE-778" },
+   482→      { check: "Real-time intrusion detection", status: "required", cwe: "CWE-223" },
+   483→      { check: "Tamper-evident log storage", status: "recommended", cwe: "CWE-1179" },
+   484→      { check: "Alert notification system", status: "recommended", cwe: "CWE-389" },
+   485→      { check: "Forensic data preservation", status: "optional", cwe: "CWE-1188" }
+   486→    ]
+   487→  }
+   488→];
+   489→
+   490→// ============================================================================
+   491→// IDS RULES FOR VEHICLE NETWORKS
+   492→// ============================================================================
+   493→
+   494→const IDS_RULES = [
+   495→  {
+   496→    ruleId: "CAN-0001",
+   497→    name: "High Priority Flood Detection",
+   498→    description: "Detect excessive frames with priority IDs (0x000-0x07F)",
+   499→    severity: "high",
+   500→    condition: "count(frames where id < 0x080) > threshold within time_window",
+   501→    threshold: 100,
+   502→    timeWindow: "1s",
+   503→    action: "alert + rate_limit",
+   504→    falsePositiveRate: "Low"
+   505→  },
+   506→  {
+   507→    ruleId: "CAN-0002",
+   508→    name: "Unknown CAN ID Detection",
+   509→    description: "Flag frames with IDs not in whitelist",
+   510→    severity: "medium",
+   511→    condition: "frame.id NOT IN known_ids_whitelist",
+   512→    threshold: null,
+   513→    timeWindow: null,
+   514→    action: "alert + log",
+   515→    falsePositiveRate: "Medium"
+   516→  },
+   517→  {
+   518→    ruleId: "CAN-0003",
+   519→    name: "Abnormal DLC Detection",
+   520→    description: "Detect frames with unexpected data length",
+   521→    severity: "low",
+   522→    condition: "frame.dlc != expected_dlc[frame.id]",
+   523→    threshold: null,
+   524→    timeWindow: null,
+   525→    action: "log",
+   526→    falsePositiveRate: "Medium"
+   527→  },
+   528→  {
+   529→    ruleId: "CAN-0004",
+   530→    name: "Signal Value Anomaly",
+   531→    description: "Detect out-of-range sensor values",
+   532→    severity: "high",
+   533→    condition: "decoded_value NOT IN valid_range[signal]",
+   534→    threshold: null,
+   535→    timeWindow: null,
+   536→    action: "alert + potentially_block",
+   537→    falsePositiveRate: "Low"
+   538→  },
+   539→  {
+   540→    ruleId: "CAN-0005",
+   541→    name: "Timing Anomaly Detection",
+   542→    description: "Detect messages arriving at unexpected intervals",
+   543→    severity: "medium",
+   544→    condition: "abs(frame.interval - expected_interval) > tolerance",
+   545→    threshold: "50ms",
+   546→    timeWindow: null,
+   547→    action: "alert",
+   548→    falsePositiveRate: "Medium"
+   549→  },
+   550→  {
+   551→    ruleId: "CAN-0006",
+   552→    name: "Replay Attack Detection",
+   553→    description: "Detect potential replayed frames using sequence numbers",
+   554→    severity: "critical",
+   555→    condition: "sequence_number <= last_seen_sequence[id]",
+   556→    threshold: null,
+   557→    timeWindow: null,
+   558→    action: "alert + block",
+   559→    falsePositiveRate: "Very Low"
+   560→  },
+   561→  {
+   562→    ruleId: "CAN-0007",
+   563→    name: "Bus Load Threshold Alert",
+   564→    description: "Alert when bus utilization exceeds safe limits",
+   565→    severity: "high",
+   566→    condition: "bus_load_percent > 80%",
+   567→    threshold: 80,
+   568→    timeWindow: "500ms",
+   569→    action: "alert + DoS_mitigation",
+   570→    falsePositiveRate: "Low"
+   571→  },
+   572→  {
+   573→    ruleId: "CAN-0008",
+   574→    name: "Error Frame Spike Detection",
+   575→    description: "Detect sudden increase in error frames indicating attacks",
+   576→    severity: "high",
+   577→    condition: "error_frame_count > threshold within time_window",
+   578→    threshold: 10,
+   579→    timeWindow: "1s",
+   580→    action: "alert + investigate",
+   581→    falsePositiveRate: "Low"
+   582→  },
+   583→  {
+   584→    ruleId: "CAN-0009",
+   585→    name: "UDS Unauthorized Access Attempt",
+   586→    description: "Detect authentication failures for protected UDS services",
+   587→    severity: "critical",
+   588→    condition: "uds_negative_response == SECURITY_ACCESS_DENIED",
+   589→    threshold: 3,
+   590→    timeWindow: "60s",
+   591→    action: "alert + lockout",
+   592→    falsePositiveRate: "Very Low"
+   593→  },
+   594→  {
+   595→    ruleId: "CAN-0010",
+   596→    name: "Cross-Bus Injection Detection",
+   597→    description: "Detect frames appearing on wrong bus segment",
+   598→    severity: "high",
+   599→    condition: "frame.bus != expected_bus[frame.id]",
+   600→    threshold: null,
+   601→    timeWindow: null,
+   602→    action: "alert + drop",
+   603→    falsePositiveRate: "Low"
+   604→  }
+   605→];
+   606→
+   607→// ============================================================================
+   608→// TOOL COMMAND GENERATORS
+   609→// ============================================================================
+   610→
+   611→function generateICSimCommands(options: Record<string, string | boolean | number>): string[] {
+   612→  const commands: string[] = [];
+   613→  
+   614→  // ICSim setup commands
+   615→  if (options.setup !== false) {
+   616→    commands.push("# ICSim Setup Commands");
+   617→    commands.push("modprobe vcan");
+   618→    commands.push("ip link add dev vcan0 type vcan");
+   619→    commands.push("ip link set up vcan0");
+   620→    commands.push("");
+   621→  }
+   622→  
+   623→  // Start ICSim
+   624→  const controlsWindow = options.controlsWindow || true;
+   625→  const dashboardWindow = options.dashboardWindow || true;
+   626→  
+   627→  commands.push("# Start ICSim Simulator");
+   628→  if (controlsWindow) { commands.push("icsim vcan0 &"); }
+   629→  if (dashboardWindow) { commands.push("controls vcan0 &"); }
+   630→  commands.push("");
+   631→  
+   632→  // Key bindings info
+   633→  if (options.keyBindings !== false) {
+   634→    commands.push("# ICSim Keyboard Controls:");
+   635→    commands.push("# Arrow Keys: Steering");
+   636→    commands.push("# W/S: Accelerate/Brake");
+   637→    commands.push("# Space: Brake hard");
+   638→    commands.push("# Q/E: Turn signals");
+   639→    commands.push("# G: Toggle GPS");
+   640→    commands.push("# R: Reset car position");
+   641→  }
+   642→  
+   643→  return commands;
+   644→}
+   645→
+   646→function generateCandumpCommands(options: Record<string, string | boolean | number>): string[] {
+   647→  const commands: string[] = [];
+   648→  const iface = String(options.interface || "can0");
+   649→  const filter = options.filter as string || "";
+   650→  
+   651→  commands.push("# candump - CAN Bus Sniffer Commands");
+   652→  commands.push("");
+   653→  
+   654→  // Basic capture
+   655→  commands.push("# Basic capture all frames");
+   656→  commands.push(`candump ${iface}`);
+   657→  commands.push("");
+   658→  
+   659→  // With timestamp
+   660→  if (options.timestamp !== false) {
+   661→    commands.push("# Capture with absolute timestamps");
+   662→    commands.push(`candump ${iface} -ta`);
+   663→    commands.push("");
+   664→    
+   665→    commands.push("# Capture with delta timestamps");
+   666→    commands.push(`candump ${iface} -td`);
+   667→    commands.push("");
+   668→    
+   669→    commands.push("# Capture with zulu (UTC) timestamps");
+   670→    commands.push(`candump ${iface} -tz`);
+   671→    commands.push("");
+   672→  }
+   673→  
+   674→  // Filter support
+   675→  if (filter) {
+   676→    commands.push("# Capture with ID filter");
+   677→    commands.push(`candump ${iface},${filter}`);
+   678→    commands.push("");
+   679→  }
+   680→  
+   681→  // Output to file
+   682→  if (options.outputFile) {
+   683→    commands.push("# Capture to file (for later replay)");
+   684→    commands.push(`candump ${iface} -l ${options.outputFile}.log`);
+   685→    commands.push("");
+   686→    
+   687→    commands.push("# Capture in compact format");
+   688→    commands.push(`candump ${iface} -L ${options.outputFile}.candump`);
+   689→    commands.push("");
+   690→  }
+   691→  
+   692→  // Extended frames
+   693→  if (options.extended === true) {
+   694→    commands.push("# Include extended (29-bit) frames");
+   695→    commands.push(`candump ${iface} --ext`);
+   696→    commands.push("");
+   697→  }
+   698→  
+   699→  // Loop mode for continuous capture
+   700→  if (options.loopMode === true) {
+   701→    commands.push("# Continuous loop capture (new files each run)");
+   702→    commands.push(`candump ${iface} -l -r`);
+   703→    commands.push("");
+   704→  }
+   705→  
+   706→  return commands;
+   707→}
+   708→
+   709→function generateCansendCommands(options: Record<string, string | boolean | number>): string[] {
+   710→  const commands: string[] = [];
+   711→  const iface = String(options.interface || "can0");
+   712→  const id = options.id as string || "140";
+   713→  const data = options.data as string || "00.00.00.00.00.00.00.00";
+   714→  
+   715→  commands.push("# cansend - CAN Frame Injection Commands");
+   716→  commands.push("");
+   717→  
+   718→  // Basic injection
+   719→  commands.push("# Send single frame");
+   720→  commands.push(`cansend ${iface} ${id}#${data}`);
+   721→  commands.push("");
+   722→  
+   723→  // Common attack examples
+   724→  if (options.examples !== false) {
+   725→    commands.push("# --- Attack Examples ---");
+   726→    commands.push("");
+   727→    commands.push("# Spoof vehicle speed (ID 0x140)");
+   728→    commands.push(`cansend ${iface} 140#50.00  # ~80 km/h`);
+   729→    commands.push(`cansend ${iface} 140#FF.00  # Max speed reading`);
+   730→    commands.push("");
+   731→    commands.push("# Inject throttle position (ID 0x100)");
+   732→    commands.push(`cansend ${iface} 100#FF.FF  # Full throttle`);
+   733→    commands.push(`cansend ${iface} 100#00.00  # No throttle`);
+   734→    commands.push("");
+   735→    commands.push("# Unlock doors (ID 0x220)");
+   736→    commands.push(`cansend ${iface} 220#01.00  # Unlock driver door`);
+   737→    commands.push(`cansend ${iface} 220#02.00  # Unlock all doors`);
+   738→    commands.push("");
+   739→    commands.push("# Turn on headlights (ID 0x240)");
+   740→    commands.push(`cansend ${iface} 240#FF.00  # Headlights ON`);
+   741→    commands.push("");
+   742→    commands.push("# Trigger ABS event (ID 0x320)");
+   743→    commands.push(`cansend ${iface} 320#FF.FF  # Emergency brake pressure`);
+   744→    commands.push("");
+   745→  }
+   746→  
+   747→  // Loop injection
+   748→  if (options.loop !== false) {
+   749→    commands.push("# Continuous injection (loop mode)");
+   750→    commands.push(`while true; do cansend ${iface} ${id}#${data}; sleep 0.1; done`);
+   751→    commands.push("");
+   752→  }
+   753→  
+   754→  return commands;
+   755→}
+   756→
+   757→function generateCangenCommands(options: Record<string, string | boolean | number>): string[] {
+   758→  const commands: string[] = [];
+   759→  const iface = String(options.interface || "can0");
+   760→  
+   761→  commands.push("# cagen - CAN Frame Generator (Fuzzing Tool)");
+   762→  commands.push("");
+   763→  
+   764→  // Basic generation
+   765→  commands.push("# Generate random frames");
+   766→  commands.push(`cagen ${iface}`);
+   767→  commands.push("");
+   768→  
+   769→  // ID range fuzzing
+   770→  if (options.fuzzIds !== false) {
+   771→    commands.push("# Fuzz specific ID range (e.g., 0x000-0x7FF)");
+   772→    commands.push(`cgen ${iface} -g 1 -I R:000-7FF -L 8`);
+   773→    commands.push("");
+   774→  }
+   775→  
+   776→  // Extended ID fuzzing
+   777→  if (options.extended === true) {
+   778→    commands.push("# Fuzz extended (29-bit) IDs");
+   779→    commands.push(`cgen ${iface} -e -g 1 -I R:00000000-1FFFFFFF`);
+   780→    commands.push("");
+   781→  }
+   782→  
+   783→  // Data mutation
+   784→  if (options.mutation !== false) {
+   785→    commands.push("# Mutate data bytes");
+   786→    commands.push(`cgen ${iface} -g 1 -D m -L 8`);
+   787→    commands.push("");
+   788→    commands.push("# Bit flipping mutation");
+   789→    commands.push(`cgen ${iface} -g 1 -D b -L 8`);
+   790→    commands.push("");
+   791→  }
+   792→  
+   793→  // Rate limiting
+   794→  if (options.rateLimit) {
+   795→    commands.push("# Rate-limited generation");
+   796→    commands.push(`cgen ${iface} -g ${options.rateLimit}  # Gap in ms`);
+   797→    commands.push("");
+   798→  }
+   799→  
+   800→  return commands;
+   801→}
+   802→
+   803→function generateSavvyCANPatterns(options: Record<string, string | boolean | number>): string[] {
+   804→  const patterns: string[] = [];
+   805→  
+   806→  patterns.push("# SavvyCAN Analysis Patterns & Filters");
+   807→  patterns.push("");
+   808→  
+   809→  // Filtering setup
+   810→  patterns.push("# --- Filter Setup ---");
+   811→  patterns.push("1. Open SavvyCAN -> Filters -> Define Filter");
+   812→  patterns.push("2. Set filter criteria:");
+   813→  patterns.push("   - ID Range: Min/Max hex values");
+   814→  patterns.push("   - Data byte matching");
+   815→  patterns.push("   - Bus source filtering");
+   816→  patterns.push("");
+   817→  
+   818→  // Common analysis scenarios
+   819→  if (options.scenarios !== false) {
+   820→    patterns.push("# --- Analysis Scenarios ---");
+   821→    patterns.push("");
+   822→    patterns.push("# Scenario 1: Identify ECU by message frequency");
+   823→    patterns.push("- Sort by ID, group identical IDs");
+   824→    patterns.push("- Note cyclic message timing (typically 10-100ms)");
+   825→    patterns.push("- High-frequency IDs = critical systems (engine, brakes)");
+   826→    patterns.push("");
+   827→    patterns.push("# Scenario 2: Reverse engineer unknown ID");
+   828→    patterns.push("- Trigger physical action (press button, move steering)");
+   829→    patterns.push("- Watch for new/changing frames");
+   830→    patterns.push("- Correlate data bytes with observed behavior");
+   831→    patterns.push("");
+   832→    patterns.push("# Scenario 3: Detect anomalous traffic");
+   833→    patterns.push("- Baseline normal traffic first");
+   834→    patterns.push("- Look for unexpected IDs");
+   835→    patterns.push("- Check for abnormal timing patterns");
+   836→    patterns.push("");
+   837→  }
+   838→  
+   839→  // Graphing
+   840→  if (options.graphing !== false) {
+   841→    patterns.push("# --- Graphing & Visualization ---");
+   842→    patterns.push("1. Select frame ID");
+   843→    patterns.push("2. Right-click -> Graph");
+   844→    patterns.push("3. Choose data bytes to plot");
+   845→    patterns.push("4. Set scaling factors for real units");
+   846→    patterns.push("");
+   847→  }
+   848→  
+   849→  // Playback
+   850→  if (options.playback !== false) {
+   851→    patterns.push("# --- Traffic Playback ---");
+   852→    patterns.push("1. File -> Load capture file");
+   853→    patterns.push("2. Select loaded file in Playback panel");
+   854→    patterns.push("3. Configure playback options:");
+   855→    patterns.push("   - Loop mode");
+   856→    patterns.push("   - Speed multiplier");
+   857→    patterns.push("   - Bus selection");
+   858→    patterns.push("4. Click Play to transmit");
+   859→    patterns.push("");
+   860→  }
+   861→  
+   862→  return patterns;
+   863→}
+   864→
+   865→function generateWiresharkInfo(options: Record<string, string | boolean | number>): string[] {
+   866→  const info: string[] = [];
+   867→  
+   868→  info.push("# Wireshark CAN Bus Dissector Configuration");
+   869→  info.push("");
+   870→  
+   871→  // Setup
+   872→  info.push("--- Setup Instructions ---");
+   873→  info.push("1. Install Wireshark with CAN/TCP/UDP dissectors");
+   874→  info.push("2. For SocketCAN: Use tcpdump to pcap conversion");
+   875→  info.push("3. For PCAN/GVRET: Use native USB/serial capture");
+   876→  info.push("");
+   877→  
+   878→  // Conversion commands
+   879→  info.push("--- Convert candump to Wireshark format ---");
+   880→  info.push("# Method 1: Using candump directly");
+   881→  info.push("candump can0 -l capture.log");
+   882→  info.push("text2pcap capture.log capture.pcap");
+   883→  info.push("");
+   884→  info.push("# Method 2: Using tcpdump on vcan");
+   885→  info.push("tcpdump -i vcan0 -w capture.pcap");
+   886→  info.push("");
+   887→  
+   888→  // Display filters
+   889→  if (options.filters !== false) {
+   890→    info.push("--- Useful Wireshark Display Filters ---");
+   891→    info.push("");
+   892→    info.push("# Show only data frames");
+   893→    info.push("can.flags == 0x0");
+   894→    info.push("");
+   895→    info.push("# Show error frames");
+   896→    info.push("can.flags != 0x0");
+   897→    info.push("");
+   898→    info.push("# Filter by CAN ID");
+   899→    info.push("can.id == 0x140");
+   900→    info.push("can.id >= 0x100 && can.id <= 0x1FF");
+   901→    info.push("");
+   902→    info.push("# Extended vs Standard frames");
+   903→    info.push("can.is_extended == 1");
+   904→    info.push("can.is_extended == 0");
+   905→    info.push("");
+   906→    info.push("# Remote Transmission Request");
+   907→    info.push("can.rtr == 1");
+   908→    info.push("");
+   909→  }
+   910→  
+   911→  // Coloring rules
+   912→  if (options.coloring !== false) {
+   913→    info.push("--- Recommended Coloring Rules ---");
+   914→    info.push("# Critical safety frames (RED):");
+   915→    info.push("can.id >= 0x000 && can.id <= 0x1FF -> Red background");
+   916→    info.push("");
+   917→    info.push("# Body control (YELLOW):");
+   918→    info.push("can.id >= 0x200 && can.id <= 0x3FF -> Yellow background");
+   919→    info.push("");
+   920→    info.push("# Chassis/Powertrain (GREEN):");
+   921→    info.push("can.id >= 0x400 && can.id <= 0x5FF -> Green background");
+   922→    info.push("");
+   923→    info.push("# Diagnostic (BLUE):");
+   924→    info.push("can.id >= 0x700 && can.id <= 0x7FF -> Blue background");
+   925→    info.push("");
+   926→  }
+   927→  
+   928→  return info;
+   929→}
+   930→
+   931→// ============================================================================
+   932→// SIMULATION FUNCTIONS
+   933→// ============================================================================
+   934→
+   935→function generateSimulatedCANFrames(count: number, config?: Partial<CaptureConfig>): CANFrame[] {
+   936→  const frames: CANFrame[] = [];
+   937→  const now = Date.now();
+   938→  
+   939→  for (let i = 0; i < count; i++) {
+   940→    const useExtended = config?.extended && Math.random() > 0.7;
+   941→    let idNum: number;
+   942→    
+   943→    if (useExtended) {
+   944→      idNum = Math.floor(Math.random() * 0x1FFFFFFF);
+   945→    } else {
+   946→      idNum = Math.floor(Math.random() * 0x7FF);
+   947→    }
+   948→    
+   949→    const dlc = [0, 1, 2, 3, 4, 5, 6, 8][Math.floor(Math.random() * 7)];
+   950→    const data: string[] = [];
+   951→    
+   952→    for (let j = 0; j < dlc; j++) {
+   953→      data.push(Math.floor(Math.random() * 256).toString(16).padStart(2, '0').toUpperCase());
+   954→    }
+   955→    
+   956→    const idHex = useExtended 
+   957→      ? idNum.toString(16).padStart(8, '0').toUpperCase()
+   958→      : idNum.toString(16).padStart(3, '0').toUpperCase();
+   959→    
+   960→    frames.push({
+   961→      id: `0x${idHex}`,
+   962→      idHex: idHex,
+   963→      isExtended: useExtended,
+   964→      dlc: dlc,
+   965→      data: data,
+   966→      dataHex: data.join(' '),
+   967→      timestamp: new Date(now + i * (Math.random() * 10 + 1)).toISOString(),
+   968→      bus: config?.interface || "can0",
+   969→      flags: Math.random() > 0.95 ? "ERR" : undefined
+   970→    });
+   971→  }
+   972→  
+   973→  return frames.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+   974→}
+   975→
+   976→function simulateTrafficAnalysis(frames: CANFrame[], config: TrafficAnalysis): object {
+   977→  const analysis = {
+   978→    summary: {
+   979→      totalFrames: frames.length,
+   980→      uniqueIds: new Set(frames.map(f => f.id)).size,
+   981→      timeSpan: {
+   982→        start: frames[0]?.timestamp,
+   983→        end: frames[frames.length - 1]?.timestamp
+   984→      },
+   985→      errorFrames: frames.filter(f => f.flags === "ERR").length,
+   986→      extendedFrames: frames.filter(f => f.isExtended).length
+   987→    },
+   988→    idFrequency: {} as Record<string, number>,
+   989→    busLoad: 0,
+   990→    patterns: [] as string[],
+   991→    anomalies: [] as string[],
+   992→    identifiedECUs: [] as string[]
+   993→  };
+   994→  
+   995→  // Calculate ID frequency
+   996→  for (const frame of frames) {
+   997→    analysis.idFrequency[frame.id] = (analysis.idFrequency[frame.id] || 0) + 1;
+   998→  }
+   999→  
+  1000→  // Simulate bus load (random but realistic)
+  1001→  analysis.busLoad = Math.min(95, Math.max(15, 30 + Math.random() * 40));
+  1002→  
+  1003→  // Pattern detection
+  1004→  if (config.analyzePatterns) {
+  1005→    const sortedIds = Object.entries(analysis.idFrequency)
+  1006→      .sort((a, b) => b[1] - a[1]);
+  1007→    
+  1008→    if (sortedIds.length > 0) {
+  1009→      analysis.patterns.push({
+  1010→        type: "High-frequency transmitter",
+  1011→        description: `ID ${sortedIds[0][0]} transmitted ${sortedIds[0][1]} times (${((sortedIds[0][1] / frames.length) * 100).toFixed(1)}%)`,
+  1012→        severity: sortedIds[0][1] > frames.length * 0.3 ? "warning" : "info"
+  1013→      });
+  1014→      
+  1015→      // Check for cyclic patterns
+  1016→      const cyclicCandidates = sortedIds.filter(([_, count]) => count > 5);
+  1017→      if (cyclicCandidates.length > 0) {
+  1018→        analysis.patterns.push({
+  1019→          type: "Potential cyclic messages detected",
+  1020→          description: `${cyclicCandidates.length} IDs show periodic transmission pattern`,
+  1021→          severity: "info"
+  1022→        });
+  1023→      }
+  1024→    }
+  1025→  }
+  1026→  
+  1027→  // Anomaly detection
+  1028→  if (config.detectAnomalies) {
+  1029→    // Check for flood conditions
+  1030→    const topId = Object.entries(analysis.idFrequency).sort((a, b) => b[1] - a[1])[0];
+  1031→    if (topId && topId[1] > frames.length * 0.5) {
+  1032→      analysis.anomalies.push({
+  1033→        type: "Possible bus flooding",
+  1034→        description: `ID ${topId[0]} dominates traffic (${((topId[1] / frames.length) * 100).toFixed(1)}%)`,
+  1035→        severity: "critical"
+  1036→      });
+  1037→    }
+  1038→    
+  1039→    // Check for unknown/error frames
+  1040→    if (analysis.summary.errorFrames > 0) {
+  1041→      analysis.anomalies.push({
+  1042→        type: "Error frames detected",
+  1043→        description: `${analysis.summary.errorFrames} error frames in capture`,
+  1044→        severity: analysis.summary.errorFrames > frames.length * 0.1 ? "high" : "medium"
+  1045→      });
+  1046→    }
+  1047→    
+  1048→    // Check for unusual extended frames
+  1049→    if (analysis.summary.extendedFrames > frames.length * 0.3) {
+  1050→      analysis.anomalies.push({
+  1051→        type: "High extended frame ratio",
+  1052→        description: `${((analysis.summary.extendedFrames / frames.length) * 100).toFixed(1)}% are extended frames`,
+  1053→        severity: "low"
+  1054→      });
+  1055→    }
+  1056→  }
+  1057→  
+  1058→  // ECU identification
+  1059→  if (config.identifyEcu) {
+  1060→    const ecuMap: Record<string, string> = {
+  1061→      "0x0": "Test/Attack Frame",
+  1062→      "0x0C0": "Engine Control Unit (Throttle/Pedal)",
+  1063→      "0x0D0": "ABS/Brake System",
+  1064→      "0x100": "Engine Control Unit (Throttle)",
+  1065→      "0x120": "Engine Control Unit (RPM)",
+  1066→      "0x140": "Vehicle Speed Sensor",
+  1067→      "0x160": "Engine Temperature",
+  1068→      "0x180": "Fuel System",
+  1069→      "0x200": "Body Control Module (Doors)",
+  1070→      "0x210": "Body Control Module (Windows)",
+  1071→      "0x220": "Central Locking System",
+  1072→      "0x240": "Lighting Control",
+  1073→      "0x300": "ABS Module (Wheel Speed)",
+  1074→      "0x320": "ABS Module (Brake Pressure)",
+  1075→      "0x400": "TPMS Module",
+  1076→      "0x500": "OBD-II Diagnostics",
+  1077→      "0x600": "Infotainment System",
+  1078→      "0x620": "Climate Control",
+  1079→      "0x700": "Instrument Cluster",
+  1080→      "0x7DF": "OBD-II Broadcast"
+  1081→    };
+  1082→    
+  1083→    for (const [id, ecuName] of Object.entries(ecuMap)) {
+  1084→      if (analysis.idFrequency[`0x${id}`]) {
+  1085→        analysis.identifiedECUs.push(ecuName);
+  1086→      }
+  1087→    }
+  1088→  }
+  1089→  
+  1090→  return analysis;
+  1091→}
+  1092→
+  1093→function performECUSecurityAssessment(config: ECUSecurityAssessment): SecurityAssessmentReport {
+  1094→  const findings: Finding[] = [];
+  1095→  const categories: AssessmentCategory[] = [];
+  1096→  
+  1097→  // Secure Boot Assessment
+  1098→  const bootFindings: Finding[] = [
+  1099→    {
+  1100→      severity: "high",
+  1101→      title: "Secure Boot Not Verified",
+  1102→      description: "Unable to verify secure boot status through OBD-II interface",
+  1103→      remediation: "Perform physical inspection and consult OEM documentation"
+  1104→    },
+  1105→    {
+  1106→      severity: "medium",
+  1107→      title: "Debug Interface Status Unknown",
+  1108→      description: "Cannot determine if JTAG/debug ports are disabled",
+  1109→      remediation: "Hardware teardown required to verify debug port status"
+  1110→    }
+  1111→  ];
+  1112→  categories.push({ name: "Secure Boot", score: 45, findings: bootFindings });
+  1113→  
+  1114→  // Communication Security Assessment
+  1115→  const commFindings: Finding[] = [
+  1116→    {
+  1117→      severity: "critical",
+  1118→      title: "No Message Authentication Detected",
+  1119→      description: "CAN frames lack SecOC/CMS authentication signatures",
+  1120→      remediation: "Implement AUTOSAR SecOC or equivalent MAC scheme"
+  1121→    },
+  1122→    {
+  1123→      severity: "high",
+  1124→      title: "Plaintext Communication",
+  1125→      description: "All CAN traffic readable without decryption",
+  1126→      remediation: "Consider end-to-end encryption for sensitive messages"
+  1127→    },
+  1128→    {
+  1129→      severity: "medium",
+  1130→      title: "No Freshness Protection",
+  1131→      description: "Messages lack timestamps or sequence numbers",
+  1132→      remediation: "Add freshness tokens to prevent replay attacks"
+  1133→    }
+  1134→  ];
+  1135→  categories.push({ name: "Communication Security", score: 25, findings: commFindings });
+  1136→  
+  1137→  // Access Control Assessment
+  1138→  const accessFindings: Finding[] = [
+  1139→    {
+  1140→      severity: "critical",
+  1141→      title: "UDS Services Unauthenticated",
+  1142→      description: "Multiple UDS services accessible without security access",
+  1143→      remediation: "Require security access (0x27) before sensitive operations"
+  1144→    },
+  1145→    {
+  1146→      severity: "high",
+  1147→      title: "No Session Timeout",
+  1148→      description: "Diagnostic sessions remain active indefinitely",
+  1149→      remediation: "Implement session timeout (recommend 5-10 minutes)"
+  1150→    },
+  1151→    {
+  1152→      severity: "medium",
+  1153→      title: "No Failed Attempt Lockout",
+  1154→      description: "Unlimited authentication attempts allowed",
+  1155→      remediation: "Implement account lockout after 5 failed attempts"
+  1156→    }
+  1157→  ];
+  1158→  categories.push({ name: "Access Control", score: 30, findings: accessFindings });
+  1159→  
+  1160→  // Gateway Assessment
+  1161→  const gatewayFindings: Finding[] = [
+  1162→    {
+  1163→      severity: "high",
+  1164→      title: "Gateway Filtering Bypass Possible",
+  1165→      description: "Messages may be routable between bus segments",
+  1166→      remediation: "Verify gateway whitelist and routing tables"
+  1167→    },
+  1168→    {
+  1169→      severity: "medium",
+  1170→      title: "No IDS Integration Detected",
+  1171→      description: "No intrusion detection system responses observed",
+  1172→      remediation: "Deploy CAN IDS solution"
+  1173→    }
+  1174→  ];
+  1175→  categories.push({ name: "Gateway Security", score: 40, findings: gatewayFindings });
+  1176→  
+  1177→  // Physical Security Assessment
+  1178→  const physicalFindings: Finding[] = [
+  1179→    {
+  1180→      severity: "medium",
+  1181→      title: "OBD-II Port Exposed",
+  1182→      description: "Diagnostic port easily accessible inside cabin",
+  1183→      remediation: "Consider OBD-II port locks or authentication"
+  1184→    },
+  1185→    {
+  1186→      severity: "low",
+  1187→      title: "CAN Wiring Accessibility",
+  1188→      description: "CAN harness may be accessible under dashboard",
+  1189→      remediation: "Shield wiring and use tamper-evident covers"
+  1190→    }
+  1191→  ];
+  1192→  categories.push({ name: "Physical Security", score: 55, findings: physicalFindings });
+  1193→  
+  1194→  // Calculate overall score
+  1195→  const totalScore = Math.round(
+  1196→    categories.reduce((sum, cat) => sum + cat.score, 0) / categories.length
+  1197→  );
+  1198→  
+  1199→  // Generate recommendations
+  1200→  const recommendations: Recommendation[] = [
+  1201→    {
+  1202→      priority: 1,
+  1203→      title: "Implement CAN Authentication",
+  1204→      description: "Deploy message authentication to prevent spoofing/injection",
+  1205→      implementation: "AUTOSAR SecOC specification, AES-CMAC or HMAC-based MAC"
+  1206→    },
+  1207→    {
+  1208→      priority: 2,
+  1209→      title: "Secure UDS Access",
+  1210→      description: "Require authentication for all diagnostic operations",
+  1211→      implementation: "ISO 14229 Security Access (service 0x27) with strong seeds"
+  1212→    },
+  1213→    {
+  1214→      priority: 3,
+  1215→      title: "Deploy Intrusion Detection",
+  1216→      description: "Install CAN IDS to detect anomalous traffic patterns",
+  1217→      implementation: "Rule-based IDS with machine learning anomaly detection"
+  1218→    },
+  1219→    {
+  1220→      priority: 4,
+  1221→      title: "Harden Gateway Configuration",
+  1222→      description: "Restrict inter-bus communication to minimum necessary",
+  1223→      implementation: "Strict whitelist-based routing with logging"
+  1224→    },
+  1225→    {
+  1226→      priority: 5,
+  1227→      title: "Physical Security Improvements",
+  1228→      description: "Reduce physical attack surface",
+  1229→      implementation: "OBD-II locks, shielded wiring, tamper detection"
+  1230→    }
+  1231→  ];
+  1232→  
+  1233→  return {
+  1234→    overallScore: totalScore,
+  1235→    categories,
+  1236→    recommendations,
+  1237→    timestamp: new Date().toISOString()
+  1238→  };
+  1239→}
+  1240→
+  1241→// ============================================================================
+  1242→// HTTP HANDLERS
+  1243→// ============================================================================
+  1244→
+  1245→async function handleCapture(request: Request): Promise<Response> {
+  1246→  try {
+  1247→    const config: CaptureConfig = await request.json() as CaptureConfig;
+  1248→    const frameCount = config.maxFrames || 100;
+  1249→    
+  1250→    const frames = generateSimulatedCANFrames(frameCount, config);
+  1251→    
+  1252→    return Response.json({
+  1253→      success: true,
+  1254→      data: {
+  1255→        config: {
+  1256→          interface: config.interface || "can0",
+  1257→          duration: config.duration || "auto",
+  1258→          filters: config.filters || [],
+  1259→          frameCount: frames.length
+  1260→        },
+  1261→        frames: frames.slice(0, 500), // Limit response size
+  1262→        statistics: {
+  1263→          totalCaptured: frames.length,
+  1264→          standardFrames: frames.filter(f => !f.isExtended).length,
+  1265→          extendedFrames: frames.filter(f => f.isExtended).length,
+  1266→          errorFrames: frames.filter(f => f.flags === "ERR").length,
+  1267→          uniqueIDs: new Set(frames.map(f => f.id)).size,
+  1268→          captureDuration: `${frames.length * 2.5}ms (simulated)`
+  1269→        }
+  1270→      },
+  1271→      message: "CAN capture completed successfully"
+  1272→    });
+  1273→  } catch (error) {
+  1274→    return Response.json(
+  1275→      { success: false, error: "Invalid request body" },
+  1276→      { status: 400 }
+  1277→    );
+  1278→  }
+  1279→}
+  1280→
+  1281→async function handleInject(request: Request): Promise<Response> {
+  1282→  try {
+  1283→    const payload: InjectionPayload = await request.json() as InjectionPayload;
+  1284→    
+  1285→    // Validate CAN ID format
+  1286→    const idPattern = /^0x[0-9A-Fa-f]{1,8}$/;
+  1287→    if (!idPattern.test(payload.id)) {
+  1288→      return Response.json(
+  1289→        { success: false, error: "Invalid CAN ID format. Use 0x prefix with hex value." },
+  1290→        { status: 400 }
+  1291→      );
+  1292→    }
+  1293→    
+  1294→    // Validate data bytes
+  1295→    if (!Array.isArray(payload.data) || payload.data.length > 8) {
+  1296→      return Response.json(
+  1297→        { success: false, error: "Invalid data. Must be array of 1-8 hex strings." },
+  1298→        { status: 400 }
+  1299→      );
+  1300→    }
+  1301→    
+  1302→    const injectedFrame: CANFrame = {
+  1303→      id: payload.id,
+  1304→      idHex: payload.id.replace('0x', ''),
+  1305→      isExtended: parseInt(payload.id.replace('0x', ''), 16) > 0x7FF,
+  1306→      dlc: payload.data.length,
+  1307→      data: payload.data.map(b => b.toString().padStart(2, '0').toUpperCase()),
+  1308→      dataHex: payload.data.join(' '),
+  1309→      timestamp: new Date().toISOString(),
+  1310→      bus: payload.bus || "can0"
+  1311→    };
+  1312→    
+  1313→    // Determine what this injection might affect
+  1314→    const affectedSystem = identifyAffectedSystem(payload.id);
+  1315→    
+  1316→    return Response.json({
+  1317→      success: true,
+  1318→      data: {
+  1319→        injectedFrame,
+  1320→        injectionCount: payload.count || 1,
+  1321→        interval: payload.interval || 0,
+  1322→        affectedSystem,
+  1323→        riskAssessment: assessInjectionRisk(payload.id, payload.data),
+  1324→        generatedCommand: `cansend ${payload.bus || "can0"} ${payload.id}#${injectedFrame.dataHex.replace(/ /g, '.')}`
+  1325→      },
+  1326→      message: "Frame injected successfully (simulated)"
+  1327→    });
+  1328→  } catch (error) {
+  1329→    return Response.json(
+  1330→      { success: false, error: "Invalid request body" },
+  1331→      { status: 400 }
+  1332→    );
+  1333→  }
+  1334→}
+  1335→
+  1336→async function handleFuzz(request: Request): Promise<Response> {
+  1337→  try {
+  1338→    const config: FuzzingConfig = await request.json() as FuzzingConfig;
+  1339→    
+  1340→    const fuzzResults = {
+  1341→      sessionId: `FUZZ-${Date.now().toString(36).toUpperCase()}`,
+  1342→      config: {
+  1343→        targetId: config.targetId,
+  1344→        strategy: config.strategy,
+  1345→        range: config.range || { start: "0x000", end: "0x7FF" },
+  1346→        mutationsPerId: config.mutationsPerId || 10,
+  1347→        delayMs: config.delayMs || 10
+  1348→      },
+  1349→      results: [] as Array<{
+  1350→        id: string;
+  1351→        data: string;
+  1352→        response: string | null;
+  1353→        anomalyDetected: boolean;
+  1354→      }>,
+  1355→      statistics: {
+  1356→        totalMutations: 0,
+  1357→        anomaliesFound: 0,
+  1358→        responsiveIds: [],
+  1359→        crashedSystems: []
+  1360→      },
+  1361→      startTime: new Date().toISOString()
+  1362→    };
+  1363→    
+  1364→    // Simulate fuzzing process
+  1365→    const startId = parseInt(config.range?.start?.replace('0x', '') || "0", 16);
+  1366→    const endId = parseInt(config.range?.end?.replace('0x', '') || "7FF", 16);
+  1367→    const idsToTest = Math.min(endId - startId + 1, 100); // Limit simulation
+  1368→    
+  1369→    for (let i = 0; i < idsToTest; i++) {
+  1370→      const testId = (startId + i).toString(16).padStart(3, '0').toUpperCase();
+  1371→      const mutations = Math.min(config.mutationsPerId || 10, 5); // Limit
+  1372→      
+  1373→      for (let j = 0; j < mutations; j++) {
+  1374→        let testData: string;
+  1375→        
+  1376→        switch (config.strategy) {
+  1377→          case 'sequential':
+  1378→            testData = Array(8).fill(0).map((_, idx) => ((j * 8 + idx) % 256).toString(16).padStart(2, '0')).join(' ');
+  1379→            break;
+  1380→          case 'random':
+  1381→            testData = Array(8).fill(0).map(() => Math.floor(Math.random() * 256).toString(16).padStart(2, '0')).join(' ');
+  1382→            break;
+  1383→          case 'mutation':
+  1384→            testData = Array(8).fill(0).map(() => {
+  1385→              const base = 0xAA;
+  1386→              const mutation = Math.random() > 0.8 ? Math.floor(Math.random() * 256) : base;
+  1387→              return mutation.toString(16).padStart(2, '0');
+  1388→            }).join(' ');
+  1389→            break;
+  1390→          case 'bitflip':
+  1391→            testData = Array(8).fill(0).map(() => {
+  1392→              const base = 0x55;
+  1393→              const flipBit = 1 << (j % 8);
+  1394→              return (base ^ flipBit).toString(16).padStart(2, '0');
+  1395→            }).join(' ');
+  1396→            break;
+  1397→          default:
+  1398→            testData = "00 00 00 00 00 00 00 00";
+  1399→        }
+  1400→        
+  1401→        const hasResponse = Math.random() > 0.85;
+  1402→        const isAnomaly = Math.random() > 0.95;
+  1403→        
+  1404→        fuzzResults.results.push({
+  1405→          id: `0x${testId}`,
+  1406→          data: testData,
+  1407→          response: hasResponse ? `Response from ECU (${Math.floor(Math.random() * 0x7FF).toString(16).padStart(3, '0')})` : null,
+  1408→          anomalyDetected: isAnomaly
+  1409→        });
+  1410→        
+  1411→        fuzzResults.statistics.totalMutations++;
+  1412→        
+  1413→        if (hasResponse && !fuzzResults.statistics.responsiveIds.includes(`0x${testId}`)) {
+  1414→          fuzzResults.statistics.responsiveIds.push(`0x${testId}`);
+  1415→        }
+  1416→        
+  1417→        if (isAnomaly) {
+  1418→          fuzzResults.statistics.anomaliesFound++;
+  1419→          if (Math.random() > 0.7) {
+  1420→            fuzzResults.statistics.crashedSystems.push(getRandomECU());
+  1421→          }
+  1422→        }
+  1423→      }
+  1424→    }
+  1425→    
+  1426→    fuzzResults.statistics.endTime = new Date().toISOString();
+  1427→    
+  1428→    return Response.json({
+  1429→      success: true,
+  1430→      data: fuzzResults,
+  1431→      message: `Fuzzing completed: ${fuzzResults.statistics.totalMutations} mutations tested`
+  1432→    });
+  1433→  } catch (error) {
+  1434→    return Response.json(
+  1435→      { success: false, error: "Invalid request body" },
+  1436→      { status: 400 }
+  1437→    );
+  1438→  }
+  1439→}
+  1440→
+  1441→async function handleTrafficAnalysis(request: Request): Promise<Response> {
+  1442→  try {
+  1443→    const config: TrafficAnalysis = await request.json() as TrafficAnalysis;
+  1444→    
+  1445→    // Generate sample frames if not provided
+  1446→    const frames = config.frames?.length ? config.frames : generateSimulatedCANFrames(200);
+  1447→    
+  1448→    const analysis = simulateTrafficAnalysis(frames, config);
+  1449→    
+  1450→    return Response.json({
+  1451→      success: true,
+  1452→      data: analysis,
+  1453→      message: "Traffic analysis completed"
+  1454→    });
+  1455→  } catch (error) {
+  1456→    return Response.json(
+  1457→      { success: false, error: "Invalid request body" },
+  1458→      { status: 400 }
+  1459→    );
+  1460→  }
+  1461→}
+  1462→
+  1463→async function handleECUSecurity(request: Request): Promise<Response> {
+  1464→  try {
+  1465→    const config: ECUSecurityAssessment = await request.json() as ECUSecurityAssessment;
+  1466→    
+  1467→    const report = performECUSecurityAssessment(config);
+  1468→    
+  1469→    return Response.json({
+  1470→      success: true,
+  1471→      data: report,
+  1472→      message: "ECU security assessment completed"
+  1473→    });
+  1474→  } catch (error) {
+  1475→    return Response.json(
+  1476→      { success: false, error: "Invalid request body" },
+  1477→      { status: 400 }
+  1478→    );
+  1479→  }
+  1480→}
+  1481→
+  1482→function handleFrameLibrary(): Response {
+  1483→  return Response.json({
+  1484→    success: true,
+  1485→    data: {
+  1486→      standardFrames: CAN_FRAME_LIBRARY.standardFrames,
+  1487→      extendedFrames: CAN_FRAME_LIBRARY.extendedFrames,
+  1488→      errorFrames: CAN_FRAME_LIBRARY.errorFrames,
+  1489→      metadata: {
+  1490→        totalStandardFrames: CAN_FRAME_LIBRARY.standardFrames.length,
+  1491→        totalExtendedFrames: CAN_FRAME_LIBRARY.extendedFrames.length,
+  1492→        totalErrorTypes: CAN_FRAME_LIBRARY.errorFrames.length,
+  1493→        lastUpdated: "2024-01-15",
+  1494→        source: "SECURITI CAN Database v2.1"
+  1495→      }
+  1496→    }
+  1497→  });
+  1498→}
+  1499→
+  1500→function handleSupportedVehicles(): Response {
+  1501→  return Response.json({
+  1502→    success: true,
+  1503→    data: {
+  1504→      vehicles: SUPPORTED_VEHICLES,
+  1505→      metadata: {
+  1506→        totalVehicles: SUPPORTED_VEHICLES.length,
+  1507→        supportedMakes: [...new Set(SUPPORTED_VEHICLES.map(v => v.make))],
+  1508→        yearRange: "2012-2024",
+  1509→        protocols: ["CAN 11-bit 500kbps", "CAN 29-bit", "GMLAN", "PT-CAN", "HS-CAN", "MS-CAN"]
+  1510→      }
+  1511→    }
+  1512→  });
+  1513→}
+  1514→
+  1515→async function handleToolGeneration(request: Request): Promise<Response> {
+  1516→  try {
+  1517→    const req: ToolCommandRequest = await request.json() as ToolCommandRequest;
+  1518→    
+  1519→    let commands: string[] = [];
+  1520→    
+  1521→    switch (req.tool) {
+  1522→      case 'icsim':
+  1523→        commands = generateICSimCommands(req.options);
+  1524→        break;
+  1525→      case 'candump':
+  1526→        commands = generateCandumpCommands(req.options);
+  1527→        break;
+  1528→      case 'cansend':
+  1529→        commands = generateCansendCommands(req.options);
+  1530→        break;
+  1531→      case 'cangen':
+  1532→        commands = generateCangenCommands(req.options);
+  1533→        break;
+  1534→      case 'savvycan':
+  1535→        commands = generateSavvyCANPatterns(req.options);
+  1536→        break;
+  1537→      case 'wireshark':
+  1538→        commands = generateWiresharkInfo(req.options);
+  1539→        break;
+  1540→      case 'canalyzer':
+  1541→        commands = generateCANalyzerInfo(req.options);
+  1542→        break;
+  1543→      default:
+  1544→        return Response.json(
+  1545→          { success: false, error: `Unknown tool: ${req.tool}` },
+  1546→          { status: 400 }
+  1547→        );
+  1548→    }
+  1549→    
+  1550→    return Response.json({
+  1551→      success: true,
+  1552→      data: {
+  1553→        tool: req.tool,
+  1554→        commands: commands,
+  1555→        options: req.options,
+  1556→        usageNotes: getToolUsageNotes(req.tool)
+  1557→      }
+  1558→    });
+  1559→  } catch (error) {
+  1560→    return Response.json(
+  1561→      { success: false, error: "Invalid request body" },
+  1562→      { status: 400 }
+  1563→    );
+  1564→  }
+  1565→}
+  1566→
+  1567→function generateCANalyzerInfo(options: Record<string, string | boolean | number>): string[] {
+  1568→  const info: string[] = [];
+  1569→  
+  1570→  info.push("# Vector CANalyzer Configuration Guide");
+  1571→  info.push("");
+  1572→  info.push("--- Database Setup ---");
+  1573→  info.push("1. Create/import .dbc database file");
+  1574→  info.push("2. File -> Database -> .dbc File -> Import...");
+  1575→  info.push("3. Verify signal definitions load correctly");
+  1576→  info.push("");
+  1577→  info.push("--- Measurement Setup ---");
+  1578→  info.push("1. Configuration -> Measurement");
+  1579→  info.push("2. Select CAN channel(s) to monitor");
+  1580→  info.push("3. Set baud rate (typically 500 kbit/s)");
+  1581→  info.push("4. Configure triggers if needed");
+  1582→  info.push("");
+  1583→  info.push("--- Windows Creation ---");
+  1584→  info.push("# Trace Window: Raw frame view");
+  1585→  info.push("Insert -> Trace Window");
+  1586→  info.push("");
+  1587→  info.push("# Graphics Window: Signal plotting");
+  1588→  info.push("Insert -> Graphics Window -> New");
+  1589→  info.push("Select signals to plot from database");
+  1590→  info.push("");
+  1591→  info.push("# Statistics Window: Bus load analysis");
+  1592→  info.push("Insert -> Statistics Window -> Bus Statistics");
+  1593→  info.push("");
+  1594→  info.push("--- Filtering ---");
+  1595→  info.push("# In Trace Window: Edit -> Filter");
+  1596→  info.push("# By ID range, data content, or custom expression");
+  1597→  info.push("");
+  1598→  info.push("--- Recording ---");
+  1599→  info.push("# Start recording: Measurement -> Start (Ctrl+F5)");
+  1600→  info.push("# Export: File -> Export -> Log files (.asc/.mf4)");
+  1601→  info.push("");
+  1602→  
+  1603→  return info;
+  1604→}
+  1605→
+  1606→function getToolUsageNotes(tool: string): string {
+  1607→  const notes: Record<string, string> = {
+  1608→    'icsim': 'Requires virtual CAN interface (vcan). Run modprobe vcan && ip link add dev vcan0 type vcan first.',
+  1609→    'candump': 'Part of can-utils package. Install with: apt-get install can-utils',
+  1610→    'cansend': 'Part of can-utils. Requires root/sudo privileges.',
+  1611→    'cagen': 'Fuzzing tool - use with caution on production vehicles!',
+  1612→    'savvycan': 'GUI application for Linux/Windows/Mac. Download from GitHub.',
+  1613→    'wireshark': 'Requires CAN dissector. Convert candump logs using text2pcap.',
+  1614→    'canalyzer': 'Commercial software from Vector. Requires license.'
+  1615→  };
+  1616→  return notes[tool] || '';
+  1617→}
+  1618→
+  1619→async function handleAssessmentReport(request: Request): Promise<Response> {
+  1620→  try {
+  1621→    const body = await request.json().catch(() => ({}));
+  1622→    const config: ECUSecurityAssessment = {
+  1623→      vehicleMake: body.vehicleMake,
+  1624→      vehicleModel: body.vehicleModel,
+  1625→      year: body.year,
+  1626→      testModules: body.testModules
+  1627→    };
+  1628→    
+  1629→    const report = performECUSecurityAssessment(config);
+  1630→    
+  1631→    // Add executive summary
+  1632→    const executiveSummary = `
+  1633→## Vehicle Security Assessment Report
+  1634→
+  1635→**Vehicle:** ${config.vehicleMake || 'Unknown'} ${config.vehicleModel || ''} ${config.year || ''}
+  1636→**Assessment Date:** ${new Date().toLocaleDateString()}
+  1637→**Overall Score:** ${report.overallScore}/100
+  1638→
+  1639→### Risk Rating: ${getRiskRating(report.overallScore)}
+  1640→
+  1641→### Executive Summary
+  1642→
+  1643→This assessment evaluated the vehicle's electronic control unit (ECU) security posture
+  1644→against industry best practices and known automotive cybersecurity threats.
+  1645→
+  1646→**Key Findings:**
+  1647→${report.categories.flatMap(c => c.findings.map(f => `- [${f.severity.toUpperCase()}] ${f.title}: ${f.description}`)).join('\n')}
+  1648→
+  1649→**Top Recommendations:**
+  1650→${report.recommendations.slice(0, 3).map(r => `${r.priority}. ${r.title}`).join('\n')}
+  1651→`.trim();
+  1652→
+  1653→    return Response.json({
+  1654→      success: true,
+  1655→      data: {
+  1656→        ...report,
+  1657→        executiveSummary,
+  1658→        reportFormat: {
+  1659→          pdf: '/api/reports/download/pdf',
+  1660→          json: '/api/reports/download/json',
+  1661→          csv: '/api/reports/download/csv'
+  1662→        }
+  1663→      }
+  1664→    });
+  1665→  } catch (error) {
+  1666→    return Response.json(
+  1667→      { success: false, error: "Failed to generate report" },
+  1668→      { status: 500 }
+  1669→    );
+  1670→  }
+  1671→}
+  1672→
+  1673→function handleHealth(): Response {
+  1674→  return Response.json({
+  1675→    status: "healthy",
+  1676→    service: "CAN Bus Security Tool",
+  1677→    version: "1.0.0",
+  1678→    port: PORT,
+  1679→    uptime: process.uptime(),
+  1680→    features: [
+  1681→      "CAN Frame Sniffing/Capture",
+  1682→      "Frame Injection Simulation",
+  1683→      "CAN ID Fuzzing",
+  1684→      "Traffic Analysis",
+  1685→      "ECU Security Assessment",
+  1686→      "Vehicle Database",
+  1687→      "Tool Command Generation",
+  1688→      "Security Reporting"
+  1689→    ],
+  1690→    endpoints: {
+  1691→      capture: "POST /api/sniff/capture",
+  1692→      inject: "POST /api/inject/frame",
+  1693→      fuzz: "POST /api/fuzz/start",
+  1694→      analyze: "POST /api/analyze/traffic",
+  1695→      ecu: "POST /api/systems/ecu",
+  1696→      library: "GET /api/frames/library",
+  1697→      vehicles: "GET /api/vehicles/supported",
+  1698→      tools: "POST /api/tools/generate",
+  1699→      reports: "POST /api/reports/assessment",
+  1700→      health: "GET /api/health"
+  1701→    },
+  1702→    timestamp: new Date().toISOString()
+  1703→  });
+  1704→}
+  1705→
+  1706→// ============================================================================
+  1707→// HELPER FUNCTIONS
+  1708→// ============================================================================
+  1709→
+  1710→function identifyAffectedSystem(canId: string): string {
+  1711→  const idNum = parseInt(canId.replace('0x', ''), 16);
+  1712→  
+  1713→  if (idNum <= 0x0FF) return "Powertrain / Engine Systems";
+  1714→  if (idNum <= 0x1FF) return "Powertrain / Drivetrain";
+  1715→  if (idNum <= 0x2FF) return "Chassis / Body Control";
+  1716→  if (idNum <= 0x3FF) return "Chassis / Safety Systems (ABS, Airbag)";
+  1717→  if (idNum <= 0x4FF) return "Chassis / TPMS";
+  1718→  if (idNum <= 0x5FF) return "Diagnostics / OBD-II";
+  1719→  if (idNum <= 0x6FF) return "Infotainment / Comfort";
+  1720→  if (idNum <= 0x7FF) return "Instrument Cluster / Telemetry";
+  1721→  if (idNum <= 0x1FFFFFFF) return "Extended ID (29-bit)";
+  1722→  return "Unknown System";
+  1723→}
+  1724→
+  1725→function assessInjectionRisk(id: string, data: (string | number)[]): object {
+  1726→  const idNum = parseInt(id.replace('0x', ''), 16);
+  1727→  const risks: string[] = [];
+  1728→  let riskLevel: "critical" | "high" | "medium" | "low" = "low";
+  1729→  
+  1730→  // Check for safety-critical IDs
+  1731→  const criticalIds = [0x0C0, 0x0D0, 0x100, 0x120, 0x140, 0x300, 0x301, 0x302, 0x303, 0x320, 0x340, 0x360, 0x380];
+  1732→  if (criticalIds.includes(idNum)) {
+  1733→    risks.push("Targeting safety-critical system (brakes/engine/airbag)");
+  1734→    riskLevel = "critical";
+  1735→  }
+  1736→  
+  1737→  // Check for max values that could cause issues
+  1738→  const maxValues = data.every(d => parseInt(String(d), 16) >= 0xF0);
+  1739→  if (maxValues) {
+  1740→    risks.push("Data contains maximum values - may cause extreme actuator response");
+  1741→    if (riskLevel !== "critical") riskLevel = "high";
+  1742→  }
+  1743→  
+  1744→  // Check for door/window manipulation
+  1745→  if (idNum >= 0x200 && idNum <= 0x280) {
+  1746→    risks.push("Body control manipulation - may affect locks/windows");
+  1747→    if (riskLevel === "low") riskLevel = "medium";
+  1748→  }
+  1749→  
+  1750→  // Check for diagnostic manipulation
+  1751→  if (idNum >= 0x500 && idNum <= 0x7DF) {
+  1752→    risks.push("Diagnostic/OBD-II manipulation - may clear codes or alter settings");
+  1753→    if (riskLevel === "low") riskLevel = "medium";
+  1754→  }
+  1755→  
+  1756→  return {
+  1757→    level: riskLevel,
+  1758→    risks: risks.length ? risks : ["Standard frame injection - low immediate risk"],
+  1759→    recommendation: riskLevel === "critical" 
+  1760→      ? "EXTREME CAUTION: This injection targets a safety-critical system!"
+  1761→      : riskLevel === "high"
+  1762→        ? "Exercise caution - may affect vehicle operation"
+  1763→        : "Proceed with standard testing protocols"
+  1764→  };
+  1765→}
+  1766→
+  1767→function getRandomECU(): string {
+  1768→  const ecus = [
+  1769→    "Engine Control Unit (ECU)",
+  1770→    "Transmission Control Module (TCM)",
+  1771→    "ABS Controller",
+  1772→    "Airbag Module (SRS)",
+  1773→    "Body Control Module (BCM)",
+  1774→    "Instrument Cluster",
+  1775→    "Central Gateway",
+  1776→    "Electric Power Steering (EPS)"
+  1777→  ];
+  1778→  return ecus[Math.floor(Math.random() * ecus.length)];
+  1779→}
+  1780→
+  1781→function getRiskRating(score: number): string {
+  1782→  if (score >= 80) return "LOW RISK - Good security posture";
+  1783→  if (score >= 60) return "MEDIUM RISK - Some vulnerabilities present";
+  1784→  if (score >= 40) return "HIGH RISK - Significant security gaps";
+  1785→  return "CRITICAL RISK - Immediate remediation required";
+  1786→}
+  1787→
+  1788→// ============================================================================
+  1789→// SERVER SETUP
+  1790→// ============================================================================
+  1791→
+  1792→console.log(`
+  1793→╔═══════════════════════════════════════════════════════════════════╗
+  1794→║                                                                   ║
+  1795→║     🚗  VEHICLE CAN BUS SECURITY TESTING TOOL                     ║
+  1796→║     ═════════════════════════════════════                         ║
+  1797→║                                                                   ║
+  1798→║     SECURITI Enterprise Security Audit Platform                   ║
+  1799→║     Automotive Cybersecurity Module                               ║
+  1800→║                                                                   ║
+  1801→║     Features:                                                     ║
+  1802→║     • CAN 2.0A/B Frame Analysis                                  ║
+  1803→║     • Attack Technique Simulation                                 ║
+  1804→║     • ECU Security Assessment                                     ║
+  1805→║     • Tool Command Generation                                     ║
+  1806→║     • Vehicle Database                                            ║
+  1807→║                                                                   ║
+  1808→║     Port: ${PORT}                                                    ║
+  1809→║     Status: Starting...                                           ║
+  1810→╚═══════════════════════════════════════════════════════════════════╝
+  1811→`);
+  1812→
+  1813→const server = serve({
+  1814→  port: PORT,
+  1815→  async fetch(request: Request) {
+  1816→    const url = new URL(request.url);
+  1817→    const path = url.pathname;
+  1818→    const method = request.method;
+  1819→    
+  1820→    // CORS headers
+  1821→    const corsHeaders = {
+  1822→      "Access-Control-Allow-Origin": "*",
+  1823→      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  1824→      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+  1825→      "Content-Type": "application/json"
+  1826→    };
+  1827→    
+  1828→    // Handle preflight
+  1829→    if (method === "OPTIONS") {
+  1830→      return new Response(null, { headers: corsHeaders });
+  1831→    }
+  1832→    
+  1833→    try {
+  1834→      // Route handling
+  1835→      switch (path) {
+  1836→        // POST endpoints
+  1837→        case "/api/sniff/capture":
+  1838→          if (method === "POST") return handleCapture(request);
+  1839→          break;
+  1840→          
+  1841→        case "/api/inject/frame":
+  1842→          if (method === "POST") return handleInject(request);
+  1843→          break;
+  1844→          
+  1845→        case "/api/fuzz/start":
+  1846→          if (method === "POST") return handleFuzz(request);
+  1847→          break;
+  1848→          
+  1849→        case "/api/analyze/traffic":
+  1850→          if (method === "POST") return handleTrafficAnalysis(request);
+  1851→          break;
+  1852→          
+  1853→        case "/api/systems/ecu":
+  1854→          if (method === "POST") return handleECUSecurity(request);
+  1855→          break;
+  1856→          
+  1857→        case "/api/tools/generate":
+  1858→          if (method === "POST") return handleToolGeneration(request);
+  1859→          break;
+  1860→          
+  1861→        case "/api/reports/assessment":
+  1862→          if (method === "POST") return handleAssessmentReport(request);
+  1863→          break;
+  1864→          
+  1865→        // GET endpoints
+  1866→        case "/api/frames/library":
+  1867→          if (method === "GET") return handleFrameLibrary();
+  1868→          break;
+  1869→          
+  1870→        case "/api/vehicles/supported":
+  1871→          if (method === "GET") return handleSupportedVehicles();
+  1872→          break;
+  1873→          
+  1874→        case "/api/health":
+  1875→          if (method === "GET") return handleHealth();
+  1876→          break;
+  1877→          
+  1878→        // Additional resources
+  1879→        case "/api/attack/techniques":
+  1880→          if (method === "GET") {
+  1881→            return Response.json({ success: true, data: ATTACK_TECHNIQUES }, { headers: corsHeaders });
+  1882→          }
+  1883→          break;
+  1884→          
+  1885→        case "/api/hardening/checklist":
+  1886→          if (method === "GET") {
+  1887→            return Response.json({ success: true, data: ECU_HARDENING_CHECKLIST }, { headers: corsHeaders });
+  1888→          }
+  1889→          break;
+  1890→          
+  1891→        case "/api/ids/rules":
+  1892→          if (method === "GET") {
+  1893→            return Response.json({ success: true, data: IDS_RULES }, { headers: corsHeaders });
+  1894→          }
+  1895→          break;
+  1896→          
+  1897→        default:
+  1898→          return Response.json(
+  1899→            { success: false, error: "Endpoint not found", availableEndpoints: [
+  1900→              "POST /api/sniff/capture",
+  1901→              "POST /api/inject/frame",
+  1902→              "POST /api/fuzz/start",
+  1903→              "POST /api/analyze/traffic",
+  1904→              "POST /api/systems/ecu",
+  1905→              "GET /api/frames/library",
+  1906→              "GET /api/vehicles/supported",
+  1907→              "POST /api/tools/generate",
+  1908→              "POST /api/reports/assessment",
+  1909→              "GET /api/health",
+  1910→              "GET /api/attack/techniques",
+  1911→              "GET /api/hardening/checklist",
+  1912→              "GET /api/ids/rules"
+  1913→            ]},
+  1914→            { status: 404, headers: corsHeaders }
+  1915→          );
+  1916→      }
+  1917→      
+  1918→      return Response.json(
+  1919→        { success: false, error: "Method not allowed" },
+  1920→        { status: 405, headers: corsHeaders }
+  1921→      );
+  1922→    } catch (error) {
+  1923→      console.error("Server error:", error);
+  1924→      return Response.json(
+  1925→        { success: false, error: "Internal server error" },
+  1926→        { status: 500, headers: corsHeaders }
+  1927→      );
+  1928→    }
+  1929→  }
+  1930→});
+  1931→
+  1932→console.log(`✅ CAN Bus Tool server running on http://localhost:${PORT}`);
+  1933→console.log(`📡 Health check: http://localhost:${PORT}/api/health`);
+  1934→console.log(`\nAvailable Endpoints:`);
+  1935→console.log(`  POST /api/sniff/capture       - Simulate CAN capture`);
+  1936→console.log(`  POST /api/inject/frame         - Inject CAN frame`);
+  1937→console.log(`  POST /api/fuzz/start           - Start fuzzing`);
+  1938→console.log(`  POST /api/analyze/traffic      - Traffic analysis`);
+  1939→console.log(`  POST /api/systems/ecu          - ECU security assess`);
+  1940→console.log(`  GET  /api/frames/library       - CAN frame library`);
+  1941→console.log(`  GET  /api/vehicles/supported   - Supported vehicles`);
+  1942→console.log(`  POST /api/tools/generate       - Generate tool commands`);
+  1943→console.log(`  POST /api/reports/assessment   - Security assessment`);
+  1944→console.log(`  GET  /api/health               - Health check`);
+  1945→

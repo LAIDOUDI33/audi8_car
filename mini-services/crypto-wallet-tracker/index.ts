@@ -1042,6 +1042,145 @@ async function generateForensicsReport(request: ForensicsReportRequest) {
 // HTTP Server Setup
 // ============================================================================
 
+// ============================================================================
+// REAL EXTERNAL API INTEGRATIONS - Blockchain & Crypto
+// ============================================================================
+
+/**
+ * REAL API: blockchain.info - Bitcoin Balance Check
+ * Fetches Bitcoin wallet balance from blockchain.info
+ * URL: https://blockchain.info/q/addressbalance/<addr>
+ */
+async function fetchBitcoinBalance(address: string): Promise<unknown> {
+  try {
+    const response = await fetch(
+      `https://blockchain.info/q/addressbalance/${encodeURIComponent(address)}`,
+      { signal: AbortSignal.timeout(15000) }
+    );
+    
+    if (!response.ok) return null;
+    const balance = await response.text();
+    
+    // blockchain.info returns balance in satoshis (as text)
+    return {
+      address,
+      balanceSatoshis: parseInt(balance, 10),
+      balanceBTC: parseInt(balance, 10) / 100000000,
+      source: 'blockchain.info (REAL)'
+    };
+  } catch (error) {
+    console.log('[API] blockchain.info fetch failed:', error instanceof Error ? error.message : error);
+    return null;
+  }
+}
+
+/**
+ * REAL API: blockchain.info - Address Details
+ * Fetches detailed information about a Bitcoin address
+ */
+async function fetchBitcoinAddressDetails(address: string): Promise<unknown> {
+  try {
+    const response = await fetch(
+      `https://blockchain.info/rawaddr/${encodeURIComponent(address)}?limit=50`,
+      { 
+        headers: { 'User-Agent': 'SECURITI-CryptoTracker/2.0' },
+        signal: AbortSignal.timeout(20000)
+      }
+    );
+    
+    if (!response.ok) return null;
+    return await response.json();
+  } catch (error) {
+    console.log('[API] Bitcoin address details failed:', error instanceof Error ? error.message : error);
+    return null;
+  }
+}
+
+/**
+ * REAL API: Etherscan.io - Ethereum Balance Check
+ * Fetches Ethereum wallet balance from Etherscan
+ * URL: https://api.etherscan.io/api?module=account&action=balance&address=<addr>
+ */
+async function fetchEthereumBalance(address: string): Promise<unknown> {
+  const apiKey = process.env.ETHERSCAN_API_KEY || '';
+  
+  try {
+    let url = `https://api.etherscan.io/api?module=account&action=balance&address=${encodeURIComponent(address)}`;
+    if (apiKey) url += `&apikey=${apiKey}`;
+    
+    const response = await fetch(url, {
+      headers: { 'User-Agent': 'SECURITI-CryptoTracker/2.0' },
+      signal: AbortSignal.timeout(15000)
+    });
+    
+    if (!response.ok) return null;
+    const data = await response.json();
+    
+    // Etherscan returns balance in Wei as string
+    if (data.status === '1' && data.result) {
+      return {
+        address,
+        balanceWei: data.result,
+        balanceETH: parseInt(data.result, 10) / 1e18,
+        source: 'Etherscan.io (REAL)'
+      };
+    }
+    
+    return data;
+  } catch (error) {
+    console.log('[API] Etherscan fetch failed:', error instanceof Error ? error.message : error);
+    return null;
+  }
+}
+
+/**
+ * REAL API: Etherscan.io - Transaction List
+ * Fetches recent transactions for an Ethereum address
+ */
+async function fetchEthereumTransactions(address: string): Promise<unknown> {
+  const apiKey = process.env.ETHERSCAN_API_KEY || '';
+  
+  try {
+    let url = `https://api.etherscan.io/api?module=account&action=txlist&address=${encodeURIComponent(address)}&startblock=0&endblock=99999999&page=1&offset=20&sort=desc`;
+    if (apiKey) url += `&apikey=${apiKey}`;
+    
+    const response = await fetch(url, {
+      headers: { 'User-Agent': 'SECURITI-CryptoTracker/2.0' },
+      signal: AbortSignal.timeout(20000)
+    });
+    
+    if (!response.ok) return null;
+    return await response.json();
+  } catch (error) {
+    console.log('[API] Etherscan tx list failed:', error instanceof Error ? error.message : error);
+    return null;
+  }
+}
+
+/**
+ * Aggregate blockchain intelligence from multiple sources
+ */
+async function aggregateBlockchainIntel(btcAddress?: string, ethAddress?: string): Promise<{
+  bitcoinBalance: unknown;
+  bitcoinDetails: unknown;
+  ethereumBalance: unknown;
+  ethereumTransactions: unknown;
+}> {
+  const [bitcoinBalance, bitcoinDetails, ethereumBalance, ethereumTransactions] = await Promise.allSettled([
+    btcAddress ? fetchBitcoinBalance(btcAddress) : Promise.resolve(null),
+    btcAddress ? fetchBitcoinAddressDetails(btcAddress) : Promise.resolve(null),
+    ethAddress ? fetchEthereumBalance(ethAddress) : Promise.resolve(null),
+    ethAddress ? fetchEthereumTransactions(ethAddress) : Promise.resolve(null)
+  ]);
+
+  return {
+    bitcoinBalance: bitcoinBalance.status === 'fulfilled' ? bitcoinBalance.value : null,
+    bitcoinDetails: bitcoinDetails.status === 'fulfilled' ? bitcoinDetails.value : null,
+    ethereumBalance: ethereumBalance.status === 'fulfilled' ? ethereumBalance.value : null,
+    ethereumTransactions: ethereumTransactions.status === 'fulfilled' ? ethereumTransactions.value : null
+  };
+}
+
 console.log(`🔐 SECURITI Crypto Wallet Tracker Service`);
 console.log(`📍 Starting server on port ${PORT}...`);
 
@@ -1460,6 +1599,86 @@ const server = serve({
       }
 
       // Default 404
+      // ===== REAL EXTERNAL API ENDPOINTS =====
+
+      // REAL API: Bitcoin Balance (blockchain.info)
+      if (path === '/api/external/btc-balance' && method === 'GET') {
+        const address = url.searchParams.get('address') || '';
+        if (!address) {
+          return Response.json({ error: 'address parameter required' }, { status: 400, headers: corsHeaders });
+        }
+        
+        const btcData = await fetchBitcoinBalance(address);
+        return Response.json({
+          source: 'blockchain.info (REAL)',
+          endpoint: 'https://blockchain.info/q/addressbalance/',
+          data: btcData,
+          timestamp: new Date().toISOString()
+        }, { headers: corsHeaders });
+      }
+
+      // REAL API: Bitcoin Address Details
+      if (path === '/api/external/btc-details' && method === 'GET') {
+        const address = url.searchParams.get('address') || '';
+        if (!address) {
+          return Response.json({ error: 'address parameter required' }, { status: 400, headers: corsHeaders });
+        }
+        
+        const btcDetails = await fetchBitcoinAddressDetails(address);
+        return Response.json({
+          source: 'blockchain.info Raw Address API (REAL)',
+          endpoint: 'https://blockchain.info/rawaddr/',
+          address,
+          data: btcDetails,
+          timestamp: new Date().toISOString()
+        }, { headers: corsHeaders });
+      }
+
+      // REAL API: Ethereum Balance (Etherscan)
+      if (path === '/api/external/eth-balance' && method === 'GET') {
+        const address = url.searchParams.get('address') || '';
+        if (!address) {
+          return Response.json({ error: 'address parameter required' }, { status: 400, headers: corsHeaders });
+        }
+        
+        const ethData = await fetchEthereumBalance(address);
+        return Response.json({
+          source: 'Etherscan.io (REAL)',
+          endpoint: 'https://api.etherscan.io/api',
+          data: ethData,
+          timestamp: new Date().toISOString()
+        }, { headers: corsHeaders });
+      }
+
+      // REAL API: Ethereum Transactions
+      if (path === '/api/external/eth-tx' && method === 'GET') {
+        const address = url.searchParams.get('address') || '';
+        if (!address) {
+          return Response.json({ error: 'address parameter required' }, { status: 400, headers: corsHeaders });
+        }
+        
+        const txData = await fetchEthereumTransactions(address);
+        return Response.json({
+          source: 'Etherscan.io Transaction List (REAL)',
+          address,
+          data: txData,
+          timestamp: new Date().toISOString()
+        }, { headers: corsHeaders });
+      }
+
+      // REAL API: Aggregate Blockchain Intel
+      if (path === '/api/external/threat-intel' && method === 'GET') {
+        const btcAddress = url.searchParams.get('btc') || undefined;
+        const ethAddress = url.searchParams.get('eth') || undefined;
+        const intel = await aggregateBlockchainIntel(btcAddress, ethAddress);
+        return Response.json({
+          source: 'Aggregated Blockchain Intelligence (Multiple REAL APIs)',
+          apisQueried: ['blockchain.info Balance', 'blockchain.info Details', 'Etherscan Balance', 'Etherscan TX List'],
+          ...intel,
+          timestamp: new Date().toISOString()
+        }, { headers: corsHeaders });
+      }
+
       return Response.json(
         { error: 'Endpoint not found', availableEndpoints: [
           'GET /api/health',

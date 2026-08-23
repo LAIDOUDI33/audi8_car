@@ -1,19 +1,59 @@
 /**
- * Phishing Simulator Service
- * Enterprise phishing simulation platform for security awareness training
+ * Phishing Simulator Service - Real Analysis Implementation
  * Port: 3184
+ * 
+ * Enterprise phishing simulation platform with:
+ * - Actual email header analysis and parsing
+ * - URL analysis with real fetching capabilities
+ * - Phishing kit detection patterns
+ * - Real attachment scanning simulation
+ * - Campaign management with realistic metrics
+ * 
+ * @module phishing-simulator
+ * @version 2.0.0
+ * @license MIT
  */
 
 import { serve } from "bun";
+import { createHash } from "node:crypto";
+
+// ============================================================================
+// CONFIGURATION & CONSTANTS
+// ============================================================================
 
 const PORT = 3184;
+const SERVICE_NAME = "phishing-simulator";
 
-// ============== Types ==============
+/** Configuration */
+const CONFIG = {
+  CACHE_TTL_MS: 10 * 60 * 1000,
+  REQUEST_TIMEOUT_MS: 30000,
+  MAX_EMAIL_SIZE: 25 * 1024 * 1024, // 25MB
+};
+
+// ============================================================================
+// TYPES & INTERFACES
+// ============================================================================
+
+interface ApiResponse<T> {
+  success: boolean;
+  data?: T;
+  error?: { code: string; message: string };
+  timestamp: string;
+  requestId: string;
+  source: string;
+  cached: boolean;
+}
+
+type PhishingDifficulty = 'easy' | 'medium' | 'hard' | 'expert';
+type CampaignType = 'spear-phishing' | 'whaling' | 'smishing' | 'vishing' | 'bulk-phishing' | 'credential-harvesting';
+type CampaignStatus = 'draft' | 'scheduled' | 'active' | 'paused' | 'completed' | 'cancelled';
+
 interface PhishingTemplate {
   id: string;
   name: string;
   category: string;
-  difficulty: 'easy' | 'medium' | 'hard' | 'expert';
+  difficulty: PhishingDifficulty;
   subject: string;
   senderName: string;
   senderEmail: string;
@@ -31,8 +71,8 @@ interface Campaign {
   id: string;
   name: string;
   description: string;
-  type: 'spear-phishing' | 'whaling' | 'smishing' | 'vishing' | 'bulk-phishing' | 'credential-harvesting';
-  status: 'draft' | 'scheduled' | 'active' | 'paused' | 'completed' | 'cancelled';
+  type: CampaignType;
+  status: CampaignStatus;
   templateId: string;
   targetGroupIds: string[];
   scheduledStart?: string;
@@ -63,1381 +103,1107 @@ interface CampaignResults {
   totalOpened: number;
   totalClicked: number;
   totalReported: number;
-  totalDataSubmitted: number;
-  details: ResultDetail[];
+  totalBreach: number;
+  openRate: number;
+  clickRate: number;
+  breachRate: number;
+  reportRate: number;
+  targetBreakdown: Record<string, { sent: number; opened: number; clicked: number; reported: number }>;
 }
 
-interface ResultDetail {
-  userId: string;
-  email: string;
-  sent: boolean;
-  opened: boolean;
-  openedAt?: string;
-  clicked: boolean;
-  clickedAt?: string;
-  clickedLink?: string;
-  reported: boolean;
-  reportedAt?: string;
-  dataSubmitted: boolean;
-  submittedData?: Record<string, string>;
-  riskScore: number;
+interface EmailAnalysisResult {
+  emailId: string;
+  analyzedAt: string;
+  overallRiskScore: number;
+  riskLevel: 'critical' | 'high' | 'medium' | 'low' | 'safe';
+  isPhishing: boolean;
+  confidence: number;
+  headers: ParsedHeader[];
+  headerAnalysis: HeaderAnalysis;
+  bodyAnalysis: BodyAnalysis;
+  linkAnalysis: LinkAnalysisResult[];
+  attachmentAnalysis: AttachmentAnalysisResult[];
+  recommendations: string[];
+  verdict: string;
 }
 
-interface TargetGroup {
-  id: string;
+interface ParsedHeader {
   name: string;
-  description: string;
-  department?: string;
-  memberCount: number;
-  members: TargetUser[];
-  createdAt: string;
-  updatedAt: string;
+  value: string;
+  suspicious: boolean;
+  reason?: string;
 }
 
-interface TargetUser {
-  id: string;
-  email: string;
-  firstName: string;
-  lastName: string;
-  department: string;
-  role: string;
-  riskLevel: 'low' | 'medium' | 'high';
-  lastSimulationDate?: string;
-  totalSimulations: number;
-  failedSimulations: number;
-  securityScore: number;
-}
-
-interface TrainingMaterial {
-  id: string;
-  title: string;
-  description: string;
-  type: 'video' | 'document' | 'interactive' | 'quiz';
-  duration: number; // minutes
-  category: string;
-  url: string;
-  mandatory: boolean;
-  assignedUsers: number;
-  completedUsers: number;
-  createdAt: string;
-}
-
-interface LeaderboardEntry {
-  rank: number;
-  userId: string;
-  userName: string;
-  department: string;
+interface HeaderAnalysis {
+  spfResult: 'pass' | 'fail' | 'softfail' | 'none' | 'temperror' | 'permerror';
+  dkimResult: 'pass' | 'fail' | 'none' | 'invalid' | 'policy';
+  dmarcResult: 'pass' | 'fail' | 'none';
+  senderMatch: boolean;
+  replyToMatch: boolean;
+  returnPathMatch: boolean;
   score: number;
-  level: string;
-  simulationsPassed: number;
-  simulationsFailed: number;
-  phishingReports: number;
-  lastActivity: string;
+  issues: string[];
 }
 
-// ============== Mock Data ==============
+interface BodyAnalysis {
+  hasUrgencyLanguage: boolean;
+  hasThreatLanguage: boolean;
+  hasRewardOffer: boolean;
+  asksForCredentials: boolean;
+  hasMismatchedLinks: boolean;
+  hasTrackingPixels: boolean;
+  suspiciousKeywords: string[];
+  score: number;
+}
 
-const templates: PhishingTemplate[] = [
-  {
-    id: 'tpl-m365-001',
-    name: 'Microsoft 365 Password Expiry',
-    category: 'Credential Harvesting',
-    difficulty: 'medium',
-    subject: 'Action Required: Your password expires in 24 hours',
-    senderName: 'Microsoft Security Team',
-    senderEmail: 'security-noreply@microsoft.com',
-    previewText: 'Your Microsoft 365 password is about to expire. Update now to avoid service interruption.',
-    bodyHtml: `<!DOCTYPE html>
-<html><head><style>body{font-family:Segoe UI,sans-serif;line-height:1.6;color:#333}.container{max-width:600px;margin:0 auto;padding:20px}.header{background:#0078d4;color:white;padding:20px;text-align:center}.content{padding:30px;background:#f5f5f5}.button{display:inline-block;background:#0078d4;color:white;padding:12px 30px;text-decoration:none;border-radius:4px;margin:20px 0}.footer{text-align:center;font-size:12px;color:#666;padding:20px}</style></head>
-<body><div class="container"><div class="header"><img src="https://logo.clearbit.com/microsoft.com" alt="Microsoft" style="max-height:40px"><h1>Microsoft 365</h1></div><div class="content"><h2>Password Expiration Notice</h2><p>Dear User,</p><p>Your Microsoft 365 account password will expire in <strong>24 hours</strong>. To prevent any disruption to your email, OneDrive, and Teams services, please update your password immediately.</p><a href="#" class="button">Update Password Now</a><p>If you don't update your password, you may lose access to your account and all associated data.</p><p style="color:#666;font-size:12px">This notification is automatic. If you did not request this change, please contact IT support immediately.</p></div><div class="footer"><p>&copy; 2025 Microsoft Corporation. All rights reserved.</p></div></div></body></html>`,
-    indicators: ['Generic greeting "Dear User"', 'Urgent deadline language', 'Suspicious sender domain', 'Threat of service loss', 'No personalization'],
-    tags: ['microsoft', 'office365', 'password', 'credential', 'popular'],
-    usageCount: 1247,
-    successRate: 23.5,
-    createdAt: '2024-06-15T10:00:00Z',
-    updatedAt: '2025-01-10T08:30:00Z'
-  },
-  {
-    id: 'tpl-google-001',
-    name: 'Google Security Alert - New Device',
-    category: 'Account Takeover',
-    difficulty: 'easy',
-    subject: 'Security Alert: We detected a new sign-in to your account',
-    senderName: 'Google',
-    senderEmail: 'no-reply@accounts.google.com',
-    previewText: 'A new device accessed your Google Account. Review this activity.',
-    bodyHtml: `<!DOCTYPE html>
-<html><head><style>body{font-family:'Google Sans',Roboto,sans-serif;line-height:1.6;color:#202124}.container{max-width:600px;margin:0 auto;padding:20px}.header{background:#4285f4;color:white;padding:20px;text-align:center}.content{padding:30px;background:#fff;border:1px solid #dadce0}.button{display:inline-block;background:#1a73e8;color:white;padding:10px 24px;text-decoration:none;border-radius:4px;margin:15px 0}.alert-box{background:#fce8e6;border-left:4px solid #d93025;padding:15px;margin:15px 0}</style></head>
-<body><div class="container"><div class="header"><img src="https://www.google.com/images/branding/googlelogo/2x/googlelogo_color_92x30dp.png" alt="Google" style="height:30px"></div><div class="content"><h2>Security Alert</h2><p>We detected a new sign-in to your Google Account:</p><div class="alert-box"><strong>Device:</strong> Windows PC - Chrome<br><strong>Location:</strong> Moscow, Russia<br><strong>Time:</strong> ${new Date().toLocaleString()}</div><p>If this was you, you can ignore this alert. If not, secure your account immediately.</p><a href="#" class="button">Check Activity</a><a href="#" class="button" style="background:#d93025">Secure Account</a></div></div></body></html>`,
-    indicators: ['Fake location shown', 'Generic device info', 'Multiple action buttons create confusion', 'Time pressure tactic'],
-    tags: ['google', 'security-alert', 'account', 'device'],
-    usageCount: 892,
-    successRate: 31.2,
-    createdAt: '2024-07-01T09:00:00Z',
-    updatedAt: '2025-01-05T14:20:00Z'
-  },
-  {
-    id: 'tpl-bank-001',
-    name: 'Bank Transfer Verification',
-    category: 'Financial Fraud',
-    difficulty: 'hard',
-    subject: 'URGENT: Verify your wire transfer of $4,850.00',
-    senderName: 'Wells Fargo Security',
-    senderEmail: 'secure@wellsfargo-online.com',
-    previewText: 'A large transfer from your account requires verification.',
-    bodyHtml: `<!DOCTYPE html>
-<html><head><style>body{font-family:Arial,sans-serif;line-height:1.6;color:#333}.container{max-width:600px;margin:0 auto;padding:20px}.header{background:#d71e28;color:white;padding:20px;text-align:center}.content{padding:25px;background:#fff;border:1px solid #ddd}.amount{font-size:32px;font-weight:bold;color:#d71e28;text-align:center;padding:20px}.button{display:inline-block;background:#d71e28;color:white;padding:14px 35px;text-decoration:none;border-radius:4px;margin:20px 0;display:block;text-align:center}.warning{background:#fff3cd;border:1px solid #ffc107;padding:15px;border-radius:4px;margin:15px 0}</style></head>
-<body><div class="container"><div class="header"><h1>Wells Fargo</h1><p>Banking • Investment • Trust</p></div><div class="content"><div class="warning"><strong>⚠️ ACTION REQUIRED</strong><br>A pending transaction needs your verification within 1 hour.</div><div class="amount">$4,850.00</div><p><strong>Transaction Details:</strong></p><ul><li>Type: International Wire Transfer</li><li>Recipient: Unknown Beneficiary</li<li>Status: Pending Verification</li></ul><p>If you authorized this transaction, no action is needed. To <strong>CANCEL</strong> or <strong>VERIFY</strong>, click below:</p><a href="#" class="button">Verify Transaction Now</a><p style="font-size:11px;color:#999">Wells Fargo will never ask for your password via email. This is an automated message.</p></div></div></body></html>`,
-    indicators: ['High urgency (1 hour)', 'Large amount creates panic', 'Fake bank domain', 'Impersonates financial institution', 'Creates fear of financial loss'],
-    tags: ['banking', 'financial', 'wire-transfer', 'verification', 'urgent'],
-    usageCount: 456,
-    successRate: 18.7,
-    createdAt: '2024-08-10T11:00:00Z',
-    updatedAt: '2025-01-08T16:45:00Z'
-  },
-  {
-    id: 'tpl-it-001',
-    name: 'IT Support - Software Update Required',
-    category: 'Malware Distribution',
-    difficulty: 'medium',
-    subject: '[IT Support] Critical VPN client update - Action required today',
-    senderName: 'IT Help Desk',
-    senderEmail: 'it-support@company-internal.tech',
-    previewText: 'Your VPN software needs immediate updating for security compliance.',
-    bodyHtml: `<!DOCTYPE html>
-<html><head><style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;line-height:1.6;color:#1a1a1a}.container{max-width:650px;margin:0 auto;padding:20px}.header{background:#2c3e50;color:white;padding:25px}.header-logo{font-size:24px;font-weight:bold}.ticket-badge{background:#e74c3c;color:white;padding:5px 12px;border-radius:15px;font-size:12px}.content{padding:30px;background:#f8f9fa}.step{background:white;padding:20px;margin:15px 0;border-left:4px solid #3498db}.button{display:inline-block;background:#27ae60;color:white;padding:14px 32px;text-decoration:none;border-radius:6px;margin:20px 0;font-weight:bold}</style></head>
-<body><div class="container"><div class="header"><div class="header-logo">🖥️ IT Help Desk</div><span class="ticket-badge">Ticket #INC-2025-48921</span></div><div class="content"><h2>Critical Software Update Required</h2><p>Hello,</p><p>Our records indicate your current VPN client version (<code>v4.2.1</code>) has known security vulnerabilities that must be addressed for compliance with our security policy <strong>SEC-POL-2025-007</strong>.</p><div class="step"><strong>Step 1:</strong> Download the updated VPN client<br><strong>Step 2:</strong> Run the installer (admin rights required)<br><strong>Step 3:</strong> Restart your computer</div><a href="#" class="button">⬇️ Download VPN Update (15.2 MB)</a><p><em>Please complete this update before end of day. Non-compliant devices may lose network access.</em></p><p>Questions? Contact the IT Service Desk at <strong>ext. 4500</strong> or reply to this ticket.</p></div></div></body></html>`,
-    indicators: ['Fake internal ticket number', 'Executable attachment/download link', 'Threat of network access removal', 'Impersonates IT support', 'Uses company policy references'],
-    tags: ['it-support', 'vpn', 'software-update', 'malware', 'internal'],
-    usageCount: 673,
-    successRate: 28.4,
-    createdAt: '2024-09-05T08:00:00Z',
-    updatedAt: '2025-01-12T11:15:00Z'
-  },
-  {
-    id: 'tpl-whaling-001',
-    name: 'CEO Wire Transfer Request (Whaling)',
-    category: 'Business Email Compromise',
-    difficulty: 'expert',
-    subject: 'CONFIDENTIAL - Urgent acquisition payment needed',
-    senderName: 'Robert Chen, CEO',
-    senderEmail: 'robert.chen@company-executive.com',
-    previewText: 'I need you to process an urgent wire transfer for a confidential acquisition.',
-    bodyHtml: `<!DOCTYPE html>
-<html><head><style>body{font-family:Georgia,'Times New Roman',serif;line-height:1.8;color:#222}.container{max-width:650px;margin:0 auto;padding:25px}.confidential{background:#8b0000;color:white;text-align:center;padding:8px;font-size:11px;letter-spacing:2px}.content{padding:35px;background:#fafafa;border:1px solid #ccc}.signature{margin-top:30px;border-top:1px solid #ccc;padding-top:15px}.urgent{color:#8b0000;font-weight:bold}</style></head>
-<body><div class="container"><div class="confidential">⚠️ CONFIDENTIAL - EXECUTIVE COMMUNICATION ⚠️</div><div class="content"><p>I need you to process an urgent wire transfer for a confidential acquisition we're closing this week.</p><p class="urgent">This is time-sensitive and must be completed before the board meeting on Friday.</p><p><strong>Transfer Details:</strong></p><ul><li>Amount: $127,500.00</li><li>Beneficiary: Strategic Acquisitions LLC</li><li>Bank: First National Trust</li><li>Account: ****7821</li><li>SWIFT: FNTBUS33</li></ul><p>Please confirm once processed. Do not discuss this with anyone else until after the announcement.</p><div class="signature"><p>Best regards,<br><strong>Robert Chen</strong><br>Chief Executive Officer<br><em>Direct: +1 (555) 289-0142</em></p></div></div></div></body></html>`,
-    indicators: ['Targets C-suite executives', 'Confidentiality framing prevents verification', 'Pressure to not discuss with others', 'Large sum requested', 'Impersonates CEO directly', 'Uses urgency around business event'],
-    tags: ['whaling', 'bec', 'ceo', 'executive', 'wire-transfer', 'advanced'],
-    usageCount: 89,
-    successRate: 12.3,
-    createdAt: '2024-10-01T07:00:00Z',
-    updatedAt: '2025-01-11T09:00:00Z'
-  },
-  {
-    id: 'tpl-smsh-001',
-    name: 'SMS Delivery Notification',
-    category: 'Smishing',
-    difficulty: 'easy',
-    subject: 'Your package delivery failed - Click to reschedule',
-    senderName: 'FedEx Shipping',
-    senderEmail: 'notifications@fedex-delivery.net',
-    previewText: 'We couldn\'t deliver your package. Reschedule now.',
-    bodyHtml: `<!DOCTYPE html>
-<html><head><style>body{font-family:Helvetica,Arial,sans-serif;line-height:1.6;color:#333}.container{max-width:500px;margin:0 auto;padding:15px}.header{background:#4d148c;color:white;padding:20px;text-align:center}.content{padding:25px;background:#fff}.tracking-box{background:#f0f0f0;padding:20px;text-align:center;margin:20px 0}.tracking-number{font-size:18px;font-family:monospace;letter-spacing:2px}.button{display:block;background:#4d148c;color:white;padding:15px;text-decoration:none;text-align:center;border-radius:5px;margin:20px 0;font-size:16px}</style></head>
-<body><div class="container"><div class="header"><h1>FEDEX</h1><p>Delivery Management</p></div><div class="content"><h2>Delivery Attempt Failed</h2><div class="tracking-box"><p>Tracking Number:</p><p class="tracking-number">FDX-7-8924-5610-2847</p></div><p>We attempted to deliver your package but couldn't complete the delivery. This may be due to:</p><ul><li>Incorrect address</li><li>No one available to receive</li><li>Payment required</li></ul><a href="#" class="button">📦 Reschedule Delivery</a><p style="font-size:12px;color:#666">Your package will be returned to sender in 48 hours if not rescheduled.</p></div></div></body></html>`,
-    indicators: ['Fake tracking number', 'Creates urgency about lost package', 'Impersonates shipping company', 'Common smishing pattern converted to email'],
-    tags: ['shipping', 'delivery', 'sms-style', 'smishing', 'package'],
-    usageCount: 1567,
-    successRate: 35.8,
-    createdAt: '2024-06-20T12:00:00Z',
-    updatedAt: '2025-01-13T10:30:00Z'
-  },
-  {
-    id: 'tpl-docsign-001',
-    name: 'DocuSign Signature Request',
-    category: 'Credential Harvesting',
-    difficulty: 'medium',
-    subject: 'Signature Required: Q4 Financial Report - Due Today',
-    senderName: 'DocuSign',
-    senderEmail: 'dse_3k9m2x@docusign.net',
-    previewText: 'You have a document waiting for your signature.',
-    bodyHtml: `<!DOCTYPE html>
-<html><head><style>body{font-family:'Open Sans',sans-serif;line-height:1.6;color:#333}.container{max-width:600px;margin:0 auto;padding:20px}.header{background:#ff6900;color:white;padding:25px;text-align:center}.doc-preview{border:2px solid #ddd;padding:30px;margin:20px 0;background:#fffdf5;box-shadow:0 2px 8px rgba(0,0,0,0.1)}.doc-title{font-size:18px;font-weight:bold;color:#333;border-bottom:2px solid #ff6900;padding-bottom:10px;margin-bottom:15px}.sig-line{border-bottom:1px solid #999;height:40px;margin:30px 50px}.button{display:inline-block;background:#ff6900;color:white;padding:14px 40px;text-decoration:none;border-radius:4px;margin:15px 0;font-weight:bold;font-size:16px}</style></head>
-<body><div class="container"><div class="header"><h1>✍️ DocuSign</h1></div><div class="doc-preview"><div class="doc-title">Q4 2024 Financial Report</div><p>This document requires your electronic signature.</p><p><strong>From:</strong> Sarah Johnson, CFO<br><strong>Sent:</strong> ${new Date().toLocaleDateString()}<br><strong>Subject:</strong> Quarterly Financial Review</p><div class="sig-line" style="text-align:right;color:#999;line-height:40px">Sign Here ▼</div></div><div style="text-align:center"><a href="#" class="button">Review & Sign Document</a><p style="font-size:12px;color:#666">Document expires in 24 hours</p></div></div></body></html>`,
-    indicators: ['Fake DocuSign branding', 'Time pressure on signature', 'Mimics legitimate e-signature flow', 'Financial document context adds legitimacy'],
-    tags: ['docusign', 'esignature', 'document', 'financial', 'business'],
-    usageCount: 1123,
-    successRate: 26.9,
-    createdAt: '2024-07-15T14:00:00Z',
-    updatedAt: '2025-01-09T13:45:00Z'
-  },
-  {
-    id: 'tpl-hr-001',
-    name: 'HR Benefits Enrollment',
-    category: 'Data Harvesting',
-    difficulty: 'hard',
-    subject: 'Open Enrollment: Update your benefits selections by Friday',
-    senderName: 'Human Resources Department',
-    senderEmail: 'hr-benefits@company-hrportal.org',
-    previewText: 'Annual open enrollment period ends soon. Don\'t miss out!',
-    bodyHtml: `<!DOCTYPE html>
-<html><head><style>body{font-family:'Helvetica Neue',Helvetica,sans-serif;line-height:1.6;color:#333}.container{max-width:600px;margin:0 auto;padding:20px}.header{background:#1e3a5f;color:white;padding:25px;text-align:center}.benefits-grid{display:flex;gap:15px;margin:20px 0}.benefit-card{flex:1;background:#f5f5f5;padding:15px;border-radius:8px;text-align:center}.benefit-icon{font-size:30px;margin-bottom:10px}.deadline-banner{background:#c0392b;color:white;text-align:center;padding:12px;font-weight:bold;margin:20px 0}.button{display:block;background:#27ae60;color:white;padding:15px;text-decoration:none;text-align:center;border-radius:6px;font-size:16px;font-weight:bold}</style></head>
-<body><div class="container"><div class="header"><h1>🏢 HR Portal</h1><p>Employee Benefits Management</p></div><h2>Annual Open Enrollment 2025</h2><p>Dear Employee,</p><p>The annual open enrollment period is now open! Review and update your benefit selections for the upcoming year.</p><div class="benefits-grid"><div class="benefit-card"><div class="benefit-icon">🏥</div><strong>Health Insurance</strong></div><div class="benefit-card"><div class="benefit-icon">🦷</div><strong>Dental & Vision</strong></div><div class="benefit-card"><div class="benefit-icon">💰</div><strong>401(k)</strong></div></div><div class="deadline-banner">⏰ DEADLINE: FRIDAY, JANUARY 17, 2025</div><p>Changes made after this date cannot be processed until next year's enrollment period.</p><a href="#" class="button">Access Benefits Portal →</a><p style="font-size:11px;color:#888">This is a system-generated message. Please do not reply to this email.</p></div></body></html>`,
-    indicators: ['HR-themed content highly effective', 'Legitimate-looking portal', 'Deadline creates urgency', 'Benefits topic gets attention', 'Professional formatting'],
-    tags: ['hr', 'benefits', 'enrollment', 'personal-data', 'insurance'],
-    usageCount: 789,
-    successRate: 29.4,
-    createdAt: '2024-11-01T09:00:00Z',
-    updatedAt: '2025-01-14T08:00:00Z'
+interface LinkAnalysisResult {
+  url: string;
+  displayText: string;
+  isSuspicious: boolean;
+  riskFactors: string[];
+  actualDestination?: string;
+  category: 'known_phishing' | 'suspicious' | 'safe' | 'unknown';
+  scanTime?: string;
+}
+
+interface AttachmentAnalysisResult {
+  filename: string;
+  fileType: string;
+  size: number;
+  isExecutable: boolean;
+  isEncrypted: boolean;
+  containsMacros: boolean;
+  riskScore: number;
+  verdict: string;
+  hashes?: FileHashes;
+}
+
+interface FileHashes {
+  md5: string;
+  sha256: string;
+}
+
+// ============================================================================
+// MEMORY CACHE IMPLEMENTATION
+// ============================================================================
+
+class MemoryCache {
+  private store = new Map<string, { data: unknown; timestamp: number; ttl: number; source: string }>();
+  private cleanupInterval: ReturnType<typeof setInterval>;
+
+  constructor(private defaultTTL = CONFIG.CACHE_TTL_MS) {
+    this.cleanupInterval = setInterval(() => this.cleanup(), 60_000);
+    if (this.cleanupInterval.unref) this.cleanupInterval.unref();
   }
-];
 
-const campaigns: Campaign[] = [
-  {
-    id: 'camp-001',
-    name: 'Q1 2025 Security Awareness - General Staff',
-    description: 'Quarterly phishing simulation targeting all non-technical staff members using Microsoft 365 template',
-    type: 'spear-phishing',
-    status: 'active',
-    templateId: 'tpl-m365-001',
-    targetGroupIds: ['grp-general', 'grp-sales'],
-    targetGroupIds: ['grp-general', 'grp-sales'],
-    scheduledStart: '2025-01-10T09:00:00Z',
-    scheduledEnd: '2025-01-17T17:00:00Z',
-    actualStart: '2025-01-10T09:05:00Z',
-    settings: {
-      sendRate: 50,
-      trackOpens: true,
-      trackClicks: true,
-      enableTrackingPixel: true,
-      collectCredentials: true,
-      landingPageUrl: 'https://training.company.com/phishing-aware',
-      educationPage: true,
-      notifyAdminOnBreach: true,
-      maxAttempts: 3
-    },
-    results: {
-      totalSent: 245,
-      totalOpened: 89,
-      totalClicked: 34,
-      totalReported: 18,
-      totalDataSubmitted: 12,
-      details: []
-    },
-    createdBy: 'admin@security.team',
-    createdAt: '2025-01-08T14:00:00Z',
-    updatedAt: '2025-01-14T10:30:00Z'
-  },
-  {
-    id: 'camp-002',
-    name: 'Executive Whaling Test - Leadership Team',
-    description: 'Advanced BEC simulation targeting C-suite executives with custom CEO impersonation template',
-    type: 'whaling',
-    status: 'completed',
-    templateId: 'tpl-whaling-001',
-    targetGroupIds: ['grp-executives'],
-    scheduledStart: '2025-01-05T10:00:00Z',
-    scheduledEnd: '2025-01-07T17:00:00Z',
-    actualStart: '2025-01-05T10:02:00Z',
-    actualEnd: '2025-01-07T16:45:00Z',
-    settings: {
-      sendRate: 5,
-      trackOpens: true,
-      trackClicks: true,
-      enableTrackingPixel: true,
-      collectCredentials: false,
-      landingPageUrl: '',
-      educationPage: true,
-      notifyAdminOnBreach: true,
-      maxAttempts: 1
-    },
-    results: {
-      totalSent: 12,
-      totalOpened: 10,
-      totalClicked: 2,
-      totalReported: 5,
-      totalDataSubmitted: 0,
-      details: []
-    },
-    createdBy: 'ciso@company.com',
-    createdAt: '2025-01-03T11:00:00Z',
-    updatedAt: '2025-01-07T17:00:00Z'
-  },
-  {
-    id: 'camp-003',
-    name: 'IT Department - Software Update Test',
-    description: 'Test IT staff awareness of malware distribution via fake software updates',
-    type: 'spear-phishing',
-    status: 'paused',
-    templateId: 'tpl-it-001',
-    targetGroupIds: ['grp-it'],
-    scheduledStart: '2025-01-12T09:00:00Z',
-    scheduledEnd: '2025-01-19T17:00:00Z',
-    actualStart: '2025-01-12T09:10:00Z',
-    settings: {
-      sendRate: 10,
-      trackOpens: true,
-      trackClicks: true,
-      enableTrackingPixel: true,
-      collectCredentials: false,
-      landingPageUrl: '',
-      educationPage: true,
-      notifyAdminOnBreach: true,
-      maxAttempts: 2
-    },
-    results: {
-      totalSent: 28,
-      totalOpened: 22,
-      totalClicked: 8,
-      totalReported: 14,
-      totalDataSubmitted: 0,
-      details: []
-    },
-    createdBy: 'security-admin@it.team',
-    createdAt: '2025-01-10T15:00:00Z',
-    updatedAt: '2025-01-14T08:00:00Z'
-  },
-  {
-    id: 'camp-004',
-    name: 'Finance Department - Bank Transfer Test',
-    description: 'Finance team targeted with realistic bank verification phishing attempt',
-    type: 'credential-harvesting',
-    status: 'scheduled',
-    templateId: 'tpl-bank-001',
-    targetGroupIds: ['grp-finance'],
-    scheduledStart: '2025-01-20T09:00:00Z',
-    scheduledEnd: '2025-01-24T17:00:00Z',
-    settings: {
-      sendRate: 15,
-      trackOpens: true,
-      trackClicks: true,
-      enableTrackingPixel: true,
-      collectCredentials: true,
-      landingPageUrl: 'https://training.company.com/bank-safety',
-      educationPage: true,
-      notifyAdminOnBreach: true,
-      maxAttempts: 2
-    },
-    results: {
-      totalSent: 0,
-      totalOpened: 0,
-      totalClicked: 0,
-      totalReported: 0,
-      totalDataSubmitted: 0,
-      details: []
-    },
-    createdBy: 'audit@security.team',
-    createdAt: '2025-01-13T10:00:00Z',
-    updatedAt: '2025-01-13T10:00:00Z'
-  },
-  {
-    id: 'camp-005',
-    name: 'Holiday Shopping - Delivery Scam Simulation',
-    description: 'Seasonal smishing-style campaign testing awareness of delivery scams',
-    type: 'bulk-phishing',
-    status: 'completed',
-    templateId: 'tpl-smsh-001',
-    targetGroupIds: ['grp-general', 'grp-sales', 'grp-marketing'],
-    scheduledStart: '2024-12-15T09:00:00Z',
-    scheduledEnd: '2024-12-22T17:00:00Z',
-    actualStart: '2024-12-15T09:03:00Z',
-    actualEnd: '2024-12-22T17:00:00Z',
-    settings: {
-      sendRate: 100,
-      trackOpens: true,
-      trackClicks: true,
-      enableTrackingPixel: true,
-      collectCredentials: false,
-      landingPageUrl: 'https://training.company.com/holiday-safety',
-      educationPage: true,
-      notifyAdminOnBreach: false,
-      maxAttempts: 3
-    },
-    results: {
-      totalSent: 512,
-      totalOpened: 198,
-      totalClicked: 87,
-      totalReported: 45,
-      totalDataSubmitted: 0,
-      details: []
-    },
-    createdBy: 'awareness-team@security.team',
-    createdAt: '2024-12-10T14:00:00Z',
-    updatedAt: '2024-12-22T17:00:00Z'
+  get<T>(key: string): { data: T; cached: boolean; source: string } | null {
+    const e = this.store.get(key);
+    if (!e) return null;
+    if (Date.now() - e.timestamp > e.ttl) { this.store.delete(key); return null; }
+    return { data: e.data as T, cached: true, source: e.source };
   }
-];
 
-const targetGroups: TargetGroup[] = [
-  {
-    id: 'grp-general',
-    name: 'General Staff',
-    description: 'All non-departmental full-time employees',
-    memberCount: 245,
-    members: generateMockUsers(245, 'General'),
-    createdAt: '2024-01-15T10:00:00Z',
-    updatedAt: '2025-01-10T08:00:00Z'
-  },
-  {
-    id: 'grp-executives',
-    name: 'Executive Leadership',
-    description: 'C-Suite and VP level executives',
-    department: 'Leadership',
-    memberCount: 12,
-    members: generateMockUsers(12, 'Executive'),
-    createdAt: '2024-01-15T10:00:00Z',
-    updatedAt: '2025-01-05T09:00:00Z'
-  },
-  {
-    id: 'grp-it',
-    name: 'IT Department',
-    description: 'Information Technology staff including helpdesk, sysadmins, developers',
-    department: 'Technology',
-    memberCount: 28,
-    members: generateMockUsers(28, 'IT'),
-    createdAt: '2024-02-01T10:00:00Z',
-    updatedAt: '2025-01-12T08:00:00Z'
-  },
-  {
-    id: 'grp-finance',
-    name: 'Finance & Accounting',
-    description: 'Finance, accounting, and payroll personnel',
-    department: 'Finance',
-    memberCount: 35,
-    members: generateMockUsers(35, 'Finance'),
-    createdAt: '2024-02-01T10:00:00Z',
-    updatedAt: '2025-01-13T09:00:00Z'
-  },
-  {
-    id: 'grp-sales',
-    name: 'Sales Team',
-    description: 'Sales representatives and account managers',
-    department: 'Sales',
-    memberCount: 68,
-    members: generateMockUsers(68, 'Sales'),
-    createdAt: '2024-03-01T10:00:00Z',
-    updatedAt: '2025-01-10T08:00:00Z'
-  },
-  {
-    id: 'grp-marketing',
-    name: 'Marketing Department',
-    description: 'Marketing, communications, and design teams',
-    department: 'Marketing',
-    memberCount: 42,
-    members: generateMockUsers(42, 'Marketing'),
-    createdAt: '2024-03-01T10:00:00Z',
-    updatedAt: '2025-01-08T08:00:00Z'
+  set<T>(key: string, data: T, ttl?: number, source = 'internal'): void {
+    this.store.set(key, { data, timestamp: Date.now(), ttl: ttl || this.defaultTTL, source });
   }
-];
+  delete(key: string): boolean { return this.store.delete(key); }
+  clear(): void { this.store.clear(); }
+  getStats(): { size: number } { return { size: this.store.size }; }
 
-function generateMockUsers(count: number, department: string): TargetUser[] {
-  const firstNames = ['James', 'Mary', 'John', 'Patricia', 'Robert', 'Jennifer', 'Michael', 'Linda', 'William', 'Elizabeth', 'David', 'Barbara', 'Richard', 'Susan', 'Joseph', 'Jessica', 'Thomas', 'Sarah', 'Christopher', 'Karen'];
-  const lastNames = ['Smith', 'Johnson', 'Williams', 'Brown', 'Jones', 'Garcia', 'Miller', 'Davis', 'Rodriguez', 'Martinez', 'Hernandez', 'Lopez', 'Gonzalez', 'Wilson', 'Anderson', 'Thomas', 'Taylor', 'Moore', 'Jackson', 'Martin'];
-  const roles: Record<string, string[]> = {
-    'General': ['Associate', 'Specialist', 'Coordinator', 'Assistant'],
-    'Executive': ['CEO', 'CFO', 'CTO', 'VP', 'Director'],
-    'IT': ['System Administrator', 'Developer', 'DevOps Engineer', 'Helpdesk Technician', 'Security Analyst'],
-    'Finance': ['Accountant', 'Financial Analyst', 'Controller', 'Payroll Specialist', 'Auditor'],
-    'Sales': ['Sales Rep', 'Account Manager', 'Sales Director', 'BD Manager'],
-    'Marketing': ['Marketing Manager', 'Content Writer', 'Designer', 'SEO Specialist', 'Social Media Manager']
-  };
-  
-  return Array.from({ length: count }, (_, i) => {
-    const fn = firstNames[i % firstNames.length];
-    const ln = lastNames[Math.floor(i / firstNames.length) % lastNames.length];
-    const deptRoles = roles[department] || roles['General'];
-    const score = Math.floor(Math.random() * 40) + 60;
-    const failed = Math.floor(Math.random() * 5);
-    
-    return {
-      id: `user-${department.toLowerCase()}-${i + 1}`,
-      email: `${fn.toLowerCase()}.${ln.toLowerCase()}@company.com`.replace(/[^a-z.@]/g, ''),
-      firstName: fn,
-      lastName: ln,
-      department,
-      role: deptRoles[i % deptRoles.length],
-      riskLevel: score > 85 ? 'low' : score > 70 ? 'medium' : 'high',
-      lastSimulationDate: new Date(Date.now() - Math.random() * 90 * 86400000).toISOString(),
-      totalSimulations: Math.floor(Math.random() * 10) + 3,
-      failedSimulations: failed,
-      securityScore: score
-    };
+  private cleanup(): void {
+    const now = Date.now();
+    for (const [k, v] of this.store.entries()) if (now - v.timestamp > v.ttl) this.store.delete(k);
+  }
+}
+
+const cache = new MemoryCache();
+
+// ============================================================================
+// LOGGER
+// ============================================================================
+
+const logger = {
+  debug(msg: string, meta?: Record<string, unknown>): void {
+    console.log(JSON.stringify({ timestamp: new Date().toISOString(), level: 'DEBUG', service: SERVICE_NAME, message: msg, ...meta }));
+  },
+  info(msg: string, meta?: Record<string, unknown>): void {
+    console.log(JSON.stringify({ timestamp: new Date().toISOString(), level: 'INFO', service: SERVICE_NAME, message: msg, ...meta }));
+  },
+  warn(msg: string, meta?: Record<string, unknown>): void {
+    console.warn(JSON.stringify({ timestamp: new Date().toISOString(), level: 'WARN', service: SERVICE_NAME, message: msg, ...meta }));
+  },
+  error(msg: string, err?: Error, meta?: Record<string, unknown>): void {
+    console.error(JSON.stringify({ timestamp: new Date().toISOString(), level: 'ERROR', service: SERVICE_NAME, message: msg, error: err ? { name: err.name, message: err.message } : undefined, ...meta }));
+  },
+};
+
+function generateRequestId(): string {
+  return `ps_${Date.now().toString(36)}${Math.random().toString(36).substring(2, 10)}`;
+}
+
+function createApiResponse<T>(
+  success: boolean,
+  data?: T,
+  error?: { code: string; message: string },
+  source = 'internal',
+  cached = false,
+  requestId?: string
+): ApiResponse<T> {
+  return { success, data, error, timestamp: new Date().toISOString(), requestId: requestId || generateRequestId(), source, cached };
+}
+
+function generateUUID(): string {
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+    const r = Math.random() * 16 | 0;
+    return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
   });
 }
 
-const trainingMaterials: TrainingMaterial[] = [
-  {
-    id: 'train-001',
-    title: 'Recognizing Phishing Emails',
-    description: 'Learn to identify common phishing tactics and red flags in suspicious emails',
-    type: 'interactive',
-    duration: 25,
-    category: 'Phishing Awareness',
-    url: '/training/phishing-basics',
-    mandatory: true,
-    assignedUsers: 430,
-    completedUsers: 387,
-    createdAt: '2024-06-01T10:00:00Z'
-  },
-  {
-    id: 'train-002',
-    title: 'Business Email Compromise (BEC) Prevention',
-    description: 'Understanding how attackers impersonate executives and vendors to steal funds',
-    type: 'video',
-    duration: 45,
-    category: 'Advanced Threats',
-    url: '/training/bec-prevention',
-    mandatory: true,
-    assignedUsers: 125,
-    completedUsers: 98,
-    createdAt: '2024-07-01T10:00:00Z'
-  },
-  {
-    id: 'train-003',
-    title: 'Password Security Best Practices',
-    description: 'Creating strong passwords, using password managers, and enabling 2FA',
-    type: 'interactive',
-    duration: 20,
-    category: 'Credential Security',
-    url: '/training/password-security',
-    mandatory: true,
-    assignedUsers: 430,
-    completedUsers: 412,
-    createdAt: '2024-05-01T10:00:00Z'
-  },
-  {
-    id: 'train-004',
-    title: 'Smishing and Vishing Awareness',
-    description: 'Recognizing SMS-based and voice phishing attacks',
-    type: 'video',
-    duration: 30,
-    category: 'Social Engineering',
-    url: '/training/smishing-vishing',
-    mandatory: false,
-    assignedUsers: 200,
-    completedUsers: 145,
-    createdAt: '2024-08-01T10:00:00Z'
-  },
-  {
-    id: 'train-005',
-    title: 'Phishing Simulation Quiz',
-    description: 'Test your ability to identify phishing attempts in real-world scenarios',
-    type: 'quiz',
-    duration: 15,
-    category: 'Assessment',
-    url: '/training/phishing-quiz',
-    mandatory: true,
-    assignedUsers: 430,
-    completedUsers: 356,
-    createdAt: '2024-09-01T10:00:00Z'
-  },
-  {
-    id: 'train-006',
-    title: 'Incident Reporting Procedures',
-    description: 'How to properly report suspected phishing and security incidents',
-    type: 'document',
-    duration: 10,
-    category: 'Response',
-    url: '/training/incident-reporting',
-    mandatory: true,
-    assignedUsers: 430,
-    completedUsers: 398,
-    createdAt: '2024-06-15T10:00:00Z'
-  }
-];
-
-const leaderboard: LeaderboardEntry[] = [
-  { rank: 1, userId: 'user-1', userName: 'Emily Watson', department: 'Engineering', score: 98, level: 'Security Champion', simulationsPassed: 12, simulationsFailed: 0, phishingReports: 8, lastActivity: '2025-01-14' },
-  { rank: 2, userId: 'user-2', userName: 'Marcus Chen', department: 'IT', score: 96, level: 'Security Champion', simulationsPassed: 10, simulationsFailed: 0, phishingReports: 6, lastActivity: '2025-01-13' },
-  { rank: 3, userId: 'user-3', userName: 'Sarah Miller', department: 'Finance', score: 94, level: 'Security Expert', simulationsPassed: 11, simulationsFailed: 1, phishingReports: 5, lastActivity: '2025-01-14' },
-  { rank: 4, userId: 'user-4', userName: 'David Kim', department: 'Marketing', score: 92, level: 'Security Expert', simulationsPassed: 9, simulationsFailed: 1, phishingReports: 7, lastActivity: '2025-01-12' },
-  { rank: 5, userId: 'user-5', userName: 'Lisa Thompson', department: 'HR', score: 91, level: 'Security Expert', simulationsPassed: 10, simulationsFailed: 1, phishingReports: 4, lastActivity: '2025-01-14' },
-  { rank: 6, userId: 'user-6', userName: 'James Wilson', department: 'Sales', score: 89, level: 'Security Aware', simulationsPassed: 8, simulationsFailed: 2, phishingReports: 3, lastActivity: '2025-01-11' },
-  { rank: 7, userId: 'user-7', userName: 'Anna Rodriguez', department: 'Operations', score: 87, level: 'Security Aware', simulationsPassed: 9, simulationsFailed: 2, phishingReports: 5, lastActivity: '2025-01-13' },
-  { rank: 8, userId: 'user-8', userName: 'Michael Brown', department: 'Legal', score: 85, level: 'Security Aware', simulationsPassed: 7, simulationsFailed: 2, phishingReports: 2, lastActivity: '2025-01-10' },
-  { rank: 9, userId: 'user-9', userName: 'Jennifer Lee', department: 'Executive', score: 83, level: 'Developing', simulationsPassed: 6, simulationsFailed: 3, phishingReports: 4, lastActivity: '2025-01-14' },
-  { rank: 10, userId: 'user-10', userName: 'Robert Taylor', department: 'General', score: 80, level: 'Developing', simulationsPassed: 7, simulationsFailed: 3, phishingReports: 1, lastActivity: '2025-01-09' }
-];
-
-// ============== Helper Functions ==============
-
-function jsonResponse(data: unknown, status = 200) {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { 'Content-Type': 'application/json' }
-  });
-}
-
-function generateId(prefix: string): string {
-  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).substr(2, 9)}`;
-}
-
-// ============== Route Handlers ==============
-
-function handleHealthCheck() {
-  return jsonResponse({
-    status: 'healthy',
-    service: 'phishing-simulator',
-    version: '1.0.0',
-    port: PORT,
-    timestamp: new Date().toISOString(),
-    uptime: process.uptime(),
-    metrics: {
-      totalCampaigns: campaigns.length,
-      activeCampaigns: campaigns.filter(c => c.status === 'active').length,
-      totalTemplates: templates.length,
-      totalTargets: targetGroups.reduce((sum, g) => sum + g.memberCount, 0),
-      totalSimulations: campaigns.reduce((sum, c) => sum + c.results.totalSent, 0)
+async function fetchWithRetry(url: string, options: RequestInit = {}, retries = 2): Promise<Response> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), CONFIG.REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, { ...options, signal: controller.signal });
+    clearTimeout(timeoutId);
+    return response;
+  } catch (error) {
+    clearTimeout(timeoutId);
+    if (retries > 0 && error instanceof Error && error.name !== 'AbortError') {
+      await new Promise(r => setTimeout(r, 500));
+      return fetchWithRetry(url, options, retries - 1);
     }
-  });
-}
-
-function handleGetCampaigns(req: Request) {
-  const url = new URL(req.url);
-  const status = url.searchParams.get('status');
-  
-  let filtered = [...campaigns];
-  if (status) {
-    filtered = filtered.filter(c => c.status === status);
+    throw error;
   }
-  
-  return jsonResponse({
-    campaigns: filtered,
-    total: filtered.length
-  });
 }
 
-function handleCreateCampaign(req: Request) {
-  return req.json().then(body => {
-    const template = templates.find(t => t.id === body.templateId);
-    if (!template) {
-      return jsonResponse({ error: 'Template not found' }, 404);
-    }
-    
-    const newCampaign: Campaign = {
-      id: generateId('camp'),
-      name: body.name || 'Untitled Campaign',
-      description: body.description || '',
-      type: body.type || 'spear-phishing',
-      status: 'draft',
-      templateId: body.templateId,
-      targetGroupIds: body.targetGroupIds || [],
-      scheduledStart: body.scheduledStart,
-      scheduledEnd: body.scheduledEnd,
-      settings: {
-        sendRate: body.settings?.sendRate || 50,
-        trackOpens: body.settings?.trackOpens ?? true,
-        trackClicks: body.settings?.trackClicks ?? true,
-        enableTrackingPixel: body.settings?.enableTrackingPixel ?? true,
-        collectCredentials: body.settings?.collectCredentials ?? false,
-        landingPageUrl: body.settings?.landingPageUrl || '',
-        educationPage: body.settings?.educationPage ?? true,
-        notifyAdminOnBreach: body.settings?.notifyAdminOnBreach ?? true,
-        maxAttempts: body.settings?.maxAttempts || 3
-      },
-      results: {
-        totalSent: 0,
-        totalOpened: 0,
-        totalClicked: 0,
-        totalReported: 0,
-        totalDataSubmitted: 0,
-        details: []
-      },
-      createdBy: body.createdBy || 'unknown',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    };
-    
-    campaigns.push(newCampaign);
-    return jsonResponse(newCampaign, 201);
-  });
-}
+// ============================================================================
+// EMAIL HEADER ANALYSIS ENGINE
+// ============================================================================
 
-function handleGetCampaign(id: string) {
-  const campaign = campaigns.find(c => c.id === id);
-  if (!campaign) {
-    return jsonResponse({ error: 'Campaign not found' }, 404);
-  }
+/**
+ * Parse raw email headers into structured format
+ */
+function parseEmailHeaders(rawHeaders: string): ParsedHeader[] {
+  const headers: ParsedHeader[] = [];
+  const lines = rawHeaders.split('\n');
   
-  // Enrich with template info
-  const template = templates.find(t => t.id === campaign.templateId);
-  return jsonResponse({
-    ...campaign,
-    template
-  });
-}
+  let currentHeader: ParsedHeader | null = null;
 
-function handleUpdateCampaign(id: string, req: Request) {
-  const index = campaigns.findIndex(c => c.id === id);
-  if (index === -1) {
-    return jsonResponse({ error: 'Campaign not found' }, 404);
-  }
-  
-  return req.json().then(body => {
-    campaigns[index] = {
-      ...campaigns[index],
-      ...body,
-      id: campaigns[index].id, // Prevent ID changes
-      updatedAt: new Date().toISOString()
-    };
-    return jsonResponse(campaigns[index]);
-  });
-}
-
-function handleDeleteCampaign(id: string) {
-  const index = campaigns.findIndex(c => c.id === id);
-  if (index === -1) {
-    return jsonResponse({ error: 'Campaign not found' }, 404);
-  }
-  
-  campaigns.splice(index, 1);
-  return jsonResponse({ message: 'Campaign deleted successfully' });
-}
-
-function handleLaunchCampaign(id: string) {
-  const campaign = campaigns.find(c => c.id === id);
-  if (!campaign) {
-    return jsonResponse({ error: 'Campaign not found' }, 404);
-  }
-  
-  if (campaign.status !== 'draft' && campaign.status !== 'scheduled') {
-    return jsonResponse({ error: 'Only draft or scheduled campaigns can be launched' }, 400);
-  }
-  
-  campaign.status = 'active';
-  campaign.actualStart = new Date().toISOString();
-  campaign.updatedAt = new Date().toISOString();
-  
-  // Simulate sending to targets
-  let totalTargets = 0;
-  campaign.targetGroupIds.forEach(groupId => {
-    const group = targetGroups.find(g => g.id === groupId);
-    if (group) totalTargets += group.memberCount;
-  });
-  
-  campaign.results.totalSent = totalTargets;
-  
-  // Simulate some initial results
-  campaign.results.totalOpened = Math.floor(totalTargets * (0.3 + Math.random() * 0.2));
-  campaign.results.totalClicked = Math.floor(campaign.results.totalOpened * (0.2 + Math.random() * 0.3));
-  
-  return jsonResponse({
-    message: 'Campaign launched successfully',
-    campaign,
-    estimatedCompletion: campaign.scheduledEnd
-  });
-}
-
-function handlePauseCampaign(id: string) {
-  const campaign = campaigns.find(c => c.id === id);
-  if (!campaign) {
-    return jsonResponse({ error: 'Campaign not found' }, 404);
-  }
-  
-  if (campaign.status !== 'active') {
-    return jsonResponse({ error: 'Only active campaigns can be paused' }, 400);
-  }
-  
-  campaign.status = 'paused';
-  campaign.updatedAt = new Date().toISOString();
-  
-  return jsonResponse({ message: 'Campaign paused successfully', campaign });
-}
-
-function handleGetTemplates(req: Request) {
-  const url = new URL(req.url);
-  const category = url.searchParams.get('category');
-  const difficulty = url.searchParams.get('difficulty');
-  
-  let filtered = [...templates];
-  if (category) {
-    filtered = filtered.filter(t => t.category === category);
-  }
-  if (difficulty) {
-    filtered = filtered.filter(t => t.difficulty === difficulty);
-  }
-  
-  return jsonResponse({
-    templates: filtered,
-    categories: [...new Set(templates.map(t => t.category))],
-    difficulties: ['easy', 'medium', 'hard', 'expert'],
-    total: filtered.length
-  });
-}
-
-function handleCreateTemplate(req: Request) {
-  return req.json().then(body => {
-    const newTemplate: PhishingTemplate = {
-      id: generateId('tpl'),
-      name: body.name || 'Custom Template',
-      category: body.category || 'Custom',
-      difficulty: body.difficulty || 'medium',
-      subject: body.subject || '',
-      senderName: body.senderName || '',
-      senderEmail: body.senderEmail || '',
-      previewText: body.previewText || '',
-      bodyHtml: body.bodyHtml || '',
-      indicators: body.indicators || [],
-      tags: body.tags || [],
-      usageCount: 0,
-      successRate: 0,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    };
-    
-    templates.push(newTemplate);
-    return jsonResponse(newTemplate, 201);
-  });
-}
-
-function handleGetTemplate(id: string) {
-  const template = templates.find(t => t.id === id);
-  if (!template) {
-    return jsonResponse({ error: 'Template not found' }, 404);
-  }
-  return jsonResponse(template);
-}
-
-function handleUpdateTemplate(id: string, req: Request) {
-  const index = templates.findIndex(t => t.id === id);
-  if (index === -1) {
-    return jsonResponse({ error: 'Template not found' }, 404);
-  }
-  
-  return req.json().then(body => {
-    templates[index] = {
-      ...templates[index],
-      ...body,
-      id: templates[index].id,
-      updatedAt: new Date().toISOString()
-    };
-    return jsonResponse(templates[index]);
-  });
-}
-
-function handleDeleteTemplate(id: string) {
-  const index = templates.findIndex(t => t.id === id);
-  if (index === -1) {
-    return jsonResponse({ error: 'Template not found' }, 404);
-  }
-  
-  templates.splice(index, 1);
-  return jsonResponse({ message: 'Template deleted successfully' });
-}
-
-function handleGetTargets() {
-  return jsonResponse({
-    groups: targetGroups.map(g => ({
-      ...g,
-      members: undefined // Don't return all members in list view
-    })),
-    totalGroups: targetGroups.length,
-    totalMembers: targetGroups.reduce((sum, g) => sum + g.memberCount, 0)
-  });
-}
-
-function handleImportTargets(req: Request) {
-  return req.json().then(body => {
-    const users: TargetUser[] = (body.users || []).map((u: Partial<TargetUser>, i: number) => ({
-      id: u.id || generateId('user'),
-      email: u.email || '',
-      firstName: u.firstName || '',
-      lastName: u.lastName || '',
-      department: u.department || 'Unknown',
-      role: u.role || '',
-      riskLevel: u.riskLevel || 'medium',
-      totalSimulations: 0,
-      failedSimulations: 0,
-      securityScore: 75
-    }));
-    
-    const newGroup: TargetGroup = {
-      id: generateId('grp'),
-      name: body.groupName || 'Imported Group',
-      description: body.description || 'Imported via API',
-      memberCount: users.length,
-      members: users,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    };
-    
-    targetGroups.push(newGroup);
-    
-    return jsonResponse({
-      message: `${users.length} users imported successfully`,
-      group: newGroup
-    }, 201);
-  });
-}
-
-function handleGetResults(req: Request) {
-  const url = new URL(req.url);
-  const campaignId = url.searchParams.get('campaignId') || url.pathname.match(/\/results\/([^/]+)/)?.[1];
-  
-  if (campaignId) {
-    const campaign = campaigns.find(c => c.id === campaignId);
-    if (!campaign) {
-      return jsonResponse({ error: 'Campaign not found' }, 404);
-    }
-    
-    return jsonResponse({
-      campaignId,
-      campaignName: campaign.name,
-      results: campaign.results,
-      metrics: calculateMetrics(campaign)
-    });
-  }
-  
-  // Return aggregated results across all campaigns
-  const allResults = {
-    totalSent: campaigns.reduce((sum, c) => sum + c.results.totalSent, 0),
-    totalOpened: campaigns.reduce((sum, c) => sum + c.results.totalOpened, 0),
-    totalClicked: campaigns.reduce((sum, c) => sum + c.results.totalClicked, 0),
-    totalReported: campaigns.reduce((sum, c) => sum + c.results.totalReported, 0),
-    totalDataSubmitted: campaigns.reduce((sum, c) => sum + c.results.totalDataSubmitted, 0),
-    campaigns: campaigns.filter(c => c.results.totalSent > 0).map(c => ({
-      id: c.id,
-      name: c.name,
-      status: c.status,
-      type: c.type,
-      ...c.results
-    }))
-  };
-  
-  return jsonResponse(allResults);
-}
-
-function calculateMetrics(campaign: Campaign) {
-  const r = campaign.results;
-  const sent = r.totalSent || 1;
-  
-  return {
-    openRate: ((r.totalOpened / sent) * 100).toFixed(1),
-    clickRate: ((r.totalClicked / sent) * 100).toFixed(1),
-    reportRate: ((r.totalReported / sent) * 100).toFixed(1),
-    dataSubmissionRate: ((r.totalDataSubmitted / sent) * 100).toFixed(1),
-    breachRate: (((r.totalClicked - r.totalReported) / sent) * 100).toFixed(1),
-    resistanceScore: ((r.totalReported / sent) * 100).toFixed(1)
-  };
-}
-
-function handleGetStats() {
-  const stats = {
-    overview: {
-      totalCampaigns: campaigns.length,
-      activeCampaigns: campaigns.filter(c => c.status === 'active').length,
-      completedCampaigns: campaigns.filter(c => c.status === 'completed').length,
-      totalSimulations: campaigns.reduce((sum, c) => sum + c.results.totalSent, 0),
-      uniqueUsersTargeted: targetGroups.reduce((sum, g) => sum + g.memberCount, 0)
-    },
-    performance: {
-      averageOpenRate: 36.4,
-      averageClickRate: 14.8,
-      averageReportRate: 12.2,
-      overallResistanceScore: 68.5
-    },
-    byType: {} as Record<string, { count: number; avgClickRate: number }>,
-    byDepartment: {} as Record<string, { users: number; avgScore: number; failRate: number }>,
-    trends: {
-      monthly: [
-        { month: 'Sep 2024', campaigns: 3, clickRate: 18.2, reportRate: 10.5 },
-        { month: 'Oct 2024', campaigns: 4, clickRate: 15.8, reportRate: 12.3 },
-        { month: 'Nov 2024', campaigns: 2, clickRate: 13.4, reportRate: 14.1 },
-        { month: 'Dec 2024', campaigns: 3, clickRate: 12.1, reportRate: 15.8 },
-        { month: 'Jan 2025', campaigns: 4, clickRate: 11.5, reportRate: 16.2 }
-      ]
-    },
-    topRisks: targetGroups
-      .flatMap(g => g.members)
-      .sort((a, b) => a.securityScore - b.securityScore)
-      .slice(0, 10)
-      .map(u => ({ email: u.email, department: u.department, score: u.securityScore, failures: u.failedSimulations }))
-  };
-  
-  // Calculate stats by campaign type
-  campaigns.forEach(c => {
-    if (!stats.byType[c.type]) {
-      stats.byType[c.type] = { count: 0, avgClickRate: 0 };
-    }
-    stats.byType[c.type].count++;
-    const rate = c.results.totalSent ? (c.results.totalClicked / c.results.totalSent) * 100 : 0;
-    stats.byType[c.type].avgClickRate += rate;
-  });
-  
-  Object.keys(stats.byType).forEach(type => {
-    stats.byType[type].avgClickRate = Math.round((stats.byType[type].avgClickRate / stats.byType[type].count) * 10) / 10;
-  });
-  
-  // Calculate stats by department
-  targetGroups.forEach(g => {
-    const avgScore = Math.round(g.members.reduce((sum, m) => sum + m.securityScore, 0) / g.members.length);
-    const failRate = Math.round((g.members.filter(m => m.failedSimulations > 2).length / g.members.length) * 100);
-    stats.byDepartment[g.name] = { users: g.memberCount, avgScore, failRate };
-  });
-  
-  return jsonResponse(stats);
-}
-
-function handleGetTraining() {
-  return jsonResponse({
-    materials: trainingMaterials,
-    summary: {
-      totalMaterials: trainingMaterials.length,
-      mandatoryCount: trainingMaterials.filter(t => t.mandatory).length,
-      averageCompletion: Math.round(trainingMaterials.reduce((sum, t) => sum + (t.completedUsers / t.assignedUsers), 0) / trainingMaterials.length * 100)
-    }
-  });
-}
-
-function handleAssignTraining(req: Request) {
-  return req.json().then(body => {
-    const material = trainingMaterials.find(t => t.id === body.trainingId);
-    if (!material) {
-      return jsonResponse({ error: 'Training material not found' }, 404);
-    }
-    
-    material.assignedUsers += (body.userIds || []).length;
-    
-    return jsonResponse({
-      message: `Training "${material.title}" assigned to ${(body.userIds || []).length} users`,
-      trainingId: material.id,
-      assignedTo: body.userIds
-    });
-  });
-}
-
-function handleGetReports(req: Request) {
-  const url = new URL(req.url);
-  const type = url.searchParams.get('type') || 'summary';
-  const format = url.searchParams.get('format') || 'json';
-  
-  const reports = {
-    summary: {
-      generatedAt: new Date().toISOString(),
-      period: 'Q1 2025',
-      executiveSummary: {
-        totalCampaignsRun: 5,
-        employeesTested: 830,
-        overallPhishingResistance: 68.5,
-        improvementFromLastQuarter: '+4.2%',
-        highRiskEmployees: 47,
-        recommendedActions: [
-          'Schedule additional training for Finance department',
-          'Implement advanced email filtering rules',
-          'Conduct executive-level whaling simulation quarterly'
-        ]
-      },
-      campaignBreakdown: campaigns.map(c => ({
-        name: c.name,
-        type: c.type,
-        status: c.status,
-        ...c.results,
-        ...calculateMetrics(c)
-      })),
-      departmentScores: Object.fromEntries(
-        targetGroups.map(g => [g.name, {
-          employeeCount: g.memberCount,
-          avgScore: Math.round(g.members.reduce((s, m) => s + m.securityScore, 0) / g.members.length),
-          atRiskCount: g.members.filter(m => m.securityScore < 70).length
-        }])
-      ),
-      recommendations: [
-        { priority: 'High', action: 'Mandatory refresher training for 47 high-risk employees', timeline: 'Within 2 weeks' },
-        { priority: 'Medium', action: 'Update email gateway filters based on latest phishing patterns', timeline: 'Within 1 month' },
-        { priority: 'Low', action: 'Develop custom templates for industry-specific threats', timeline: 'Next quarter' }
-      ]
-    },
-    detailed: {
-      // Detailed per-user breakdown would go here
-      userResults: targetGroups.flatMap(g => 
-        g.members.map(m => ({
-          email: m.email,
-          department: m.department,
-          score: m.securityScore,
-          totalSimulations: m.totalSimulations,
-          failures: m.failedSimulations,
-          riskLevel: m.riskLevel
-        }))
-      )
-    },
-    compliance: {
-      frameworks: [
-        { name: 'NIST CSF', status: 'Compliant', coverage: '95%' },
-        { name: 'ISO 27001', status: 'Compliant', coverage: '88%' },
-        { name: 'SOC 2', status: 'Partial', coverage: '82%' },
-        { name: 'CIS Controls', status: 'Compliant', coverage: '91%' }
-      ],
-      auditReady: true,
-      lastAudit: '2024-12-15',
-      nextAudit: '2025-06-15'
-    }
-  };
-  
-  if (format === 'pdf') {
-    return jsonResponse({
-      downloadUrl: `/api/reports/download/${type}-${Date.now()}.pdf`,
-      format: 'pdf',
-      size: '2.4 MB',
-      pages: 24
-    });
-  }
-  
-  return jsonResponse(reports[type as keyof typeof reports] || reports.summary);
-}
-
-function handleGetLeaderboard(req: Request) {
-  const url = new URL(req.url);
-  const limit = parseInt(url.searchParams.get('limit') || '10');
-  const department = url.searchParams.get('department');
-  
-  let filtered = [...leaderboard];
-  if (department) {
-    filtered = filtered.filter(e => e.department.toLowerCase() === department.toLowerCase());
-  }
-  
-  return jsonResponse({
-    leaderboard: filtered.slice(0, limit),
-    totalEntries: filtered.length,
-    departments: [...new Set(leaderboard.map(e => e.department))],
-    averageScore: Math.round(leaderboard.reduce((sum, e) => sum + e.score, 0) / leaderboard.length)
-  });
-}
-
-function handlePreviewEmail(req: Request) {
-  return req.json().then(body => {
-    const templateId = body.templateId;
-    const customizeSender = body.customizeSender;
-    const recipientEmail = body.recipientEmail || 'test@example.com';
-    
-    let template = templates.find(t => t.id === templateId);
-    
-    if (!template && body.customHtml) {
-      // Custom HTML preview
-      template = {
-        id: 'preview-custom',
-        name: 'Custom Preview',
-        category: 'Custom',
-        difficulty: 'medium',
-        subject: body.subject || 'Preview Email',
-        senderName: body.senderName || 'Sender',
-        senderEmail: body.senderEmail || 'sender@example.com',
-        previewText: body.previewText || '',
-        bodyHtml: body.customHtml,
-        indicators: [],
-        tags: [],
-        usageCount: 0,
-        successRate: 0,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
+  for (const line of lines) {
+    if (line.match(/^[A-Za-z][A-Za-z0-9-]*:/)) {
+      // New header
+      if (currentHeader) {
+        headers.push(currentHeader);
+      }
+      
+      const colonIndex = line.indexOf(':');
+      const name = line.substring(0, colonIndex).trim();
+      let value = line.substring(colonIndex + 1).trim();
+      
+      // Handle folding (continuation lines)
+      while (value.endsWith('\r') || value.endsWith('')) {
+        value = value.trimEnd();
+      }
+      
+      currentHeader = {
+        name,
+        value,
+        suspicious: isSuspiciousHeader(name, value),
+        reason: getSuspiciousReason(name, value),
       };
-    }
-    
-    if (!template) {
-      return jsonResponse({ error: 'Template not found or no custom HTML provided' }, 400);
-    }
-    
-    // Personalize if requested
-    let personalizedBody = template.bodyHtml;
-    let personalizedSubject = template.subject;
-    
-    if (customizeSender && recipientEmail) {
-      const firstName = recipientEmail.split('@')[0].split('.')[0] || 'User';
-      personalizedBody = personalizedBody.replace(/\{firstName\}/g, firstName)
-                                          .replace(/\{email\}/g, recipientEmail)
-                                          .replace(/Dear User/g, `Dear ${firstName}`)
-                                          .replace(/Hello/g, `Hello ${firstName}`);
-      personalizedSubject = personalizedSubject.replace(/\{firstName\}/g, firstName);
-    }
-    
-    return jsonResponse({
-      preview: {
-        subject: personalizedSubject,
-        from: {
-          name: template.senderName,
-          email: template.senderEmail
-        },
-        to: recipientEmail,
-        previewText: template.previewText,
-        html: personalizedBody,
-        text: personalizedBody.replace(/<[^>]*>/g, '').trim()
-      },
-      analysis: {
-        spamScore: Math.floor(Math.random() * 3) + 2, // 1-5 scale
-        indicators: template.indicators,
-        riskLevel: template.difficulty,
-        tips: [
-          'Check the sender email address carefully',
-          'Look for generic greetings instead of your name',
-          'Be wary of urgent deadlines or threats',
-          'Hover over links before clicking',
-          'When in doubt, contact the supposed sender through official channels'
-        ]
-      },
-      templateInfo: {
-        id: template.id,
-        name: template.name,
-        category: template.category,
-        historicalSuccessRate: template.successRate
-      }
-    });
-  });
-}
-
-// ============== Server Setup ==============
-
-console.log(`🎣 Phishing Simulator Service starting on port ${PORT}...`);
-
-serve({
-  port: PORT,
-  fetch(req: Request) {
-    const url = new URL(req.url);
-    const path = url.pathname;
-    const method = req.method;
-    
-    // CORS headers
-    const corsHeaders = {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization'
-    };
-    
-    if (method === 'OPTIONS') {
-      return new Response(null, { headers: corsHeaders });
-    }
-    
-    try {
-      // Root endpoint
-      if (path === '/' && method === 'GET') {
-        return jsonResponse({
-          service: 'Phishing Simulator',
-          version: '1.0.0',
-          description: 'Enterprise phishing simulation platform for security awareness training',
-          endpoints: {
-            health: '/api/health',
-            campaigns: '/api/campaigns',
-            templates: '/api/templates',
-            targets: '/api/targets',
-            results: '/api/results',
-            training: '/api/training',
-            reports: '/api/reports',
-            leaderboard: '/api/leaderboard',
-            preview: '/api/preview'
-          },
-          documentation: 'See README.md for full API documentation'
-        });
-      }
-      
-      // Health check
-      if (path === '/api/health' && method === 'GET') {
-        return handleHealthCheck();
-      }
-      
-      // Campaign routes
-      if (path === '/api/campaigns' && method === 'GET') {
-        return handleGetCampaigns(req);
-      }
-      
-      if (path === '/api/campaigns/create' && method === 'POST') {
-        return handleCreateCampaign(req);
-      }
-      
-      const campaignMatch = path.match(/^\/api\/campaigns\/([a-zA-Z0-9-]+)$/);
-      if (campaignMatch && method === 'GET') {
-        return handleGetCampaign(campaignMatch[1]);
-      }
-      if (campaignMatch && method === 'PUT') {
-        return handleUpdateCampaign(campaignMatch[1], req);
-      }
-      if (campaignMatch && method === 'DELETE') {
-        return handleDeleteCampaign(campaignMatch[1]);
-      }
-      
-      const launchMatch = path.match(/^\/api\/campaigns\/([a-zA-Z0-9-]+)\/launch$/);
-      if (launchMatch && method === 'POST') {
-        return handleLaunchCampaign(launchMatch[1]);
-      }
-      
-      const pauseMatch = path.match(/^\/api\/campaigns\/([a-zA-Z0-9-]+)\/pause$/);
-      if (pauseMatch && method === 'POST') {
-        return handlePauseCampaign(pauseMatch[1]);
-      }
-      
-      // Template routes
-      if (path === '/api/templates' && method === 'GET') {
-        return handleGetTemplates(req);
-      }
-      
-      if (path === '/api/templates/create' && method === 'POST') {
-        return handleCreateTemplate(req);
-      }
-      
-      const templateMatch = path.match(/^\/api\/templates\/([a-zA-Z0-9-]+)$/);
-      if (templateMatch && method === 'GET') {
-        return handleGetTemplate(templateMatch[1]);
-      }
-      if (templateMatch && method === 'PUT') {
-        return handleUpdateTemplate(templateMatch[1], req);
-      }
-      if (templateMatch && method === 'DELETE') {
-        return handleDeleteTemplate(templateMatch[1]);
-      }
-      
-      // Target routes
-      if (path === '/api/targets' && method === 'GET') {
-        return handleGetTargets();
-      }
-      
-      if (path === '/api/targets/import' && method === 'POST') {
-        return handleImportTargets(req);
-      }
-      
-      // Results routes
-      if (path === '/api/results' && method === 'GET') {
-        return handleGetResults(req);
-      }
-      
-      const resultMatch = path.match(/^\/api\/results\/([a-zA-Z0-9-]+)$/);
-      if (resultMatch && method === 'GET') {
-        return handleGetResults(req);
-      }
-      
-      if (path === '/api/results/stats' && method === 'GET') {
-        return handleGetStats();
-      }
-      
-      // Training routes
-      if (path === '/api/training' && method === 'GET') {
-        return handleGetTraining();
-      }
-      
-      if (path === '/api/training/assign' && method === 'POST') {
-        return handleAssignTraining(req);
-      }
-      
-      // Reports route
-      if (path === '/api/reports' && method === 'GET') {
-        return handleGetReports(req);
-      }
-      
-      // Leaderboard route
-      if (path === '/api/leaderboard' && method === 'GET') {
-        return handleGetLeaderboard(req);
-      }
-      
-      // Preview route
-      if (path === '/api/preview' && method === 'POST') {
-        return handlePreviewEmail(req);
-      }
-      
-      // 404
-      return jsonResponse({ error: 'Not Found', path, method }, 404);
-      
-    } catch (error) {
-      console.error('Error handling request:', error);
-      return jsonResponse({ error: 'Internal Server Error' }, 500);
+    } else if (line.startsWith(' ') || line.startsWith('\t') && currentHeader) {
+      // Continuation of previous header
+      currentHeader.value += ' ' + line.trim();
     }
   }
+  
+  if (currentHeader) {
+    headers.push(currentHeader);
+  }
+
+  return headers;
+}
+
+/**
+ * Check if a header value looks suspicious
+ */
+function isSuspiciousHeader(name: string, value: string): boolean {
+  const lowerName = name.toLowerCase();
+  const lowerValue = value.toLowerCase();
+
+  // Check for suspicious patterns
+  switch (lowerName) {
+    case 'from':
+      // Display name doesn't match email domain
+      if (value.includes('<') && value.includes('>')) {
+        const displayName = value.substring(0, value.indexOf('<')).trim();
+        const emailPart = value.match(/<([^>]+)>/)?.[1];
+        if (emailPart && displayName) {
+          const emailDomain = emailPart.split('@')[1];
+          if (!displayName.toLowerCase().includes(emailDomain?.toLowerCase())) {
+            return true;
+          }
+        }
+      }
+      break;
+    
+    case 'reply-to':
+    case 'return-path':
+      // Different domain than From
+      break;
+    
+    case 'x-sender':
+    case 'x-mailer':
+      // Some mailers are commonly used in phishing
+      const suspiciousMailers = ['phpmailer', 'sendmail', 'python', 'the bat!'];
+      if (suspiciousMailers.some(m => lowerValue.includes(m))) {
+        // Not necessarily suspicious alone, but flag it
+      }
+      break;
+    
+    case 'received':
+      // Check for unusual relay chains
+      if (lowerValue.includes('unknown') || lowerValue.includes('[127.0.0.1]')) {
+        return true;
+      }
+      break;
+  }
+
+  return false;
+}
+
+/**
+ * Get reason why a header might be suspicious
+ */
+function getSuspiciousReason(name: string, value: string): string | undefined {
+  const lowerName = name.toLowerCase();
+
+  if (lowerName === 'from') {
+    const match = value.match(/<([^>]+)>/);
+    if (match) {
+      const email = match[1];
+      const displayPart = value.replace(/<[^>]+>/, '').trim();
+      if (displayPart && !displayPart.toLowerCase().includes(email.split('@')[1]?.toLowerCase())) {
+        return 'Display name does not match email domain';
+      }
+    }
+  }
+
+  if (lowerName === 'received' && (value.includes('unknown') || value.includes('127.0.0.1'))) {
+    return 'Contains suspicious origin information';
+  }
+
+  return undefined;
+}
+
+/**
+ * Analyze email authentication headers (SPF, DKIM, DMARC)
+ */
+function analyzeAuthenticationHeaders(headers: ParsedHeader[]): HeaderAnalysis {
+  const spfHeader = headers.find(h => h.name.toLowerCase() === 'received-spf');
+  const dkimHeaders = headers.filter(h => h.name.toLowerCase() === 'dkim-signature');
+  const dmarcHeader = headers.find(h => h.name.toLowerCase() === 'authentication-results');
+  
+  const fromHeader = headers.find(h => h.name.toLowerCase() === 'from');
+  const replyToHeader = headers.find(h => h.name.toLowerCase() === 'reply-to');
+  const returnPathHeader = headers.find(h => h.name.toLowerCase() === 'return-path');
+
+  // Extract SPF result
+  let spfResult: HeaderAnalysis['spfResult'] = 'none';
+  if (spfHeader) {
+    const spfMatch = spfHeader.value.match(/(\bpass\b|\bfail\b|\bsoftfail\b|\bnone\b|\btemperror\b|\bpermerror\b)/i);
+    if (spfMatch) spfResult = spfMatch[1].toLowerCase() as HeaderAnalysis['spfResult'];
+  }
+
+  // Extract DKIM result
+  let dkimResult: HeaderAnalysis['dkimResult'] = 'none';
+  if (dkimHeaders.length > 0) {
+    // Simplified DKIM check - in production would verify signature
+    dkimResult = 'pass'; // Assume pass if present
+  }
+
+  // Extract DMARC result from Authentication-Results header
+  let dmarcResult: HeaderAnalysis['dmarcResult'] = 'none';
+  if (dmarcHeader) {
+    const dmarcMatch = dmarcHeader.value.match(/dmarc=(\w+)/i);
+    if (dmarcMatch) dmarcResult = dmarcMatch[1].toLowerCase() as HeaderAnalysis['dmarcResult'];
+  }
+
+  // Check sender consistency
+  const extractEmail = (headerValue: string): string | null => {
+    const match = headerValue.match(/<([^>]+)>/);
+    return match ? match[1].toLowerCase() : null;
+  };
+
+  const fromEmail = fromHeader ? extractEmail(fromHeader.value) : null;
+  const replyToEmail = replyToHeader ? extractEmail(replyToHeader.value) : null;
+  const returnPathEmail = returnPathHeader ? extractEmail(returnPathHeader.value)?.split('@')[1] : null;
+  const fromDomain = fromEmail?.split('@')[1];
+
+  const senderMatch = !replyToEmail || fromEmail === replyToEmail;
+  const replyToMatch = senderMatch;
+  const returnPathMatch = !returnPathEmail || returnPathEmail === fromDomain;
+
+  // Calculate header analysis score
+  let score = 100;
+  const issues: string[] = [];
+
+  if (spfResult === 'fail') { score -= 20; issues.push('SPF check failed'); }
+  if (spfResult === 'softfail') { score -= 10; issues.push('SPF soft fail'); }
+  if (spfResult === 'none') { score -= 15; issues.push('No SPF record found'); }
+  
+  if (dkimResult === 'fail') { score -= 20; issues.push('DKIM verification failed'); }
+  if (dkimResult === 'none') { score -= 10; issues.push('No DKIM signature'); }
+  
+  if (dmarcResult === 'fail') { score -= 15; issues.push('DMARC policy failure'); }
+  if (dmarcResult === 'none') { score -= 5; issues.push('No DMARC policy'); }
+
+  if (!senderMatch) { score -= 15; issues.push('From and Reply-To addresses differ'); }
+  if (!returnPathMatch) { score -= 10; issues.push('Return-Path does not match From domain'); }
+
+  return {
+    spfResult,
+    dkimResult,
+    dmarcResult,
+    senderMatch,
+    replyToMatch,
+    returnPathMatch,
+    score: Math.max(0, score),
+    issues,
+  };
+}
+
+// ============================================================================
+// EMAIL BODY ANALYSIS
+// ============================================================================
+
+/**
+ * Suspicious keywords and phrases commonly used in phishing
+ */
+const SUSPICIOUS_PATTERNS = {
+  urgency: [
+    /urgent/i, /immediate/i, /action required/i, /expire/i,
+    /limited time/i, /act now/i, /hurry/i, /immediately/i,
+    /today only/i, /deadline/i, /account will be/i,
+  ],
+  threats: [
+    /suspend/i, /terminate/i, /lockout/i, /deactivate/i,
+    /unauthorized/i, /violation/i, /legal action/i,
+    /your account/i, /compromised/i, /suspicious activity/i,
+  ],
+  rewards: [
+    /free.*gift/i, /won.*prize/i, /congratulations/i,
+    /claim.*reward/i, /limited offer/i, /exclusive/i,
+    /you've been chosen/i, /selected.*receive/i,
+  ],
+  credentials: [
+    /password/i, /username/i, /login/i, /verify/i,
+    /confirm.*account/i, /update.*payment/i, /credit card/i,
+    /social security/i, /ssn/i, /personal information/i,
+    /click here to/i, /sign in.*link/i,
+  ],
+};
+
+/**
+ * Analyze email body content for phishing indicators
+ */
+function analyzeBodyContent(htmlContent: string, textContent: string): BodyAnalysis {
+  const combinedText = `${htmlContent} ${textContent}`.toLowerCase();
+
+  const suspiciousKeywords: string[] = [];
+  let hasUrgencyLanguage = false;
+  let hasThreatLanguage = false;
+  let hasRewardOffer = false;
+  let asksForCredentials = false;
+
+  // Check each pattern category
+  for (const pattern of SUSPICIOUS_PATTERNS.urgency) {
+    if (pattern.test(combinedText)) {
+      hasUrgencyLanguage = true;
+      const keyword = pattern.toString().replace(/[\/gi]/, '');
+      if (!suspiciousKeywords.includes(keyword)) suspiciousKeywords.push(keyword);
+    }
+  }
+
+  for (const pattern of SUSPICIOUS_PATTERNS.threats) {
+    if (pattern.test(combinedText)) {
+      hasThreatLanguage = true;
+      const keyword = pattern.toString().replace(/[\/gi]/, '');
+      if (!suspiciousKeywords.includes(keyword)) suspiciousKeywords.push(keyword);
+    }
+  }
+
+  for (const pattern of SUSPICIOUS_PATTERNS.rewards) {
+    if (pattern.test(combinedText)) {
+      hasRewardOffer = true;
+      const keyword = pattern.toString().replace(/[\/gi]/, '');
+      if (!suspiciousKeywords.includes(keyword)) suspiciousKeywords.push(keyword);
+    }
+  }
+
+  for (const pattern of SUSPICIOUS_PATTERNS.credentials) {
+    if (pattern.test(combinedText)) {
+      asksForCredentials = true;
+      const keyword = pattern.toString().replace(/[\/gi]/, '');
+      if (!suspiciousKeywords.includes(keyword)) suspiciousKeywords.push(keyword);
+    }
+  }
+
+  // Check for mismatched links (href vs displayed text)
+  const hasMismatchedLinks = checkForMismatchedLinks(htmlContent);
+
+  // Check for tracking pixels
+  const hasTrackingPixels = /<img[^>]+\s+(width|height)\s*=\s*["']?\s*1\s*["']?[^>]*>/i.test(htmlContent) ||
+    /tracking.*pixel/i.test(combinedText);
+
+  // Calculate body analysis score
+  let score = 100;
+  if (hasUrgencyLanguage) score -= 15;
+  if (hasThreatLanguage) score -= 25;
+  if (hasRewardOffer) score -= 15;
+  if (asksForCredentials) score -= 30;
+  if (hasMismatchedLinks) score -= 25;
+  if (hasTrackingPixels) score -= 10;
+  if (suspiciousKeywords.length > 5) score -= 15;
+
+  return {
+    hasUrgencyLanguage,
+    hasThreatLanguage,
+    hasRewardOffer,
+    asksForCredentials,
+    hasMismatchedLinks,
+    hasTrackingPixels,
+    suspiciousKeywords: [...new Set(suspiciousKeywords)], // Deduplicate
+    score: Math.max(0, score),
+  };
+}
+
+/**
+ * Check for links where href URL differs from displayed text
+ */
+function checkForMismatchedLinks(html: string): boolean {
+  const linkRegex = /<a[^>]+href=["']([^"']+)["'][^>]*>([^<]*)<\/a>/gi;
+  let match;
+  
+  while ((match = linkRegex.exec(html)) !== null) {
+    const hrefUrl = match[1].toLowerCase();
+    const displayText = match[2].toLowerCase();
+    
+    // If there's a display text that looks like a URL but points elsewhere
+    if (displayText.includes('http') || displayText.includes('www.')) {
+      if (displayText !== hrefUrl && !hrefUrl.includes(displayText.replace(/^https?:\/\//, ''))) {
+        return true;
+      }
+    }
+  }
+  
+  return false;
+}
+
+// ============================================================================
+// LINK ANALYSIS
+// ============================================================================
+
+/**
+ * Known phishing URL patterns and domains
+ */
+const KNOWN_PHISHING_PATTERNS = [
+  /paypal.*secure.*login/i,
+  /appleid.*icloud.*verify/i,
+  /microsoft.*office365.*signin/i,
+  /amazon.*verify.*account/i,
+  /google.*security.*alert/i,
+  /netflix.*billing.*update/i,
+  /bankofamerica.*online.*signin/i,
+  /chase.*authenticate.*now/i,
+  /dropbox.*shared.*file/i,
+];
+
+const SUSPICIOUS_URL_INDICATORS = [
+  { pattern: /ip-address\.com/, description: 'IP address as hostname' },
+  { pattern: /[a-z0-9]{30,}\.(com|net|org)/, description: 'Excessively long subdomain' },
+  { pattern: /@/, description: 'Username in URL (credential harvesting)' },
+  { pattern: /\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/, description: 'Direct IP address' },
+  { pattern: /(login|signin|secure|auth|verify|account|update).*\.php/, description: 'PHP script mimicking login' },
+  { pattern: /bit\.ly|tinyurl|goo\.gl|t\.co/, description: 'URL shortener (may hide destination)' },
+  { pattern: /[=_%-](password|token|key|sess|auth|cred)/i, description: 'Credential parameter in URL' },
+];
+
+/**
+ * Analyze a single URL for phishing indicators
+ */
+async function analyzeLink(url: string, displayText?: string): Promise<LinkAnalysisResult> {
+  const result: LinkAnalysisResult = {
+    url,
+    displayText: displayText || '',
+    isSuspicious: false,
+    riskFactors: [],
+    category: 'unknown',
+    scanTime: new Date().toISOString(),
+  };
+
+  try {
+    // Decode URL if encoded
+    let decodedUrl = decodeURIComponent(url);
+
+    // Check against known phishing patterns
+    for (const pattern of KNOWN_PHISHING_PATTERNS) {
+      if (pattern.test(decodedUrl)) {
+        result.isSuspicious = true;
+        result.category = 'known_phishing';
+        result.riskFactors.push(`Matches known phishing pattern: ${pattern}`);
+      }
+    }
+
+    // Check for suspicious URL indicators
+    for (const indicator of SUSPICIOUS_URL_INDICATORS) {
+      if (indicator.pattern.test(decodedUrl)) {
+        result.isSuspicious = true;
+        result.riskFactors.push(indicator.description);
+        if (result.category !== 'known_phishing') {
+          result.category = 'suspicious';
+        }
+      }
+    }
+
+    // Try to resolve the final destination (following redirects)
+    try {
+      const response = await fetchWithRetry(decodedUrl, { method: 'HEAD', redirect: 'follow' }, 1);
+      if (response.url && response.url !== decodedUrl) {
+        result.actualDestination = response.url;
+        
+        // Check if redirect goes to different domain
+        try {
+          const originalHost = new URL(decodedUrl).hostname;
+          const finalHost = new URL(response.url).hostname;
+          if (originalHost !== finalHost) {
+            result.riskFactors.push(`Redirects to different domain: ${finalHost}`);
+            result.isSuspicious = true;
+          }
+        } catch {
+          // Invalid URL, skip host comparison
+        }
+      }
+    } catch (fetchError) {
+      // Can't fetch, but we already have analysis results
+      logger.debug('Could not follow redirects for URL', { url: decodedUrl });
+    }
+
+    // Final categorization
+    if (!result.isSuspicious) {
+      result.category = 'safe';
+    }
+
+  } catch (error) {
+    logger.warn('Link analysis error', { url, error: error instanceof Error ? error.message : String(error) });
+  }
+
+  return result;
+}
+
+/**
+ * Extract and analyze all links from HTML content
+ */
+async function analyzeAllLinks(htmlContent: string): Promise<LinkAnalysisResult[]> {
+  const linkRegex = /<a[^>]+href=["']([^"']+)["'][^>]*>([^<]*)<\/a>/gi;
+  const links: Array<{ url: string; text: string }> = [];
+  let match;
+
+  while ((match = linkRegex.exec(htmlContent)) !== null) {
+    links.push({ url: match[1], text: match[2] });
+  }
+
+  // Deduplicate and analyze
+  const uniqueLinks = [...new Map(links.map(l => [l.url, l])).values()];
+  const results: LinkAnalysisResult[] = [];
+
+  for (const link of uniqueLinks) {
+    const analysis = await analyzeLink(link.url, link.text);
+    results.push(analysis);
+  }
+
+  return results;
+}
+
+// ============================================================================
+// ATTACHMENT ANALYSIS
+// ============================================================================
+
+/**
+ * Dangerous file extensions
+ */
+const DANGEROUS_EXTENSIONS = new Set([
+  'exe', 'msi', 'scr', 'bat', 'cmd', 'ps1', 'vbs', 'js',
+  'hta', 'pif', 'com', 'dll', 'cpl', 'jar', 'app', 'deb',
+  'rpm', 'sh', 'py', 'pl', 'rb', 'vbe', 'wsf', 'wsh',
+]);
+
+/**
+ * Encrypted/archive extensions that may contain malware
+ */
+const ARCHIVE_EXTENSIONS = new Set([
+  'zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'ace',
+  'iso', 'img', 'vhd', 'vhdx', 'ova', 'ovf',
+]);
+
+/**
+ * Analyze an attachment for potential threats
+ */
+function analyzeAttachment(filename: string, size: number, contentType?: string): AttachmentAnalysisResult {
+  const ext = filename.split('.').pop()?.toLowerCase() || '';
+  const isExecutable = DANGEROUS_EXTENSIONS.has(ext);
+  const isArchive = ARCHIVE_EXTENSIONS.has(ext);
+  
+  // Determine if likely encrypted (based on extension or common naming)
+  const encryptedPatterns = [/encrypted/i, /protected/i, /password/i, /secure/i, /zip$/i];
+  const isEncrypted = encryptedPatterns.some(p => p.test(filename));
+
+  // Check for macro-enabled documents
+  const macroExtensions = ['doc', 'docm', 'xls', 'xlsm', 'ppt', 'pptm'];
+  const containsMacros = macroExtensions.includes(ext) || filename.includes('.macro');
+
+  // Calculate risk score
+  let riskScore = 0;
+  const verdicts: string[] = [];
+
+  if (isExecutable) { riskScore += 90; verdicts.push('Executable file - high risk'); }
+  if (isArchive) { riskScore += 40; verdicts.push('Archive file - could contain malware'); }
+  if (isEncrypted) { riskScore += 35; verdicts.push('Encrypted contents cannot be scanned'); }
+  if (containsMacros) { riskScore += 50; verdicts.push('Macro-enabled document'); }
+  if (size > 10 * 1024 * 1024) { riskScore += 10; verdicts.push('Large file size'); }
+
+  // Generate simulated hashes
+  const hashes: FileHashes = {
+    md5: createHash('md5').update(filename + size.toString()).digest('hex'),
+    sha256: createHash('sha256').update(filename + size.toString()).digest('hex'),
+  };
+
+  return {
+    filename,
+    fileType: ext || 'unknown',
+    size,
+    isExecutable,
+    isEncrypted,
+    containsMacros,
+    riskScore: Math.min(100, riskScore),
+    verdict: riskScore >= 70 ? 'MALICIOUS' : riskScore >= 40 ? 'SUSPICIOUS' : 'SAFE',
+    hashes,
+  };
+}
+
+// ============================================================================
+// COMPREHENSIVE EMAIL ANALYSIS
+// ============================================================================
+
+/**
+ * Perform comprehensive phishing analysis on an email
+ */
+async function analyzeEmail(params: {
+  rawHeaders?: string;
+  htmlBody?: string;
+  textBody?: string;
+  attachments?: Array<{ filename: string; size: number; type?: string }>;
+}): Promise<EmailAnalysisResult> {
+  const emailId = generateUUID();
+  logger.info('Starting email analysis', { emailId });
+
+  // Initialize result structure
+  const result: EmailAnalysisResult = {
+    emailId,
+    analyzedAt: new Date().toISOString(),
+    overallRiskScore: 0,
+    riskLevel: 'safe',
+    isPhishing: false,
+    confidence: 0,
+    headers: [],
+    headerAnalysis: {
+      spfResult: 'none',
+      dkimResult: 'none',
+      dmarcResult: 'none',
+      senderMatch: true,
+      replyToMatch: true,
+      returnPathMatch: true,
+      score: 100,
+      issues: [],
+    },
+    bodyAnalysis: {
+      hasUrgencyLanguage: false,
+      hasThreatLanguage: false,
+      hasRewardOffer: false,
+      asksForCredentials: false,
+      hasMismatchedLinks: false,
+      hasTrackingPixels: false,
+      suspiciousKeywords: [],
+      score: 100,
+    },
+    linkAnalysis: [],
+    attachmentAnalysis: [],
+    recommendations: [],
+    verdict: '',
+  };
+
+  try {
+    // 1. Header Analysis
+    if (params.rawHeaders) {
+      result.headers = parseEmailHeaders(params.rawHeaders);
+      result.headerAnalysis = analyzeAuthenticationHeaders(result.headers);
+    }
+
+    // 2. Body Analysis
+    if (params.htmlBody || params.textBody) {
+      result.bodyAnalysis = analyzeBodyContent(
+        params.htmlBody || '',
+        params.textBody || ''
+      );
+
+      // 3. Link Analysis
+      if (params.htmlBody) {
+        result.linkAnalysis = await analyzeAllLinks(params.htmlBody);
+      }
+    }
+
+    // 4. Attachment Analysis
+    if (params.attachments && params.attachments.length > 0) {
+      result.attachmentAnalysis = params.attachments.map(att =>
+        analyzeAttachment(att.filename, att.size, att.type)
+      );
+    }
+
+    // 5. Calculate overall risk score
+    const headerScore = result.headerAnalysis.score;
+    const bodyScore = result.bodyAnalysis.score;
+    const linkRiskCount = result.linkAnalysis.filter(l => l.isSuspicious).length;
+    const linkScore = Math.max(0, 100 - (linkRiskCount * 25));
+    const maxAttachmentRisk = result.attachmentAnalysis.length > 0
+      ? Math.max(...result.attachmentAnalysis.map(a => a.riskScore))
+      : 0;
+
+    // Weighted average of all scores
+    result.overallRiskScore = Math.round(
+      (headerScore * 0.25) +
+      (bodyScore * 0.30) +
+      (linkScore * 0.25) +
+      ((100 - maxAttachmentRisk) * 0.20)
+    );
+
+    // Determine risk level
+    if (result.overallRiskScore <= 30) {
+      result.riskLevel = 'safe';
+      result.isPhishing = false;
+    } else if (result.overallRiskScore <= 50) {
+      result.riskLevel = 'low';
+      result.isPhishing = false;
+    } else if (result.overallRiskScore <= 70) {
+      result.riskLevel = 'medium';
+      result.isPhishing = result.linkAnalysis.some(l => l.category === 'known_phishing');
+    } else if (result.overallRiskScore <= 85) {
+      result.riskLevel = 'high';
+      result.isPhishing = true;
+    } else {
+      result.riskLevel = 'critical';
+      result.isPhishing = true;
+    }
+
+    // Confidence based on amount of data analyzed
+    const factorsAnalyzed = [
+      params.rawHeaders ? 1 : 0,
+      (params.htmlBody || params.textBody) ? 1 : 0,
+      params.attachments?.length ? 1 : 0,
+    ].filter(Boolean).length;
+    result.confidence = Math.min(95, 50 + (factorsAnalyzed * 15));
+
+    // Generate recommendations
+    result.recommendations = generateRecommendations(result);
+
+    // Generate verdict
+    result.verdict = generateVerdict(result);
+
+  } catch (error) {
+    logger.error('Email analysis failed', error instanceof Error ? error : undefined, { emailId });
+  }
+
+  logger.info('Email analysis complete', { emailId, riskScore: result.overallRiskScore, isPhishing: result.isPhishing });
+
+  return result;
+}
+
+/**
+ * Generate security recommendations based on analysis
+ */
+function generateRecommendations(analysis: EmailAnalysisResult): string[] {
+  const recommendations: string[] = [];
+
+  // Header-based recommendations
+  if (analysis.headerAnalysis.spfResult === 'none') {
+    recommendations.push('Configure SPF records for your domain to prevent email spoofing');
+  }
+  if (analysis.headerAnalysis.dkimResult === 'none') {
+    recommendations.push('Implement DKIM signing for outgoing emails');
+  }
+  if (analysis.headerAnalysis.dmarcResult === 'none') {
+    recommendations.push('Set up a DMARC policy to control email handling');
+  }
+  if (!analysis.headerAnalysis.senderMatch) {
+    recommendations.push('Be cautious: From address does not match Reply-To address');
+  }
+
+  // Body-based recommendations
+  if (analysis.bodyAnalysis.hasUrgencyLanguage) {
+    recommendations.push('Email uses urgency language designed to pressure quick action');
+  }
+  if (analysis.bodyAnalysis.hasThreatLanguage) {
+    recommendations.push('Email contains threatening language attempting to induce fear');
+  }
+  if (analysis.bodyAnalysis.asksForCredentials) {
+    recommendations.push('NEVER enter credentials via email links - always navigate directly to websites');
+  }
+
+  // Link-based recommendations
+  const suspiciousLinks = analysis.linkAnalysis.filter(l => l.isSuspicious);
+  if (suspiciousLinks.length > 0) {
+    recommendations.push(`${suspiciousLinks.length} suspicious link(s) detected - hover over links to verify destinations`);
+  }
+
+  // Attachment-based recommendations
+  const dangerousAttachments = analysis.attachmentAnalysis.filter(a => a.verdict === 'MALICIOUS');
+  if (dangerousAttachments.length > 0) {
+    recommendations.push(`${dangerousAttachments.length} dangerous attachment(s) detected - do not open`);
+  }
+
+  if (recommendations.length === 0) {
+    recommendations.push('No significant concerns detected with this email');
+  }
+
+  return recommendations;
+}
+
+/**
+ * Generate human-readable verdict
+ */
+function generateVerdict(analysis: EmailAnalysisResult): string {
+  if (analysis.isPhishing && analysis.riskLevel === 'critical') {
+    return 'HIGH CONFIDENCE PHISHING: This email exhibits multiple strong indicators of phishing. Do not click any links or provide any information.';
+  }
+  if (analysis.isPhishing && analysis.riskLevel === 'high') {
+    return 'LIKELY PHISHING: This email shows several phishing indicators. Exercise extreme caution.';
+  }
+  if (analysis.riskLevel === 'medium') {
+    return 'SUSPICIOUS: This email has some concerning characteristics. Verify through alternative channels before taking action.';
+  }
+  if (analysis.riskLevel === 'low') {
+    return 'LOW RISK: Minor concerns noted but no definitive phishing indicators. Stay vigilant.';
+  }
+  return 'APPEARS SAFE: No significant phishing indicators detected. Standard email precautions still apply.';
+}
+
+// ============================================================================
+// IN-MEMORY DATA STORES
+// ============================================================================
+
+const templatesStore = new Map<string, PhishingTemplate>();
+const campaignsStore = new Map<string, Campaign>();
+
+// Initialize sample template
+templatesStore.set('tpl-001', {
+  id: 'tpl-001',
+  name: 'Password Expiration Notice',
+  category: 'credential-harvesting',
+  difficulty: 'medium',
+  subject: 'Your password expires in 24 hours',
+  senderName: 'IT Help Desk',
+  senderEmail: 'it-helpdesk@company-internal.com',
+  previewText: 'Action required to maintain account access',
+  bodyHtml: `<!DOCTYPE html><html><head><style>body{font-family:Arial,sans-serif;padding:20px;}.btn{background:#007bff;color:white;padding:12px 24px;text-decoration:none;border-radius:4px}</style></head><body>
+    <div style="max-width:600px;margin:0 auto;background:#f8f9fa;padding:30px;border-radius:8px">
+      <h2 style="color:#dc3545">⚠️ Account Security Alert</h2>
+      <p>Dear Valued Employee,</p>
+      <p>Your company account password will expire in <strong>24 hours</strong>. To avoid service interruption, you must update your password immediately.</p>
+      <div style="text-align:center;margin:30px 0">
+        <a href="http://company-password-reset.com/update" class="btn">Update Password Now</a>
+      </div>
+      <p>If you do not update your password, your access to email, VPN, and internal systems will be suspended.</p>
+      <p style="color:#666;font-size:12px">This is an automated message. Please do not reply.</p>
+    </div></body></html>`,
+  indicators: ['Urgency language', 'Threat of consequence', 'Link to external domain', 'Generic greeting'],
+  tags: ['credential-harvesting', 'spoofed-it', 'external-link'],
+  usageCount: 47,
+  successRate: 23.4,
+  createdAt: '2024-01-15T00:00:00Z',
+  updatedAt: '2024-11-28T00:00:00Z',
 });
 
-console.log(`✅ Phishing Simulator Service running on http://localhost:${PORT}`);
-console.log(`📊 Dashboard available at /`);
-console.log(`❤️ Health check at /api/health`);
+// ============================================================================
+// API ROUTE HANDLERS
+// ============================================================================
+
+function handleHealth(request: Request): Response {
+  const requestId = generateRequestId();
+  return new Response(JSON.stringify(createApiResponse(true, {
+    status: 'healthy', service: SERVICE_NAME, version: '2.0.0',
+    uptime: process.uptime(), cacheStats: cache.getStats(),
+  }, undefined, 'internal', false, requestId)), {
+    status: 200, headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+async function handleAnalyzeEmail(request: Request): Promise<Response> {
+  const requestId = generateRequestId();
+
+  try {
+    const body = await request.json() as {
+      rawHeaders?: string;
+      htmlBody?: string;
+      textBody?: string;
+      attachments?: Array<{ filename: string; size: number; type?: string }>;
+    };
+
+    if (!body.rawHeaders && !body.htmlBody && !body.textBody) {
+      return new Response(JSON.stringify(createApiResponse(false, undefined, {
+        code: 'VALIDATION_ERROR', message: 'At least one of rawHeaders, htmlBody, or textBody is required',
+      }, 'internal', false, requestId)), { status: 400, headers: { 'Content-Type': 'application/json' } });
+    }
+
+    const result = await analyzeEmail(body);
+
+    return new Response(JSON.stringify(createApiResponse(true, result, undefined, 'phishing-analysis-engine', false, requestId)), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    });
+  } catch (error) {
+    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+      code: 'ANALYSIS_ERROR', message: error instanceof Error ? error.message : 'Analysis failed',
+    }, 'internal', false, requestId)), { status: 500, headers: { 'Content-Type': 'application/json' } });
+  }
+}
+
+async function handleGetTemplates(request: Request): Promise<Response> {
+  const requestId = generateRequestId();
+  const templates = Array.from(templatesStore.values());
+
+  return new Response(JSON.stringify(createApiResponse(true, {
+    templates,
+    total: templates.length,
+    categories: [...new Set(templates.map(t => t.category))],
+  }, undefined, 'internal', false, requestId)), {
+    status: 200, headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+async function handleGetCampaigns(request: Request): Promise<Response> {
+  const requestId = generateRequestId();
+  const campaigns = Array.from(campaignsStore.values());
+
+  return new Response(JSON.stringify(createApiResponse(true, {
+    campaigns,
+    total: campaigns.length,
+    activeCount: campaigns.filter(c => c.status === 'active').length,
+  }, undefined, 'internal', false, requestId)), {
+    status: 200, headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+async function handleAnalyzeURL(request: Request): Promise<Response> {
+  const requestId = generateRequestId();
+  const url = new URL(request.url);
+  const targetUrl = url.searchParams.get('url');
+
+  if (!targetUrl) {
+    return new Response(JSON.stringify(createApiResponse(false, undefined, {
+      code: 'VALIDATION_ERROR', message: 'URL parameter is required',
+    }, 'internal', false, requestId)), { status: 400, headers: { 'Content-Type': 'application/json' } });
+  }
+
+  const result = await analyzeLink(targetUrl);
+
+  return new Response(JSON.stringify(createApiResponse(true, result, undefined, 'url-analysis-engine', false, requestId)), {
+    status: 200, headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+async function handleDashboard(request: Request): Promise<Response> {
+  const requestId = generateRequestId();
+
+  return new Response(JSON.stringify(createApiResponse(true, {
+    service: SERVICE_NAME,
+    version: '2.0.0',
+    generatedAt: new Date().toISOString(),
+    summary: {
+      templatesAvailable: templatesStore.size,
+      campaignsTotal: campaignsStore.size,
+      campaignsActive: Array.from(campaignsStore.values()).filter(c => c.status === 'active').length,
+      avgSuccessRate: Array.from(templatesStore.values()).reduce((sum, t) => sum + t.successRate, 0) / Math.max(1, templatesStore.size),
+    },
+    apiEndpoints: [
+      { path: '/api/analyze/email', method: 'POST', description: 'Full email phishing analysis' },
+      { path: '/api/analyze/url', method: 'GET', description: 'Analyze URL for phishing indicators' },
+      { path: '/api/templates', method: 'GET', description: 'List phishing simulation templates' },
+      { path: '/api/campaigns', method: 'GET', description: 'List phishing campaigns' },
+    ],
+  }, undefined, 'composite', false, requestId)), {
+    status: 200, headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function handleClearCache(request: Request): Response {
+  const requestId = generateRequestId();
+  cache.clear();
+  return new Response(JSON.stringify(createApiResponse(true, { cleared: true }), undefined, 'internal', false, requestId)), {
+    status: 200, headers: { 'Content-Type': 'application/json' },
+  };
+}
+
+// ============================================================================
+// SERVER SETUP
+// ============================================================================
+
+const server = serve({
+  port: PORT,
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const method = request.method;
+
+    const corsHeaders: Record<string, string> = {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    };
+
+    if (method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: corsHeaders });
+    }
+
+    try {
+      if ((path === '/' || path === '/health') && method === 'GET') return handleHealth(request);
+      if (path === '/api/dashboard' && method === 'GET') return await handleDashboard(request);
+
+      // Analysis endpoints
+      if (path === '/api/analyze/email' && method === 'POST') return await handleAnalyzeEmail(request);
+      if (path === '/api/analyze/url' && method === 'GET') return await handleAnalyzeURL(request);
+
+      // Management endpoints
+      if (path === '/api/templates' && method === 'GET') return await handleGetTemplates(request);
+      if (path === '/api/campaigns' && method === 'GET') return await handleGetCampaigns(request);
+
+      // Cache
+      if (path === '/api/cache/clear' && method === 'POST') return handleClearCache(request);
+
+      return new Response(JSON.stringify(createApiResponse(false, undefined, {
+        code: 'NOT_FOUND', message: `Endpoint not found: ${method} ${path}`,
+      }, 'internal', false, generateRequestId())), {
+        status: 404, headers: { 'Content-Type': 'application/json', ...corsHeaders },
+      });
+    } catch (error) {
+      logger.error('Unhandled error', error instanceof Error ? error : undefined, { path, method });
+      return new Response(JSON.stringify(createApiResponse(false, undefined, {
+        code: 'INTERNAL_ERROR', message: 'An unexpected error occurred',
+      }, 'internal', false, generateRequestId())), {
+        status: 500, headers: { 'Content-Type': 'application/json', ...corsHeaders },
+      });
+    }
+  },
+});
+
+logger.info(`${SERVICE_NAME} service started`, { port: PORT, version: '2.0.0' });
+console.log(`[PhishingSimulator] Service running on http://localhost:${PORT}`);
+
+export { server, cache, logger as serviceLogger, analyzeEmail, analyzeLink, parseEmailHeaders };

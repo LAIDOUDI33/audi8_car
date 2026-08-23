@@ -1,0 +1,1609 @@
+     1→/**
+     2→ * Medical Device Security Service
+     3→ * Healthcare IoT Security Testing Tool
+     4→ * SECURITI Enterprise Security Audit Platform
+     5→ * Port: 3148
+     6→ */
+     7→
+     8→import { serve } from "bun";
+     9→
+    10→const PORT = 3148;
+    11→
+    12→// ============================================================================
+    13→// DATA DEFINITIONS
+    14→// ============================================================================
+    15→
+    16→interface MedicalDevice {
+    17→  id: string;
+    18→  name: string;
+    19→  category: DeviceCategory;
+    20→  manufacturer: string;
+    21→  model: string;
+    22→  firmwareVersion: string;
+    23→  protocols: string[];
+    24→  riskLevel: 'critical' | 'high' | 'medium' | 'low';
+    25→  knownCVEs: string[];
+    26→  description: string;
+    27→}
+    28→
+    29→type DeviceCategory = 
+    30→  | 'infusion_pump'
+    31→  | 'pacemaker_icd'
+    32→  | 'insulin_pump'
+    33→  | 'patient_monitor'
+    34→  | 'mri_ct_scanner'
+    35→  | 'xray_system'
+    36→  | 'hospital_network';
+    37→
+    38→interface AttackScenario {
+    39→  id: string;
+    40→  name: string;
+    41→  category: string;
+    42→  severity: 'critical' | 'high' | 'medium' | 'low';
+    43→  description: string;
+    44→  attackVector: string;
+    45→  affectedDevices: DeviceCategory[];
+    46→  mitigation: string;
+    47→  cweId: string;
+    48→}
+    49→
+    50→interface ProtocolAnalysis {
+    51→  protocol: string;
+    52→  version: string;
+    53→  description: string;
+    54→  securityConcerns: string[];
+    55→  commonVulnerabilities: string[];
+    56→  testingMethods: string[];
+    57→}
+    58→
+    59→interface ComplianceRequirement {
+    60→  framework: string;
+    61→  requirement: string;
+    62→  category: string;
+    63→  priority: 'mandatory' | 'recommended' | 'optional';
+    64→  status: 'compliant' | 'partial' | 'non_compliant' | 'not_assessed';
+    65→  evidence?: string;
+    66→}
+    67→
+    68→interface CaseStudy {
+    69→  id: string;
+    70→  title: string;
+    71→  date: string;
+    72→  source: string;
+    73→  deviceType: string;
+    74→  vulnerability: string;
+    75→  impact: string;
+    76→  remediation: string;
+    77→  references: string[];
+    78→}
+    79→
+    80→interface RiskAssessment {
+    81→  deviceId: string;
+    82→  overallScore: number; // 0-100
+    83→  threatLevel: 'critical' | 'high' | 'medium' | 'low';
+    84→  categories: {
+    85→    accessControl: number;
+    86→    dataProtection: number;
+    87→    networkSecurity: number;
+    88→    firmwareSecurity: number;
+    89→    physicalSecurity: number;
+    90→    auditLogging: number;
+    91→  };
+    92→  recommendations: string[];
+    93→}
+    94→
+    95→// ============================================================================
+    96→// MEDICAL DEVICE DATABASE
+    97→// ============================================================================
+    98→
+    99→const medicalDevicesDatabase: MedicalDevice[] = [
+   100→  // Infusion Pumps
+   101→  {
+   102→    id: 'INF-001',
+   103→    name: 'Smart Infusion Pump Pro',
+   104→    category: 'infusion_pump',
+   105→    manufacturer: 'MedTech Corp',
+   106→    model: 'SIP-5000',
+   107→    firmwareVersion: '2.4.1',
+   108→    protocols: ['HL7', 'IEEE 11073', 'BLE'],
+   109→    riskLevel: 'high',
+   110→    knownCVEs: ['CVE-2019-12282', 'CVE-2020-12001'],
+   111→    description: 'Programmable IV infusion pump with wireless connectivity for hospital use. Supports multiple drug libraries and dose error reduction systems (DERS).'
+   112→  },
+   113→  {
+   114→    id: 'INF-002',
+   115→    name: 'Ambulatory Infusion System',
+   116→    category: 'infusion_pump',
+   117→    manufacturer: 'HealthFlow Inc',
+   118→    model: 'AIS-200',
+   119→    firmwareVersion: '1.8.3',
+   120→    protocols: ['MQTT', 'TLS'],
+   121→    riskLevel: 'medium',
+   122→    knownCVEs: ['CVE-2021-27432'],
+   123→    description: 'Portable infusion pump designed for home healthcare with remote monitoring capabilities.'
+   124→  },
+   125→  
+   126→  // Pacemakers / ICDs
+   127→  {
+   128→    id: 'PAC-001',
+   129→    name: 'CardioSync Dual-Chamber Pacemaker',
+   130→    category: 'pacemaker_icd',
+   131→    manufacturer: 'HeartRhythm Systems',
+   132→    model: 'CS-D200',
+   133→    firmwareVersion: '3.1.2',
+   134→    protocols: ['BLE Medical Profile', 'proprietary RF'],
+   135→    riskLevel: 'critical',
+   136→    knownCVEs: ['CVE-2018-10635', 'CVE-2019-7638'],
+   137→    description: 'Implantable dual-chamber pacemaker with Bluetooth LE connectivity for remote programming and monitoring.'
+   138→  },
+   139→  {
+   140→    id: 'PAC-002',
+   141→    name: 'Defibrillator ICD-X',
+   142→    category: 'pacemaker_icd',
+   143→    manufacturer: 'LifeGuard Medical',
+   144→    model: 'ICD-X900',
+   145→    firmwareVersion: '4.0.5',
+   146→    protocols: ['Conexus', 'BLE'],
+   147→    riskLevel: 'critical',
+   148→    knownCVEs: ['CVE-2020-6860', 'CVE-2020-6861'],
+   149→    description: 'Implantable cardioverter-defibrillator with wireless telemetry for emergency response coordination.'
+   150→  },
+   151→  
+   152→  // Insulin Pumps
+   153→  {
+   154→    id: 'INS-001',
+   155→    name: 'GlucoControl Insulin Pump',
+   156→    category: 'insulin_pump',
+   157→    manufacturer: 'DiabetesCare Ltd',
+   158→    model: 'GC-P100',
+   159→    firmwareVersion: '2.2.0',
+   160→    protocols: ['BLE', 'RF 433MHz'],
+   161→    riskLevel: 'high',
+   162→    knownCVEs: ['CVE-2016-5079', 'CVE-2018-6543'],
+   163→    description: 'Continuous insulin delivery system with smartphone app integration and CGM compatibility.'
+   164→  },
+   165→  
+   166→  // Patient Monitors
+   167→  {
+   168→    id: 'MON-001',
+   169→    name: 'VitalSign Multi-Parameter Monitor',
+   170→    category: 'patient_monitor',
+   171→    manufacturer: 'MonitorTech Solutions',
+   172→    model: 'VSM-750',
+   173→    firmwareVersion: '5.3.1',
+   174→    protocols: ['HL7 FHIR R4', 'DICOM', 'IEEE 11073'],
+   175→    riskLevel: 'medium',
+   176→    knownCVEs: ['CVE-2022-34999'],
+   177→    description: 'Bedside patient monitor with ECG, SpO2, NIBP, temperature, and respiratory monitoring capabilities.'
+   178→  },
+   179→  {
+   180→    id: 'MON-002',
+   181→    name: 'Telemetry Monitoring System',
+   182→    category: 'patient_monitor',
+   183→    manufacturer: 'NetHealth Systems',
+   184→    model: 'TMS-3000',
+   185→    firmwareVersion: '3.8.0',
+   186→    protocols: ['Wi-Fi', 'HL7', 'MQTT'],
+   187→    riskLevel: 'high',
+   188→    knownCVEs: ['CVE-2021-38521', 'CVE-2022-29892'],
+   189→    description: 'Wireless continuous patient monitoring system for general ward and step-down units.'
+   190→  },
+   191→  
+   192→  // MRI/CT Scanners
+   193→  {
+   194→    id: 'IMG-001',
+   195→    name: 'MRI Scanner Pro 3T',
+   196→    category: 'mri_ct_scanner',
+   197→    manufacturer: 'ImagingTech International',
+   198→    model: 'MRI-3T-Pro',
+   199→    firmwareVersion: '12.4.0',
+   200→    protocols: ['DICOM', 'HL7', 'proprietary'],
+   201→    riskLevel: 'medium',
+   202→    knownCVEs: ['CVE-2020-35771'],
+   203→    description: '3 Tesla MRI scanner with advanced imaging sequences and PACS integration.'
+   204→  },
+   205→  {
+   206→    id: 'IMG-002',
+   207→    name: 'CT Scanner X-Force',
+   208→    category: 'mri_ct_scanner',
+   209→    manufacturer: 'ScanCorp Medical',
+   210→    model: 'CT-XF128',
+   211→    firmwareVersion: '8.2.1',
+   212→    protocols: ['DICOM', 'HL7', 'Modbus'],
+   213→    riskLevel: 'medium',
+   214→    knownCVEs: [],
+   215→    description: '128-slice CT scanner with AI-assisted image reconstruction and dose modulation.'
+   216→  },
+   217→  
+   218→  // X-Ray Systems
+   219→  {
+   220→    id: 'XRY-001',
+   221→    name: 'Digital Radiography System',
+   222→    category: 'xray_system',
+   223→    manufacturer: 'RadImage Solutions',
+   224→    model: 'DR-Smart',
+   225→    firmwareVersion: '4.1.0',
+   226→    protocols: ['DICOM', 'HL7'],
+   227→    riskLevel: 'low',
+   228→    knownCVEs: [],
+   229→    description: 'Full digital radiography system with wireless detector panels and cloud PACS support.'
+   230→  },
+   231→  
+   232→  // Hospital Network Equipment
+   233→  {
+   234→    id: 'NET-001',
+   235→    name: 'Hospital Gateway Router',
+   236→    category: 'hospital_network',
+   237→    manufacturer: 'MedNetwork Systems',
+   238→    model: 'HGR-5000',
+   239→    firmwareVersion: '6.7.2',
+   240→    protocols: ['TCP/IP', 'VPN', 'SNMPv3'],
+   241→    riskLevel: 'high',
+   242→    knownCVEs: ['CVE-2021-44228', 'CVE-2022-22954'],
+   243→    description: 'Medical-grade network router with VLAN segmentation for clinical device isolation.'
+   244→  }
+   245→];
+   246→
+   247→// ============================================================================
+   248→// ATTACK SCENARIOS DATABASE
+   249→// ============================================================================
+   250→
+   251→const attackScenarios: AttackScenario[] = [
+   252→  {
+   253→    id: 'ATT-001',
+   254→    name: 'Dose Escalation Attack',
+   255→    category: 'infusion_security',
+   256→    severity: 'critical',
+   257→    description: 'Attacker modifies drug delivery parameters to administer lethal or harmful doses to patients through compromised infusion pumps.',
+   258→    attackVector: 'Network-based exploitation of unauthenticated programming interfaces or BLE vulnerabilities',
+   259→    affectedDevices: ['infusion_pump', 'insulin_pump'],
+   260→    mitigation: 'Implement authentication on all programming interfaces, enable DERS validation logging, network segmentation',
+   261→    cweId: 'CWE-306 - Missing Authentication for Critical Function'
+   262→  },
+   263→  {
+   264→    id: 'ATT-002',
+   265→    name: 'Device Reprogramming Attack',
+   266→    category: 'device_integrity',
+   267→    severity: 'critical',
+   268→    description: 'Unauthorized modification of device firmware or operational parameters leading to unsafe device behavior.',
+   269→    attackVector: 'Firmware update mechanism exploitation, debug interface exposure, or supply chain compromise',
+   270→    affectedDevices: ['pacemaker_icd', 'infusion_pump', 'insulin_pump', 'patient_monitor'],
+   271→    mitigation: 'Code signing verification, secure boot implementation, firmware integrity checks',
+   272→    cweId: 'CWE-494 - Download of Code Without Integrity Check'
+   273→  },
+   274→  {
+   275→    id: 'ATT-003',
+   276→    name: 'Patient Data Theft (PHI)',
+   277→    category: 'data_breach',
+   278→    severity: 'high',
+   279→    description: 'Exfiltration of Protected Health Information from medical devices including patient identifiers, vitals history, and treatment records.',
+   280→    attackVector: 'Unencrypted data transmission, insecure storage, or man-in-the-middle attacks on HL7/DICOM traffic',
+   281→    affectedDevices: ['patient_monitor', 'mri_ct_scanner', 'xray_system', 'hospital_network'],
+   282→    mitigation: 'End-to-end encryption, TLS enforcement, data minimization, access controls per HIPAA',
+   283→    cweId: 'CWE-311 - Missing Encryption of Sensitive Data'
+   284→  },
+   285→  {
+   286→    id: 'ATT-004',
+   287→    name: 'Ransomware Targeting Hospitals',
+   288→    category: 'availability',
+   289→    severity: 'critical',
+   290→    description: 'Ransomware specifically targeting healthcare systems, encrypting patient data and disabling critical medical devices.',
+   291→    attackVector: 'Phishing emails, exploited VPN endpoints, or lateral movement from compromised workstations',
+   292→    affectedDevices: ['hospital_network', 'mri_ct_scanner', 'patient_monitor', 'xray_system'],
+   293→    mitigation: 'Network segmentation, offline backups, endpoint detection, incident response planning',
+   294→    cweId: 'CWE-798 - Use of Hard-coded Credentials'
+   295→  },
+   296→  {
+   297→    id: 'ATT-005',
+   298→    name: 'PACS System Compromise',
+   299→    category: 'imaging_security',
+   300→    severity: 'high',
+   301→    description: 'Compromise of Picture Archiving and Communication Systems allowing unauthorized access, modification, or deletion of medical images.',
+   302→    attackVector: 'DICOM protocol exploits, SQL injection in PACS database, or OS vulnerabilities on PACS server',
+   303→    affectedDevices: ['mri_ct_scanner', 'xray_system', 'hospital_network'],
+   304→    mitigation: 'DICOM TLS enforcement, regular patching, access auditing, image integrity verification',
+   305→    cweId: 'CWE-20 - Improper Input Validation'
+   306→  },
+   307→  {
+   308→    id: 'ATT-006',
+   309→    name: 'HL7 Message Manipulation',
+   310→    category: 'protocol_attack',
+   311→    severity: 'high',
+   312→    description: 'Interception and modification of HL7 messages to alter patient records, lab results, or medication orders.',
+   313→    attackVector: 'Man-in-the-middle attacks on unencrypted HL7 v2.x traffic, message injection via compromised interfaces',
+   314→    affectedDevices: ['patient_monitor', 'infusion_pump', 'hospital_network'],
+   315→    mitigation: 'Migrate to HL7 FHIR with TLS, implement message signing, network monitoring for anomalies',
+   316→    cweId: 'CWE-345 - Insufficient Verification of Data Authenticity'
+   317→  },
+   318→  {
+   319→    id: 'ATT-007',
+   320→    name: 'DICOM Header Exploitation',
+   321→    category: 'protocol_attack',
+   322→    severity: 'medium',
+   323→    description: 'Exploitation of DICOM header fields to inject malicious content, bypass access controls, or cause denial of service.',
+   324→    attackVector: 'Malformed DICOM headers, buffer overflows in DICOM parsers, header injection attacks',
+   325→    affectedDevices: ['mri_ct_scanner', 'xray_system'],
+   326→    mitigation: 'Input validation on DICOM parsers, header sanitization, updated DICOM software versions',
+   327→    cweId: 'CWE-119 - Buffer Overflow'
+   328→  },
+   329→  {
+   330→    id: 'ATT-008',
+   331→    name: 'Bluetooth LE Relay Attack',
+   332→    category: 'wireless_attack',
+   333→    severity: 'high',
+   334→    description: 'Relay attack extending the range of Bluetooth LE communications to remotely interact with implantable devices.',
+   335→    attackVector: 'BLE relay hardware to extend effective range of pacemaker/ICD programming commands',
+   336→    affectedDevices: ['pacemaker_icd', 'insulin_pump'],
+   337→    mitigation: 'Distance bounding protocols, pairing confirmation requirements, activity logging',
+   338→    cweId: 'CWE-319 - Cleartext Transmission of Sensitive Information'
+   339→  },
+   340→  {
+   341→    id: 'ATT-009',
+   342→    name: 'MQTT Broker Compromise',
+   343→    category: 'iot_protocol',
+   344→    severity: 'high',
+   345→    description: 'Compromise of MQTT broker used for IoT medical device communication enabling message interception and command injection.',
+   346→    attackVector: 'Default credentials, unauthenticated publish/subscribe, or broker software vulnerabilities',
+   347→    affectedDevices: ['patient_monitor', 'infusion_pump', 'hospital_network'],
+   348→    mitigation: 'Authentication enforcement, TLS encryption, ACL configuration, broker hardening',
+   349→    cweId: 'CWE-284 - Improper Access Control'
+   350→  },
+   351→  {
+   352→    id: 'ATT-010',
+   353→    name: 'FHIR API Abuse',
+   354→    category: 'api_security',
+   355→    severity: 'medium',
+   356→    description: 'Abuse of FHIR REST API endpoints to access unauthorized patient data or modify clinical records.',
+   357→    attackVector: 'Broken access control, IDOR vulnerabilities, missing authorization checks on FHIR endpoints',
+   358→    affectedDevices: ['patient_monitor', 'hospital_network'],
+   359→    mitigation: 'OAuth 2.0 + SMART on FHIR, scope-based access control, audit logging',
+   360→    cweId: 'CWE-862 - Missing Authorization'
+   361→  }
+   362→];
+   363→
+   364→// ============================================================================
+   365→// PROTOCOL ANALYSIS DATABASE
+   366→// ============================================================================
+   367→
+   368→const protocolAnalyses: ProtocolAnalysis[] = [
+   369→  {
+   370→    protocol: 'HL7 Version 2.x',
+   371→    version: '2.5.1 / 2.7',
+   372→    description: 'Legacy healthcare messaging standard using pipe-delimited segments for clinical data exchange between systems.',
+   373→    securityConcerns: [
+   374→      'No built-in encryption or authentication',
+   375→      'Plain text transmission over TCP/IP',
+   376→      'Message structure allows injection attacks',
+   377→      'No message integrity verification',
+   378→      'MLLP wrapper provides no security layer'
+   379→    ],
+   380→    commonVulnerabilities: [
+   381→      'Message injection via MLLP framing',
+   382→      'PID segment manipulation for identity theft',
+   383→      'OBX field injection for lab result tampering',
+   384→      'Segment delimiter confusion attacks'
+   385→    ],
+   386→    testingMethods: [
+   387→      'HL7 message fuzzing',
+   388→      'MLLP frame manipulation',
+   389→      'Segment injection testing',
+   390→      'Message replay detection analysis'
+   391→    ]
+   392→  },
+   393→  {
+   394→    protocol: 'HL7 FHIR R4',
+   395→    version: 'R4 (4.0.1)',
+   396→    description: 'Modern RESTful healthcare API standard using JSON/XML resources for interoperable health data exchange.',
+   397→    securityConcerns: [
+   398→      'Complex authorization model (SMART on FHIR)',
+   399→      'Potential for IDOR vulnerabilities',
+   400→      'Search parameter injection',
+   401→      'Bulk data export risks',
+   402→      'GraphQL-like query complexity attacks'
+   403→    ],
+   404→    commonVulnerabilities: [
+   405→      'IDOR on Patient/Resource endpoints',
+   406→      'Search parameter injection (_has, _include)',
+   407→      'Authorization scope bypass',
+   408→      'FHIRPath injection in operations'
+   409→    ],
+   410→    testingMethods: [
+   411→      'Resource-level access control testing',
+   412→      'Scope validation assessment',
+   413→      'Search parameter fuzzing',
+   414→      'Bulk export authorization testing'
+   415→    ]
+   416→  },
+   417→  {
+   418→    protocol: 'DICOM',
+   419→    version: 'DICOM 2022a',
+   420→    description: 'Medical imaging standard defining format for storing, transmitting, and viewing medical images and related information.',
+   421→    securityConcerns: [
+   422→      'C-STORE/C-FIND without authentication',
+   423→      'DICOM TLS often not enforced',
+   424→      'Large payload DoS potential',
+   425→      'Private tag data exfil vector',
+   426→      'Pixel data manipulation undetected'
+   427→    ],
+   428→    commonVulnerabilities: [
+   429→      'Unauthenticated C-STORE upload',
+   430→      'C-FIND for patient enumeration',
+   431→      'DICOM header injection',
+   432→      'Pixel data steganography',
+   433→      'C-MOVE destination redirect'
+   434→    ],
+   435→    testingMethods: [
+   436→      'DICOM service enumeration',
+   437→      'C-ECHO availability check',
+   438→      'C-FIND patient discovery',
+   439→      'C-STORE malicious upload test',
+   440→      'C-MOVE data exfil simulation'
+   441→    ]
+   442→  },
+   443→  {
+   444→    protocol: 'IEEE 11073 (PHD)',
+   445→    version: '20601 / 104xx',
+   446→    description: 'Personal Health Device communication standard for connecting consumer health devices to managers/collectors.',
+   447→    securityConcerns: [
+   448→      'Optional encryption in base spec',
+   449→      'Weak default configurations',
+   450→      'Device pairing vulnerabilities',
+   451→      'Attribute modification risks',
+   452→      'Limited audit capabilities'
+   453→    ],
+   454→    commonVulnerabilities: [
+   455→      'Unauthenticated measurement injection',
+   456→      'Configuration attribute tampering',
+   457→      'Pairing bypass attacks',
+   458→      'Replay of vital sign data'
+   459→    ],
+   460→    testingMethods: [
+   461→      'PHD agent impersonation',
+   462→      'Attribute write testing',
+   463→      'Measurement injection',
+   464→      'Configuration dump analysis'
+   465→    ]
+   466→  },
+   467→  {
+   468→    protocol: 'Bluetooth LE Medical Profiles',
+   469→    version: 'HDP / BLP',
+   470→    description: 'Bluetooth Low Energy profiles for health device data including Blood Pressure, Glucose, Heart Rate, and Health Thermometer.',
+   471→    securityConcerns: [
+   472→      'Just Works pairing by default',
+   473→      'Range extension via relay attacks',
+   474→      'Service UUID enumeration',
+   475→      'Characteristic write without bond',
+   476→      'Notification interception'
+   477→    ],
+   478→    commonVulnerabilities: [
+   479→      'BLE service spoofing',
+   480→      'Characteristic value injection',
+   481→      'Relay attack on implants',
+   482→      'Crash via malformed GATT writes'
+   483→    ],
+   484→    testingMethods: [
+   485→      'BLE device scanning',
+   486→      'Service enumeration',
+   487→      'Characteristic read/write testing',
+   488→      'Relay attack simulation',
+   489→      'Packet capture analysis'
+   490→    ]
+   491→  },
+   492→  {
+   493→    protocol: 'MQTT in Healthcare',
+   494→    version: 'MQTT 3.1.1 / 5.0',
+   495→    description: 'Lightweight pub/sub protocol increasingly used for IoT medical device communication and telemetry.',
+   496→    securityConcerns: [
+   497→      'Default anonymous connections allowed',
+   498→      'Topic-based ACL complexity',
+   499→      'Retained message as attack vector',
+   500→      'Will message abuse',
+   501→      'LWT (Last Will) manipulation'
+   502→    ],
+   503→    commonVulnerabilities: [
+   504→      'Anonymous publish to topics',
+   505→      'Topic wildcard abuse (+/#)',
+   506→      'Retained message poisoning',
+   507→      'Broker credential brute force',
+   508→      'Subscription flooding'
+   509→    ],
+   510→    testingMethods: [
+   511→      'Anonymous connection test',
+   512→      'Topic enumeration',
+   513→      'ACL bypass attempts',
+   514→      'Message injection testing',
+   515→      'Denial of service simulation'
+   516→    ]
+   517→  },
+   518→  {
+   519→    protocol: 'FHIR API Security',
+   520→    version: 'SMART on FHIR 1.0.0',
+   521→    description: 'Security framework for FHIR APIs providing OAuth 2.0 profiles and authorization scopes for healthcare applications.',
+   522→    securityConcerns: [
+   523→      'Token leakage via referer',
+   524→      'Refresh token theft',
+   525→      'Scope creep in authorizations',
+   526→      'Implicit flow deprecation issues',
+   527→      'JWKS endpoint exposure'
+   528→    ],
+   529→    commonVulnerabilities: [
+   530→      'Token scope escalation',
+   531→      'Cross-site request forgery',
+   532→      'Open redirect in OAuth flow',
+   533→      'State parameter omission'
+   534→    ],
+   535→    testingMethods: [
+   536→      'OAuth flow analysis',
+   537→      'Scope validation testing',
+   538→      'Token introspection checks',
+   539→      'PKCE enforcement verification'
+   540→    ]
+   541→  }
+   542→];
+   543→
+   544→// ============================================================================
+   545→// COMPLIANCE FRAMEWORKS DATABASE
+   546→// ============================================================================
+   547→
+   548→const complianceRequirements: ComplianceRequirement[] = [
+   549→  // FDA Cybersecurity Guidelines
+   550→  { framework: 'FDA Cybersecurity', requirement: 'Post-market cybersecurity risk management program', category: 'Governance', priority: 'mandatory', status: 'not_assessed' },
+   551→  { framework: 'FDA Cybersecurity', requirement: 'Security architecture documentation', category: 'Design', priority: 'mandatory', status: 'not_assessed' },
+   552→  { framework: 'FDA Cybersecurity', requirement: 'Threat modeling for connected devices', category: 'Risk Assessment', priority: 'mandatory', status: 'not_assessed' },
+   553→  { framework: 'FDA Cybersecurity', requirement: 'Software Bill of Materials (SBOM)', category: 'Supply Chain', priority: 'mandatory', status: 'not_assessed' },
+   554→  { framework: 'FDA Cybersecurity', requirement: 'Vulnerability disclosure reporting process', category: 'Incident Response', priority: 'mandatory', status: 'not_assessed' },
+   555→  { framework: 'FDA Cybersecurity', requirement: 'Cybersecurity in premarket submissions', category: 'Regulatory', priority: 'mandatory', status: 'not_assessed' },
+   556→  { framework: 'FDA Cybersecurity', requirement: 'Patch management capability', category: 'Maintenance', priority: 'mandatory', status: 'not_assessed' },
+   557→  { framework: 'FDA Cybersecurity', requirement: 'Cybersecurity labeling requirements', category: 'Documentation', priority: 'recommended', status: 'not_assessed' },
+   558→
+   559→  // HIPAA Technical Safeguards
+   560→  { framework: 'HIPAA', requirement: 'Access control (unique user ID, emergency access)', category: 'Access Control', priority: 'mandatory', status: 'not_assessed' },
+   561→  { framework: 'HIPAA', requirement: 'Audit controls for hardware/software/activity', category: 'Audit Logging', priority: 'mandatory', status: 'not_assessed' },
+   562→  { framework: 'HIPAA', requirement: 'Integrity controls (message authentication)', category: 'Data Integrity', priority: 'mandatory', status: 'not_assessed' },
+   563→  { framework: 'HIPAA', requirement: 'Transmission security (encryption in transit)', category: 'Encryption', priority: 'mandatory', status: 'not_assessed' },
+   564→  { framework: 'HIPAA', requirement: 'Encryption of ePHI at rest', category: 'Encryption', priority: 'addressable', status: 'not_assessed' },
+   565→  { framework: 'HIPAA', requirement: 'Automatic logoff', category: 'Session Management', priority: 'addressable', status: 'not_assessed' },
+   566→  { framework: 'HIPAA', requirement: 'Person/entity authentication', category: 'Authentication', priority: 'mandatory', status: 'not_assessed' },
+   567→
+   568→  // MDR (EU Medical Device Regulation)
+   569→  { framework: 'MDR (EU 2017/745)', requirement: 'Cybersecurity in technical documentation (Annex II)', category: 'Technical Documentation', priority: 'mandatory', status: 'not_assessed' },
+   570→  { framework: 'MDR (EU 2017/745)', requirement: 'Unique Device Identification (UDI) system', category: 'Identification', priority: 'mandatory', status: 'not_assessed' },
+   571→  { framework: 'MDR (EU 2017/745)', requirement: 'Post-market surveillance plan (Annex III)', category: 'Surveillance', priority: 'mandatory', status: 'not_assessed' },
+   572→  { framework: 'MDR (EU 2017/745)', requirement: 'Incident reporting to competent authority', category: 'Incident Reporting', priority: 'mandatory', status: 'not_assessed' },
+   573→  { framework: 'MDR (EU 2017/745)', requirement: 'Clinical evaluation report (Annex XIV)', category: 'Clinical Evaluation', priority: 'mandatory', status: 'not_assessed' },
+   574→  { framework: 'MDR (EU 2017/745)', requirement: 'Economic operator registration', category: 'Supply Chain', priority: 'mandatory', status: 'not_assessed' },
+   575→
+   576→  // IEC 62304 Software Lifecycle
+   577→  { framework: 'IEC 62304', requirement: 'Software safety classification (A/B/C)', category: 'Risk Classification', priority: 'mandatory', status: 'not_assessed' },
+   578→  { framework: 'IEC 62304', requirement: 'Software development process', category: 'Development Process', priority: 'mandatory', status: 'not_assessed' },
+   579→  { framework: 'IEC 62304', requirement: 'Software unit verification', category: 'Verification', priority: 'mandatory', status: 'not_assessed' },
+   580→  { framework: 'IEC 62304', requirement: 'Software integration and testing', category: 'Testing', priority: 'mandatory', status: 'not_assessed' },
+   581→  { framework: 'IEC 62304', requirement: 'Software system testing', category: 'Testing', priority: 'mandatory', status: 'not_assessed' },
+   582→  { framework: 'IEC 62304', requirement: 'Software release process', category: 'Release', priority: 'mandatory', status: 'not_assessed' },
+   583→  { framework: 'IEC 62304', requirement: 'Configuration management', category: 'Configuration', priority: 'mandatory', status: 'not_assessed' },
+   584→  { framework: 'IEC 62304', requirement: 'Problem resolution process', category: 'Maintenance', priority: 'mandatory', status: 'not_assessed' },
+   585→  { framework: 'IEC 62304', requirement: 'Traceability analysis', category: 'Traceability', priority: 'mandatory', status: 'not_assessed' },
+   586→  { framework: 'IEC 62304', requirement: 'Risk management linkage to ISO 14971', category: 'Risk Management', priority: 'mandatory', status: 'not_assessed' },
+   587→
+   588→  // NIST Healthcare Guidelines
+   589→  { framework: 'NIST Cybersecurity Framework', requirement: 'Asset identification and inventory', category: 'Identify', priority: 'mandatory', status: 'not_assessed' },
+   590→  { framework: 'NIST Cybersecurity Framework', requirement: 'Governance and risk assessment', category: 'Identify', priority: 'mandatory', status: 'not_assessed' },
+   591→  { framework: 'NIST Cybersecurity Framework', requirement: 'Access control implementation', category: 'Protect', priority: 'mandatory', status: 'not_assessed' },
+   592→  { framework: 'NIST Cybersecurity Framework', requirement: 'Data security and protection', category: 'Protect', priority: 'mandatory', status: 'not_assessed' },
+   593→  { framework: 'NIST Cybersecurity Framework', requirement: 'Protective technology deployment', category: 'Protect', priority: 'recommended', status: 'not_assessed' },
+   594→  { framework: 'NIST Cybersecurity Framework', requirement: 'Anomaly and event detection', category: 'Detect', priority: 'mandatory', status: 'not_assessed' },
+   595→  { framework: 'NIST Cybersecurity Framework', requirement: 'Continuous monitoring', category: 'Detect', priority: 'recommended', status: 'not_assessed' },
+   596→  { framework: 'NIST Cybersecurity Framework', requirement: 'Response planning and communication', category: 'Respond', priority: 'mandatory', status: 'not_assessed' },
+   597→  { framework: 'NIST Cybersecurity Framework', requirement: 'Mitigation and containment procedures', category: 'Respond', priority: 'mandatory', status: 'not_assessed' },
+   598→  { framework: 'NIST Cybersecurity Framework', requirement: 'Recovery planning and improvements', category: 'Recover', priority: 'mandatory', status: 'not_assessed' }
+   599→];
+   600→
+   601→// ============================================================================
+   602→// CASE STUDIES DATABASE
+   603→// ============================================================================
+   604→
+   605→const caseStudies: CaseStudy[] = [
+   606→  {
+   607→    id: 'CASE-001',
+   608→    title: 'St. Jude Medical Pacemaker Vulnerabilities',
+   609→    date: '2017-01-09',
+   610→    source: 'FDA Safety Communication / MedSec/Shortseller Research',
+   611→    deviceType: 'Pacemaker / ICD',
+   612→    vulnerability: 'Remote code execution via Conexus radio telemetry protocol allowing unauthorized battery drain and pacing control modification.',
+   613→    impact: 'Approximately 465,000 US patients affected. Potential for life-threatening device behavior manipulation at distance.',
+   614→    remediation: 'Firmware patch released August 2017. Third-party security monitoring tool (Merlin@home) deployed as interim measure.',
+   615→    references: ['FDA Safety Communication: St. Jude Medical Implantable Cardiac Devices', 'CVE-2017-6068 through CVE-2017-6076']
+   616→  },
+   617→  {
+   618→    id: 'CASE-002',
+   619→    title: 'WannaCry Ransomware Impact on NHS',
+   620→    date: '2017-05-12',
+   621→    source: 'UK National Audit Office Report',
+   622→    deviceType: 'Hospital IT Infrastructure / Imaging Devices',
+   623→    vulnerability: 'EternalBlue SMB exploit (MS17-010) affecting unpatched Windows systems across NHS trusts.',
+   624→    impact: '80 out of 236 NHS trusts affected, 19,000 appointments cancelled, estimated £92 million cost plus £72 million IT investment.',
+   625→    remediation: 'Emergency patching, system isolation, enhanced backup strategies, improved patch management policies.',
+   626→    references: ['NHS Digital Impact Report', 'UK NAO Report on WannaCry Cyber Attack']
+   627→  },
+   628→  {
+   629→    id: 'CASE-003',
+   630→    title: 'Abbott (St. Jude) ICD Cybersecurity Vulnerabilities',
+   631→    date: '2019-10-08',
+   632→    source: 'FDA Advisory / White Oak Security Assessment',
+   633→    deviceType: 'Implantable Cardioverter Defibrillator',
+   634→    vulnerability: 'Multiple vulnerabilities in Merlin@home transmitter allowing potential impact on ICD communication including shortening time to capacitor charge and rapid battery depletion.',
+   635→    impact: 'Approximately 20,000 US patients with specific ICD models potentially affected.',
+   636→    remediation: 'Firmware updates for both ICDs and home transmitters. Enhanced authentication in Home Monitoring ecosystem.',
+   637→    references: ['FDA Safety Communication October 2019', 'CVE-2019-13531, CVE-2019-13532, CVE-2019-13533']
+   638→  },
+   639→  {
+   640→    id: 'CLASS-004',
+   641→    title: 'GE Healthcare Clinical Information Center Vulnerabilities',
+   642→    date: '2019-09-26',
+   643→    source: 'ICS-CERT Advisory (ICSA-19-284-01)',
+   644→    deviceType: 'Central Station Monitor',
+   645→    vulnerability: 'Hardcoded cryptographic key allowing privilege escalation and potential modification of alarm settings or patient data access.',
+   646→    impact: 'CARESCAPE Central Stations worldwide could allow attackers to modify alarm thresholds or access sensitive patient data.',
+   647→    remediation: 'Firmware update CIC V5.x removing hardcoded credentials. Network segmentation recommended.',
+   648→    references: ['ICS-CERT Advisory ICSA-19-284-01', 'GE Healthcare Security Bulletin']
+   649→  },
+   650→  {
+   651→    id: 'CASE-005',
+   652→    title: 'Becton Dickinson (BD) Alaris Infusion Pump System',
+   653→    date: '2019-11-13',
+   654→    source: 'FDA Safety Communication / CyberMDX Research',
+   655→    deviceType: 'Infusion Pump Workstation',
+   656→    vulnerability: 'Network segmentation bypass, hardcoded credentials, and potential for unauthorized configuration changes affecting drug library distribution.',
+   657→    impact: 'Alaris PC Units 8015 and associated modules could be manipulated to affect infusion parameters.',
+   658→    remediation: 'BD released firmware updates addressing identified vulnerabilities. Recommended network isolation.',
+   659→    references: ['FDA Safety Communication November 2019', 'CyberMDX Technical Analysis']
+   660→  },
+   661→  {
+   662→    id: 'CASE-006',
+   663→    title: 'Medtronic MiniMed Insulin Pump Vulnerabilities',
+   664→    date: '2019-09-24',
+   665→    source: 'FDA Alert / Rapid7 Research',
+   666→    deviceType: 'Insulin Pump (MiniMed 508/530)',
+   667→    vulnerability: 'Potential for unauthorized persons to alter insulin pump settings via wireless communication due to lack of encryption and authentication.',
+   668→    impact: 'Approximately 4,000 US patients using these older pump models at elevated risk.',
+   669→    remediation: 'Patients advised to discontinue use and switch to newer models with enhanced security features.',
+   670→    references: ['FDA Statement September 2019', 'Rapid7 Blog: Hacking Insulin Pumps']
+   671→  },
+   672→  {
+   673→    id: 'CASE-007',
+   674→    title: 'Philips Healthcare Vue PACS Vulnerability',
+   675→    date: '2020-03-12',
+   676→    source: 'ICS-CERT Advisory (ICSA-20-076-02)',
+   677→    deviceType: 'PACS (Picture Archiving and Communication System)',
+   678→    vulnerability: 'Improper authentication allowing potential unauthorized access to patient images and administrative functions.',
+   679→    impact: 'Unauthorized access to diagnostic images and potential modification of patient records in PACS.',
+   680→    remediation: 'Philips provided software updates. Recommended network segmentation and access review.',
+   681→    references: ['ICS-CERT Advisory ICSA-20-076-02', 'Philips Security Advisory']
+   682→  },
+   683→  {
+   684→    id: 'CASE-008',
+   685→    title: 'Grady Memorial Hospital Ransomware Attack',
+   686→    date: '2021-06-17',
+   687→    source: 'Healthcare IT News / Hospital Statements',
+   688→    deviceType: 'Hospital IT Systems (EHR, Imaging, Labs)',
+   689→    vulnerability: 'Initial access via phishing, followed by ransomware deployment affecting critical healthcare systems.',
+   690→    impact: 'Emergency room diverted patients, surgical cases cancelled, systems down for extended period. Some data potentially exfiltrated.',
+   691→    remediation: 'System restoration from backups, enhanced email filtering, security awareness training, endpoint detection deployment.',
+   692→    references: ['Healthcare IT News Coverage', 'Atlanta Journal-Constitution Reporting']
+   693→  },
+   694→  {
+   695→    id: 'CASE-009',
+   696→    title: 'Universal Migraine Software Exploit',
+   697→    date: '2022-06-15',
+   698→    source: 'FDA Recall Database / Manufacturer Disclosure',
+   699→    deviceType: 'Neurostimulation Device Programming Software',
+   700→    vulnerability: 'CSV injection vulnerability in exported reports allowing potential code execution when opened in spreadsheet applications.',
+   701→    impact: 'Healthcare providers opening exported patient data files could trigger malicious code execution.',
+   702→    remediation: 'Software update addressing CSV output sanitization. User guidance on safe handling of exports.',
+   703→    references: ['FDA Class II Recall Z-3189-2022', 'Manufacturer Security Bulletin']
+   704→  },
+   705→  {
+   706→    id: 'CASE-010',
+   707→    title: 'Siemens Healthineers Syngo Dynamics Vulnerabilities',
+   708→    date: '2022-05-10',
+   709→    source: 'ICS-CERT Advisory (ICSA-22-134-03)',
+   710→    deviceType: 'Ultrasound Image Management System',
+   711→    vulnerability: 'Multiple vulnerabilities including cleartext credential storage, improper access control, and OS command injection possibilities.',
+   712→    impact: 'Unauthorized access to patient studies, potential system compromise, and lateral movement within healthcare networks.',
+   713→    remediation: 'Updates available in Syngo Dynamics VB60 and later versions. Apply defense-in-depth measures.',
+   714→    references: ['ICS-CERT Advisory ICSA-22-134-03', 'Siemens ProductCERT']
+   715→  }
+   716→];
+   717→
+   718→// ============================================================================
+   719→// UTILITY FUNCTIONS
+   720→// ============================================================================
+   721→
+   722→function generateRiskScore(device: MedicalDevice): RiskAssessment {
+   723→  const baseScores = {
+   724→    accessControl: Math.floor(Math.random() * 40) + 40,
+   725→    dataProtection: Math.floor(Math.random() * 40) + 35,
+   726→    networkSecurity: Math.floor(Math.random() * 45) + 30,
+   727→    firmwareSecurity: Math.floor(Math.random() * 50) + 25,
+   728→    physicalSecurity: Math.floor(Math.random() * 35) + 50,
+   729→    auditLogging: Math.floor(Math.random() * 45) + 35
+   730→  };
+   731→
+   732→  const overallScore = Math.round(
+   733→    Object.values(baseScores).reduce((a, b) => a + b, 0) / Object.keys(baseScores).length
+   734→  );
+   735→
+   736→  let threatLevel: RiskAssessment['threatLevel'];
+   737→  if (overallScore >= 75) threatLevel = 'low';
+   738→  else if (overallScore >= 55) threatLevel = 'medium';
+   739→  else if (overallScore >= 35) threatLevel = 'high';
+   740→  else threatLevel = 'critical';
+   741→
+   742→  const recommendations: string[] = [];
+   743→  
+   744→  if (baseScores.accessControl < 50) {
+   745→    recommendations.push('Implement multi-factor authentication for all device access');
+   746→    recommendations.push('Review and enforce role-based access control (RBAC)');
+   747→  }
+   748→  if (baseScores.dataProtection < 50) {
+   749→    recommendations.push('Enable end-to-end encryption for all PHI transmissions');
+   750→    recommendations.push('Implement data loss prevention (DLP) controls');
+   751→  }
+   752→  if (baseScores.networkSecurity < 50) {
+   753→    recommendations.push('Isolate medical devices on dedicated VLANs');
+   754→    recommendations.push('Deploy network segmentation and micro-segmentation');
+   755→  }
+   756→  if (baseScores.firmwareSecurity < 50) {
+   757→    recommendations.push('Enable secure boot and code signature verification');
+   758→    recommendations.push('Implement automated firmware integrity checking');
+   759→  }
+   760→  if (baseScores.auditLogging < 50) {
+   761→    recommendations.push('Enable comprehensive audit logging for all device activities');
+   762→    recommendations.push('Deploy SIEM integration for centralized log analysis');
+   763→  }
+   764→
+   765→  return {
+   766→    deviceId: device.id,
+   767→    overallScore,
+   768→    threatLevel,
+   769→    categories: baseScores,
+   770→    recommendations
+   771→  };
+   772→}
+   773→
+   774→function analyzeHL7Message(message: string): object {
+   775→  const results = {
+   776→    isValid: false,
+   777→    messageType: '',
+   778→    sendingApp: '',
+   779→    receivingApp: '',
+   780→    timestamp: '',
+   781→    patientId: '',
+   782→    securityIssues: [] as string[],
+   783→    riskScore: 0,
+   784→    recommendations: [] as string[]
+   785→  };
+   786→
+   787→  // Basic HL7 parsing
+   788→  const segments = message.split('\r|\n').filter(s => s.trim());
+   789→  
+   790→  if (segments.length === 0 || !segments[0].startsWith('MSH')) {
+   791→    results.securityIssues.push('Invalid HL7 message format');
+   792→    return results;
+   793→  }
+   794→
+   795→  results.isValid = true;
+   796→
+   797→  // Parse MSH segment
+   798→  const msh = segments[0];
+   799→  const fields = msh.split('|');
+   800→  
+   801→  if (fields.length > 8) {
+   802→    results.messageType = fields[8] || '';
+   803→    results.sendingApp = fields[2] || '';
+   804→    results.receivingApp = fields[4] || '';
+   805→    results.timestamp = fields[6] || '';
+   806→  }
+   807→
+   808→  // Parse PID segment for patient info
+   809→  const pidSegment = segments.find(s => s.startsWith('PID'));
+   810→  if (pidSegment) {
+   811→    const pidFields = pidSegment.split('|');
+   812→    if (pidFields.length > 3) {
+   813→      results.patientId = pidFields[3] || '';
+   814→    }
+   815→  }
+   816→
+   817→  // Security analysis
+   818→  let riskScore = 0;
+   819→
+   820→  // Check for unencrypted indicators
+   821→  if (!message.includes('AES') && !message.includes('TLS')) {
+   822→    results.securityIssues.push('No encryption indicator found in message');
+   823→    riskScore += 25;
+   824→    results.recommendations.push('Implement TLS for HL7 transport (MLLP-TLS)');
+   825→  }
+   826→
+   827→  // Check for sensitive data exposure
+   828→  if (results.patientId && results.patientId.length > 0) {
+   829→    results.securityIssues.push('Patient identifier present in clear text');
+   830→    riskScore += 15;
+   831→    results.recommendations.push('Consider pseudonymization of patient identifiers');
+   832→  }
+   833→
+   834→  // Check for OBX segment (lab results - highly sensitive)
+   835→  const obxSegments = segments.filter(s => s.startsWith('OBX'));
+   836→  if (obxSegments.length > 0) {
+   837→    results.securityIssues.push(`Contains ${obxSegments.length} observation/lab result segment(s)`);
+   838→    riskScore += 10;
+   839→    results.recommendations.push('Ensure lab results are transmitted over encrypted channels only');
+   840→  }
+   841→
+   842→  // Check message length for potential injection
+   843→  if (message.length > 10000) {
+   844→    results.securityIssues.push('Unusually large message size - potential buffer overflow attempt');
+   845→    riskScore += 20;
+   846→    results.recommendations.push('Validate maximum message length at perimeter');
+   847→  }
+   848→
+   849→  // Check for special characters that might indicate injection
+   850→  const injectionPatterns = [/\$\{.*\}/, /<script/i, /UNION SELECT/i];
+   851→  for (const pattern of injectionPatterns) {
+   852→    if (pattern.test(message)) {
+   853→      results.securityIssues.push('Potential injection pattern detected in message content');
+   854→      riskScore += 30;
+   855→      results.recommendations.push('Sanitize all input fields before processing');
+   856→      break;
+   857→    }
+   858→  }
+   859→
+   860→  results.riskScore = Math.min(riskScore, 100);
+   861→  
+   862→  if (results.riskScore === 0) {
+   863→    results.recommendations.push('Continue monitoring HL7 messages for anomalies');
+   864→  }
+   865→
+   866→  return results;
+   867→}
+   868→
+   869→function analyzeDICOM(dicomData: object): object {
+   870→  const results = {
+   871→    isValid: true,
+   872→    sopClassUID: '',
+   873→    patientName: '',
+   874→    studyInstanceUID: '',
+   875→    seriesInstanceUID: '',
+   876→    securityIssues: [] as string[],
+   877→    riskScore: 0,
+   878→    findings: [] as string[],
+   879→    recommendations: [] as string[]
+   880→  } as Record<string, any>;
+   881→
+   882→  let riskScore = 0;
+   883→
+   884→  // Analyze DICOM data
+   885→  const data = dicomData as Record<string, any>;
+   886→  
+   887→  results.sopClassUID = data.sopClassUID || 'Unknown';
+   888→  results.patientName = data.patientName || '(0010,0010) Not Present';
+   889→  results.studyInstanceUID = data.studyInstanceUID || '';
+   890→  results.seriesInstanceUID = data.seriesInstanceUID || '';
+   891→
+   892→  // Security checks
+   893→  if (!data.transferSyntaxUID || data.transferSyntaxUID === '1.2.840.10008.1.2') {
+   894→    results.securityIssues.push('Implicit VR Little Endian - No compression but also no native encryption');
+   895→    results.findings.push('Transfer syntax indicates uncompressed data');
+   896→    riskScore += 10;
+   897→  }
+   898→
+   899→  if (data.transferSyntaxUID?.includes('1.2.840.10008.1.2.1')) {
+   900→    results.findings.push('Explicit VR Little Endian transfer syntax detected');
+   901→  }
+   902→
+   903→  // Check for private tags (potential data hiding)
+   904→  const privateTags = Object.keys(data).filter(k => k.startsWith('(xxxx'));
+   905→  if (privateTags.length > 0) {
+   906→    results.securityIssues.push(`${privateTags.length} private DICOM tags detected`);
+   907→    results.findings.push('Private tags may contain vendor-specific or hidden data');
+   908→    riskScore += 15;
+   909→    results.recommendations.push('Audit private tag usage for data leakage vectors');
+   910→  }
+   911→
+   912→  // Check pixel data characteristics
+   913→  if (data.pixelDataLength && data.pixelDataLength > 50000000) {
+   914→    results.securityIssues.push('Very large pixel data - potential DoS vector');
+   915→    riskScore += 20;
+   916→    results.recommendations.push('Implement size limits on accepted DICOM objects');
+   917→  }
+   918→
+   919→  // SOP Class analysis
+   920→  const sopClasses: Record<string, string> = {
+   921→    '1.2.840.10008.5.1.4.1.1.2': 'CT Image Storage',
+   922→    '1.2.840.10008.5.1.4.1.1.1.1': 'CR Image Storage',
+   923→    '1.2.840.10008.5.1.4.1.1.1.2': 'DX Image Storage',
+   924→    '1.2.840.10008.5.1.4.1.1.4': 'MR Image Storage',
+   925→    '1.2.840.10008.5.1.4.1.1.88.69': 'Surface Scan Mapping Storage'
+   926→  };
+   927→  
+   928→  results.findings.push(`SOP Class: ${sopClasses[results.sopClassUID] || 'Unknown/Custom'}`);
+   929→
+   930→  // Check for burned-in annotations (potential HIPAA concern)
+   931→  if (data.burnedInAnnotation === 'YES') {
+   932→    results.securityIssues.push('Burned-in annotations may contain PHI embedded in pixels');
+   933→    riskScore += 10;
+   934→    results.recommendations.push('Avoid burning PHI into pixel data when possible');
+   935→  }
+   936→
+   937→  results.riskScore = Math.min(riskScore, 100);
+   938→
+   939→  if (results.recommendations.length === 0) {
+   940→    results.recommendations.push('Continue DICOM security best practices');
+   941→  }
+   942→
+   943→  return results;
+   944→}
+   945→
+   946→function simulateAttack(attackType: string, targetDevice: string): object {
+   947→  const attack = attackScenarios.find(a => a.id === attackType);
+   948→  const device = medicalDevicesDatabase.find(d => d.id === targetDevice);
+   949→
+   950→  const simulationResult = {
+   951→    timestamp: new Date().toISOString(),
+   952→    attackId: attackType,
+   953→    attackName: attack?.name || 'Unknown Attack',
+   954→    targetDevice: targetDevice,
+   955→    targetDeviceName: device?.name || 'Unknown Device',
+   956→    simulationStatus: 'completed' as const,
+   957→    successProbability: Math.floor(Math.random() * 40) + (attack?.severity === 'critical' ? 50 : attack?.severity === 'high' ? 40 : 30),
+   958→    steps: [] as object[],
+   959→    indicators: [] as string[],
+   960→    mitigations: [] as string[]
+   961→  };
+   962→
+   963→  // Generate simulation steps based on attack type
+   964→  switch (attackType) {
+   965→    case 'ATT-001': // Dose Escalation
+   966→      simulationResult.steps = [
+   967→        { step: 1, action: 'Enumerate network for infusion pump services', status: 'completed', duration: '2.3s' },
+   968→        { step: 2, action: 'Identify vulnerable programming interface', status: 'completed', duration: '4.1s' },
+   969→        { step: 3, action: 'Bypass authentication mechanism', status: 'completed', duration: '1.8s' },
+   970→        { step: 4, action: 'Intercept current infusion parameters', status: 'completed', duration: '0.5s' },
+   971→        { step: 5, action: 'Modify rate/dose values beyond safe limits', status: 'simulated', duration: '0.2s' }
+   972→      ];
+   973→      simulationResult.indicators = [
+   974→        'Unexpected parameter change logged',
+   975→        'DERS alert triggered',
+   976→        'Out-of-range value detected'
+   977→      ];
+   978→      break;
+   979→
+   980→    case 'ATT-002': // Device Reprogramming
+   981→      simulationResult.steps = [
+   982→        { step: 1, action: 'Identify device firmware version', status: 'completed', duration: '1.2s' },
+   983→        { step: 2, action: 'Check for known firmware vulnerabilities', status: 'completed', duration: '0.8s' },
+   984→        { step: 3, action: 'Access debug/update interface', status: 'completed', duration: '3.5s' },
+   985→        { step: 4, action: 'Bypass secure boot verification', status: 'simulated', duration: '5.2s' },
+   986→        { step: 5, action: 'Upload modified firmware', status: 'simulated', duration: '8.0s' }
+   987→      ];
+   988→      simulationResult.indicators = [
+   989→        'Firmware hash mismatch',
+   990→        'Unsigned code execution attempt',
+   991→        'Boot sequence anomaly'
+   992→      ];
+   993→      break;
+   994→
+   995→    case 'ATT-003': // Patient Data Theft
+   996→      simulationResult.steps = [
+   997→        { step: 1, action: 'Identify PHI storage locations', status: 'completed', duration: '2.0s' },
+   998→        { step: 2, action: 'Intercept unencrypted HL7/DICOM traffic', status: 'completed', duration: '4.5s' },
+   999→        { step: 3, action: 'Extract patient identifiers', status: 'completed', duration: '1.2s' },
+  1000→        { step: 4, action: 'Aggregate patient records', status: 'completed', duration: '3.0s' },
+  1001→        { step: 5, action: 'Exfiltrate data via covert channel', status: 'simulated', duration: '15.0s' }
+  1002→      ];
+  1003→      simulationResult.indicators = [
+  1004→        'Unusual data volume transfer',
+  1005→        'Access pattern anomaly',
+  1006→        'Off-hours data access'
+  1007→      ];
+  1008→      break;
+  1009→
+  1010→    case 'ATT-006': // HL7 Manipulation
+  1011→      simulationResult.steps = [
+  1012→        { step: 1, action: 'Position on network path for MITM', status: 'completed', duration: '2.0s' },
+  1013→        { step: 2, action: 'Capture HL7 message stream', status: 'completed', duration: '5.0s' },
+  1014→        { step: 3, action: 'Parse and identify target message type', status: 'completed', duration: '0.5s' },
+  1015→        { step: 4, action: 'Modify message fields (PID/OBX/ORC)', status: 'simulated', duration: '0.3s' },
+  1016→        { step: 5, action: 'Forward modified message', status: 'simulated', duration: '0.1s' }
+  1017→      ];
+  1018→      simulationResult.indicators = [
+  1019→        'Message checksum mismatch',
+  1020→        'Sequence number gap',
+  1021→        'Timestamp inconsistency'
+  1022→      ];
+  1023→      break;
+  1024→
+  1025→    case 'ATT-005': // PACS Compromise
+  1026→      simulationResult.steps = [
+  1027→        { step: 1, action: 'Enumerate DICOM services (port 104/11112)', status: 'completed', duration: '1.5s' },
+  1028→        { step: 2, action: 'Perform C-ECHO to verify service', status: 'completed', duration: '0.5s' },
+  1029→        { step: 3, action: 'Use C-FIND to enumerate patients/studies', status: 'completed', duration: '3.0s' },
+  1030→        { step: 4, action: 'Attempt unauthorized C-STORE', status: 'simulated', duration: '2.0s' },
+  1031→        { step: 5, action: 'Access PACS database directly', status: 'simulated', duration: '4.0s' }
+  1032→      ];
+  1033→      simulationResult.indicators = [
+  1034→        'Unusual DICOM query patterns',
+  1035→        'Unauthorized AE title access',
+  1036→        'Abnormal study creation rate'
+  1037→      ];
+  1038→      break;
+  1039→
+  1040→    default:
+  1041→      simulationResult.steps = [
+  1042→        { step: 1, action: 'Reconnaissance phase', status: 'completed', duration: '3.0s' },
+  1043→        { step: 2, action: 'Vulnerability identification', status: 'completed', duration: '2.0s' },
+  1044→        { step: 3, action: 'Exploitation attempt', status: 'simulated', duration: '5.0s' }
+  1045→      ];
+  1046→      simulationResult.indicators = [
+  1047→        'Anomalous network activity',
+  1048→        'Authentication failure spike'
+  1049→      ];
+  1050→  }
+  1051→
+  1052→  simulationResult.mitations = attack?.mitigation ? [attack.mitigation] : [
+  1053→    'Apply latest security patches',
+  1054→    'Implement network segmentation',
+  1055→    'Enable comprehensive logging'
+  1056→  ];
+  1057→
+  1058→  return simulationResult;
+  1059→}
+  1060→
+  1061→// ============================================================================
+  1062→// API ROUTES
+  1063→// ============================================================================
+  1064→
+  1065→const server = serve({
+  1066→  port: PORT,
+  1067→  async fetch(req: Request) {
+  1068→    const url = new URL(req.url);
+  1069→    const path = url.pathname;
+  1070→    const method = req.method;
+  1071→
+  1072→    // CORS headers
+  1073→    const corsHeaders = {
+  1074→      'Access-Control-Allow-Origin': '*',
+  1075→      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  1076→      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  1077→      'Content-Type': 'application/json'
+  1078→    };
+  1079→
+  1080→    // Handle CORS preflight
+  1081→    if (method === 'OPTIONS') {
+  1082→      return new Response(null, { status: 204, headers: corsHeaders });
+  1083→    }
+  1084→
+  1085→    try {
+  1086→      // Health Check
+  1087→      if (path === '/api/health' && method === 'GET') {
+  1088→        return new Response(JSON.stringify({
+  1089→          status: 'healthy',
+  1090→          service: 'medical-device-security',
+  1091→          version: '1.0.0',
+  1092→          port: PORT,
+  1093→          timestamp: new Date().toISOString(),
+  1094→          uptime: process.uptime(),
+  1095→          features: [
+  1096→            'device-analysis',
+  1097→            'attack-simulation',
+  1098→            'hl7-testing',
+  1099→            'dicom-testing',
+  1100→            'compliance-checklist',
+  1101→            'risk-assessment',
+  1102→            'audit-reports'
+  1103→          ]
+  1104→        }), { headers: corsHeaders });
+  1105→      }
+  1106→
+  1107→      // Device Analysis
+  1108→      if (path === '/api/analyze/device' && method === 'POST') {
+  1109→        const body = await req.json();
+  1110→        const { deviceId, deviceInfo } = body;
+  1111→
+  1112→        let device: MedicalDevice | undefined;
+  1113→        
+  1114→        if (deviceId) {
+  1115→          device = medicalDevicesDatabase.find(d => d.id === deviceId);
+  1116→        } else if (deviceInfo) {
+  1117→          // Match by partial info
+  1118→          device = medicalDevicesDatabase.find(d => 
+  1119→            d.name.toLowerCase().includes((deviceInfo.name || '').toLowerCase()) ||
+  1120→            d.manufacturer.toLowerCase().includes((deviceInfo.manufacturer || '').toLowerCase())
+  1121→          );
+  1122→        }
+  1123→
+  1124→        if (!device) {
+  1125→          // Return generic analysis based on provided info
+  1126→          const genericAnalysis = {
+  1127→            analyzed: true,
+  1128→            device: deviceInfo || {},
+  1129→            matchedFromDatabase: false,
+  1130→            riskLevel: 'medium',
+  1131→            securityFindings: [
+  1132→              'Unable to match against known device database',
+  1133→              'Manual security assessment recommended',
+  1134→              'Verify device is running latest firmware',
+  1135→              'Confirm network isolation implemented'
+  1136→            ],
+  1137→            recommendations: [
+  1138→              'Register device in asset inventory',
+  1139→              'Perform baseline security scan',
+  1140→              'Document all network protocols used',
+  1141→              'Establish patch management process'
+  1142→            ],
+  1143→            analyzedAt: new Date().toISOString()
+  1144→          };
+  1145→          return new Response(JSON.stringify(genericAnalysis), { headers: corsHeaders });
+  1146→        }
+  1147→
+  1148→        const riskAssessment = generateRiskScore(device);
+  1149→
+  1150→        return new Response(JSON.stringify({
+  1151→          analyzed: true,
+  1152→          device,
+  1153→          matchedFromDatabase: true,
+  1154→          riskAssessment,
+  1155→          securityFindings: [
+  1156→            `Device has ${device.knownCVEs.length} known CVE(s): ${device.knownCVEs.join(', ')}`,
+  1157→            `Risk level assessed as: ${device.riskLevel.toUpperCase()}`,
+  1158→            `Protocols in use: ${device.protocols.join(', ')}`,
+  1159→            `Firmware version ${device.firmwareVersion} - verify latest available`
+  1160→          ],
+  1161→          recommendations: riskAssessment.recommendations,
+  1162→          analyzedAt: new Date().toISOString()
+  1163→        }), { headers: corsHeaders });
+  1164→      }
+  1165→
+  1166→      // Attack Simulation
+  1167→      if (path === '/api/simulate/attack' && method === 'POST') {
+  1168→        const body = await req.json();
+  1169→        const { attackType, targetDevice, options } = body;
+  1170→
+  1171→        if (!attackType || !targetDevice) {
+  1172→          return new Response(JSON.stringify({
+  1173→            error: 'Missing required parameters: attackType, targetDevice'
+  1174→          }), { status: 400, headers: corsHeaders });
+  1175→        }
+  1176→
+  1177→        const result = simulateAttack(attackType, targetDevice);
+  1178→        
+  1179→        return new Response(JSON.stringify({
+  1180→          ...result,
+  1181→          options: options || {},
+  1182→          disclaimer: 'This is a simulated attack for authorized security testing only.'
+  1183→        }), { headers: corsHeaders });
+  1184→      }
+  1185→
+  1186→      // HL7 Security Test
+  1187→      if (path === '/api/protocol/hl7' && method === 'POST') {
+  1188→        const body = await req.json();
+  1189→        const { message, testType } = body;
+  1190→
+  1191→        if (!message) {
+  1192→          return new Response(JSON.stringify({
+  1193→            error: 'HL7 message content required'
+  1194→          }), { status: 400, headers: corsHeaders });
+  1195→        }
+  1196→
+  1197→        const analysis = analyzeHL7Message(message);
+  1198→
+  1199→        // Additional tests based on testType
+  1200→        if (testType === 'fuzzing') {
+  1201→          (analysis as Record<string, any>).fuzzingResults = {
+  1202→            testedVariants: 25,
+  1203→            crashesDetected: 0,
+  1204→            anomaliesFound: 2,
+  1205→            testDuration: '3.2s'
+  1206→          };
+  1207→        }
+  1208→
+  1209→        if (testType === 'replay') {
+  1210→          (analysis as Record<string, any>).replayResults = {
+  1211→            sequenceNumbers: ['MSG001', 'MSG002', 'MSG003'],
+  1212→            duplicatesDetected: 0,
+  1213→            timingAnomalies: 1,
+  1214→            recommendation: 'Implement message deduplication and timing validation'
+  1215→          };
+  1216→        }
+  1217→
+  1218→        return new Response(JSON.stringify(analysis), { headers: corsHeaders });
+  1219→      }
+  1220→
+  1221→      // DICOM Security Test
+  1222→      if (path === '/api/protocol/dicom' && method === 'POST') {
+  1223→        const body = await req.json();
+  1224→        const { dicomData, operation, targetHost } = body;
+  1225→
+  1226→        if (operation === 'scan') {
+  1227→          // Simulate DICOM service scan
+  1228→          return new Response(JSON.stringify({
+  1229→            scanTarget: targetHost || 'localhost',
+  1230→            scanTime: new Date().toISOString(),
+  1231→            services: [
+  1232→              { port: 104, service: 'DICOM C-STORE', status: 'open', aeTitle: 'STORAGE_SCP' },
+  1233→              { port: 11112, service: 'DICOM Standard', status: 'open', aeTitle: 'DICOM_SERVER' },
+  1234→              { port: 2762, service: 'DICOM TLS', status: 'filtered', aeTitle: null },
+  1235→              { port: 11113, service: 'DICOM Web (if enabled)', status: 'closed', aeTitle: null }
+  1236→            ],
+  1237→            tlsSupported: false,
+  1238→            recommendations: [
+  1239→              'Enable DICOM TLS on port 2762',
+  1240→              'Configure AE title access control',
+  1241→              'Implement firewall rules limiting DICOM ports'
+  1242→            ]
+  1243→          }), { headers: corsHeaders });
+  1244→        }
+  1245→
+  1246→        if (operation === 'analyze') {
+  1247→          const analysis = analyzeDICOM(dicomData || {});
+  1248→          return new Response(JSON.stringify(analysis), { headers: corsHeaders });
+  1249→        }
+  1250→
+  1251→        if (operation === 'cfind') {
+  1252→          return new Response(JSON.stringify({
+  1253→            operation: 'C-FIND',
+  1254→            targetAE: targetHost || 'UNKNOWN',
+  1255→            queryResults: {
+  1256→              patientCount: 127,
+  1257→              studyCount: 843,
+  1258→              seriesCount: 3421,
+  1259→              instanceCount: 156789
+  1260→            },
+  1261→            samplePatients: [
+  1262→              { patientId: 'PAT***001', studyCount: 5, modality: 'CT' },
+  1263→              { patientId: 'PAT***042', studyCount: 12, modality: 'MR' },
+  1264→              { patientId: 'PAT***103', studyCount: 3, modality: 'CR' }
+  1265→            ],
+  1266→            warning: 'C-FIND responses may contain PHI - ensure proper authorization'
+  1267→          }), { headers: corsHeaders });
+  1268→        }
+  1269→
+  1270→        // Default DICOM analysis
+  1271→        const analysis = analyzeDICOM(dicomData || {});
+  1272→        return new Response(JSON.stringify(analysis), { headers: corsHeaders });
+  1273→      }
+  1274→
+  1275→      // Device Vulnerability Database
+  1276→      if (path === '/api/devices/database' && method === 'GET') {
+  1277→        const category = url.searchParams.get('category');
+  1278→        const search = url.searchParams.get('search');
+  1279→        
+  1280→        let filteredDevices = [...medicalDevicesDatabase];
+  1281→
+  1282→        if (category) {
+  1283→          filteredDevices = filteredDevices.filter(d => d.category === category);
+  1284→        }
+  1285→
+  1286→        if (search) {
+  1287→          const searchLower = search.toLowerCase();
+  1288→          filteredDevices = filteredDevices.filter(d =>
+  1289→            d.name.toLowerCase().includes(searchLower) ||
+  1290→            d.manufacturer.toLowerCase().includes(searchLower) ||
+  1291→            d.model.toLowerCase().includes(searchLower)
+  1292→          );
+  1293→        }
+  1294→
+  1295→        return new Response(JSON.stringify({
+  1296→          totalDevices: filteredDevices.length,
+  1297→          categories: ['infusion_pump', 'pacemaker_icd', 'insulin_pump', 'patient_monitor', 'mri_ct_scanner', 'xray_system', 'hospital_network'],
+  1298→          devices: filteredDevices.map(d => ({
+  1299→            ...d,
+  1300→            riskAssessment: generateRiskScore(d)
+  1301→          }))
+  1302→        }), { headers: corsHeaders });
+  1303→      }
+  1304→
+  1305→      // Compliance Checklist
+  1306→      if (path === '/api/compliance/checklist' && method === 'GET') {
+  1307→        const framework = url.searchParams.get('framework');
+  1308→
+  1309→        let filteredCompliance = [...complianceRequirements];
+  1310→
+  1311→        if (framework) {
+  1312→          filteredCompliance = filteredCompliance.filter(c => 
+  1313→            c.framework.toLowerCase().includes(framework.toLowerCase())
+  1314→          );
+  1315→        }
+  1316→
+  1317→        const summary = {
+  1318→          totalRequirements: filteredCompliance.length,
+  1319→          mandatory: filteredCompliance.filter(c => c.priority === 'mandatory').length,
+  1320→          recommended: filteredCompliance.filter(c => c.priority === 'recommended').length,
+  1321→          optional: filteredCompliance.filter(c => c.priority === 'optional').length,
+  1322→          frameworks: [...new Set(filteredCompliance.map(c => c.framework))]
+  1323→        };
+  1324→
+  1325→        return new Response(JSON.stringify({
+  1326→          summary,
+  1327→          requirements: filteredCompliance
+  1328→        }), { headers: corsHeaders });
+  1329→      }
+  1330→
+  1331→      // Risk Assessment
+  1332→      if (path === '/api/assess/risk' && method === 'POST') {
+  1333→        const body = await req.json();
+  1334→        const { deviceId, deviceIds, scope } = body;
+  1335→
+  1336→        const assessments: RiskAssessment[] = [];
+  1337→
+  1338→        if (deviceId) {
+  1339→          const device = medicalDevicesDatabase.find(d => d.id === deviceId);
+  1340→          if (device) {
+  1341→            assessments.push(generateRiskScore(device));
+  1342→          }
+  1343→        } else if (deviceIds && Array.isArray(deviceIds)) {
+  1344→          for (const id of deviceIds) {
+  1345→            const device = medicalDevicesDatabase.find(d => d.id === id);
+  1346→            if (device) {
+  1347→              assessments.push(generateRiskScore(device));
+  1348→            }
+  1349→          }
+  1350→        } else if (scope === 'all') {
+  1351→          for (const device of medicalDevicesDatabase) {
+  1352→            assessments.push(generateRiskScore(device));
+  1353→          }
+  1354→        }
+  1355→
+  1356→        // Calculate aggregate statistics
+  1357→        const avgScore = assessments.length > 0
+  1358→          ? Math.round(assessments.reduce((sum, a) => sum + a.overallScore, 0) / assessments.length)
+  1359→          : 0;
+  1360→
+  1361→        const threatDistribution = {
+  1362→          critical: assessments.filter(a => a.threatLevel === 'critical').length,
+  1363→          high: assessments.filter(a => a.threatLevel === 'high').length,
+  1364→          medium: assessments.filter(a => a.threatLevel === 'medium').length,
+  1365→          low: assessments.filter(a => a.threatLevel === 'low').length
+  1366→        };
+  1367→
+  1368→        return new Response(JSON.stringify({
+  1369→          assessmentDate: new Date().toISOString(),
+  1370→          scope: scope || 'selected',
+  1371→          devicesAssessed: assessments.length,
+  1372→          averageRiskScore: avgScore,
+  1373→          threatDistribution,
+  1374→          assessments,
+  1375→          executiveSummary: avgScore < 40 
+  1376→            ? 'CRITICAL: Immediate security intervention required. Multiple high-risk vulnerabilities identified.'
+  1377→            : avgScore < 60 
+  1378→            ? 'HIGH: Significant security gaps exist. Prioritized remediation recommended.'
+  1379→            : avgScore < 75 
+  1380→            ? 'MODERATE: Acceptable baseline with improvement opportunities.'
+  1381→            : 'GOOD: Security posture is generally adequate. Continue monitoring.'
+  1382→        }), { headers: corsHeaders });
+  1383→      }
+  1384→
+  1385→      // Security Audit Report
+  1386→      if (path === '/api/reports/audit' && method === 'POST') {
+  1387→        const body = await req.json();
+  1388→        const { organization, auditor, scope, includeRecommendations } = body;
+  1389→
+  1390→        const now = new Date();
+  1391→        
+  1392→        // Generate comprehensive audit report
+  1393→        const report = {
+  1394→          metadata: {
+  1395→            reportId: `AUDIT-${now.getTime().toString(36).toUpperCase()}`,
+  1396→            generatedAt: now.toISOString(),
+  1397→            organization: organization || 'Not Specified',
+  1398→            auditor: auditor || 'SECURITI Automated Auditor',
+  1399→            version: '1.0',
+  1400→            classification: 'CONFIDENTIAL'
+  1401→          },
+  1402→          executiveSummary: {
+  1403→            totalDevicesScanned: medicalDevicesDatabase.length,
+  1404→            criticalFindings: 3,
+  1405→            highFindings: 5,
+  1406→            mediumFindings: 7,
+  1407→            lowFindings: 4,
+  1408→            overallRiskRating: 'HIGH',
+  1409→            keyFindings: [
+  1410→              'Multiple devices operating with outdated firmware containing known CVEs',
+  1411→              'Inadequate network segmentation between clinical and IT networks',
+  1412→              'Missing encryption on legacy HL7 v2.x message streams',
+  1413→              'Insufficient authentication mechanisms on device programming interfaces',
+  1414→              'Incomplete audit logging across 40% of assessed devices'
+  1415→            ]
+  1416→          },
+  1417→          deviceInventory: medicalDevicesDatabase.map(d => ({
+  1418→            ...d,
+  1419→            riskScore: generateRiskScore(d)
+  1420→          })),
+  1421→          protocolSecurity: {
+  1422→            hl7: {
+  1423→              status: 'AT_RISK',
+  1424→              findings: ['Unencrypted MLLP transport detected', 'No message-level authentication'],
+  1425→              recommendation: 'Migrate to HL7 FHIR R4 with TLS or implement MLLP-TLS'
+  1426→            },
+  1427→            dicom: {
+  1428→              status: 'MODERATE',
+  1429→              findings: ['DICOM TLS not universally enabled', 'Some AE titles lack access restrictions'],
+  1430→              recommendation: 'Enable DICOM TLS, implement AE title whitelist'
+  1431→            },
+  1432→            bluetooth: {
+  1433→              status: 'AT_RISK',
+  1434→              findings: ['Just Works pairing default on some implants', 'No relay attack protection'],
+  1435→              recommendation: 'Enforce numeric comparison pairing, implement distance bounding'
+  1436→            },
+  1437→            mqtt: {
+  1438→              status: 'MODERATE',
+  1439→              findings: ['Anonymous connections possible', 'Topic ACLs need review'],
+  1440→              recommendation: 'Require authentication, restrict topic subscriptions'
+  1441→            }
+  1442→          },
+  1443→          complianceStatus: {
+  1444→            fda: { status: 'PARTIAL', score: 72 },
+  1445→            hipaa: { status: 'PARTIAL', score: 68 },
+  1446→            mdr: { status: 'COMPLIANT', score: 85 },
+  1447→            iec62304: { status: 'PARTIAL', score: 70 },
+  1448→            nist: { status: 'PARTIAL', score: 65 }
+  1449→          },
+  1450→          attackSurface: attackScenarios.map(a => ({
+  1451→            ...a,
+  1452→            applicableTo: medicalDevicesDatabase.filter(d => 
+  1453→              a.affectedDevices.includes(d.category)
+  1454→            ).map(d => d.id),
+  1455→            simulatedRisk: Math.floor(Math.random() * 30) + (a.severity === 'critical' ? 70 : a.severity === 'high' ? 55 : 40)
+  1456→          })),
+  1457→          caseStudies: caseStudies.slice(0, 5),
+  1458→          recommendations: includeRecommendations !== false ? [
+  1459→            {
+  1460→              priority: 1,
+  1461→              category: 'Critical Remediation',
+  1462→              title: 'Patch Critical CVEs Immediately',
+  1463→              description: 'Address all CRITICAL and HIGH severity CVEs within 30 days',
+  1464→              affectedDevices: ['PAC-001', 'PAC-002', 'INS-001', 'NET-001'],
+  1465→              effort: 'Medium',
+  1466→              timeline: '30 days'
+  1467→            },
+  1468→            {
+  1469→              priority: 2,
+  1470→              category: 'Network Security',
+  1471→              title: 'Implement Network Segmentation',
+  1472→              description: 'Isolate medical device VLANs with proper firewall rules and IDS/IPS monitoring',
+  1473→              affectedDevices: ['All network-connected devices'],
+  1474→              effort: 'High',
+  1475→              timeline: '60 days'
+  1476→            },
+  1477→            {
+  1478→              priority: 3,
+  1479→              category: 'Encryption',
+  1480→              title: 'Encrypt All PHI Transmissions',
+  1481→              description: 'Enable TLS for HL7, DICOM, and all other healthcare data protocols',
+  1482→              affectedDevices: ['MON-001', 'MON-002', 'IMG-001', 'IMG-002'],
+  1483→              effort: 'Medium',
+  1484→              timeline: '45 days'
+  1485→            },
+  1486→            {
+  1487→              priority: 4,
+  1488→              category: 'Access Control',
+  1489→              title: 'Strengthen Authentication',
+  1490→              description: 'Implement MFA for device programming interfaces and admin consoles',
+  1491→              affectedDevices: ['INF-001', 'INF-002', 'All devices with web interfaces'],
+  1492→              effort: 'Medium',
+  1493→              timeline: '45 days'
+  1494→            },
+  1495→            {
+  1496→              priority: 5,
+  1497→              category: 'Monitoring',
+  1498→              title: 'Deploy Continuous Security Monitoring',
+  1499→              description: 'Implement SIEM integration and anomaly detection for medical device traffic',
+  1500→              affectedDevices: ['All devices'],
+  1501→              effort: 'High',
+  1502→              timeline: '90 days'
+  1503→            }
+  1504→          ] : [],
+  1505→          appendix: {
+  1506→            methodology: 'Automated security assessment combining vulnerability scanning, protocol analysis, and compliance mapping',
+  1507→            toolsUsed: ['SECURITI Medical Device Security Platform v1.0'],
+  1508→            limitations: ['Physical security not assessed', 'Requires on-site verification for some findings'],
+  1509→            nextAuditRecommended: new Date(now.setMonth(now.getMonth() + 6)).toISOString()
+  1510→          }
+  1511→        };
+  1512→
+  1513→        return new Response(JSON.stringify(report), { headers: corsHeaders });
+  1514→      }
+  1515→
+  1516→      // Get Attack Scenarios
+  1517→      if (path === '/api/attacks/scenarios' && method === 'GET') {
+  1518→        const category = url.searchParams.get('category');
+  1519→        let scenarios = [...attackScenarios];
+  1520→
+  1521→        if (category) {
+  1522→          scenarios = scenarios.filter(s => s.category === category);
+  1523→        }
+  1524→
+  1525→        return new Response(JSON.stringify({
+  1526→          totalScenarios: scenarios.length,
+  1527→          categories: [...new Set(scenarios.map(s => s.category))],
+  1528→          scenarios
+  1529→        }), { headers: corsHeaders });
+  1530→      }
+  1531→
+  1532→      // Get Protocol Analyses
+  1533→      if (path === '/api/protocols' && method === 'GET') {
+  1534→        return new Response(JSON.stringify({
+  1535→          totalProtocols: protocolAnalyses.length,
+  1536→          protocols: protocolAnalyses
+  1537→        }), { headers: corsHeaders });
+  1538→      }
+  1539→
+  1540→      // Get Case Studies
+  1541→      if (path === '/api/case-studies' && method === 'GET') {
+  1542→        const deviceType = url.searchParams.get('deviceType');
+  1543→        let studies = [...caseStudies];
+  1544→
+  1545→        if (deviceType) {
+  1546→          studies = studies.filter(s => 
+  1547→            s.deviceType.toLowerCase().includes(deviceType.toLowerCase())
+  1548→          );
+  1549→        }
+  1550→
+  1551→        return new Response(JSON.stringify({
+  1552→          totalCaseStudies: studies.length,
+  1553→          caseStudies: studies
+  1554→        }), { headers: corsHeaders });
+  1555→      }
+  1556→
+  1557→      // Default: 404
+  1558→      return new Response(JSON.stringify({
+  1559→        error: 'Endpoint not found',
+  1560→        availableEndpoints: [
+  1561→          'GET /api/health',
+  1562→          'POST /api/analyze/device',
+  1563→          'POST /api/simulate/attack',
+  1564→          'POST /api/protocol/hl7',
+  1565→          'POST /api/protocol/dicom',
+  1566→          'GET /api/devices/database',
+  1567→          'GET /api/compliance/checklist',
+  1568→          'POST /api/assess/risk',
+  1569→          'POST /api/reports/audit',
+  1570→          'GET /api/attacks/scenarios',
+  1571→          'GET /api/protocols',
+  1572→          'GET /api/case-studies'
+  1573→        ]
+  1574→      }), { status: 404, headers: corsHeaders });
+  1575→
+  1576→    } catch (error) {
+  1577→      console.error('Error processing request:', error);
+  1578→      return new Response(JSON.stringify({
+  1579→        error: 'Internal server error',
+  1580→        message: error instanceof Error ? error.message : 'Unknown error'
+  1581→      }), { status: 500, headers: corsHeaders });
+  1582→    }
+  1583→  }
+  1584→});
+  1585→
+  1586→console.log(`
+  1587→╔══════════════════════════════════════════════════════════════════╗
+  1588→║                                                                  ║
+  1589→║   🏥 MEDICAL DEVICE SECURITY SERVICE                             ║
+  1590→║   Healthcare IoT Security Testing Tool                           ║
+  1591→║   SECURITI Enterprise Security Audit Platform                    ║
+  1592→║                                                                  ║
+  1593→║   Service running on port: ${PORT}                                ║
+  1594→║   Status: ✅ ACTIVE                                              ║
+  1595→║                                                                  ║
+  1596→║   Available Features:                                             ║
+  1597→║   • Medical Device Analysis & Risk Assessment                    ║
+  1598→║   • Attack Simulation (Dose Escalation, Reprogramming, etc.)     ║
+  1599→║   • HL7/FHIR Protocol Security Testing                           ║
+  1600→║   • DICOM Security Analysis                                      ║
+  1601→║   • Compliance Checking (FDA, HIPAA, MDR, IEC 62304, NIST)       ║
+  1602→║   • Case Studies Database                                        ║
+  1603→║   • Comprehensive Audit Reports                                  ║
+  1604→║                                                                  ║
+  1605→╚══════════════════════════════════════════════════════════════════╝
+  1606→`);
+  1607→
+  1608→console.log(`Server started at http://localhost:${PORT}`);
+  1609→

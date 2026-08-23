@@ -1,0 +1,2002 @@
+     1→/**
+     2→ * Incident Response Hub - Automated Incident Response Platform
+     3→ * Port: 3185
+     4→ * Features: Playbooks, Evidence Management, Workflow Automation
+     5→ */
+     6→
+     7→import { serve } from "bun";
+     8→
+     9→const PORT = 3185;
+    10→
+    11→// ===== TYPES =====
+    12→interface Incident {
+    13→  id: string;
+    14→  title: string;
+    15→  description: string;
+    16→  type: IncidentType;
+    17→  severity: Severity;
+    18→  status: Status;
+    19→  priority: Priority;
+    20→  assignedTo: string | null;
+    21→  assigneeName?: string;
+    22→  source: string;
+    23→  phase: NISTPhase;
+    24→  createdAt: string;
+    25→  updatedAt: string;
+    26→  resolvedAt?: string;
+    27→  timeline: TimelineEvent[];
+    28→  comments: Comment[];
+    29→  evidence: string[];
+    30→  tasks: string[];
+    31→  tags: string[];
+    32→  iocCount: number;
+    33→  affectedAssets: number;
+    34→  businessImpact: 'low' | 'medium' | 'high' | 'critical';
+    35→}
+    36→
+    37→type IncidentType = 'Malware' | 'Data Breach' | 'DDoS' | 'Insider Threat' | 'APT' | 'Phishing' | 'Ransomware' | 'Unauthorized Access';
+    38→type Severity = 'critical' | 'high' | 'medium' | 'low';
+    39→type Status = 'new' | 'triage' | 'investigation' | 'containment' | 'eradication' | 'recovery' | 'closed';
+    40→type Priority = 'P1' | 'P2' | 'P3' | 'P4';
+    41→type NISTPhase = 'preparation' | 'detection' | 'analysis' | 'containment' | 'eradication' | 'recovery' | 'lessons-learned';
+    42→
+    43→interface TimelineEvent {
+    44→  id: string;
+    45→  timestamp: string;
+    46→  type: 'status_change' | 'action' | 'evidence' | 'comment' | 'assignment' | 'playbook_execution' | 'alert';
+    47→  description: string;
+    48→  author: string;
+    49→  metadata?: Record<string, unknown>;
+    50→}
+    51→
+    52→interface Comment {
+    53→  id: string;
+    54→  author: string;
+    55→  content: string;
+    56→  timestamp: string;
+    57→  isInternal: boolean;
+    58→}
+    59→
+    60→interface Evidence {
+    61→  id: string;
+    62→  incidentId: string;
+    63→  name: string;
+    64→  type: 'file' | 'screenshot' | 'log' | 'network_capture' | 'memory_dump' | 'disk_image' | 'metadata';
+    65→  description: string;
+    66→  hash: string;
+    67→  size: number;
+    68→  collectedBy: string;
+    69→  collectedAt: string;
+    70→  chainOfCustody: CustodyEntry[];
+    71→  status: 'preserved' | 'analyzing' | 'archived';
+    72→  location: string;
+    73→}
+    74→
+    75→interface CustodyEntry {
+    76→  action: 'collected' | 'transferred' | 'analyzed' | 'archived';
+    77→  performedBy: string;
+    78→  timestamp: string;
+    79→  notes: string;
+    80→}
+    81→
+    82→interface Task {
+    83→  id: string;
+    84→  incidentId: string;
+    85→  title: string;
+    86→  description: string;
+    87→  status: 'pending' | 'in_progress' | 'completed' | 'blocked';
+    88→  priority: Priority;
+    89→  assignedTo: string;
+    90→  assigneeName: string;
+    91→  dueDate: string;
+    92→  completedAt?: string;
+    93→  playbookStep?: number;
+    94→  dependencies: string[];
+    95→}
+    96→
+    97→interface Playbook {
+    98→  id: string;
+    99→  name: string;
+   100→  description: string;
+   101→  category: string;
+   102→  version: string;
+   103→  steps: PlaybookStep[];
+   104→  estimatedDuration: number;
+   105→  autoExecute: boolean;
+   106→  lastUpdated: string;
+   107→}
+   108→
+   109→interface PlaybookStep {
+   110→  stepNumber: number;
+   111→  title: string;
+   112→  description: string;
+   113→  type: 'manual' | 'automated' | 'conditional';
+   114→  actions: string[];
+   115→  expectedOutcome: string;
+   116→  durationMinutes: number;
+   117→  dependencies: number[];
+   118→}
+   119→
+   120→interface Alert {
+   121→  id: string;
+   122→  source: string;
+   123→  title: string;
+   124→  description: string;
+   125→  severity: Severity;
+   126→  status: 'active' | 'acknowledged' | 'resolved' | 'false_positive';
+   127→  ruleName: string;
+   128→  rawLog: string;
+   129→  timestamp: string;
+   130→  incidentId?: string;
+   131→  iocs: IOC[];
+   132→}
+   133→
+   134→interface IOC {
+   135→  type: 'ip' | 'domain' | 'hash' | 'url' | 'email';
+   136→  value: string;
+   137→  confidence: number;
+   138→}
+   139→
+   140→// ===== MOCK DATA =====
+   141→
+   142→let incidents: Incident[] = [
+   143→  {
+   144→    id: 'INC-2024-001',
+   145→    title: 'Ransomware Attack - Finance Department',
+   146→    description: 'LockBit variant detected on multiple workstations in finance department. Initial access via phishing email with malicious Excel macro.',
+   147→    type: 'Ransomware',
+   148→    severity: 'critical',
+   149→    status: 'containment',
+   150→    priority: 'P1',
+   151→    assignedTo: 'analyst01',
+   152→    assigneeName: 'Sarah Chen',
+   153→    source: 'EDR Alert',
+   154→    phase: 'containment',
+   155→    createdAt: '2024-12-15T08:23:00Z',
+   156→    updatedAt: '2024-12-15T14:45:00Z',
+   157→    timeline: [
+   158→      { id: 't1', timestamp: '2024-12-15T08:23:00Z', type: 'alert', description: 'EDR detected ransomware execution on FIN-WS-012', author: 'System', metadata: { alertId: 'ALT-001' } },
+   159→      { id: 't2', timestamp: '2024-12-15T08:25:00Z', type: 'status_change', description: 'Incident created and escalated to P1', author: 'Auto-Triage' },
+   160→      { id: 't3', timestamp: '2024-12-15T08:30:00Z', type: 'assignment', description: 'Assigned to Sarah Chen (Senior IR Analyst)', author: 'IR Manager' },
+   161→      { id: 't4', timestamp: '2024-12-15T09:15:00Z', type: 'action', description: 'Network isolation initiated for affected subnet 10.1.50.0/24', author: 'Sarah Chen' },
+   162→      { id: 't5', timestamp: '2024-12-15T10:30:00Z', type: 'playbook_execution', description: 'Ransomware Containment Playbook execution started', author: 'System' },
+   163→      { id: 't6', timestamp: '2024-12-15T11:00:00Z', type: 'evidence', description: 'Memory dump collected from FIN-WS-012', author: 'Forensics Team' },
+   164→      { id: 't7', timestamp: '2024-12-15T14:45:00Z', type: 'comment', description: 'Identified initial infection vector - malicious macro in invoice document', author: 'Sarah Chen' }
+   165→    ],
+   166→    comments: [
+   167→      { id: 'c1', author: 'Sarah Chen', content: 'Initial analysis shows LockBit 3.0 variant. Encryption in progress on 12 systems.', timestamp: '2024-12-15T09:00:00Z', isInternal: true },
+   168→      { id: 'c2', author: 'Mike Johnson', content: 'Backup verification complete. Last good backup from 2AM is intact.', timestamp: '2024-12-15T11:30:00Z', isInternal: false }
+   169→    ],
+   170→    evidence: ['EVD-001', 'EVD-002', 'EVD-003'],
+   171→    tasks: ['TSK-001', 'TSK-002', 'TSK-003', 'TSK-004'],
+   172→    tags: ['ransomware', 'lockbit', 'finance', 'critical'],
+   173→    iocCount: 47,
+   174→    affectedAssets: 12,
+   175→    businessImpact: 'critical'
+   176→  },
+   177→  {
+   178→    id: 'INC-2024-002',
+   179→    title: 'Data Exfiltration Attempt - Customer Database',
+   180→    description: 'Unusual data transfer patterns detected from database server DB-PROD-01. Potential insider threat or compromised credentials.',
+   181→    type: 'Insider Threat',
+   182→    severity: 'high',
+   183→    status: 'investigation',
+   184→    priority: 'P1',
+   185→    assignedTo: 'analyst02',
+   186→    assigneeName: 'Mike Johnson',
+   187→    source: 'DLP Alert',
+   188→    phase: 'analysis',
+   189→    createdAt: '2024-12-14T22:15:00Z',
+   190→    updatedAt: '2024-12-15T10:30:00Z',
+   191→    timeline: [
+   192→      { id: 't8', timestamp: '2024-12-14T22:15:00Z', type: 'alert', description: 'DLP policy violation: Large data transfer to personal cloud storage', author: 'System' },
+   193→      { id: 't9', timestamp: '2024-12-14T22:20:00Z', type: 'status_change', description: 'Incident created and assigned P1 priority', author: 'Auto-Triage' },
+   194→      { id: 't10', timestamp: '2024-12-14T23:00:00Z', type: 'assignment', description: 'Assigned to Mike Johnson', author: 'IR Manager' },
+   195→      { id: 't11', timestamp: '2024-12-15T02:30:00Z', type: 'action', description: 'User account temporarily suspended pending investigation', author: 'Mike Johnson' },
+   196→      { id: 't12', timestamp: '2024-12-15T10:30:00Z', type: 'comment', description: 'Interview scheduled with employee for tomorrow 9AM', author: 'Mike Johnson' }
+   197→    ],
+   198→    comments: [
+   199→      { id: 'c3', author: 'Mike Johnson', content: 'User account john.doe@company.com involved. 2.3GB of customer PII accessed in last 48 hours.', timestamp: '2024-12-14T23:15:00Z', isInternal: true }
+   200→    ],
+   201→    evidence: ['EVD-004', 'EVD-005'],
+   202→    tasks: ['TSK-005', 'TSK-006', 'TSK-007'],
+   203→    tags: ['insider-threat', 'dlp', 'data-exfil', 'pii'],
+   204→    iocCount: 23,
+   205→    affectedAssets: 1,
+   206→    businessImpact: 'high'
+   207→  },
+   208→  {
+   209→    id: 'INC-2024-003',
+   210→    title: 'DDoS Attack Against Public API',
+   211→    description: 'Sustained DDoS attack targeting public API endpoint. Volume approximately 45Gbps, primarily UDP amplification.',
+   212→    type: 'DDoS',
+   213→    severity: 'high',
+   214→    status: 'containment',
+   215→    priority: 'P1',
+   216→    assignedTo: 'analyst03',
+   217→    assigneeName: 'Alex Rivera',
+   218→    source: 'Network Monitoring',
+   219→    phase: 'containment',
+   220→    createdAt: '2024-12-15T06:00:00Z',
+   221→    updatedAt: '2024-12-15T12:00:00Z',
+   222→    timeline: [
+   223→      { id: 't13', timestamp: '2024-12-15T06:00:00Z', type: 'alert', description: 'DDoS detection triggered - traffic threshold exceeded', author: 'System' },
+   224→      { id: 't14', timestamp: '2024-12-15T06:05:00Z', type: 'action', description: 'Cloudflare mitigation activated', author: 'Auto-Response' },
+   225→      { id: 't15', timestamp: '2024-12-15T07:00:00Z', type: 'assignment', description: 'Assigned to Alex Rivera', author: 'NOC Manager' },
+   226→      { id: 't16', timestamp: '2024-12-15T12:00:00Z', type: 'comment', description: 'Attack volume decreasing. Origin server stable.', author: 'Alex Rivera' }
+   227→    ],
+   228→    comments: [],
+   229→    evidence: ['EVD-006'],
+   230→    tasks: ['TSK-008', 'TSK-009'],
+   231→    tags: ['ddos', 'api', 'udp-amplification', 'cloudflare'],
+   232→    iocCount: 156,
+   233→    affectedAssets: 3,
+   234→    businessImpact: 'medium'
+   235→  },
+   236→  {
+   237→    id: 'INC-2024-004',
+   238→    title: 'APT Activity Detected - Lateral Movement',
+   239→    description: 'Suspicious lateral movement activity consistent with APT29 TTPs. Multiple authentication anomalies detected.',
+   240→    type: 'APT',
+   241→    severity: 'critical',
+   242→    status: 'investigation',
+   243→    priority: 'P1',
+   244→    assignedTo: 'analyst01',
+   245→    assigneeName: 'Sarah Chen',
+   246→    source: 'SIEM Correlation',
+   247→    phase: 'analysis',
+   248→    createdAt: '2024-12-13T03:45:00Z',
+   249→    updatedAt: '2024-12-15T08:00:00Z',
+   250→    timeline: [
+   251→      { id: 't17', timestamp: '2024-12-13T03:45:00Z', type: 'alert', description: 'SIEM correlation rule fired: APT29 Indicators', author: 'System' },
+   252→      { id: 't18', timestamp: '2024-12-13T04:00:00Z', type: 'status_change', description: 'Incident escalated to IR team', author: 'SOC Tier 2' },
+   253→      { id: 't19', timestamp: '2024-12-13T06:00:00Z', type: 'assignment', description: 'Assigned to Sarah Chen - Lead IR Analyst', author: 'CISO' },
+   254→      { id: 't20', timestamp: '2024-12-14T10:00:00Z', type: 'action', description: 'Enhanced monitoring deployed across AD infrastructure', author: 'Sarah Chen' },
+   255→      { id: 't21', timestamp: '2024-12-15T08:00:00Z', type: 'evidence', description: 'Full packet capture enabled on core switches', author: 'Network Team' }
+   256→    ],
+   257→    comments: [
+   258→      { id: 'c4', author: 'Sarah Chen', content: 'High confidence this is a sophisticated actor. Recommend engaging threat intelligence team.', timestamp: '2024-12-13T10:00:00Z', isInternal: true },
+   259→      { id: 'c5', author: 'CISO', content: 'External IR firm notified. Engagement letter being prepared.', timestamp: '2024-12-14T09:00:00Z', isInternal: false }
+   260→    ],
+   261→    evidence: ['EVD-007', 'EVD-008', 'EVD-009', 'EVD-010'],
+   262→    tasks: ['TSK-010', 'TSK-011', 'TSK-012', 'TSK-013', 'TSK-014'],
+   263→    tags: ['apt', 'apt29', 'lateral-movement', 'critical', 'nation-state'],
+   264→    iocCount: 89,
+   265→    affectedAssets: 8,
+   266→    businessImpact: 'critical'
+   267→  },
+   268→  {
+   269→    id: 'INC-2024-005',
+   270→    title: 'Malware Infection - Emotet Variant',
+   271→    description: 'Emotet banking trojan detected on marketing department workstation. Spread via malicious Word document attachment.',
+   272→    type: 'Malware',
+   273→    severity: 'medium',
+   274→    status: 'eradication',
+   275→    priority: 'P2',
+   276→    assignedTo: 'analyst04',
+   277→    assigneeName: 'Emily Watson',
+   278→    source: 'AV Alert',
+   279→    phase: 'eradication',
+   280→    createdAt: '2024-12-14T16:30:00Z',
+   281→    updatedAt: '2024-12-15T11:00:00Z',
+   282→    timeline: [
+   283→      { id: 't22', timestamp: '2024-12-14T16:30:00Z', type: 'alert', description: 'Antivirus detected Emotet variant', author: 'System' },
+   284→      { id: 't23', timestamp: '2024-12-14T17:00:00Z', type: 'assignment', description: 'Assigned to Emily Watson', author: 'Auto-Assign' },
+   285→      { id: 't24', timestamp: '2024-12-15T09:00:00Z', type: 'action', description: 'Infected system isolated and reimaged', author: 'Emily Watson' },
+   286→      { id: 't25', timestamp: '2024-12-15T11:00:00Z', type: 'action', description: 'Email campaign identified and blocked at gateway', author: 'Email Security Team' }
+   287→    ],
+   288→    comments: [
+   289→      { id: 'c6', author: 'Emily Watson', content: 'Only one system infected. Quick containment successful.', timestamp: '2024-12-15T09:30:00Z', isInternal: false }
+   290→    ],
+   291→    evidence: ['EVD-011'],
+   292→    tasks: ['TSK-015', 'TSK-016'],
+   293→    tags: ['malware', 'emotet', 'banking-trojan'],
+   294→    iocCount: 12,
+   295→    affectedAssets: 1,
+   296→    businessImpact: 'low'
+   297→  },
+   298→  {
+   299→    id: 'INC-2024-006',
+   300→    title: 'Unauthorized VPN Access',
+   301→    description: 'Multiple failed VPN login attempts followed by successful authentication using legitimate but potentially compromised credentials.',
+   302→    type: 'Unauthorized Access',
+   303→    severity: 'high',
+   304→    status: 'triage',
+   305→    priority: 'P2',
+   306→    assignedTo: null,
+   307→    source: 'IAM Alerts',
+   308→    phase: 'detection',
+   309→    createdAt: '2024-12-15T13:00:00Z',
+   310→    updatedAt: '2024-12-15T13:00:00Z',
+   311→    timeline: [
+   312→      { id: 't26', timestamp: '2024-12-15T13:00:00Z', type: 'alert', description: 'Anomalous VPN login pattern detected', author: 'System' },
+   313→      { id: 't27', timestamp: '2024-12-15T13:05:00Z', type: 'status_change', description: 'Awaiting triage assignment', author: 'System' }
+   314→    ],
+   315→    comments: [],
+   316→    evidence: [],
+   317→    tasks: [],
+   318→    tags: ['vpn', 'unauthorized-access', 'credentials'],
+   319→    iocCount: 5,
+   320→    affectedAssets: 0,
+   321→    businessImpact: 'medium'
+   322→  },
+   323→  {
+   324→    id: 'INC-2024-007',
+   325→    title: 'Phishing Campaign - Executive Targeting',
+   326→    description: 'Sophisticated spear-phishing campaign targeting C-suite executives. Business email compromise indicators present.',
+   327→    type: 'Phishing',
+   328→    severity: 'high',
+   329→    status: 'investigation',
+   330→    priority: 'P2',
+   331→    assignedTo: 'analyst02',
+   332→    assigneeName: 'Mike Johnson',
+   333→    source: 'Email Gateway',
+   334→    phase: 'analysis',
+   335→    createdAt: '2024-12-14T09:00:00Z',
+   336→    updatedAt: '2024-12-15T07:30:00Z',
+   337→    timeline: [
+   338→      { id: 't28', timestamp: '2024-12-14T09:00:00Z', type: 'alert', description: 'BEC indicators detected in executive emails', author: 'Email Gateway' },
+   339→      { id: 't29', timestamp: '2024-12-14T09:30:00Z', type: 'assignment', description: 'Assigned to Mike Johnson', author: 'SOC Lead' },
+   340→      { id: 't30', timestamp: '2024-12-15T07:30:00Z', type: 'action', description: 'Additional email rules deployed for sender domain', author: 'Mike Johnson' }
+   341→    ],
+   342→    comments: [
+   343→      { id: 'c7', author: 'Mike Johnson', content: '15 executives targeted. 3 clicked link but did not enter credentials.', timestamp: '2024-12-14T14:00:00Z', isInternal: false }
+   344→    ],
+   345→    evidence: ['EVD-012', 'EVD-013'],
+   346→    tasks: ['TSK-017', 'TSK-018'],
+   347→    tags: ['phishing', 'bec', 'executive', 'spear-phishing'],
+   348→    iocCount: 28,
+   349→    affectedAssets: 3,
+   350→    businessImpact: 'medium'
+   351→  },
+   352→  {
+   353→    id: 'INC-2024-008',
+   354→    title: 'Data Breach - Customer Portal',
+   355→    description: 'Potential SQL injection vulnerability exploited in legacy customer portal. Database logs show unauthorized queries.',
+   356→    type: 'Data Breach',
+   357→    severity: 'critical',
+   358→    status: 'containment',
+   359→    priority: 'P1',
+   360→    assignedTo: 'analyst03',
+   361→    assigneeName: 'Alex Rivera',
+   362→    source: 'WAF Logs',
+   363→    phase: 'containment',
+   364→    createdAt: '2024-12-15T04:30:00Z',
+   365→    updatedAt: '2024-12-15T15:00:00Z',
+   366→    timeline: [
+   367→      { id: 't31', timestamp: '2024-12-15T04:30:00Z', type: 'alert', description: 'WAF blocked SQL injection attempts, some may have bypassed', author: 'System' },
+   368→      { id: 't32', timestamp: '2024-12-15T05:00:00Z', type: 'status_change', description: 'Critical incident declared', author: 'On-call Engineer' },
+   369→      { id: 't33', timestamp: '2024-12-15T05:30:00Z', type: 'assignment', description: 'Assigned to Alex Rivera', author: 'IR Manager' },
+   370→      { id: 't34', timestamp: '2024-12-15T06:00:00Z', type: 'action', description: 'Customer portal taken offline for forensic analysis', author: 'Alex Rivera' },
+   371→      { id: 't35', timestamp: '2024-12-15T15:00:00Z', type: 'evidence', description: 'Database audit logs exported for analysis', author: 'DBA Team' }
+   372→    ],
+   373→    comments: [
+   374→      { id: 'c8', author: 'Alex Rivera', content: 'Estimating 50,000 customer records potentially exposed. Legal team notified.', timestamp: '2024-12-15T10:00:00Z', isInternal: true }
+   375→    ],
+   376→    evidence: ['EVD-014', 'EVD-015', 'EVD-016'],
+   377→    tasks: ['TSK-019', 'TSK-020', 'TSK-021', 'TSK-022'],
+   378→    tags: ['data-breach', 'sql-injection', 'customer-data', 'gdpr'],
+   379→    iocCount: 34,
+   380→    affectedAssets: 50000,
+   381→    businessImpact: 'critical'
+   382→  }
+   383→];
+   384→
+   385→let evidenceList: Evidence[] = [
+   386→  {
+   387→    id: 'EVD-001',
+   388→    incidentId: 'INC-2024-001',
+   389→    name: 'Memory Dump - FIN-WS-012',
+   390→    type: 'memory_dump',
+   391→    description: 'Full memory acquisition from primary infected workstation',
+   392→    hash: 'sha256:a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456',
+   393→    size: 16777216,
+   394→    collectedBy: 'Forensics Team',
+   395→    collectedAt: '2024-12-15T11:00:00Z',
+   396→    chainOfCustody: [
+   397→      { action: 'collected', performedBy: 'Forensics Team', timestamp: '2024-12-15T11:00:00Z', notes: 'Initial collection using FTK Imager' },
+   398→      { action: 'transferred', performedBy: 'Forensics Team', timestamp: '2024-12-15T11:30:00Z', notes: 'Transferred to evidence server' }
+   399→    ],
+   400→    status: 'analyzing',
+   401→    location: '/evidence/INC-2024-001/memory/FIN-WS-012.mem'
+   402→  },
+   403→  {
+   404→    id: 'EVD-002',
+   405→    incidentId: 'INC-2024-001',
+   406→    name: 'Ransomware Sample',
+   407→    type: 'file',
+   408→    description: 'Extracted ransomware executable for analysis',
+   409→    hash: 'sha256:b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef1234567',
+   410→    size: 2048576,
+   411→    collectedBy: 'Malware Analysis Team',
+   412→    collectedAt: '2024-12-15T09:30:00Z',
+   413→    chainOfCustody: [
+   414→      { action: 'collected', performedBy: 'Sarah Chen', timestamp: '2024-12-15T09:30:00Z', notes: 'Quarantined from infected system' },
+   415→      { action: 'transferred', performedBy: 'Sarah Chen', timestamp: '2024-12-15T10:00:00Z', notes: 'Sent to sandbox environment' }
+   416→    ],
+   417→    status: 'analyzing',
+   418→    location: '/evidence/INC-2024-001/malware/lockbit_sample.exe'
+   419→  },
+   420→  {
+   421→    id: 'EVD-003',
+   422→    incidentId: 'INC-2024-001',
+   423→    name: 'Network Capture - Attack Window',
+   424→    type: 'network_capture',
+   425→    description: 'PCAP of network traffic during initial compromise',
+   426→    hash: 'sha256:c3d4e5f6789012345678901234567890abcdef1234567890abcdef12345678',
+   427→    size: 524288000,
+   428→    collectedBy: 'Network Team',
+   429→    collectedAt: '2024-12-15T08:45:00Z',
+   430→    chainOfCustody: [
+   431→      { action: 'collected', performedBy: 'Network Team', timestamp: '2024-12-15T08:45:00Z', notes: 'SPAN port capture initiated' }
+   432→    ],
+   433→    status: 'preserved',
+   434→    location: '/evidence/INC-2024-001/network/attack_window.pcap'
+   435→  },
+   436→  {
+   437→    id: 'EVD-004',
+   438→    incidentId: 'INC-2024-002',
+   439→    name: 'DLP Alert Logs',
+   440→    type: 'log',
+   441→    description: 'Complete DLP alert logs for data transfer events',
+   442→    hash: 'sha256:d4e5f6789012345678901234567890abcdef1234567890abcdef123456789',
+   443→    size: 1048576,
+   444→    collectedBy: 'DLP System',
+   445→    collectedAt: '2024-12-14T22:20:00Z',
+   446→    chainOfCustody: [
+   447→      { action: 'collected', performedBy: 'DLP System', timestamp: '2024-12-14T22:20:00Z', notes: 'Automatic log export' }
+   448→    ],
+   449→    status: 'analyzing',
+   450→    location: '/evidence/INC-2024-002/logs/dlp_alerts.json'
+   451→  },
+   452→  {
+   453→    id: 'EVD-005',
+   454→    incidentId: 'INC-2024-002',
+   455→    name: 'User Activity Report',
+   456→    type: 'metadata',
+   457→    description: 'Complete user activity report for suspect account',
+   458→    hash: 'sha256:e5f6789012345678901234567890abcdef1234567890abcdef1234567890a',
+   459→    size: 2097152,
+   460→    collectedBy: 'IAM System',
+   461→    collectedAt: '2024-12-14T23:00:00Z',
+   462→    chainOfCustody: [
+   463→      { action: 'collected', performedBy: 'IAM System', timestamp: '2024-12-14T23:00:00Z', notes: 'Generated from SIEM correlation' }
+   464→    ],
+   465→    status: 'analyzing',
+   466→    location: '/evidence/INC-2024-002/reports/user_activity.pdf'
+   467→  },
+   468→  {
+   469→    id: 'EVD-006',
+   470→    incidentId: 'INC-2024-003',
+   471→    name: 'DDoS Traffic Sample',
+   472→    type: 'network_capture',
+   473→    description: 'Sample of attack traffic for analysis',
+   474→    hash: 'sha256:f6789012345678901234567890abcdef1234567890abcdef1234567890ab',
+   475→    size: 104857600,
+   476→    collectedBy: 'Network Operations',
+   477→    collectedAt: '2024-12-15T06:30:00Z',
+   478→    chainOfCustody: [
+   479→      { action: 'collected', performedBy: 'Network Operations', timestamp: '2024-12-15T06:30:00Z', notes: 'Edge router capture' }
+   480→    ],
+   481→    status: 'preserved',
+   482→    location: '/evidence/INC-2024-003/network/ddos_sample.pcap'
+   483→  },
+   484→  {
+   485→    id: 'EVD-007',
+   486→    incidentId: 'INC-2024-004',
+   487→    name: 'AD Audit Logs',
+   488→    type: 'log',
+   489→    description: 'Active Directory authentication logs showing anomalous activity',
+   490→    hash: 'sha256:789012345678901234567890abcdef1234567890abcdef1234567890abcde',
+   491→    size: 15728640,
+   492→    collectedBy: 'AD Team',
+   493→    collectedAt: '2024-12-13T05:00:00Z',
+   494→    chainOfCustody: [
+   495→      { action: 'collected', performedBy: 'AD Team', timestamp: '2024-12-13T05:00:00Z', notes: 'Exported from DC01' }
+   496→    ],
+   497→    status: 'analyzing',
+   498→    location: '/evidence/INC-2024-004/logs/ad_audit.csv'
+   499→  },
+   500→  {
+   501→    id: 'EVD-008',
+   502→    incidentId: 'INC-2024-004',
+   503→    name: 'PowerShell Script Artifact',
+   504→    type: 'file',
+   505→    description: 'Malicious PowerShell script recovered from workstation',
+   506→    hash: 'sha256:89012345678901234567890abcdef1234567890abcdef1234567890abcdef',
+   507→    size: 4096,
+   508→    collectedBy: 'Endpoint Forensics',
+   509→    collectedAt: '2024-12-13T12:00:00Z',
+   510→    chainOfCustody: [
+   511→      { action: 'collected', performedBy: 'Endpoint Forensics', timestamp: '2024-12-13T12:00:00Z', notes: 'Recovered from USRTEMP' }
+   512→    ],
+   513→    status: 'analyzing',
+   514→    location: '/evidence/INC-2024-004/artifacts/malicious.ps1'
+   515→  },
+   516→  {
+   517→    id: 'EVD-009',
+   518→    incidentId: 'INC-2024-004',
+   519→    name: 'Disk Image - Domain Controller',
+   520→    type: 'disk_image',
+   521→    description: 'Forensic image of secondary domain controller',
+   522→    hash: 'sha256:9012345678901234567890abcdef1234567890abcdef1234567890abcdef1',
+   523→    size: 107374182400,
+   524→    collectedBy: 'Forensics Team',
+   525→    collectedAt: '2024-12-14T02:00:00Z',
+   526→    chainOfCustody: [
+   527→      { action: 'collected', performedBy: 'Forensics Team', timestamp: '2024-12-14T02:00:00Z', notes: 'FTK Imager - physical capture' },
+   528→      { action: 'transferred', performedBy: 'Forensics Team', timestamp: '2024-12-14T06:00:00Z', notes: 'Verified hash match after transfer' }
+   529→    ],
+   530→    status: 'preserved',
+   531→    location: '/evidence/INC-2024-004/images/DC02.E01'
+   532→  },
+   533→  {
+   534→    id: 'EVD-010',
+   535→    incidentId: 'INC-2024-004',
+   536→    name: 'Full Packet Capture - Week',
+   537→    type: 'network_capture',
+   538→    description: 'Complete PCAP collection for investigation period',
+   539→    hash: 'sha256:012345678901234567890abcdef1234567890abcdef1234567890abcdef12',
+   540→    size: 536870912000,
+   541→    collectedBy: 'Network Team',
+   542→    collectedAt: '2024-12-14T08:00:00Z',
+   543→    chainOfCustody: [
+   544→      { action: 'collected', performedBy: 'Network Team', timestamp: '2024-12-14T08:00:00Z', notes: 'Core switch SPAN' }
+   545→    ],
+   546→    status: 'preserved',
+   547→    location: '/evidence/INC-2024-004/network/week_capture.pcap'
+   548→  },
+   549→  {
+   550→    id: 'EVD-011',
+   551→    incidentId: 'INC-2024-005',
+   552→    name: 'Malicious Document',
+   553→    type: 'file',
+   554→    description: 'Original phishing document containing Emotet dropper',
+   555→    hash: 'sha256:12345678901234567890abcdef1234567890abcdef1234567890abcdef123',
+   556→    size: 245760,
+   557→    collectedBy: 'Email Security',
+   558→    collectedAt: '2024-12-14T17:00:00Z',
+   559→    chainOfCustody: [
+   560→      { action: 'collected', performedBy: 'Email Security', timestamp: '2024-12-14T17:00:00Z', notes: 'Quarantined from user inbox' }
+   561→    ],
+   562→    status: 'analyzing',
+   563→    location: '/evidence/INC-2024-005/malware/invoice.docm'
+   564→  },
+   565→  {
+   566→    id: 'EVD-012',
+   567→    incidentId: 'INC-2024-007',
+   568→    name: 'Phishing Email Headers',
+   569→    type: 'metadata',
+   570→    description: 'Full headers of BEC phishing email',
+   571→    hash: 'sha256:2345678901234567890abcdef1234567890abcdef1234567890abcdef1234',
+   572→    size: 8192,
+   573→    collectedBy: 'Email Gateway',
+   574→    collectedAt: '2024-12-14T09:15:00Z',
+   575→    chainOfCustody: [
+   576→      { action: 'collected', performedBy: 'Email Gateway', timestamp: '2024-12-14T09:15:00Z', notes: 'Automatic preservation' }
+   577→    ],
+   578→    status: 'analyzing',
+   579→    location: '/evidence/INC-2024-007/email/bec_headers.eml'
+   580→  },
+   581→  {
+   582→    id: 'EVD-013',
+   583→    incidentId: 'INC-2024-007',
+   584→    name: 'Phishing Email Screenshot',
+   585→    type: 'screenshot',
+   586→    description: 'Screenshot of rendered phishing email',
+   587→    hash: 'sha256:345678901234567890abcdef1234567890abcdef1234567890abcdef12345',
+   588→    size: 256000,
+   589→    collectedBy: 'SOC Analyst',
+   590→    collectedAt: '2024-12-14T10:00:00Z',
+   591→    chainOfCustody: [
+   592→      { action: 'collected', performedBy: 'SOC Analyst', timestamp: '2024-12-14T10:00:00Z', notes: 'Captured for report' }
+   593→    ],
+   594→    status: 'preserved',
+   595→    location: '/evidence/INC-2024-007/screenshots/email_render.png'
+   596→  },
+   597→  {
+   598→    id: 'EVD-014',
+   599→    incidentId: 'INC-2024-008',
+   600→    name: 'Web Application Logs',
+   601→    type: 'log',
+   602→    description: 'IIS access logs showing SQL injection attempts',
+   603→    hash: 'sha256:45678901234567890abcdef1234567890abcdef1234567890abcdef123456',
+   604→    size: 52428800,
+   605→    collectedBy: 'Web Server Team',
+   606→    collectedAt: '2024-12-15T05:00:00Z',
+   607→    chainOfCustody: [
+   608→      { action: 'collected', performedBy: 'Web Server Team', timestamp: '2024-12-15T05:00:00Z', notes: 'Exported before taking offline' }
+   609→    ],
+   610→    status: 'analyzing',
+   611→    location: '/evidence/INC-2024-008/logs/iis_access.log'
+   612→  },
+   613→  {
+   614→    id: 'EVD-015',
+   615→    incidentId: 'INC-2024-008',
+   616→    name: 'Database Query Logs',
+   617→    type: 'log',
+   618→    description: 'SQL Server audit log showing unauthorized queries',
+   619→    hash: 'sha256:5678901234567890abcdef1234567890abcdef1234567890abcdef1234567',
+   620→    size: 33554432,
+   621→    collectedBy: 'DBA Team',
+   622→    collectedAt: '2024-12-15T14:00:00Z',
+   623→    chainOfCustody: [
+   624→      { action: 'collected', performedBy: 'DBA Team', timestamp: '2024-12-15T14:00:00Z', notes: 'Audit trail extraction' }
+   625→    ],
+   626→    status: 'analyzing',
+   627→    location: '/evidence/INC-2024-008/logs/sql_audit.log'
+   628→  },
+   629→  {
+   630→    id: 'EVD-016',
+   631→    incidentId: 'INC-2024-008',
+   632→    name: 'Affected Database Backup',
+   633→    type: 'disk_image',
+   634→    description: 'Forensic backup of compromised database',
+   635→    hash: 'sha256:678901234567890abcdef1234567890abcdef1234567890abcdef12345678',
+   636→    size: 21474836480,
+   637→    collectedBy: 'DBA Team',
+   638→    collectedAt: '2024-12-15T15:00:00Z',
+   639→    chainOfCustody: [
+   640→      { action: 'collected', performedBy: 'DBA Team', timestamp: '2024-12-15T15:00:00Z', notes: 'Native backup for forensics' }
+   641→    ],
+   642→    status: 'preserved',
+   643→    location: '/evidence/INC-2024-008/database/customer_db.bak'
+   644→  }
+   645→];
+   646→
+   647→let taskList: Task[] = [
+   648→  // Ransomware Incident Tasks
+   649→  { id: 'TSK-001', incidentId: 'INC-2024-001', title: 'Isolate affected systems', description: 'Network isolation of all infected workstations', status: 'completed', priority: 'P1', assignedTo: 'analyst01', assigneeName: 'Sarah Chen', dueDate: '2024-12-15T10:00:00Z', completedAt: '2024-12-15T09:15:00Z', playbookStep: 1, dependencies: [] },
+   650→  { id: 'TSK-002', incidentId: 'INC-2024-001', title: 'Collect forensic images', description: 'Acquire disk images from all affected systems', status: 'in_progress', priority: 'P1', assignedTo: 'forensics01', assigneeName: 'Tom Wilson', dueDate: '2024-12-15T18:00:00Z', playbookStep: 2, dependencies: ['TSK-001'] },
+   651→  { id: 'TSK-003', incidentId: 'INC-2024-001', title: 'Identify patient zero', description: 'Trace initial infection vector and entry point', status: 'pending', priority: 'P1', assignedTo: 'analyst01', assigneeName: 'Sarah Chen', dueDate: '2024-12-16T10:00:00Z', playbookStep: 3, dependencies: ['TSK-002'] },
+   652→  { id: 'TSK-004', incidentId: 'INC-2024-001', title: 'Coordinate decryption efforts', description: 'Work with vendors on potential decryptor availability', status: 'pending', priority: 'P2', assignedTo: 'ir-manager', assigneeName: 'Lisa Park', dueDate: '2024-12-17T12:00:00Z', dependencies: [] },
+   653→  
+   654→  // Insider Threat Tasks
+   655→  { id: 'TSK-005', incidentId: 'INC-2024-002', title: 'Preserve user activity logs', description: 'Export all activity logs for subject account', status: 'completed', priority: 'P1', assignedTo: 'analyst02', assigneeName: 'Mike Johnson', dueDate: '2024-12-15T00:00:00Z', completedAt: '2024-12-14T23:30:00Z', dependencies: [] },
+   656→  { id: 'TSK-006', incidentId: 'INC-2024-002', title: 'Conduct interview', description: 'Formal interview with subject employee', status: 'pending', priority: 'P1', assignedTo: 'hr-security', assigneeName: 'James Lee', dueDate: '2024-12-16T10:00:00Z', dependencies: ['TSK-005'] },
+   657→  { id: 'TSK-007', incidentId: 'INC-2024-002', title: 'Legal review', description: 'Engage legal counsel for next steps', status: 'in_progress', priority: 'P2', assignedTo: 'legal', assigneeName: 'Jennifer Adams', dueDate: '2024-12-16T16:00:00Z', dependencies: [] },
+   658→  
+   659→  // DDoS Tasks
+   660→  { id: 'TSK-008', incidentId: 'INC-2024-003', title: 'Verify mitigation effectiveness', description: 'Confirm Cloudflare rules are blocking attack traffic', status: 'completed', priority: 'P1', assignedTo: 'analyst03', assigneeName: 'Alex Rivera', dueDate: '2024-12-15T08:00:00Z', completedAt: '2024-12-15T07:30:00Z', dependencies: [] },
+   661→  { id: 'TSK-009', incidentId: 'INC-2024-003', title: 'Post-incident analysis', description: 'Analyze attack vectors and improve defenses', status: 'pending', priority: 'P3', assignedTo: 'analyst03', assigneeName: 'Alex Rivera', dueDate: '2024-12-17T12:00:00Z', dependencies: ['TSK-008'] },
+   662→  
+   663→  // APT Tasks
+   664→  { id: 'TSK-010', incidentId: 'INC-2024-004', title: 'Scope compromise assessment', description: 'Identify all potentially compromised systems', status: 'in_progress', priority: 'P1', assignedTo: 'analyst01', assigneeName: 'Sarah Chen', dueDate: '2024-12-16T08:00:00Z', playbookStep: 1, dependencies: [] },
+   665→  { id: 'TSK-011', incidentId: 'INC-2024-004', title: 'Hunt for persistence mechanisms', description: 'Search for backdoors, scheduled tasks, services', status: 'pending', priority: 'P1', assignedTo: 'analyst01', assigneeName: 'Sarah Chen', dueDate: '2024-12-17T12:00:00Z', playbookStep: 2, dependencies: ['TSK-010'] },
+   666→  { id: 'TSK-012', incidentId: 'INC-2024-004', title: 'Credential audit', description: 'Force password reset for all privileged accounts', status: 'pending', priority: 'P1', assignedTo: 'iam-team', assigneeName: 'IAM Admin', dueDate: '2024-12-16T10:00:00Z', dependencies: [] },
+   667→  { id: 'TSK-013', incidentId: 'INC-2024-004', title: 'External IR coordination', description: 'Mandiant engagement management', status: 'in_progress', priority: 'P1', assignedTo: 'ciso', assigneeName: 'Robert Chang', dueDate: '2024-12-20T18:00:00Z', dependencies: [] },
+   668→  { id: 'TSK-014', incidentId: 'INC-2024-004', title: 'Executive briefings', description: 'Prepare and deliver status updates to leadership', status: 'pending', priority: 'P2', assignedTo: 'ciso', assigneeName: 'Robert Chang', dueDate: '2024-12-16T14:00:00Z', dependencies: ['TSK-010'] },
+   669→  
+   670→  // Malware Tasks
+   671→  { id: 'TSK-015', incidentId: 'INC-2024-005', title: 'Complete system reimage', description: 'Rebuild infected workstation from clean image', status: 'completed', priority: 'P2', assignedTo: 'helpdesk', assigneeName: 'IT Support', dueDate: '2024-12-15T12:00:00Z', completedAt: '2024-12-15T10:00:00Z', dependencies: [] },
+   672→  { id: 'TSK-016', incidentId: 'INC-2024-005', title: 'User security awareness training', description: 'Mandatory training for affected user', status: 'pending', priority: 'P3', assignedTo: 'awareness', assigneeName: 'Training Team', dueDate: '2024-12-20T12:00:00Z', dependencies: ['TSK-015'] },
+   673→  
+   674→  // Phishing Tasks
+   675→  { id: 'TSK-017', incidentId: 'INC-2024-007', title: 'Block sender domains', description: 'Add malicious domains to blocklist', status: 'completed', priority: 'P1', assignedTo: 'email-admin', assigneeName: 'Email Admin', dueDate: '2024-12-14T12:00:00Z', completedAt: '2024-12-14T10:00:00Z', dependencies: [] },
+   676→  { id: 'TSK-018', incidentId: 'INC-2024-007', title: 'Brief targeted executives', description: 'Security awareness briefing for targets', status: 'in_progress', priority: 'P2', assignedTo: 'analyst02', assigneeName: 'Mike Johnson', dueDate: '2024-12-16T12:00:00Z', dependencies: ['TSK-017'] },
+   677→  
+   678→  // Data Breach Tasks
+   679→  { id: 'TSK-019', incidentId: 'INC-2024-008', title: 'Assess data exposure scope', description: 'Determine exact records and fields affected', status: 'in_progress', priority: 'P1', assignedTo: 'analyst03', assigneeName: 'Alex Rivera', dueDate: '2024-12-16T08:00:00Z', playbookStep: 1, dependencies: [] },
+   680→  { id: 'TSK-020', incidentId: 'INC-2024-008', title: 'Patch vulnerable application', description: 'Apply emergency patch to customer portal', status: 'pending', priority: 'P1', assignedTo: 'devops', assigneeName: 'DevOps Team', dueDate: '2024-12-16T06:00:00Z', dependencies: [] },
+   681→  { id: 'TSK-021', incidentId: 'INC-2024-008', title: 'Regulatory notification preparation', description: 'Draft breach notification documents', status: 'pending', priority: 'P1', assignedTo: 'legal', assigneeName: 'Jennifer Adams', dueDate: '2024-12-17T12:00:00Z', dependencies: ['TSK-019'] },
+   682→  { id: 'TSK-022', incidentId: 'INC-2024-008', title: 'Customer communication plan', description: 'Prepare customer notification templates', status: 'pending', priority: 'P2', assignedTo: 'comms', assigneeName: 'PR Team', dueDate: '2024-12-18T12:00:00Z', dependencies: ['TSK-019'] }
+   683→];
+   684→
+   685→const playbooks: Playbook[] = [
+   686→  {
+   687→    id: 'PB-001',
+   688→    name: 'Ransomware Response Playbook',
+   689→    description: 'Comprehensive response procedures for ransomware infections including containment, eradication, and recovery',
+   690→    category: 'Malware',
+   691→    version: '3.2.1',
+   692→    estimatedDuration: 72,
+   693→    autoExecute: true,
+   694→    lastUpdated: '2024-11-15T00:00:00Z',
+   695→    steps: [
+   696→      { stepNumber: 1, title: 'Initial Triage & Isolation', description: 'Assess scope and isolate affected systems', type: 'automated', actions: ['Identify infected systems via EDR alerts', 'Initiate network isolation', 'Disable shared drives access'], expectedOutcome: 'Containment of ransomware spread', durationMinutes: 30, dependencies: [] },
+   697→      { stepNumber: 2, title: 'Evidence Collection', description: 'Preserve forensic evidence from affected systems', type: 'manual', actions: ['Collect memory dumps', 'Acquire disk images', 'Preserve network logs', 'Document system state'], expectedOutcome: 'Complete evidence package for investigation', durationMinutes: 240, dependencies: [1] },
+   698→      { stepNumber: 3, title: 'Malware Analysis', description: 'Analyze ransomware sample to identify strain and capabilities', type: 'automated', actions: ['Submit sample to sandbox', 'Extract IOCs', 'Check decryptor availability', 'Identify C2 infrastructure'], expectedOutcome: 'Threat intelligence report with IOCs', durationMinutes: 120, dependencies: [2] },
+   699→      { stepNumber: 4, title: 'Eradication', description: 'Remove malware from all affected systems', type: 'manual', actions: ['Rebuild infected systems from clean images', 'Reset all credentials', 'Remove persistence mechanisms', 'Patch initial infection vector'], expectedOutcome: 'Environment free of malware', durationMinutes: 480, dependencies: [3] },
+   700→      { stepNumber: 5, title: 'Recovery', description: 'Restore systems from verified backups', type: 'manual', actions: ['Verify backup integrity', 'Restore critical systems first', 'Validate restored systems', 'Monitor for reinfection'], expectedOutcome: 'Full operational capability restored', durationMinutes: 360, dependencies: [4] },
+   701→      { stepNumber: 6, title: 'Post-Incident Review', description: 'Conduct lessons learned session', type: 'manual', actions: ['Document timeline and actions taken', 'Identify improvement areas', 'Update detection rules', 'Report to stakeholders'], expectedOutcome: 'Completed post-mortem report', durationMinutes: 120, dependencies: [5] }
+   702→    ]
+   703→  },
+   704→  {
+   705→    id: 'PB-002',
+   706→    name: 'Data Breach Response Playbook',
+   707→    description: 'Procedures for responding to confirmed or suspected data breaches including regulatory notifications',
+   708→    category: 'Data Breach',
+   709→    version: '2.8.0',
+   710→    estimatedDuration: 168,
+   711→    autoExecute: false,
+   712→    lastUpdated: '2024-10-20T00:00:00Z',
+   713→    steps: [
+   714→      { stepNumber: 1, title: 'Breach Confirmation', description: 'Verify breach scope and validate findings', type: 'manual', actions: ['Confirm unauthorized access occurred', 'Identify data types affected', 'Determine time window of exposure', 'Assess attacker access level'], expectedOutcome: 'Confirmed breach assessment', durationMinutes: 120, dependencies: [] },
+   715→      { stepNumber: 2, title: 'Containment', description: 'Stop ongoing data exfiltration', type: 'automated', actions: ['Block attacker IPs/domains', 'Disable compromised accounts', 'Isolate affected systems', 'Enable enhanced logging'], expectedOutcome: 'Active containment achieved', durationMinutes: 60, dependencies: [1] },
+   716→      { stepNumber: 3, title: 'Legal & Regulatory Assessment', description: 'Evaluate notification requirements', type: 'manual', actions: ['Engage legal counsel', 'Assess GDPR/HIPAA requirements', 'Calculate notification timelines', 'Prepare regulatory filings'], expectedOutcome: 'Regulatory compliance plan', durationMinutes: 240, dependencies: [2] },
+   717→      { stepNumber: 4, title: 'Customer Notification', description: 'Notify affected parties as required', type: 'manual', actions: ['Draft notification templates', 'Set up call center', 'Prepare FAQ documents', 'Coordinate PR response'], expectedOutcome: 'Notifications sent within compliance windows', durationMinutes: 480, dependencies: [3] },
+   718→      { stepNumber: 5, title: 'Remediation', description: 'Address root cause and prevent recurrence', type: 'manual', actions: ['Patch vulnerabilities', 'Implement additional controls', 'Update policies', 'Enhance monitoring'], expectedOutcome: 'Root cause addressed', durationMinutes: 720, dependencies: [2] }
+   719→    ]
+   720→  },
+   721→  {
+   722→    id: 'PB-003',
+   723→    name: 'DDoS Mitigation Playbook',
+   724→    description: 'Rapid response procedures for DDoS attacks including traffic analysis and mitigation activation',
+   725→    category: 'Network',
+   726→    version: '2.1.0',
+   727→    estimatedDuration: 24,
+   728→    autoExecute: true,
+   729→    lastUpdated: '2024-09-10T00:00:00Z',
+   730→    steps: [
+   731→      { stepNumber: 1, title: 'Attack Characterization', description: 'Identify attack type, volume, and vectors', type: 'automated', actions: ['Analyze traffic patterns', 'Identify attack vectors', 'Measure attack volume', 'Determine source distribution'], expectedOutcome: 'Attack profile documented', durationMinutes: 15, dependencies: [] },
+   732→      { stepNumber: 2, title: 'Activate Mitigation', description: 'Enable DDoS protection measures', type: 'automated', actions: ['Activate cloud scrubbing', 'Update WAF rules', 'Implement rate limiting', 'Contact ISP if needed'], expectedOutcome: 'Mitigation active, service recovering', durationMinutes: 30, dependencies: [1] },
+   733→      { stepNumber: 3, title: 'Monitor & Tune', description: 'Fine-tune mitigation rules based on effectiveness', type: 'manual', actions: ['Monitor legitimate traffic', 'Adjust filtering rules', 'Whitelist legitimate users', 'Coordinate with CDN provider'], expectedOutcome: 'Optimal balance between blocking and allowing', durationMinutes: 180, dependencies: [2] },
+   734→      { stepNumber: 4, title: 'Post-Attack Analysis', description: 'Document attack and improve defenses', type: 'manual', actions: ['Generate attack report', 'Update detection signatures', 'Review capacity planning', 'Test failover procedures'], expectedOutcome: 'Improved DDoS readiness', durationMinutes: 240, dependencies: [3] }
+   735→    ]
+   736→  },
+   737→  {
+   738→    id: 'PB-004',
+   739→    name: 'Insider Threat Investigation Playbook',
+   740→    description: 'Procedures for investigating suspected insider threats while maintaining legal compliance',
+   741→    category: 'Insider Threat',
+   742→    version: '1.9.0',
+   743→    estimatedDuration: 96,
+   744→    autoExecute: false,
+   745→    lastUpdated: '2024-08-05T00:00:00Z',
+   746→    steps: [
+   747→      { stepNumber: 1, title: 'Initial Assessment', description: 'Evaluate alert validity and determine investigation scope', type: 'manual', actions: ['Review triggering event', 'Assess data sensitivity', 'Determine legal considerations', 'Assign investigation lead'], expectedOutcome: 'Investigation plan approved', durationMinutes: 60, dependencies: [] },
+   748→      { stepNumber: 2, title: 'Evidence Preservation', description: 'Securely preserve all relevant evidence', type: 'automated', actions: ['Preserve email archives', 'Export activity logs', 'Capture file access records', 'Snapshot user permissions'], expectedOutcome: 'Evidence legally preserved', durationMinutes: 120, dependencies: [1] },
+   749→      { stepNumber: 3, title: 'Covert Investigation', description: 'Conduct investigation without alerting subject', type: 'manual', actions: ['Expand data collection', 'Interview colleagues discreetly', 'Correlate behavioral indicators', 'Build timeline of activities'], expectedOutcome: 'Comprehensive activity picture', durationMinutes: 960, dependencies: [2] },
+   750→      { stepNumber: 4, title: 'Resolution', description: 'Take appropriate action based on findings', type: 'manual', actions: ['Present findings to HR/Legal', 'Determine disciplinary action', 'Implement remediation', 'Document lessons learned'], expectedOutcome: 'Case resolved appropriately', durationMinutes: 240, dependencies: [3] }
+   751→    ]
+   752→  },
+   753→  {
+   754→    id: 'PB-005',
+   755→    name: 'APT Investigation Playbook',
+   756→    description: 'Advanced procedures for sophisticated threat actor investigations following MITRE ATT&CK framework',
+   757→    category: 'APT',
+   758→    version: '4.0.1',
+   759→    estimatedDuration: 720,
+   760→    autoExecute: false,
+   761→    lastUpdated: '2024-12-01T00:00:00Z',
+   762→    steps: [
+   763→      { stepNumber: 1, title: 'Threat Actor Attribution', description: 'Identify threat actor group and TTPs', type: 'manual', actions: ['Analyze initial access vector', 'Map observed TTPs to ATT&CK', 'Query threat intelligence feeds', 'Determine actor objectives'], expectedOutcome: 'Threat actor profile with high confidence', durationMinutes: 480, dependencies: [] },
+   764→      { stepNumber: 2, title: 'Full Scope Assessment', description: 'Map entire compromise scope', type: 'manual', actions: ['Deploy enhanced logging', 'Hunt for IOCs across environment', 'Analyze lateral movement paths', 'Identify data access patterns'], expectedOutcome: 'Complete compromise map', durationMinutes: 1440, dependencies: [1] },
+   765→      { stepNumber: 3, title: 'Intelligence Gathering', description: 'Deep-dive into adversary infrastructure', type: 'manual', actions: ['Analyze malware samples', 'Investigate C2 infrastructure', 'Track command history', 'Identify exfiltration channels'], expectedOutcome: 'Detailed intelligence package', durationMinutes: 960, dependencies: [2] },
+   766→      { stepNumber: 4, title: 'Containment Strategy', description: 'Plan and execute careful containment', type: 'manual', actions: ['Develop coordinated takedown plan', 'Prepare for possible defender reaction', 'Coordinate with law enforcement', 'Plan credential reset sequence'], expectedOutcome: 'Controlled containment without alerting actor', durationMinutes: 360, dependencies: [3] },
+   767→      { stepNumber: 5, title: 'Eradication & Recovery', description: 'Remove actor presence completely', type: 'manual', actions: ['Remove all persistence mechanisms', 'Rebuild compromised systems', 'Rotate all credentials', 'Close initial access vectors'], expectedOutcome: 'Environment secured', durationMinutes: 1440, dependencies: [4] }
+   768→    ]
+   769→  },
+   770→  {
+   771→    id: 'PB-006',
+   772→    name: 'Phishing Response Playbook',
+   773→    description: 'Rapid response to phishing campaigns including user notification and indicator extraction',
+   774→    category: 'Phishing',
+   775→    version: '2.5.0',
+   776→    estimatedDuration: 8,
+   777→    autoExecute: true,
+   778→    lastUpdated: '2024-11-01T00:00:00Z',
+   779→    steps: [
+   780→      { stepNumber: 1, title: 'Campaign Identification', description: 'Identify scope of phishing campaign', type: 'automated', actions: ['Extract email headers', 'Identify all recipients', 'Extract malicious URLs/attachments', 'Calculate click/open rates'], expectedOutcome: 'Campaign scope quantified', durationMinutes: 15, dependencies: [] },
+   781→      { stepNumber: 2, title: 'Indicator Blocking', description: 'Block malicious indicators organization-wide', type: 'automated', actions: ['Add URLs to blocklist', 'Block sender domains', 'Update AV signatures', 'Enable enhanced scanning'], expectedOutcome: 'Indicators blocked across all gateways', durationMinutes: 10, dependencies: [1] },
+   782→      { stepNumber: 3, title: 'User Notification', description: 'Alert potentially affected users', type: 'automated', actions: ['Send warning email to recipients', 'Provide indicators to watch for', 'Offer credential reset option', 'Link to training resources'], expectedOutcome: 'Users informed and protected', durationMinutes: 30, dependencies: [2] },
+   783→      { stepNumber: 4, title: 'Compromised Account Check', description: 'Identify and secure any compromised accounts', type: 'manual', actions: ['Review authentication logs', 'Check for credential reuse', 'Force password reset if needed', 'Enable MFA enforcement'], expectedOutcome: 'All compromised accounts secured', durationMinutes: 120, dependencies: [2] },
+   784→      { stepNumber: 5, title: 'Campaign Analysis', description: 'Analyze campaign for intelligence value', type: 'manual', actions: ['Extract TTPs for threat intel', 'Update phishing detection rules', 'Create user awareness material', 'Report to industry sharing groups'], expectedOutcome: 'Intelligence extracted and shared', durationMinutes: 180, dependencies: [4] }
+   785→    ]
+   786→  },
+   787→  {
+   788→    id: 'PB-007',
+   789→    name: 'Unauthorized Access Response Playbook',
+   790→    description: 'Response procedures for unauthorized access incidents including credential compromise',
+   791→    category: 'Access',
+   792→    version: '1.5.0',
+   793→    estimatedDuration: 24,
+   794→    autoExecute: true,
+   795→    lastUpdated: '2024-10-15T00:00:00Z',
+   796→    steps: [
+   797→      { stepNumber: 1, title: 'Access Validation', description: 'Verify unauthorized access and scope', type: 'automated', actions: ['Correlate auth logs', 'Identify abnormal access patterns', 'Verify user identity', 'Check MFA bypass attempts'], expectedOutcome: 'Confirmed unauthorized access', durationMinutes: 30, dependencies: [] },
+   798→      { stepNumber: 2, title: 'Account Securing', description: 'Immediately secure compromised accounts', type: 'automated', actions: ['Disable compromised accounts', 'Revoke active sessions', 'Reset credentials', 'Review privilege levels'], expectedOutcome: 'Attacker access terminated', durationMinutes: 15, dependencies: [1] },
+   799→      { stepNumber: 3, title: 'Access Review', description: 'Audit all access during compromise window', type: 'manual', actions: ['Review data accessed', 'Audit configuration changes', 'Check for new account creation', 'Review API key usage'], expectedOutcome: 'Complete access audit', durationMinutes: 240, dependencies: [2] },
+   800→      { stepNumber: 4, title: 'Root Cause Remediation', description: 'Address how unauthorized access was achieved', type: 'manual', actions: ['Patch vulnerability exploited', 'Update authentication policies', 'Enhance monitoring rules', 'Implement additional controls'], expectedOutcome: 'Root cause eliminated', durationMinutes: 180, dependencies: [3] }
+   801→    ]
+   802→  }
+   803→];
+   804→
+   805→let alerts: Alert[] = [
+   806→  {
+   807→    id: 'ALT-001',
+   808→    source: 'CrowdStrike EDR',
+   809→    title: 'Ransomware Execution Detected',
+   810→    description: 'Malicious encryption process executed on FIN-WS-012',
+   811→    severity: 'critical',
+   812→    status: 'acknowledged',
+   813→    ruleName: 'Ransomware Behavior Detection',
+   814→    rawLog: '{"process": "encrypt.exe", "pid": 4521, "parent": "winword.exe", "command_line": "encrypt.exe /recursive C:\\Users\\", "hash": "a1b2c3..."}',
+   815→    timestamp: '2024-12-15T08:23:00Z',
+   816→    incidentId: 'INC-2024-001',
+   817→    iocs: [{ type: 'hash', value: 'a1b2c3d4e5f6...', confidence: 95 }]
+   818→  },
+   819→  {
+   820→    id: 'ALT-002',
+   821→    source: 'Symantec DLP',
+   822→    title: 'Large Data Transfer to Personal Storage',
+   823→    description: '2.3GB of sensitive data uploaded to personal cloud storage',
+   824→    severity: 'high',
+   825→    status: 'acknowledged',
+   826→    ruleName: 'Data Exfiltration - Bulk Transfer',
+   827→    rawLog: '{"user": "john.doe@company.com", "destination": "personal-cloud.storage.com", "data_classification": "PII", "size_mb": 2350}',
+   828→    timestamp: '2024-12-14T22:15:00Z',
+   829→    incidentId: 'INC-2024-002',
+   830→    iocs: [{ type: 'domain', value: 'personal-cloud.storage.com', confidence: 88 }]
+   831→  },
+   832→  {
+   833→    id: 'ALT-003',
+   834→    source: 'Cloudflare',
+   835→    title: 'DDoS Attack Detected',
+   836→    description: 'UDP amplification attack exceeding 45Gbps against API endpoint',
+   837→    severity: 'high',
+   838→    status: 'resolved',
+   839→    ruleName: 'Volumetric Attack Detection',
+   840→    rawLog: '{"attack_type": "UDP Amplification", "volume_gbps": 45, "target": "api.company.com", "source_count": 125000}',
+   841→    timestamp: '2024-12-15T06:00:00Z',
+   842→    incidentId: 'INC-2024-003',
+   843→    iocs: [{ type: 'ip', value: '203.0.113.0/24', confidence: 92 }]
+   844→  },
+   845→  {
+   846→    id: 'ALT-004',
+   847→    source: 'Splunk ES',
+   848→    title: 'APT29 Indicators Correlated',
+   849→    description: 'Multiple TTPs associated with APT29 detected in environment',
+   850→    severity: 'critical',
+   851→    status: 'active',
+   852→    ruleName: 'APT29 Behavior Profile',
+   853→    rawLog: '{"techniques": ["T1059.001", "T1021.002", "T1087"], "confidence_score": 87, "asset_count": 8}',
+   854→    timestamp: '2024-12-13T03:45:00Z',
+   855→    incidentId: 'INC-2024-004',
+   856→    iocs: [{ type: 'ip', value: '198.51.100.23', confidence: 94 }, { type: 'domain', value: 'evil-c2.ru', confidence: 91 }]
+   857→  },
+   858→  {
+   859→    id: 'ALT-005',
+   860→    source: 'Microsoft Defender AV',
+   861→    title: 'Emotet Trojan Detected',
+   862→    description: 'Banking trojan detected in email attachment',
+   863→    severity: 'medium',
+   864→    status: 'resolved',
+   865→    ruleName: 'Emotet Detection',
+   866→    rawLog: '{"file": "invoice.docm", "hash": "e5f6...", "detection_method": "Heuristic"}',
+   867→    timestamp: '2024-12-14T16:30:00Z',
+   868→    incidentId: 'INC-2024-005',
+   869→    iocs: [{ type: 'hash', value: 'e5f6g7h8...', confidence: 97 }]
+   870→  },
+   871→  {
+   872→    id: 'ALT-006',
+   873→    source: 'Okta',
+   874→    title: 'Anomalous VPN Login Pattern',
+   875→    description: 'Multiple failed VPN logins from unusual geographic location followed by success',
+   876→    severity: 'high',
+   877→    status: 'active',
+   878→    ruleName: 'Impossible Travel / Brute Force',
+   879→    rawLog: '{"user": "admin_user@company.com", "source_country": "RU", "failed_attempts": 47, "success_after": true}',
+   880→    timestamp: '2024-12-15T13:00:00Z',
+   881→    incidentId: 'INC-2024-006',
+   882→    iocs: [{ type: 'ip', value: '192.0.2.100', confidence: 85 }]
+   883→  },
+   884→  {
+   885→    id: 'ALT-007',
+   886→    source: 'Mimecast',
+   887→    title: 'BEC Email Detected',
+   888→    description: 'Business email compromise attempt targeting CFO',
+   889→    severity: 'high',
+   890→    status: 'active',
+   891→    ruleName: 'BEC - Executive Impersonation',
+   892→    rawLog: '{"sender": "ceo-fake@company-secure.com", "recipient": "cfo@company.com", "subject": "Urgent Wire Transfer Request"}',
+   893→    timestamp: '2024-12-14T09:00:00Z',
+   894→    incidentId: 'INC-2024-007',
+   895→    iocs: [{ type: 'domain', value: 'company-secure.com', confidence: 93 }, { type: 'email', value: 'ceo-fake@company-secure.com', confidence: 95 }]
+   896→  },
+   897→  {
+   898→    id: 'ALT-008',
+   899→    source: 'AWS WAF',
+   900→    title: 'SQL Injection Attempts Blocked',
+   901→    description: 'Multiple SQL injection attempts against customer portal, some may have bypassed',
+   902→    severity: 'critical',
+   903→    status: 'acknowledged',
+   904→    ruleName: 'SQL Injection - Generic',
+   905→    rawLog: '{"endpoint": "/api/customers/search", "payload": "1 OR 1=1; DROP TABLE--", "blocked": false, "count": 234}',
+   906→    timestamp: '2024-12-15T04:30:00Z',
+   907→    incidentId: 'INC-2024-008',
+   908→    iocs: [{ type: 'url', value: 'https://portal.company.com/api/customers/search?q=1%20OR%201%3D1', confidence: 99 }]
+   909→  },
+   910→  {
+   911→    id: 'ALT-009',
+   912→    source: 'CrowdStrike EDR',
+   913→    title: 'Suspicious PowerShell Execution',
+   914→    description: 'Encoded PowerShell command executed from Office macro',
+   915→    severity: 'medium',
+   916→    status: 'active',
+   917→    ruleName: 'Suspicious PowerShell - Encoded Command',
+   918→    rawLog: '{"process": "powershell.exe", "encoded_command": "SQBuAG...=", "parent": "WINWORD.EXE"}',
+   919→    timestamp: '2024-12-15T15:30:00Z',
+   920→    iocs: []
+   921→  },
+   922→  {
+   923→    id: 'ALT-010',
+   924→    source: 'Zeek/Brk',
+   925→    title: 'Large DNS Query Volume',
+   926→    description: 'Workstation generating excessive DNS queries - potential DGA',
+   927→    severity: 'medium',
+   928→    status: 'active',
+   929→    ruleName: 'DGA Detection - High Volume',
+   930→    rawLog: '{"workstation": "HR-WS-005", "queries_per_minute": 450, "unique_domains": 230}',
+   931→    timestamp: '2024-12-15T15:45:00Z',
+   932→    iocs: [{ type: 'domain', value: 'xqwrty12345.com', confidence: 72 }]
+   933→  }
+   934→];
+   935→
+   936→// ===== UTILITY FUNCTIONS =====
+   937→
+   938→function generateId(prefix: string): string {
+   939→  return `${prefix}-${Date.now().toString(36).toUpperCase()}`;
+   940→}
+   941→
+   942→function getSeverityColor(severity: Severity): string {
+   943→  const colors: Record<Severity, string> = {
+   944→    critical: '#DC2626',
+   945→    high: '#EA580C',
+   946→    medium: '#D97706',
+   947→    low: '#65A30D'
+   948→  };
+   949→  return colors[severity];
+   950→}
+   951→
+   952→function getStatusOrder(status: Status): number {
+   953→  const order: Record<Status, number> = {
+   954→    new: 0,
+   955→    triage: 1,
+   956→    investigation: 2,
+   957→    containment: 3,
+   958→    eradication: 4,
+   959→    recovery: 5,
+   960→    closed: 6
+   961→  };
+   962→  return order[status];
+   963→}
+   964→
+   965→function getPhaseOrder(phase: NISTPhase): number {
+   966→  const order: Record<NISTPhase, number> = {
+   967→    preparation: 0,
+   968→    detection: 1,
+   969→    analysis: 2,
+   970→    containment: 3,
+   971→    eradication: 4,
+   972→    recovery: 5,
+   973→    'lessons-learned': 6
+   974→  };
+   975→  return order[phase];
+   976→}
+   977→
+   978→// ===== REQUEST HANDLERS =====
+   979→
+   980→function handleHealth() {
+   981→  return Response.json({
+   982→    status: 'healthy',
+   983→    service: 'incident-response-hub',
+   984→    version: '1.0.0',
+   985→    port: PORT,
+   986→    timestamp: new Date().toISOString(),
+   987→    uptime: process.uptime(),
+   988→    nistFramework: ['Preparation', 'Detection', 'Analysis', 'Containment', 'Eradication', 'Recovery', 'Lessons Learned']
+   989→  });
+   990→}
+   991→
+   992→function handleServiceInfo() {
+   993→  return Response.json({
+   994→    name: 'SECURITI Incident Response Hub',
+   995→    version: '1.0.0',
+   996→    description: 'Automated incident response platform with playbooks, evidence management, and workflow automation',
+   997→    port: PORT,
+   998→    endpoints: {
+   999→      incidents: ['/api/incidents', '/api/incidents/:id', '/api/incidents/create', '/api/incidents/:id/status', '/api/incidents/:id/severity', '/api/incidents/:id/assign', '/api/incidents/:id/comment', '/api/incidents/:id/evidence'],
+  1000→      evidence: ['/api/evidence', '/api/evidence/:id'],
+  1001→      playbooks: ['/api/playbooks', '/api/playbooks/:id', '/api/playbooks/execute'],
+  1002→      tasks: ['/api/tasks', '/api/tasks/:id'],
+  1003→      timeline: ['/api/timeline/:incidentId'],
+  1004→      reports: ['/api/report/post-mortem'],
+  1005→      statistics: ['/api/statistics'],
+  1006→      alerts: ['/api/alerts', '/api/integrate/siem']
+  1007→    },
+  1008→    frameworks: ['NIST SP 800-61', 'MITRE ATT&CK', 'SANS IR'],
+  1009→    features: [
+  1010→      'Automated Playbook Execution',
+  1011→      'Evidence Chain of Custody',
+  1012→      'Task Workflow Management',
+  1013→      'Real-time Timeline Visualization',
+  1014→      'SIEM Integration',
+  1015→      'Post-Mortem Report Generation',
+  1016→      'Analyst Workload Management'
+  1017→    ]
+  1018→  });
+  1019→}
+  1020→
+  1021→function handleGetIncidents(req: Request) {
+  1022→  const url = new URL(req.url);
+  1023→  
+  1024→  let filtered = [...incidents];
+  1025→  
+  1026→  // Filter by status
+  1027→  const status = url.searchParams.get('status');
+  1028→  if (status) {
+  1029→    filtered = filtered.filter(i => i.status === status);
+  1030→  }
+  1031→  
+  1032→  // Filter by severity
+  1033→  const severity = url.searchParams.get('severity');
+  1034→  if (severity) {
+  1035→    filtered = filtered.filter(i => i.severity === severity);
+  1036→  }
+  1037→  
+  1038→  // Filter by type
+  1039→  const type = url.searchParams.get('type');
+  1040→  if (type) {
+  1041→    filtered = filtered.filter(i => i.type === type);
+  1042→  }
+  1043→  
+  1044→  // Filter by assignee
+  1045→  const assignee = url.searchParams.get('assignedTo');
+  1046→  if (assignee) {
+  1047→    filtered = filtered.filter(i => i.assignedTo === assignee);
+  1048→  }
+  1049→  
+  1050→  // Sort
+  1051→  const sortBy = url.searchParams.get('sortBy') || 'createdAt';
+  1052→  const sortOrder = url.searchParams.get('sortOrder') || 'desc';
+  1053→  
+  1054→  filtered.sort((a, b) => {
+  1055→    let comparison = 0;
+  1056→    switch (sortBy) {
+  1057→      case 'severity':
+  1058→        const severityOrder = { critical: 0, high: 1, medium: 2, low: 3 };
+  1059→        comparison = severityOrder[a.severity] - severityOrder[b.severity];
+  1060→        break;
+  1061→      case 'priority':
+  1062→        comparison = a.priority.localeCompare(b.priority);
+  1063→        break;
+  1064→      case 'status':
+  1065→        comparison = getStatusOrder(a.status) - getStatusOrder(b.status);
+  1066→        break;
+  1067→      case 'updatedAt':
+  1068→        comparison = new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime();
+  1069→        break;
+  1070→      default:
+  1071→        comparison = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+  1072→    }
+  1073→    return sortOrder === 'desc' ? -comparison : comparison;
+  1074→  });
+  1075→  
+  1076→  return Response.json({
+  1077→    total: filtered.length,
+  1078→    incidents: filtered.map(i => ({
+  1079→      ...i,
+  1080→      evidenceCount: i.evidence.length,
+  1081→      taskCount: i.tasks.length,
+  1082→      commentCount: i.comments.length
+  1083→    }))
+  1084→  });
+  1085→}
+  1086→
+  1087→async function handleCreateIncident(req: Request) {
+  1088→  const body = await req.json();
+  1089→  
+  1090→  const now = new Date().toISOString();
+  1091→  const newIncident: Incident = {
+  1092→    id: generateId('INC'),
+  1093→    title: body.title || 'Untitled Incident',
+  1094→    description: body.description || '',
+  1095→    type: body.type || 'Malware',
+  1096→    severity: body.severity || 'medium',
+  1097→    status: 'new',
+  1098→    priority: body.priority || 'P3',
+  1099→    assignedTo: null,
+  1100→    source: body.source || 'Manual',
+  1101→    phase: 'detection',
+  1102→    createdAt: now,
+  1103→    updatedAt: now,
+  1104→    timeline: [{
+  1105→      id: generateId('T'),
+  1106→      timestamp: now,
+  1107→      type: 'status_change',
+  1108→      description: 'Incident created',
+  1109→      author: body.createdBy || 'System'
+  1110→    }],
+  1111→    comments: [],
+  1112→    evidence: [],
+  1113→    tasks: [],
+  1114→    tags: body.tags || [],
+  1115→    iocCount: 0,
+  1116→    affectedAssets: 0,
+  1117→    businessImpact: 'low'
+  1118→  };
+  1119→  
+  1120→  incidents.unshift(newIncident);
+  1121→  
+  1122→  return Response.json({ success: true, incident: newIncident }, { status: 201 });
+  1123→}
+  1124→
+  1125→function handleGetIncident(id: string) {
+  1126→  const incident = incidents.find(i => i.id === id);
+  1127→  
+  1128→  if (!incident) {
+  1129→    return Response.json({ error: 'Incident not found' }, { status: 404 });
+  1130→  }
+  1131→  
+  1132→  // Enrich with related data
+  1133→  const incidentEvidence = evidenceList.filter(e => e.incidentId === id);
+  1134→  const incidentTasks = taskList.filter(t => t.incidentId === id);
+  1135→  const incidentAlerts = alerts.filter(a => a.incidentId === id);
+  1136→  
+  1137→  return Response.json({
+  1138→    ...incident,
+  1139→    evidence: incidentEvidence,
+  1140→    tasks: incidentTasks,
+  1141→    alerts: incidentAlerts,
+  1142→    evidenceCount: incidentEvidence.length,
+  1143→    taskCount: incidentTasks.length,
+  1144→    commentCount: incident.comments.length
+  1145→  });
+  1146→}
+  1147→
+  1148→async function handleUpdateIncident(id: string, req: Request) {
+  1149→  const index = incidents.findIndex(i => i.id === id);
+  1150→  
+  1151→  if (index === -1) {
+  1152→    return Response.json({ error: 'Incident not found' }, { status: 404 });
+  1153→  }
+  1154→  
+  1155→  const body = await req.json();
+  1156→  const now = new Date().toISOString();
+  1157→  
+  1158→  incidents[index] = {
+  1159→    ...incidents[index],
+  1160→    ...body,
+  1161→    id, // Prevent ID changes
+  1162→    updatedAt: now
+  1163→  };
+  1164→  
+  1165→  return Response.json({ success: true, incident: incidents[index] });
+  1166→}
+  1167→
+  1168→async function handleUpdateStatus(id: string, req: Request) {
+  1169→  const index = incidents.findIndex(i => i.id === id);
+  1170→  
+  1171→  if (index === -1) {
+  1172→    return Response.json({ error: 'Incident not found' }, { status: 404 });
+  1173→  }
+  1174→  
+  1175→  const body = await req.json();
+  1176→  const newStatus = body.status;
+  1177→  const now = new Date().toISOString();
+  1178→  
+  1179→  // Map status to NIST phase
+  1180→  const statusToPhase: Record<Status, NISTPhase> = {
+  1181→    new: 'detection',
+  1182→    triage: 'analysis',
+  1183→    investigation: 'analysis',
+  1184→    containment: 'containment',
+  1185→    eradication: 'eradication',
+  1186→    recovery: 'recovery',
+  1187→    closed: 'lessons-learned'
+  1188→  };
+  1189→  
+  1190→  incidents[index].status = newStatus;
+  1191→  incidents[index].phase = statusToPhase[newStatus] || incidents[index].phase;
+  1192→  incidents[index].updatedAt = now;
+  1193→  
+  1194→  if (newStatus === 'closed') {
+  1195→    incidents[index].resolvedAt = now;
+  1196→  }
+  1197→  
+  1198→  // Add timeline entry
+  1199→  incidents[index].timeline.push({
+  1200→    id: generateId('T'),
+  1201→    timestamp: now,
+  1202→    type: 'status_change',
+  1203→    description: `Status changed to ${newStatus}`,
+  1204→    author: body.author || 'System'
+  1205→  });
+  1206→  
+  1207→  return Response.json({ 
+  1208→    success: true, 
+  1209→    incident: incidents[index],
+  1210→    message: `Status updated to ${newStatus}`
+  1211→  });
+  1212→}
+  1213→
+  1214→async function handleUpdateSeverity(id: string, req: Request) {
+  1215→  const index = incidents.findIndex(i => i.id === id);
+  1216→  
+  1217→  if (index === -1) {
+  1218→    return Response.json({ error: 'Incident not found' }, { status: 404 });
+  1219→  }
+  1220→  
+  1221→  const body = await req.json();
+  1222→  const now = new Date().toISOString();
+  1223→  
+  1224→  incidents[index].severity = body.severity;
+  1225→  incidents[index].updatedAt = now;
+  1226→  
+  1227→  // Auto-adjust priority based on severity
+  1228→  const severityPriority: Record<Severity, Priority> = {
+  1229→    critical: 'P1',
+  1230→    high: 'P1',
+  1231→    medium: 'P2',
+  1232→    low: 'P3'
+  1233→  };
+  1234→  
+  1235→  if (!body.keepPriority) {
+  1236→    incidents[index].priority = severityPriority[body.severity];
+  1237→  }
+  1238→  
+  1239→  // Add timeline entry
+  1240→  incidents[index].timeline.push({
+  1241→    id: generateId('T'),
+  1242→    timestamp: now,
+  1243→    type: 'status_change',
+  1244→    description: `Severity changed to ${body.severity}`,
+  1245→    author: body.author || 'System'
+  1246→  });
+  1247→  
+  1248→  return Response.json({ 
+  1249→    success: true, 
+  1250→    incident: incidents[index],
+  1251→    message: `Severity updated to ${body.severity}`
+  1252→  });
+  1253→}
+  1254→
+  1255→function handleDeleteIncident(id: string) {
+  1256→  const index = incidents.findIndex(i => i.id === id);
+  1257→  
+  1258→  if (index === -1) {
+  1259→    return Response.json({ error: 'Incident not found' }, { status: 404 });
+  1260→  }
+  1261→  
+  1262→  incidents.splice(index, 1);
+  1263→  
+  1264→  return Response.json({ success: true, message: 'Incident deleted' });
+  1265→}
+  1266→
+  1267→async function handleAssignIncident(id: string, req: Request) {
+  1268→  const index = incidents.findIndex(i => i.id === id);
+  1269→  
+  1270→  if (index === -1) {
+  1271→    return Response.json({ error: 'Incident not found' }, { status: 404 });
+  1272→  }
+  1273→  
+  1274→  const body = await req.json();
+  1275→  const now = new Date().toISOString();
+  1276→  
+  1277→  incidents[index].assignedTo = body.assignedTo;
+  1278→  incidents[index].assigneeName = body.assigneeName;
+  1279→  incidents[index].updatedAt = now;
+  1280→  
+  1281→  // Add timeline entry
+  1282→  incidents[index].timeline.push({
+  1283→    id: generateId('T'),
+  1284→    timestamp: now,
+  1285→    type: 'assignment',
+  1286→    description: `Assigned to ${body.assigneeName || body.assignedTo}`,
+  1287→    author: body.author || 'System'
+  1288→  });
+  1289→  
+  1290→  return Response.json({ 
+  1291→    success: true, 
+  1292→    incident: incidents[index],
+  1293→    message: `Incident assigned to ${body.assigneeName || body.assignedTo}`
+  1294→  });
+  1295→}
+  1296→
+  1297→async function handleAddComment(id: string, req: Request) {
+  1298→  const index = incidents.findIndex(i => i.id === id);
+  1299→  
+  1300→  if (index === -1) {
+  1301→    return Response.json({ error: 'Incident not found' }, { status: 404 });
+  1302→  }
+  1303→  
+  1304→  const body = await req.json();
+  1305→  const now = new Date().toISOString();
+  1306→  
+  1307→  const newComment: Comment = {
+  1308→    id: generateId('C'),
+  1309→    author: body.author || 'Anonymous',
+  1310→    content: body.content,
+  1311→    timestamp: now,
+  1312→    isInternal: body.isInternal ?? true
+  1313→  };
+  1314→  
+  1315→  incidents[index].comments.push(newComment);
+  1316→  incidents[index].updatedAt = now;
+  1317→  
+  1318→  // Add timeline entry
+  1319→  incidents[index].timeline.push({
+  1320→    id: generateId('T'),
+  1321→    timestamp: now,
+  1322→    type: 'comment',
+  1323→    description: `Comment added by ${newComment.author}`,
+  1324→    author: newComment.author
+  1325→  });
+  1326→  
+  1327→  return Response.json({ success: true, comment: newComment });
+  1328→}
+  1329→
+  1330→async function handleAddEvidence(id: string, req: Request) {
+  1331→  const index = incidents.findIndex(i => i.id === id);
+  1332→  
+  1333→  if (index === -1) {
+  1334→    return Response.json({ error: 'Incident not found' }, { status: 404 });
+  1335→  }
+  1336→  
+  1337→  const body = await req.json();
+  1338→  const now = new Date().toISOString();
+  1339→  
+  1340→  const newEvidence: Evidence = {
+  1341→    id: generateId('EVD'),
+  1342→    incidentId: id,
+  1343→    name: body.name,
+  1344→    type: body.type,
+  1345→    description: body.description || '',
+  1346→    hash: body.hash || 'pending',
+  1347→    size: body.size || 0,
+  1348→    collectedBy: body.collectedBy || 'Unknown',
+  1349→    collectedAt: now,
+  1350→    chainOfCustody: [{
+  1351→      action: 'collected',
+  1352→      performedBy: body.collectedBy || 'Unknown',
+  1353→      timestamp: now,
+  1354→      notes: body.notes || 'Initial collection'
+  1355→    }],
+  1356→    status: 'preserved',
+  1357→    location: body.location || ''
+  1358→  };
+  1359→  
+  1360→  evidenceList.push(newEvidence);
+  1361→  incidents[index].evidence.push(newEvidence.id);
+  1362→  incidents[index].updatedAt = now;
+  1363→  
+  1364→  // Add timeline entry
+  1365→  incidents[index].timeline.push({
+  1366→    id: generateId('T'),
+  1367→    timestamp: now,
+  1368→    type: 'evidence',
+  1369→    description: `Evidence collected: ${newEvidence.name}`,
+  1370→    author: body.collectedBy || 'System'
+  1371→  });
+  1372→  
+  1373→  return Response.json({ success: true, evidence: newEvidence }, { status: 201 });
+  1374→}
+  1375→
+  1376→function handleGetEvidence(req: Request) {
+  1377→  // Simple filtering
+  1378→  let filtered = [...evidenceList];
+  1379→  
+  1380→  return Response.json({
+  1381→    total: filtered.length,
+  1382→    evidence: filtered
+  1383→  });
+  1384→}
+  1385→
+  1386→function handleGetEvidenceById(id: string) {
+  1387→  const evidence = evidenceList.find(e => e.id === id);
+  1388→  
+  1389→  if (!evidence) {
+  1390→    return Response.json({ error: 'Evidence not found' }, { status: 404 });
+  1391→  }
+  1392→  
+  1393→  // Find related incident
+  1394→  const incident = incidents.find(i => i.id === evidence.incidentId);
+  1395→  
+  1396→  return Response.json({
+  1397→    ...evidence,
+  1398→    incident: incident ? {
+  1399→      id: incident.id,
+  1400→      title: incident.title,
+  1401→      status: incident.status,
+  1402→      severity: incident.severity
+  1403→    } : null
+  1404→  });
+  1405→}
+  1406→
+  1407→function handleGetPlaybooks() {
+  1408→  return Response.json({
+  1409→    total: playbooks.length,
+  1410→    playbooks: playbooks.map(p => ({
+  1411→      id: p.id,
+  1412→      name: p.name,
+  1413→      description: p.description,
+  1414→      category: p.category,
+  1415→      version: p.version,
+  1416→      stepCount: p.steps.length,
+  1417→      estimatedDuration: p.estimatedDuration,
+  1418→      autoExecute: p.autoExecute,
+  1419→      lastUpdated: p.lastUpdated
+  1420→    }))
+  1421→  });
+  1422→}
+  1423→
+  1424→function handleGetPlaybookById(id: string) {
+  1425→  const playbook = playbooks.find(p => p.id === id);
+  1426→  
+  1427→  if (!playbook) {
+  1428→    return Response.json({ error: 'Playbook not found' }, { status: 404 });
+  1429→  }
+  1430→  
+  1431→  return Response.json(playbook);
+  1432→}
+  1433→
+  1434→async function handleExecutePlaybook(req: Request) {
+  1435→  const body = await req.json();
+  1436→  const { playbookId, incidentId, executedBy } = body;
+  1437→  
+  1438→  const playbook = playbooks.find(p => p.id === playbookId);
+  1439→  const incident = incidents.findIndex(i => i.id === incidentId);
+  1440→  
+  1441→  if (!playbook) {
+  1442→    return Response.json({ error: 'Playbook not found' }, { status: 404 });
+  1443→  }
+  1444→  
+  1445→  if (incident === -1) {
+  1446→    return Response.json({ error: 'Incident not found' }, { status: 404 });
+  1447→  }
+  1448→  
+  1449→  const now = new Date().toISOString();
+  1450→  
+  1451→  // Create tasks from playbook steps
+  1452→  const newTasks: Task[] = playbook.steps.map(step => ({
+  1453→    id: generateId('TSK'),
+  1454→    incidentId,
+  1455→    title: step.title,
+  1456→    description: step.description,
+  1457→    status: step.stepNumber === 1 ? 'in_progress' : 'pending',
+  1458→    priority: 'P1',
+  1459→    assignedTo: incidents[incident].assignedTo || 'unassigned',
+  1460→    assigneeName: incidents[incident].assigneeName || 'Unassigned',
+  1461→    dueDate: new Date(Date.now() + step.durationMinutes * 60000).toISOString(),
+  1462→    playbookStep: step.stepNumber,
+  1463→    dependencies: step.dependencies.map(d => `${incidentId}-STEP-${d}`)
+  1464→  }));
+  1465→  
+  1466→  taskList.push(...newTasks);
+  1467→  
+  1468→  // Update incident with new task IDs
+  1469→  incidents[incident].tasks.push(...newTasks.map(t => t.id));
+  1470→  incidents[incident].updatedAt = now;
+  1471→  
+  1472→  // Add timeline entry
+  1473→  incidents[incident].timeline.push({
+  1474→    id: generateId('T'),
+  1475→    timestamp: now,
+  1476→    type: 'playbook_execution',
+  1477→    description: `Playbook "${playbook.name}" execution started`,
+  1478→    author: executedBy || 'System',
+  1479→    metadata: { playbookId, stepCount: playbook.steps.length }
+  1480→  });
+  1481→  
+  1482→  return Response.json({
+  1483→    success: true,
+  1484→    message: `Playbook "${playbook.name}" executed successfully`,
+  1485→    execution: {
+  1486→      playbookId,
+  1487→      playbookName: playbook.name,
+  1488→      incidentId,
+  1489→      executedAt: now,
+  1490→      executedBy: executedBy || 'System',
+  1491→      tasksCreated: newTasks.length,
+  1492→      estimatedTotalDuration: playbook.estimatedDuration,
+  1493→      tasks: newTasks
+  1494→    }
+  1495→  }, { status: 201 });
+  1496→}
+  1497→
+  1498→function handleGetTasks() {
+  1499→  const url = new URL((req as any).url || 'http://localhost');
+  1500→  
+  1501→  let filtered = [...taskList];
+  1502→  
+  1503→  // Filter by status
+  1504→  const status = url.searchParams.get('status');
+  1505→  if (status) {
+  1506→    filtered = filtered.filter(t => t.status === status);
+  1507→  }
+  1508→  
+  1509→  // Filter by incident
+  1510→  const incidentId = url.searchParams.get('incidentId');
+  1511→  if (incidentId) {
+  1512→    filtered = filtered.filter(t => t.incidentId === incidentId);
+  1513→  }
+  1514→  
+  1515→  // Filter by assignee
+  1516→  const assignedTo = url.searchParams.get('assignedTo');
+  1517→  if (assignedTo) {
+  1518→    filtered = filtered.filter(t => t.assignedTo === assignedTo);
+  1519→  }
+  1520→  
+  1521→  return Response.json({
+  1522→    total: filtered.length,
+  1523→    tasks: filtered
+  1524→  });
+  1525→}
+  1526→
+  1527→async function handleUpdateTask(id: string, req: Request) {
+  1528→  const index = taskList.findIndex(t => t.id === id);
+  1529→  
+  1530→  if (index === -1) {
+  1531→    return Response.json({ error: 'Task not found' }, { status: 404 });
+  1532→  }
+  1533→  
+  1534→  const body = await req.json();
+  1535→  const now = new Date().toISOString();
+  1536→  
+  1537→  taskList[index] = {
+  1538→    ...taskList[index],
+  1539→    ...body,
+  1540→    id // Prevent ID changes
+  1541→  };
+  1542→  
+  1543→  if (body.status === 'completed') {
+  1544→    taskList[index].completedAt = now;
+  1545→  }
+  1546→  
+  1547→  // Update incident timestamp
+  1548→  const incidentIndex = incidents.findIndex(i => i.id === taskList[index].incidentId);
+  1549→  if (incidentIndex !== -1) {
+  1550→    incidents[incidentIndex].updatedAt = now;
+  1551→  }
+  1552→  
+  1553→  return Response.json({ success: true, task: taskList[index] });
+  1554→}
+  1555→
+  1556→function handleGetTimeline(incidentId: string) {
+  1557→  const incident = incidents.find(i => i.id === incidentId);
+  1558→  
+  1559→  if (!incident) {
+  1560→    return Response.json({ error: 'Incident not found' }, { status: 404 });
+  1561→  }
+  1562→  
+  1563→  // Combine all timeline events
+  1564→  const allEvents = [...incident.timeline].sort((a, b) =>
+  1565→    new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+  1566→  );
+  1567→  
+  1568→  return Response.json({
+  1569→    incidentId,
+  1570→    incidentTitle: incident.title,
+  1571→    totalEvents: allEvents.length,
+  1572→    timeline: allEvents,
+  1573→    summary: {
+  1574→      firstEvent: allEvents.length > 0 ? allEvents[allEvents.length - 1].timestamp : null,
+  1575→      lastEvent: allEvents.length > 0 ? allEvents[0].timestamp : null,
+  1576→      eventTypes: allEvents.reduce((acc, e) => {
+  1577→        acc[e.type] = (acc[e.type] || 0) + 1;
+  1578→        return acc;
+  1579→      }, {} as Record<string, number>)
+  1580→    }
+  1581→  });
+  1582→}
+  1583→
+  1584→function handlePostMortem(incidentId?: string) {
+  1585→  let targetIncidents = incidentId 
+  1586→    ? incidents.filter(i => i.id === incidentId)
+  1587→    : incidents.filter(i => i.status === 'closed' || i.status === 'recovery');
+  1588→  
+  1589→  if (targetIncidents.length === 0 && incidentId) {
+  1590→    // If specific incident requested but not closed, still generate
+  1591→    targetIncidents = incidents.filter(i => i.id === incidentId);
+  1592→  }
+  1593→  
+  1594→  if (targetIncidents.length === 0) {
+  1595→    return Response.json({ error: 'No incidents found for post-mortem' }, { status: 404 });
+  1596→  }
+  1597→  
+  1598→  const reports = targetIncidents.map(incident => {
+  1599→    const incidentEvidence = evidenceList.filter(e => e.incidentId === incident.id);
+  1600→    const incidentTasks = taskList.filter(t => t.incidentId === incident.id);
+  1601→    
+  1602→    // Calculate metrics
+  1603→    const detectionTime = incident.timeline.length > 0 
+  1604→      ? Math.round((new Date(incident.timeline[0]?.timestamp || incident.createdAt).getTime() - 
+  1605→          new Date(incident.createdAt).getTime()) / 60000)
+  1606→      : 0;
+  1607→    
+  1608→    const totalTime = Math.round((new Date(incident.updatedAt).getTime() - 
+  1609→      new Date(incident.createdAt).getTime()) / 3600000);
+  1610→    
+  1611→    const completedTasks = incidentTasks.filter(t => t.status === 'completed').length;
+  1612→    
+  1613→    return {
+  1614→      incidentId: incident.id,
+  1615→      title: incident.title,
+  1616→      generatedAt: new Date().toISOString(),
+  1617→      executiveSummary: {
+  1618→        type: incident.type,
+  1619→        severity: incident.severity,
+  1620→        status: incident.status,
+  1621→        businessImpact: incident.businessImpact,
+  1622→        affectedAssets: incident.affectedAssets,
+  1623→        iocCount: incident.iocCount
+  1624→      },
+  1625→      timeline: {
+  1626→        detectedAt: incident.createdAt,
+  1627→        lastUpdated: incident.updatedAt,
+  1628→        resolvedAt: incident.resolvedAt,
+  1629→        totalDurationHours: totalTime,
+  1630→        currentPhase: incident.phase
+  1631→      },
+  1632→      responseMetrics: {
+  1633→        detectionToTriageMinutes: detectionTime,
+  1634→        totalTasks: incidentTasks.length,
+  1635→        completedTasks,
+  1636→        taskCompletionRate: incidentTasks.length > 0 ? Math.round((completedTasks / incidentTasks.length) * 100) : 0,
+  1637→        evidenceItemsCollected: incidentEvidence.length,
+  1638→        commentsCount: incident.comments.length,
+  1639→        timelineEvents: incident.timeline.length
+  1640→      },
+  1641→      team: {
+  1642→        assignedTo: incident.assigneeName || 'Unassigned',
+  1643→        analystId: incident.assignedTo
+  1644→      },
+  1645→      lessonsLearned: [
+  1646→        'Review detection capabilities for similar threats',
+  1647→        'Update playbooks based on response outcomes',
+  1648→        'Schedule training gaps identified during response',
+  1649→        'Consider additional preventive controls'
+  1650→      ],
+  1651→      recommendations: [
+  1652→        'Implement enhanced monitoring for initial attack vector',
+  1653→        'Update firewall rules based on IOCs discovered',
+  1654→        'Schedule tabletop exercise for similar scenarios',
+  1655→        'Review and update incident response procedures'
+  1656→      ],
+  1657→      evidence: incidentEvidence.map(e => ({
+  1658→        id: e.id,
+  1659→        name: e.name,
+  1660→        type: e.type,
+  1661→        hash: e.hash,
+  1662→        status: e.status
+  1663→      })),
+  1664→      tasks: incidentTasks.map(t => ({
+  1665→        id: t.id,
+  1666→        title: t.title,
+  1667→        status: t.status,
+  1668→        assignedTo: t.assigneeName
+  1669→      }))
+  1670→    };
+  1671→  });
+  1672→  
+  1673→  return Response.json({
+  1674→    reports,
+  1675→    generatedAt: new Date().toISOString(),
+  1676→    totalReports: reports.length
+  1677→  });
+  1678→}
+  1679→
+  1680→function handleStatistics() {
+  1681→  const now = new Date();
+  1682→  const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+  1683→  
+  1684→  const recentIncidents = incidents.filter(i => 
+  1685→    new Date(i.createdAt) >= thirtyDaysAgo
+  1686→  );
+  1687→  
+  1688→  // Calculate KPIs
+  1689→  const incidentsByType = recentIncidents.reduce((acc, i) => {
+  1690→    acc[i.type] = (acc[i.type] || 0) + 1;
+  1691→    return acc;
+  1692→  }, {} as Record<string, number>);
+  1693→  
+  1694→  const incidentsBySeverity = recentIncidents.reduce((acc, i) => {
+  1695→    acc[i.severity] = (acc[i.severity] || 0) + 1;
+  1696→    return acc;
+  1697→  }, {} as Record<string, number>);
+  1698→  
+  1699→  const incidentsByStatus = incidents.reduce((acc, i) => {
+  1700→    acc[i.status] = (acc[i.status] || 0) + 1;
+  1701→    return acc;
+  1702→  }, {} as Record<string, number>);
+  1703→  
+  1704→  // MTTR calculation (simplified)
+  1705→  const closedIncidents = incidents.filter(i => i.status === 'closed' && i.resolvedAt);
+  1706→  const mttr = closedIncidents.length > 0
+  1707→    ? Math.round(
+  1708→        closedIncidents.reduce((sum, i) => 
+  1709→          sum + (new Date(i.resolvedAt!).getTime() - new Date(i.createdAt).getTime()), 0
+  1710→        ) / closedIncidents.length / 3600000
+  1711→      )
+  1712→    : null;
+  1713→  
+  1714→  // MTTD calculation (simplified)
+  1715→  const mttd = recentIncidents.length > 0
+  1716→    ? Math.round(
+  1717→        recentIncidents.reduce((sum, i) => {
+  1718→          const firstAction = i.timeline.find(t => t.type !== 'alert' && t.type !== 'status_change');
+  1719→          return sum + (firstAction 
+  1720→            ? new Date(firstAction.timestamp).getTime() - new Date(i.createdAt).getTime() 
+  1721→            : 0);
+  1722→        }, 0) / recentIncidents.length / 60000
+  1723→      )
+  1724→    : null;
+  1725→  
+  1726→  // Task completion stats
+  1727→  const totalTasks = taskList.length;
+  1728→  const completedTasks = taskList.filter(t => t.status === 'completed').length;
+  1729→  
+  1730→  // Evidence stats
+  1731→  const totalEvidence = evidenceList.length;
+  1732→  const preservedEvidence = evidenceList.filter(e => e.status === 'preserved').length;
+  1733→  
+  1734→  // SLA compliance (simplified)
+  1735→  const p1Incidents = incidents.filter(i => i.priority === 'P1');
+  1736→  const slaMet = p1Incidents.filter(i => {
+  1737→    if (i.status !== 'closed') return null;
+  1738→    const hours = (new Date(i.updatedAt).getTime() - new Date(i.createdAt).getTime()) / 3600000;
+  1739→    return hours <= 24; // 24-hour SLA for P1
+  1740→  }).filter(Boolean).length;
+  1741→  
+  1742→  return Response.json({
+  1743→    generatedAt: now.toISOString(),
+  1744→    period: {
+  1745→      start: thirtyDaysAgo.toISOString(),
+  1746→      end: now.toISOString(),
+  1747→      days: 30
+  1748→    },
+  1749→    overview: {
+  1750→      totalIncidents: incidents.length,
+  1751→      openIncidents: incidents.filter(i => !['closed', 'recovery'].includes(i.status)).length,
+  1752→      newThisMonth: recentIncidents.length,
+  1753→      criticalOpen: incidents.filter(i => i.severity === 'critical' && i.status !== 'closed').length
+  1754→    },
+  1755→    kpis: {
+  1756→      mttrHours: mttr,
+  1757→      mttdMinutes: mttd,
+  1758→      slaCompliancePercent: p1Incidents.length > 0 ? Math.round((slaMet / p1Incidents.length) * 100) : null,
+  1759→      taskCompletionPercent: totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : null,
+  1760→      evidencePreservedPercent: totalEvidence > 0 ? Math.round((preservedEvidence / totalEvidence) * 100) : null,
+  1761→      averageIoCsPerIncident: incidents.length > 0 
+  1762→        ? Math.round(incidents.reduce((sum, i) => sum + i.iocCount, 0) / incidents.length) 
+  1763→        : 0
+  1764→    },
+  1765→    breakdowns: {
+  1766→      byType: incidentsByType,
+  1767→      bySeverity: incidentsBySeverity,
+  1768→      byStatus: incidentsByStatus
+  1769→    },
+  1770→    evidence: {
+  1771→      total: totalEvidence,
+  1772→      preserved: preservedEvidence,
+  1773→      analyzing: evidenceList.filter(e => e.status === 'analyzing').length,
+  1774→      archived: evidenceList.filter(e => e.status === 'archived').length,
+  1775→      totalSizeBytes: evidenceList.reduce((sum, e) => sum + e.size, 0)
+  1776→    },
+  1777→    tasks: {
+  1778→      total: totalTasks,
+  1779→      completed: completedTasks,
+  1780→      inProgress: taskList.filter(t => t.status === 'in_progress').length,
+  1781→      pending: taskList.filter(t => t.status === 'pending').length,
+  1782→      blocked: taskList.filter(t => t.status === 'blocked').length
+  1783→    },
+  1784→    playbooks: {
+  1785→      total: playbooks.length,
+  1786→      automated: playbooks.filter(p => p.autoExecute).length,
+  1787→      categories: [...new Set(playbooks.map(p => p.category))]
+  1788→    },
+  1789→    alerts: {
+  1790→      total: alerts.length,
+  1791→      active: alerts.filter(a => a.status === 'active').length,
+  1792→      acknowledged: alerts.filter(a => a.status === 'acknowledged').length,
+  1793→      resolved: alerts.filter(a => a.status === 'resolved').length,
+  1794→      critical: alerts.filter(a => a.severity === 'critical').length
+  1795→    },
+  1796→    analystWorkload: (() => {
+  1797→      const workload: Record<string, { name: string; open: number; critical: number }> = {};
+  1798→      incidents.forEach(i => {
+  1799→        if (i.assignedTo && i.status !== 'closed') {
+  1800→          if (!workload[i.assignedTo]) {
+  1801→            workload[i.assignedTo] = { name: i.assigneeName || i.assignedTo, open: 0, critical: 0 };
+  1802→          }
+  1803→          workload[i.assignedTo].open++;
+  1804→          if (i.severity === 'critical' || i.severity === 'high') {
+  1805→            workload[i.assignedTo].critical++;
+  1806→          }
+  1807→        }
+  1808→      });
+  1809→      return workload;
+  1810→    })()
+  1811→  });
+  1812→}
+  1813→
+  1814→function handleGetAlerts(req: Request) {
+  1815→  const url = new URL(req.url || 'http://localhost');
+  1816→  
+  1817→  let filtered = [...alerts];
+  1818→  
+  1819→  // Filter by status
+  1820→  const status = url.searchParams.get('status');
+  1821→  if (status) {
+  1822→    filtered = filtered.filter(a => a.status === status);
+  1823→  }
+  1824→  
+  1825→  // Filter by severity
+  1826→  const severity = url.searchParams.get('severity');
+  1827→  if (severity) {
+  1828→    filtered = filtered.filter(a => a.severity === severity);
+  1829→  }
+  1830→  
+  1831→  // Sort by timestamp descending
+  1832→  filtered.sort((a, b) => 
+  1833→    new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+  1834→  );
+  1835→  
+  1836→  return Response.json({
+  1837→    total: filtered.length,
+  1838→    alerts: filtered
+  1839→  });
+  1840→}
+  1841→
+  1842→async function handleSiemIntegration(req: Request) {
+  1843→  const body = await req.json();
+  1844→  const { hours = 24, maxAlerts = 50 } = body;
+  1845→  
+  1846→  // Simulate pulling alerts from SIEM
+  1847→  const cutoffTime = new Date(Date.now() - hours * 3600000);
+  1848→  
+  1849→  // Generate simulated SIEM alerts
+  1850→  const siemAlerts = [];
+  1851→  
+  1852→  // Use existing alerts that match timeframe
+  1853→  const existingAlerts = alerts
+  1854→    .filter(a => new Date(a.timestamp) >= cutoffTime && a.status === 'active')
+  1855→    .slice(0, maxAlerts);
+  1856→  
+  1857→  siemAlerts.push(...existingAlerts);
+  1858→  
+  1859→  // Generate some new simulated alerts if needed
+  1860→  if (siemAlerts.length < maxAlerts) {
+  1861→    const simulatedTypes = [
+  1862→      { title: 'Brute Force Login Attempt', severity: 'medium' as Severity, ruleName: 'Multiple Failed Auth' },
+  1863→      { title: 'Port Scan Detected', severity: 'low' as Severity, ruleName: 'Network Reconnaissance' },
+  1864→      { title: 'Suspicious File Download', severity: 'high' as Severity, ruleName: 'Known Bad Hash' },
+  1865→      { title: 'Privilege Escalation Attempt', severity: 'critical' as Severity, ruleName: 'Privilege Increase' },
+  1866→      { title: 'Lateral Movement Detected', severity: 'high' as Severity, ruleName: 'Unusual Auth Hop' }
+  1867→    ];
+  1868→    
+  1869→    for (let i = siemAlerts.length; i < maxAlerts; i++) {
+  1870→      const template = simulatedTypes[i % simulatedTypes.length];
+  1871→      siemAlerts.push({
+  1872→        id: `SIEM-${Date.now()}-${i}`,
+  1873→        source: 'SIEM Integration',
+  1874→        title: template.title,
+  1875→        description: `Alert pulled from SIEM - ${template.ruleName}`,
+  1876→        severity: template.severity,
+  1877→        status: 'active' as const,
+  1878→        ruleName: template.ruleName,
+  1879→        rawLog: JSON.stringify({ source: 'siem_pull', timestamp: new Date().toISOString() }),
+  1880→        timestamp: new Date(cutoffTime.getTime() + Math.random() * hours * 3600000).toISOString(),
+  1881→        iocs: []
+  1882→      });
+  1883→    }
+  1884→  }
+  1885→  
+  1886→  // Add any new alerts to our store
+  1887→  const newAlerts = siemAlerts.filter(a => !alerts.find(existing => existing.id === a.id));
+  1888→  alerts.push(...newAlerts);
+  1889→  
+  1890→  return Response.json({
+  1891→    success: true,
+  1892→    message: `Pulled ${siemAlerts.length} alerts from SIEM`,
+  1893→    parameters: { hours, maxAlerts },
+  1894→    pulledAt: new Date().toISOString(),
+  1895→    alerts: siemAlerts,
+  1896→    summary: {
+  1897→      total: siemAlerts.length,
+  1898→      critical: siemAlerts.filter(a => a.severity === 'critical').length,
+  1899→      high: siemAlerts.filter(a => a.severity === 'high').length,
+  1900→      alreadyInIncidents: siemAlerts.filter(a => a.incidentId).length
+  1901→    }
+  1902→  });
+  1903→}
+  1904→
+  1905→// ===== ROUTER =====
+  1906→
+  1907→const server = serve({
+  1908→  port: PORT,
+  1909→  async fetch(req: Request) {
+  1910→    const url = new URL(req.url);
+  1911→    const path = url.pathname;
+  1912→    const method = req.method;
+  1913→    
+  1914→    try {
+  1915→      // Root - Service info
+  1916→      if (path === '/' && method === 'GET') {
+  1917→        return handleServiceInfo();
+  1918→      }
+  1919→      
+  1920→      // Health check
+  1921→      if (path === '/api/health' && method === 'GET') {
+  1922→        return handleHealth();
+  1923→      }
+  1924→      
+  1925→      // Incident endpoints
+  1926→      if (path === '/api/incidents' && method === 'GET') {
+  1927→        return handleGetIncidents(req);
+  1928→      }
+  1929→      
+  1930→      if (path === '/api/incidents/create' && method === 'POST') {
+  1931→        return handleCreateIncident(req);
+  1932→      }
+  1933→      
+  1934→      const incidentMatch = path.match(/^\/api\/incidents\/([^\/]+)$/);
+  1935→      if (incidentMatch && method === 'GET') {
+  1936→        return handleGetIncident(incidentMatch[1]);
+  1937→      }
+  1938→      
+  1939→      if (incidentMatch && method === 'PUT') {
+  1940→        return handleUpdateIncident(incidentMatch[1], req);
+  1941→      }
+  1942→      
+  1943→      if (incidentMatch && method === 'DELETE') {
+  1944→        return handleDeleteIncident(incidentMatch[1]);
+  1945→      }
+  1946→      
+  1947→      const statusMatch = path.match(/^\/api\/incidents\/([^\/]+)\/status$/);
+  1948→      if (statusMatch && method === 'PATCH') {
+  1949→        return handleUpdateStatus(statusMatch[1], req);
+  1950→      }
+  1951→      
+  1952→      const severityMatch = path.match(/^\/api\/incidents\/([^\/]+)\/severity$/);
+  1953→      if (severityMatch && method === 'PATCH') {
+  1954→        return handleUpdateSeverity(severityMatch[1], req);
+  1955→      }
+  1956→      
+  1957→      const assignMatch = path.match(/^\/api\/incidents\/([^\/]+)\/assign$/);
+  1958→      if (assignMatch && method === 'POST') {
+  1959→        return handleAssignIncident(assignMatch[1], req);
+  1960→      }
+  1961→      
+  1962→      const commentMatch = path.match(/^\/api\/incidents\/([^\/]+)\/comment$/);
+  1963→      if (commentMatch && method === 'POST') {
+  1964→        return handleAddComment(commentMatch[1], req);
+  1965→      }
+  1966→      
+  1967→      const evidenceMatch = path.match(/^\/api\/incidents\/([^\/]+)\/evidence$/);
+  1968→      if (evidenceMatch && method === 'POST') {
+  1969→        return handleAddEvidence(evidenceMatch[1], req);
+  1970→      }
+  1971→      
+  1972→      // Evidence endpoints
+  1973→      if (path === '/api/evidence' && method === 'GET') {
+  1974→        return handleGetEvidence(req);
+  1975→      }
+  1976→      
+  1977→      const evidenceIdMatch = path.match(/^\/api\/evidence\/([^\/]+)$/);
+  1978→      if (evidenceIdMatch && method === 'GET') {
+  1979→        return handleGetEvidenceById(evidenceIdMatch[1]);
+  1980→      }
+  1981→      
+  1982→      // Playbook endpoints
+  1983→      if (path === '/api/playbooks' && method === 'GET') {
+  1984→        return handleGetPlaybooks();
+  1985→      }
+  1986→      
+  1987→      const playbookIdMatch = path.match(/^\/api\/playbooks\/([^\/]+)$/);
+  1988→      if (playbookIdMatch && method === 'GET') {
+  1989→        return handleGetPlaybookById(playbookIdMatch[1]);
+  1990→      }
+  1991→      
+  1992→      if (path === '/api/playbooks/execute' && method === 'POST') {
+  1993→        return handleExecutePlaybook(req);
+  1994→      }
+  1995→      
+  1996→      // Task endpoints
+  1997→      if (path === '/api/tasks' && method === 'GET') {
+  1998→        return handleGetTasks();
+  1999→      }
+  2000→      
+
+[showing lines 1-2000 of 2089; use offset=2001 with limit to continue reading]

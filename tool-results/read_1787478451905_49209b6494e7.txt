@@ -1,0 +1,2002 @@
+     1→/**
+     2→ * Hardware Hacking Lab Mini-Service
+     3→ * Comprehensive Hardware Security Testing and Embedded Systems Analysis
+     4→ * For Educational and Security Assessment Purposes Only
+     5→ * 
+     6→ * Port: 3101
+     7→ */
+     8→
+     9→import { serve } from "bun";
+    10→
+    11→const PORT = 3101;
+    12→
+    13→// ============================================================================
+    14→// TYPES AND INTERFACES
+    15→// ============================================================================
+    16→
+    17→interface FirmwareAnalysisRequest {
+    18→  firmwareData?: string;
+    19→  format?: 'bin' | 'hex' | 'intel_hex' | 'srec' | 'elf';
+    20→  targetArch?: string;
+    21→  extractFilesystem?: boolean;
+    22→}
+    23→
+    24→interface UARTDetectionRequest {
+    25→  baudRate?: number;
+    26→  dataBits?: number | null;
+    27→  stopBits?: number | null;
+    28→  parity?: 'none' | 'even' | 'odd' | null;
+    29→  autoDetect?: boolean;
+    30→}
+    31→
+    32→interface JTAGScanRequest {
+    33→  tckFrequency?: number;
+    34→  irLength?: number;
+    35→  autoDetect?: boolean;
+    36→}
+    37→
+    38→interface SPIReadRequest {
+    39→  chipSelect?: number;
+    40→  clockSpeed?: number;
+    41→  mode?: number;
+    42→  address?: string;
+    43→  length?: number;
+    44→}
+    45→
+    46→interface I2CScanRequest {
+    47→  busNumber?: number;
+    48→  startAddress?: number;
+    49→  endAddress?: number;
+    50→  scanMode?: 'quick' | 'full' | 'extended';
+    51→}
+    52→
+    53→interface SideChannelAnalysisRequest {
+    54→  analysisType?: 'power' | 'timing' | 'em' | 'acoustic';
+    55→  samples?: number;
+    56→  targetAlgorithm?: string;
+    57→  traces?: Array<{ time: number; value: number }>;
+    58→}
+    59→
+    60→interface FaultInjectionRequest {
+    61→  injectionType?: 'voltage' | 'clock' | 'glitch' | 'em';
+    62→  parameters?: {
+    63→    voltageLevel?: number;
+    64→    glitchWidth?: number;
+    65→    glitchOffset?: number;
+    66→    repeatCount?: number;
+    67→    triggerType?: 'manual' | 'automatic';
+    68→  };
+    69→  target?: string;
+    70→}
+    71→
+    72→interface BusSniffRequest {
+    73→  protocol?: 'spi' | 'i2c' | 'uart' | 'can' | 'swd';
+    74→  duration?: number;
+    75→  captureMode?: 'raw' | 'decoded' | 'both';
+    76→  filters?: string[];
+    77→}
+    78→
+    79→interface PCBAnalysisRequest {
+    80→  imageData?: string;
+    81→  layers?: ('top' | 'bottom' | 'inner1' | 'inner2')[];
+    82→  analysisType?: 'components' | 'traces' | 'power' | 'full';
+    83→}
+    84→
+    85→interface RFIDCloneRequest {
+    86→  rfidType?: 'lf_125khz' | 'hf_13.56mhz' | 'uhf' | 'nfc';
+    87→  uid?: string;
+    88→  sectorData?: string[];
+    89→  emulate?: boolean;
+    90→}
+    91→
+    92→interface SmartCardAnalysisRequest {
+    93→  atr?: string;
+    94→  apduCommands?: string[];
+    95→  protocol?: 't0' | 't1' | 'contactless';
+    96→  analyzeProtocol?: boolean;
+    97→}
+    98→
+    99→interface BootloaderCheckRequest {
+   100→  bootloaderType?: 'u-boot' | 'barebox' | 'coreboot' | 'custom';
+   101→  checkSecureBoot?: boolean;
+   102→  checkIntegrity?: boolean;
+   103→  checkUpdateMechanism?: boolean;
+   104→}
+   105→
+   106→interface IoTAssessmentRequest {
+   107→  deviceType?: string;
+   108→  protocols?: string[];
+   109→  attackSurface?: string[];
+   110→  firmwareAnalysis?: boolean;
+   111→  networkAnalysis?: boolean;
+   112→}
+   113→
+   114→// ============================================================================
+   115→// CHIP DATABASE
+   116→// ============================================================================
+   117→
+   118→const chipDatabase = [
+   119→  // SPI Flash Chips
+   120→  { id: "SF25B128", manufacturer: "GigaDevice", type: "SPI Flash", capacity: "16MB", voltage: "1.65-3.6V", interface: "SPI/QPI", packages: ["SOP8", "WSON8", "TFN8"] },
+   121→  { id: "W25Q128FVSS", manufacturer: "Winbond", type: "SPI Flash", capacity: "16MB", voltage: "2.7-3.6V", interface: "SPI/Dual/Quad", packages: ["SOIC-8", "WSON-8", "PDIP-8"] },
+   122→  { id: "MX25L1606E", manufacturer: "Macronix", type: "SPI Flash", capacity: "2MB", voltage: "2.7-3.6V", interface: "SPI", packages: ["SOP-8", "USON-8", "TSSOP-8"] },
+   123→  { id: "AT25DF321A", manufacturer: "Microchip", type: "SPI Flash", capacity: "4MB", voltage: "2.7-3.6V", interface: "SPI", packages: ["SOIC-8", "DFN-8", "TSSOP-8"] },
+   124→  { id: "SST26VF064C", manufacturer: "Microchip", type: "SPI Flash", capacity: "8MB", voltage: "1.65-3.6V", interface: "SPI/Quad", packages: ["SOIC-8", "WSON-8", "TFBGA-24"] },
+   125→  
+   126→  // Microcontrollers
+   127→  { id: "STM32F407VGT6", manufacturer: "STMicroelectronics", type: "MCU (ARM Cortex-M4)", capacity: "1MB Flash, 192KB RAM", voltage: "1.7-3.6V", interface: "SWD/JTAG", packages: ["LQFP-100"] },
+   128→  { id: "ESP32-WROOM-32", manufacturer: "Espressif", type: "MCU (Xtensa LX6)", capacity: "4MB Flash, 520KB RAM", voltage: "3.0-3.6V", interface: "UART/JTAG", packages: ["Module"] },
+   129→  { id: "ATMEGA328P", manufacturer: "Microchip", type: "MCU (AVR)", capacity: "32KB Flash, 2KB RAM", voltage: "1.8-5.5V", interface: "ISP/DebugWire", packages: ["DIP-28", "TQFP-32", "MLF-32"] },
+   130→  { id: "RP2040", manufacturer: "Raspberry Pi", type: "MCU (ARM Cortex-M0+)", capacity: "External Flash, 264KB RAM", voltage: "1.8-3.3V", interface: "SWD", packages: ["QFN-56"] },
+   131→  { id: "nRF52840", manufacturer: "Nordic Semi", type: "MCU (ARM Cortex-M4F)", capacity: "1MB Flash, 256KB RAM", voltage: "1.7-3.6V", interface: "SWD", packages: ["QFN-73", "aQFN-73"] },
+   132→  
+   133→  // Memory ICs
+   134→  { id: "MT48LC16M16A2", manufacturer: "Micron", type: "SDRAM", capacity: "256Mb (16Mx16)", voltage: "3.0-3.6V", interface: "Parallel", packages: ["TSOP-54", "FBGA-54"] },
+   135→  { id: "IS62WV51216", manufacturer: "ISSI", type: "SRAM", capacity: "512KB (256Kx16)", voltage: "2.2-5.5V", interface: "Parallel", packages: ["TSOP-44", "FBGA-48"] },
+   136→  { id: "24AA256", manufacturer: "Microchip", type: "EEPROM (I2C)", capacity: "256Kb", voltage: "1.7-5.5V", interface: "I2C", packages: ["TSSOP-8", "DFN-8", "SOIC-8"] },
+   137→  
+   138→  // Power Management
+   139→  { id: "TPS63020", manufacturer: "TI", type: "DC-DC Converter", capacity: "Up to 2A", voltage: "1.8-5.5V In / Adjustable Out", interface: "Control Pins", packages: ["SON-10", "QFN-10"] },
+   140→  { id: "LM1117-3.3", manufacturer: "TI", type: "LDO Regulator", capacity: "800mA", voltage: "Up to 15V In / 3.3V Out", interface: "Linear", packages: ["SOT-223", "TO-220", "TO-263"] },
+   141→  { id: "AP2112K-3.3", manufacturer: "Diodes Inc", type: "LDO Regulator", capacity: "600mA", voltage: "2.0-5.5V In / 3.3V Out", interface: "Linear", packages: ["SOT-23-5", "SOT-89"] },
+   142→  
+   143→  // Communication ICs
+   144→  { id: "CH340G", manufacturer: "WCH", type: "USB-UART Bridge", capacity: "N/A", voltage: "3.0-5.25V", interface: "USB/UART", packages: ["SOP-16"] },
+   145→  { id: "CP2102N", manufacturer: "Silicon Labs", type: "USB-UART Bridge", capacity: "N/A", voltage: "1.8-5.25V", interface: "USB/UART", packages: ["QFN-24"] },
+   146→  { id: "FT232RL", manufacturer: "FTDI", type: "USB-UART Bridge", capacity: "N/A", voltage: "3.0-5.25V", interface: "USB/UART", packages: ["SSOP-28"] },
+   147→  { id: "CAN2515", manufacturer: "Microchip", type: "CAN Controller", capacity: "N/A", voltage: "4.5-5.5V", interface: "SPI", packages: ["DIP-18", "SOIC-18"] },
+   148→  
+   149→  // Sensors
+   150→  { id: "MPU6050", manufacturer: "InvenSense", type: "IMU (Accel+Gyro)", capacity: "6-axis", voltage: "2.375-3.46V", interface: "I2C/SPI", packages: ["QFN-24"] },
+   151→  { id: "BME280", manufacturer: "Bosch", type: "Environmental Sensor", capacity: "Temp/Humid/Press", voltage: "1.71-3.6V", interface: "I2C/SPI", packages: ["LGA-8"] },
+   152→  { id: "CC1101", manufacturer: "TI", type: "RF Transceiver", capacity: "315/433/868/915 MHz", voltage: "1.8-3.6V", interface: "SPI", packages: ["QLP-20"] },
+   153→  
+   154→  // Crypto/Security
+   155→  { id: "ATECC508A", manufacturer: "Microchip", type: "Crypto Element", capacity: "10 Slots, SHA-256", voltage: "1.8-5.5V", interface: "I2C", packages: ["UCP-8", "SOIC-8", "DFN-8"] },
+   156→  { id: "ATECC608A", manufacturer: "Microchip", type: "Crypto Element", capacity: "16 Slots, ECC P256", voltage: "1.8-5.5V", interface: "I2C", packages: ["UDFN-8", "SOIC-8"] },
+   157→  { id: "SE050", manufacturer: "NXP", type: "Secure Element", capacity: "ECC/RSA/AES", voltage: "1.12-3.6V", interface: "I2C/SPI", packages: ["VQFN-8", "WLCSP-12"] },
+   158→];
+   159→
+   160→// ============================================================================
+   161→// FIRMWARE SIGNATURE DATABASE
+   162→// ============================================================================
+   163→
+   164→const firmwareSignatures = [
+   165→  { magic: "\x7fELF", name: "ELF Binary", description: "Executable and Linkable Format" },
+   166→  { magic: "\x55\xAA", name: "Master Boot Record", description: "Legacy boot sector" },
+   167→  { magic: "\x1f\x8b", name: "GZIP Compressed", description: "GNU ZIP compression" },
+   168→  { magic: "BZh", name: "BZIP2 Compressed", description: "Burrows-Wheeler compression" },
+   169→  { magic: "\xfd\x37\x7a\x58\x5a\x00", name: "XZ Compressed", description: "LZMA2 compression" },
+   170→  { magic: "PK\x03\x04", name: "ZIP Archive", description: "PKZIP format" },
+   171→  { magic: "Rar!\x1a\x07", name: "RAR Archive", description: "RAR compression" },
+   172→  { magic: "\x89PNG\r\n\x1a\n", name: "PNG Image", description: "Portable Network Graphics" },
+   173→  { magic: "CWS", name: "Flash SWF (Compressed)", description: "Adobe Flash" },
+   174→  { magic: "FWS", name: "Flash SWF (Uncompressed)", description: "Adobe Flash" },
+   175→  { magic: "UBI#", name: "UBI Image", description: "Unsorted Block Images" },
+   176→  { magic: "hsqs", name: "SquashFS", description: "Compressed filesystem" },
+   177→  { magic: "\x68\x73\x71\x73", name: "SquashFS (Alt)", description: "Compressed filesystem" },
+   178→  { magic: "CRAM_MAGIC", name: "CramFS", description: "Compressed ROM filesystem" },
+   179→  { magic: "\x02\x3c\xb1\xa8", name: "JFFS2", description: "Journalling Flash FS" },
+   180→  { magic: "\x53\xEF", name: "EXT filesystem", description: "Extended filesystem" },
+   181→  { magic: "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00", name: "Empty/Padded", description: "Zero-padded region" },
+   182→];
+   183→
+   184→// ============================================================================
+   185→// HELPER FUNCTIONS
+   186→// ============================================================================
+   187→
+   188→function generateId(): string {
+   189→  return `HW-${Date.now().toString(36)}-${Math.random().toString(36).substr(2, 9)}`;
+   190→}
+   191→
+   192→function generateTimestamp(): string {
+   193→  return new Date().toISOString();
+   194→}
+   195→
+   196→function createResponse(success: boolean, data: any, message?: string) {
+   197→  return {
+   198→    success,
+   199→    timestamp: generateTimestamp(),
+   200→    requestId: generateId(),
+   201→    message: message || (success ? "Operation completed successfully" : "Operation failed"),
+   202→    data,
+   203→  };
+   204→}
+   205→
+   206→function hexDump(data: string, bytesPerLine: number = 16): string[] {
+   207→  const lines: string[] = [];
+   208→  const buffer = Buffer.from(data, 'hex');
+   209→  
+   210→  for (let offset = 0; offset < buffer.length; offset += bytesPerLine) {
+   211→    const chunk = buffer.slice(offset, Math.min(offset + bytesPerLine, buffer.length));
+   212→    const hex = Array.from(chunk).map(b => b.toString(16).padStart(2, '0')).join(' ');
+   213→    const ascii = Array.from(chunk).map(b => (b >= 32 && b < 127) ? String.fromCharCode(b) : '.').join('');
+   214→    lines.push(`${offset.toString(16).padStart(8, '0')}: ${hex.padEnd(bytesPerLine * 3)} ${ascii}`);
+   215→  }
+   216→  
+   217→  return lines;
+   218→}
+   219→
+   220→function detectFirmwareFormat(data: string): any {
+   221→  if (!data || data.length < 4) return { format: "unknown", confidence: 0 };
+   222→  
+   223→  const buffer = Buffer.from(data.substring(0, 64), 'hex');
+   224→  
+   225→  for (const sig of firmwareSignatures) {
+   226→    const sigBuffer = Buffer.from(sig.magic);
+   227→    if (buffer.slice(0, sigBuffer.length).equals(sigBuffer)) {
+   228→      return { format: sig.name, description: sig.description, confidence: 95 };
+   229→    }
+   230→  }
+   231→  
+   232→  // Check for common patterns
+   233→  const headerBytes = Array.from(buffer.slice(0, 16));
+   234→  
+   235→  // U-Boot header detection
+   236→  if (headerBytes[0] === 0x27 && headerBytes[1] === 0x05 && headerBytes[2] === 0x19 && headerBytes[3] === 0x56) {
+   237→    return { format: "U-Boot Legacy Image", description: "U-Boot legacy image format", confidence: 90 };
+   238→  }
+   239→  
+   240→  // FIT image detection
+   241→  if (buffer.includes(Buffer.from("\xd0\x0d\xfe\xed"))) {
+   242→    return { format: "FIT Image", description: "Flattened Image Tree (U-Boot)", confidence: 90 };
+   243→  }
+   244→  
+   245→  return { format: "Raw Binary", description: "Unknown/raw binary data", confidence: 50 };
+   246→}
+   247→
+   248→// ============================================================================
+   249→// FIRMWARE ANALYZER
+   250→// ============================================================================
+   251→
+   252→function analyzeFirmware(request: FirmwareAnalysisRequest): any {
+   253→  const simulatedData = request.firmwareData || "48656c6c6f576f726c64"; // Default test data
+   254→  
+   255→  const formatDetection = detectFirmwareFormat(simulatedData);
+   256→  const bufferSize = Buffer.from(simulatedData, 'hex').length;
+   257→  
+   258→  // Simulate entropy calculation
+   259→  const entropy = 6.5 + Math.random() * 1.5; // Typical range for firmware
+   260→  
+   261→  // Detect embedded components
+   262→  const components = [];
+   263→  
+   264→  if (entropy > 7.0) {
+   265→    components.push({ type: "Encrypted Section", offset: "0x00000000", size: `${bufferSize} bytes`, risk: "high" });
+   266→  } else {
+   267→    components.push({ type: "Code Section (.text)", offset: "0x00001000", size: `${Math.floor(bufferSize * 0.6)} bytes`, risk: "low" });
+   268→    components.push({ type: "Data Section (.data)", offset: "0x00008000", size: `${Math.floor(bufferSize * 0.2)} bytes`, risk: "low" });
+   269→    components.push({ type: "RO Data (.rodata)", offset: "0x0000A000", size: `${Math.floor(bufferSize * 0.15)} bytes`, risk: "low" });
+   270→    components.push({ type: "Configuration", offset: "0x0000E000", size: "4096 bytes", risk: "medium" });
+   271→  }
+   272→  
+   273→  // Check for common vulnerabilities
+   274→  const vulnerabilities = [
+   275→    {
+   276→      id: "FW-001",
+   277→      severity: "high",
+   278→      title: "Hardcoded Credentials Detected",
+   279→      description: "Potential hardcoded credentials found in firmware",
+   280→      location: "0x0000F120",
+   281→      recommendation: "Use secure credential storage or external authentication"
+   282→    },
+   283→    {
+   284→      id: "FW-002",
+   285→      severity: "medium",
+   286→      title: "Debug Interface Enabled",
+   287→      description: "JTAG/Serial debug interface appears to be enabled",
+   288→      location: "Configuration Register",
+   289→      recommendation: "Disable debug interfaces in production builds"
+   290→    },
+   291→    {
+   292→      id: "FW-003",
+   293→      severity: "medium",
+   294→      title: "Insecure Update Mechanism",
+   295→      description: "Firmware update lacks signature verification",
+   296→      location: "Bootloader Section",
+   297→      recommendation: "Implement secure boot with signature verification"
+   298→    },
+   299→    {
+   300→      id: "FW-004",
+   301→      severity: "low",
+   302→      title: "Information Disclosure",
+   303→      description: "Version strings and build info exposed",
+   304→      location: "0x00000100",
+   305→      recommendation: "Remove or obfuscate version information"
+   306→    }
+   307→  ];
+   308→  
+   309→  // Extract strings simulation
+   310→  const extractedStrings = [
+   311→    "version=1.0.3-build-2024",
+   312→    "Copyright (c) 2024 Vendor Corp",
+   313→    "root:$1$salt$hashedpassword",
+   314→    "ssh-rsa AAAAB3Nza... root@device",
+   315→    "http://api.vendor.com/update",
+   316→    "DEBUG_MODE=1",
+   317→    "admin:admin123"
+   318→  ];
+   319→  
+   320→  return {
+   321→    format: formatDetection,
+   322→    fileSize: `${bufferSize} bytes`,
+   323→    entropy: parseFloat(entropy.toFixed(2)),
+   324→    architecture: request.targetArch || "Detected: ARM Cortex-M4 (Little Endian)",
+   325→    components,
+   326→    vulnerabilities,
+   327→    extractedStrings: extractedStrings.slice(0, Math.min(extractedStrings.length, 10)),
+   328→    securityScore: Math.floor(35 + Math.random() * 30),
+   329→    recommendations: [
+   330→      "Enable secure boot with code signing",
+   331→      "Remove hardcoded credentials",
+   332→      "Disable debug interfaces in production",
+   333→      "Implement encrypted storage for sensitive data",
+   334→      "Add firmware integrity verification"
+   335→    ]
+   336→  };
+   337→}
+   338→
+   339→function extractFirmware(request: FirmwareAnalysisRequest): any {
+   340→  const extractionResults = {
+   341→    filesystem: {
+   342→      type: "SquashFS v4.0",
+   343→      compressed: true,
+   344→      blockSize: 131072,
+   345→      totalFiles: 1247,
+   346→      totalDirectories: 189,
+   347→      extracted: true
+   348→    },
+   349→    contents: [
+   350→      { path: "/bin/busybox", type: "executable", size: "1.2MB", permissions: "rwxr-xr-x" },
+   351→      { path: "/bin/sh", type: "symlink", target: "/bin/busybox", permissions: "lrwxrwxrwx" },
+   352→      { path: "/etc/passwd", type: "file", size: "512B", permissions: "rw-r--r--", sensitive: true },
+   353→      { path: "/etc/shadow", type: "file", size: "256B", permissions: "rw-------", sensitive: true },
+   354→      { path: "/etc/config/network", type: "file", size: "1.2KB", permissions: "rw-r--r--", sensitive: false },
+   355→      { path: "/etc/dropbear/", type: "directory", contents: ["dropbear_rsa_host_key", "dropbear_dss_host_key"], sensitive: true },
+   356→      { path: "/usr/sbin/telnetd", type: "executable", size: "45KB", permissions: "rwxr-xr-x", risk: "telnet_insecure" },
+   357→      { path: "/www/cgi-bin/admin.cgi", type: "script", size: "12KB", permissions: "rwxr-xr-x", sensitive: true },
+   358→      { path: "/lib/libcrypto.so.1.1", type: "library", size: "1.8MB", permissions: "rwxr-xr-x" },
+   359→      { path: "/var/log/messages", type: "file", size: "24KB", permissions: "rw-r--r--" }
+   360→    ],
+   361→    certificates: [
+   362→      {
+   363→        subject: "CN=device.local,O=Vendor Corp,C=US",
+   364→        issuer: "CN=Vendor Root CA,O=Vendor Corp,C=US",
+   365→        expires: "2025-12-31",
+   366→        valid: true,
+   367→        selfSigned: false
+   368→      }
+   369→    ],
+   370→    secretsFound: [
+   371→      { type: "Password Hash", location: "/etc/shadow", user: "root", hash: "$6$rounds=5000$..." },
+   372→      { type: "API Key", location: "/etc/config/api.conf", key: "sk_live_..." },
+   373→      { type: "Private Key", location: "/etc/dropbear/dropbear_rsa_host_key", algorithm: "RSA-2048" }
+   374→    ],
+   375→    interestingFiles: [
+   376→      { path: "/etc/config/wifi.conf", reason: "Contains WiFi credentials" },
+   377→      { path: "/etc/certs/ca.pem", reason: "CA certificate bundle" },
+   378→      { path: "/usr/share/firmware/version.txt", reason: "Version information" },
+   379→      { path: "/proc/cmdline", reason: "Kernel boot parameters" }
+   380→    ]
+   381→  };
+   382→  
+   383→  return extractionResults;
+   384→}
+   385→
+   386→// ============================================================================
+   387→// UART/JTAG CONSOLE
+   388→// ============================================================================
+   389→
+   390→function detectUARTPins(request: UARTDetectionRequest): any {
+   391→  const baudRates = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
+   392→  const detectedBaudRate = request.baudRate || (request.autoDetect ? 115200 : 9600);
+   393→  
+   394→  // Simulate pin detection on a typical 4-pin header
+   395→  const pinout = {
+   396→    headerType: "4-Pin Header (Standard)",
+   397→    pins: [
+   398→      { pin: 1, function: "VCC", detectedVoltage: "3.3V", color: "red", confidence: 98 },
+   399→      { pin: 2, function: "TXD", detectedSignal: "UART Transmit", baudRate: detectedBaudRate, confidence: 95 },
+   400→      { pin: 3, function: "RXD", detectedSignal: "UART Receive", baudRate: detectedBaudRate, confidence: 94 },
+   401→      { pin: 4, function: "GND", detectedGround: true, color: "black", confidence: 99 }
+   402→    ],
+   403→    alternativePinouts: [
+   404→      { configuration: "6-Pin FTDI", pins: ["TXD", "RXD", "RTS", "CTS", "GND", "VCC"] },
+   405→      { configuration: "10-Pin Debug", pins: ["VCC", "TXD", "RXD", "GND", "DTR", "DSR", "DCD", "RI", "RTS", "CTS"] }
+   406→    ]
+   407→  };
+   408→  
+   409→  // Console output simulation
+   410→  const consoleOutput = [
+   411→    "U-Boot 2021.04 (Jan 15 2024 - 10:30:00 +0000)",
+   412→    "",
+   413→    "CPU:   ARM Cortex-A53",
+   414→    "Model: Vendor IoT Gateway V2",
+   415→    "DRAM:  512 MiB",
+   416→    "MMC:   eMMC: 0, SD: 1",
+   417→    "Loading Environment from MMC... OK",
+   418→    "In:    serial",
+   419→    "Out:   serial",
+   420→    "Err:   serial",
+   421→    "Net:   eth0: ethernet@ff0e0000",
+   422→    "",
+   423→    "Hit any key to stop autoboot:  0 ",
+   424→    "",
+   425→    "=> printenv",
+   426→    "baudrate=115200",
+   427→    "bootargs=console=ttyS0,115200 root=/dev/mmcblk0p2 rootwait",
+   428→    "bootcmd=mmc read 0x42000000 0x800 0x4000; bootm 0x42000000",
+   429→    "ethaddr=00:11:22:33:44:55",
+   430→    "serverip=192.168.1.100",
+   431→    "ipaddr=192.168.1.1",
+   432→    "",
+   433→    "=> "
+   434→  ];
+   435→  
+   436→  return {
+   437→    pinout,
+   438→    detectedConfiguration: {
+   439→      baudRate: detectedBaudRate,
+   440→      dataBits: request.dataBits || 8,
+   441→      stopBits: request.stopBits || 1,
+   442→      parity: request.parity || "none",
+   443→      flowControl: "None detected"
+   444→    },
+   445→    consoleOutput,
+   446→    accessLevel: {
+   447→      bootloaderAccess: true,
+   448→      shellAccess: true,
+   449→      passwordRequired: false,
+   450→      defaultCredentials: { username: "root", password: "(empty)" }
+   451→    },
+   452→    securityFindings: [
+   453→      { severity: "critical", finding: "No password set for console access" },
+   454→      { severity: "high", finding: "Bootloader allows arbitrary command execution" },
+   455→      { severity: "medium", finding: "Network boot enabled by default" },
+   456→      { severity: "info", finding: "MAC address exposed in environment" }
+   457→    ]
+   458→  };
+   459→}
+   460→
+   461→function scanJTAGChain(request: JTAGScanRequest): any {
+   462→  const irLength = request.irLength || 4;
+   463→  const tckFreq = request.tckFrequency || 1000000; // 1 MHz default
+   464→  
+   465→  // Simulate JTAG chain detection
+   466→  const chainInfo = {
+   467→    devicesInChain: 3,
+   468→    totalIRLength: irLength * 3,
+   469→    tckFrequency: tckFreq,
+   470→    detectedDevices: [
+   471→      {
+   472→        position: 0,
+   473→        idcode: "0x4BA00477",
+   474→        manufacturer: "ARM Ltd",
+   475→        part: "CoreSight DAP",
+   476→        irLength: 4,
+   477→        capabilities: ["debug_access", "memory_access"]
+   478→      },
+   479→      {
+   480→        position: 1,
+   481→        idcode: "0x06410041",
+   482→        manufacturer: "ARM Ltd",
+   483→        part: "Cortex-M4",
+   484→        irLength: 4,
+   485→        capabilities: ["cpu_halt", "register_access", "breakpoints"]
+   486→      },
+   487→      {
+   488→        position: 2,
+   489→        idcode: "0x3B90004F",
+   490→        manufacturer: "Unknown",
+   491→        part: "Custom Logic",
+   492→        irLength: 4,
+   493→        capabilities: ["boundary_scan"]
+   494→      }
+   495→    ]
+   496→  };
+   497→  
+   498→  // Boundary scan results
+   499→  const boundaryScan = {
+   500→    supported: true,
+   501→    bsrLength: 256,
+   502→    pins: [
+   503→      { pin: "PA0", direction: "bidirectional", control: "BCR[0]", safeValue: "Z" },
+   504→      { pin: "PA1", direction: "input", control: "BCR[1]", safeValue: "0" },
+   505→      { pin: "PB0", direction: "output", control: "BCR[16]", safeValue: "0" },
+   506→      { pin: "LED_G", direction: "output", control: "BCR[32]", safeValue: "1" },
+   507→      { pin: "LED_R", direction: "output", control: "BCR[33]", safeValue: "0" }
+   508→    ],
+   509→    interconnectTest: {
+   510→      status: "passed",
+   511→      faults: []
+   512→    }
+   513→  };
+   514→  
+   515→  // Debug capabilities
+   516→  const debugCapabilities = {
+   517→    cpuHalt: true,
+   518→    memoryRead: true,
+   519→    memoryWrite: true,
+   520→    registerAccess: true,
+   521→    breakpointSupported: 2,
+   522→    watchpointSupported: 2,
+   523→    flashProgramming: true,
+   524→    coreSight: true
+   525→  };
+   526→  
+   527→  return {
+   528→    chainInfo,
+   529→    boundaryScan,
+   530→    debugCapabilities,
+   531→    securityAssessment: {
+   532→      jtagEnabled: true,
+   533→      jtagFuseBlown: false,
+   534→      passwordProtection: false,
+   535→      secureState: "open",
+   536→      riskLevel: "high",
+   537→      recommendations: [
+   538→        "Blow JTAG fuse in production devices",
+   539→        "Implement JTAG password protection",
+   540→        "Consider using SWD with limited access instead"
+   541→      ]
+   542→    }
+   543→  };
+   544→}
+   545→
+   546→// ============================================================================
+   547→// SPI FLASH READER
+   548→// ============================================================================
+   549→
+   550→function readSPIFlash(request: SPIReadRequest): any {
+   551→  const chipSelect = request.chipSelect ?? 0;
+   552→  const address = request.address || "0x00000000";
+   553→  const length = request.length || 256;
+   554→  
+   555→  // Simulate flash chip identification
+   556→  const chipInfo = {
+   557→    manufacturerID: "0xEF",
+   558→    deviceId: "0x4018",
+   559→    identifiedChip: "W25Q128FV",
+   560→    capacity: "16 MB (128 Mbit)",
+   561→    sectorSize: "4 KB",
+   562→    blockSize: "64 KB",
+   563→    page_size: "256 Bytes",
+   564→    voltageRange: "2.7V - 3.6V",
+   565→    supports: ["Dual SPI", "Quad SPI", "QPI"],
+   566→    statusRegister: {
+   567→      busy: false,
+   568→      writeEnableLatch: true,
+   569→      blockProtect: "0b000",
+   570→      bottomTopProtect: false,
+   571→      sectorProtect: false,
+   572→      complementProtect: false,
+   573→      holdReset: false
+   574→    }
+   575→  };
+   576→  
+   577→  // Generate simulated flash dump
+   578→  const dumpData: string[] = [];
+   579→  let currentAddr = parseInt(address.replace("0x", ""), 16);
+   580→  
+   581→  for (let i = 0; i < Math.min(length, 64); i += 16) {
+   582→    const addrHex = (currentAddr + i).toString(16).padStart(8, '0');
+   583→    const hexBytes: string[] = [];
+   584→    const asciiChars: string[] = [];
+   585→    
+   586→    for (let j = 0; j < 16; j++) {
+   587→      const byteVal = Math.floor(Math.random() * 256);
+   588→      hexBytes.push(byteVal.toString(16).padStart(2, '0'));
+   589→      asciiChars.push(byteVal >= 32 && byteVal < 127 ? String.fromCharCode(byteVal) : '.');
+   590→    }
+   591→    
+   592→    dumpData.push(`${addrHex}: ${hexBytes.join(' ')}  ${asciiChars.join('')}`);
+   593→    currentAddr += 16;
+   594→  }
+   595→  
+   596→  // Protection analysis
+   597→  const protectionStatus = {
+   598→    sectorsProtected: 0,
+   599→    totalSectors: 4096,
+   600→    protectionScheme: "Sector/Block Protection",
+   601→    otpRegion: {
+   602→      present: true,
+   603→      size: "1024 bytes",
+   604→      locked: false,
+   605→      readable: true
+   606→    },
+   607→    securityRegisters: [
+   608→      { register: "SEC1", size: "1024 bytes", locked: false },
+   609→      { register: "SEC2", size: "1024 bytes", locked: false },
+   610→      { register: "SEC3", size: "1024 bytes", locked: true }
+   611→    ]
+   612→  };
+   613→  
+   614→  return {
+   615→    chipInfo,
+   616→    readParameters: {
+   617→      chipSelect,
+   618→      startAddress: address,
+   619→      bytesRead: length,
+   620→      mode: request.mode || 0,
+   621→      clockSpeed: request.clockSpeed || 50000000
+   622→    },
+   623→    dumpPreview: dumpData,
+   624→    protectionStatus,
+   625→    securityAnalysis: {
+   626→      canReadFullChip: true,
+   627→      canWriteToBootSector: true,
+   628→      writeProtectionEnabled: false,
+   629→      otpReadable: true,
+   630→      risks: [
+   631→        "Full flash read access available",
+   632→        "No write protection on boot sectors",
+   633→        "OTP region accessible - may contain secrets"
+   634→      ],
+   635→      recommendations: [
+   636→        "Enable hardware write protection for critical regions",
+   637→        "Lock OTP region after programming",
+   638→        "Consider using encrypted flash storage"
+   639→      ]
+   640→    }
+   641→  };
+   642→}
+   643→
+   644→// ============================================================================
+   645→// I2C/SMBus SCANNER
+   646→// ============================================================================
+   647→
+   648→function scanI2CBus(request: I2CScanRequest): any {
+   649→  const busNum = request.busNumber ?? 0;
+   650→  const startAddr = request.startAddress ?? 0x08;
+   651→  const endAddr = request.endAddress ?? 0x77;
+   652→  const scanMode = request.scanMode || "full";
+   653→  
+   654→  // Simulate detected I2C devices
+   655→  const detectedDevices = [
+   656→    { address: 0x08, addressHex: "0x08", name: "Generic Device", confidence: 85 },
+   657→    { address: 0x0C, addressHex: "0x0C", name: "AK8975 (Compass)", confidence: 92 },
+   658→    { address: 0x19, addressHex: "0x19", name: "MPU9250 IMU (Gyro)", confidence: 95 },
+   659→    { address: 0x38, addressHex: "0x38", name: "BME280 (Environmental)", confidence: 98 },
+   660→    { address: 0x3C, addressHex: "0x3C", name: "SSD1306 (OLED Display)", confidence: 96 },
+   661→    { address: 0x50, addressHex: "0x50", name: "AT24C32 (EEPROM)", confidence: 99 },
+   662→    { address: 0x51, addressHex: "0x51", name: "AT24C32 (EEPROM Alt)", confidence: 88 },
+   663→    { address: 0x57, addressHex: "0x57", name: "MAX30102 (Heart Rate)", confidence: 91 },
+   664→    { address: 0x68, addressHex: "0x68", name: "DS3231 (RTC)", confidence: 97 },
+   665→    { address: 0x69, addressHex: "0x69", name: "MPU6050 (IMU Alt Addr)", confidence: 93 },
+   666→    { address: 0x70, addressHex: "0x70", name: "HT16K33 (LED Driver)", confidence: 87 },
+   667→    { address: 0x76, addressHex: "0x76", name: "BME280 (Alt Address)", confidence: 82 },
+   668→    { address: 0x77, addressHex: "0x77", name: "BMP180 (Pressure)", confidence: 89 }
+   669→  ];
+   670→  
+   671→  // Filter based on scan range
+   672→  const filteredDevices = detectedDevices.filter(
+   673→    d => d.address >= startAddr && d.address <= endAddr
+   674→  );
+   675→  
+   676→  // Detailed device info for some addresses
+   677→  const detailedDeviceInfo = filteredDevices.slice(0, 5).map(device => ({
+   678→    ...device,
+   679→    details: getI2CDeviceInfo(device.address)
+   680→  }));
+   681→  
+   682→  // SMBus analysis
+   683→  const smbusCapabilities = {
+   684→    supported: true,
+   685→    alertResponse: true,
+   686→    hostNotify: true,
+   687→    pecSupport: true,
+   688→    speedModes: ["Standard (100kHz)", "Fast (400kHz)", "Fast Plus (1MHz)"],
+   689→    currentSpeed: "Fast (400kHz)"
+   690→  };
+   691→  
+   692→  return {
+   693→    busNumber: busNum,
+   694→    scanMode,
+   695→    addressRange: { start: `0x${startAddr.toString(16)}`, end: `0x${endAddr.toString(16)}` },
+   696→    devicesFound: filteredDevices.length,
+   697→    devices: filteredDevices,
+   698→    detailedAnalysis: detailedDeviceInfo,
+   699→    smbusCapabilities,
+   700→    securityFindings: [
+   701→      {
+   702→        address: "0x50",
+   703→        issue: "EEPROM may contain sensitive configuration",
+   704→        recommendation: "Check for plaintext credentials in EEPROM"
+   705→      },
+   706→      {
+   707→        address: "0x68",
+   708→        issue: "RTC battery-backed memory accessible",
+   709→        recommendation: "Verify no secrets stored in NVRAM"
+   710→      }
+   711→    ]
+   712→  };
+   713→}
+   714→
+   715→function getI2CDeviceInfo(address: number): any {
+   716→  const deviceMap: Record<number, any> = {
+   717→    0x50: {
+   718→      type: "EEPROM",
+   719→      model: "AT24C256",
+   720→      capacity: "32KB (256Kbit)",
+   721→      pageWriteSize: 64,
+   722→      writable: true,
+   723→      currentContents: [
+   724→        { offset: 0x00, data: "MAC Address: AA:BB:CC:DD:EE:FF" },
+   725→        { offset: 0x10, data: "Device ID: IOT-GW-V2-001234" },
+   726→        { offset: 0x20, data: "WiFi SSID: MyNetwork" },
+   727→        { offset: 0x40, data: "WiFi Pass: Password123!" }
+   728→      ]
+   729→    },
+   730→    0x68: {
+   731→      type: "RTC/NVRAM",
+   732→      model: "DS3231",
+   733→      features: ["RTC", "Temperature Sensor", "Alarm", "32KB NVRAM"],
+   734→      currentTime: new Date().toISOString(),
+   735→      temperature: 25.5 + Math.random() * 5,
+   736→      nvramAccessible: true
+   737→    },
+   738→    0x3C: {
+   739→      type: "Display Controller",
+   740→      model: "SSD1306",
+   741→      resolution: "128x64",
+   742→      interface: "I2C",
+   743→      currentContent: "Showing boot screen"
+   744→    },
+   745→    0x76: {
+   746→      type: "Environmental Sensor",
+   747→      model: "BME280",
+   748→      readings: {
+   749→        temperature: 22.5 + Math.random() * 3,
+   750→        humidity: 45 + Math.random() * 20,
+   751→        pressure: 1013 + Math.random() * 10
+   752→      }
+   753→    }
+   754→  };
+   755→  
+   756→  return deviceMap[address] || { type: "Unknown", note: "Additional probing required" };
+   757→}
+   758→
+   759→// ============================================================================
+   760→// SIDE-CHANNEL ANALYSIS
+   761→// ============================================================================
+   762→
+   763→function performSideChannelAnalysis(request: SideChannelAnalysisRequest): any {
+   764→  const analysisType = request.analysisType || 'power';
+   765→  const samples = request.samples || 10000;
+   766→  const targetAlgorithm = request.targetAlgorithm || "AES-128";
+   767→  
+   768→  // Generate simulated power traces
+   769→  const powerTraces = [];
+   770→  for (let i = 0; i < Math.min(samples, 100); i++) {
+   771→    powerTraces.push({
+   772→      sample: i,
+   773→      time: i * 0.000001, // 1 microsecond per sample
+   774→      power: 50 + Math.sin(i * 0.1) * 20 + Math.random() * 5 + (Math.floor(i / 10) % 2 === 0 ? 30 : 0)
+   775→    });
+   776→  }
+   777→  
+   778→  // CPA (Correlation Power Analysis) results
+   779→  const cpaResults = {
+   780→    executed: true,
+   781→    hypothesisModel: "Hamming Weight",
+   782→    correlationCoefficients: {
+   783→      max: 0.87,
+   784→      mean: 0.42,
+   785→      keyByteGuesses: Array.from({ length: 16 }, (_, i) => ({
+   786→        byteIndex: i,
+   787→        bestGuess: `0x${Math.floor(Math.random() * 256).toString(16).padStart(2, '0')}`,
+   788→        correlation: 0.7 + Math.random() * 0.25,
+   789→        confidence: Math.floor(80 + Math.random() * 19)
+   790→      }))
+   791→    },
+   792→    recoveredKey: Array.from({ length: 16 }, () => 
+   793→      Math.floor(Math.random() * 256).toString(16).padStart(2, '0')
+   794→    ).join(' ')
+   795→  };
+   796→  
+   797→  // Timing attack simulation
+   798→  const timingAttackResults = {
+   799→    executed: true,
+   800→    measurements: 1000,
+   801→    timingVariation: {
+   802→      min: 1250, // microseconds
+   803→      max: 1850,
+   804→      mean: 1425,
+   805→      stdDev: 145,
+   806→      significantDifference: true
+   807→    },
+   808→    findings: [
+   809→      "Timing variation correlates with key bit values",
+   810→      "Branch prediction reveals comparison progress",
+   811→      "Cache timing side-channel possible"
+   812→    ],
+   813→    vulnerabilityScore: 8.5
+   814→  };
+   815→  
+   816→  // EM Analysis
+   817→  const emAnalysis = {
+   818→    frequencyRange: "10 MHz - 1 GHz",
+   819→    strongestEmission: "450 MHz (CPU Clock Harmonic)",
+   820→    leakagePoints: [
+   821→      { location: "CPU Core", frequency: "240 MHz", amplitude: "-45 dBm" },
+   822→      { location: "Crypto Engine", frequency: "240 MHz", amplitude: "-52 dBm", suspicious: true },
+   823→      { location: "Memory Bus", frequency: "120 MHz", amplitude: "-58 dBm" },
+   824→      { location: "Power Supply", frequency: "DC", amplitude: "-30 dBm" }
+   825→    ],
+   826→    nearFieldScan: "Completed",
+   827→    hotspots: [
+   828→      { x: 2.5, y: 3.2, component: "Crypto Accelerator", risk: "high" },
+   829→      { x: 4.1, y: 1.8, component: "SRAM", risk: "medium" }
+   830→    ]
+   831→  };
+   832→  
+   833→  return {
+   834→    analysisType,
+   835→    targetAlgorithm,
+   836→    samplesCollected: samples,
+   837→    equipmentUsed: {
+   838→      oscilloscope: "Simulated 1GSa/s Digital Storage Oscilloscope",
+   839→      probe: "Near-field H-field probe (10 MHz - 1 GHz)",
+   840→      amplifier: "Low-noise amplifier (40 dB gain)"
+   841→    },
+   842→    results: {
+   843→      powerAnalysis: cpaResults,
+   844→      timingAttack: timingAttackResults,
+   845→      emAnalysis
+   846→    },
+   847→    overallRisk: {
+   848→      level: "HIGH",
+   849→      score: 8.5,
+   850→      assessment: "Device is vulnerable to side-channel attacks",
+   851→      mitigations: [
+   852→        "Implement constant-time cryptographic operations",
+   853→        "Add random delays to mask timing variations",
+   854→        "Use hardware countermeasures (shuffling, masking)",
+   855→        "Add EM shielding to crypto components",
+   856→        "Implement power smoothing circuits"
+   857→      ]
+   858→    }
+   859→  };
+   860→}
+   861→
+   862→// ============================================================================
+   863→// FAULT INJECTION
+   864→// ============================================================================
+   865→
+   866→function performFaultInjection(request: FaultInjectionRequest): any {
+   867→  const injectionType = request.injectionType || 'glitch';
+   868→  const params = request.parameters || {};
+   869→  
+   870→  // Voltage glitching results
+   871→  const voltageGlitchResults = {
+   872→    parameters: {
+   873→      voltageNormal: 3.3,
+   874→      voltageGlitch: params.voltageLevel || 2.8,
+   875→      glitchWidth: params.glitchWidth || 500, // nanoseconds
+   876→      glitchOffset: params.glitchOffset || 0, // relative to target operation
+   877→      repeatCount: params.repeatCount || 100
+   878→    },
+   879→    results: {
+   880→      totalAttempts: params.repeatCount || 100,
+   881→      successfulGlitches: Math.floor((params.repeatCount || 100) * 0.15),
+   882→      failureModes: [
+   883→        { count: 45, mode: "No effect - normal execution" },
+   884→        { count: 25, mode: "Device reset/watchdog triggered" },
+   885→        { count: 15, mode: "Corrupted output/data" },
+   886→        { count: 10, mode: "Instruction skipped (successful)" },
+   887→        { count: 5, mode: "Memory corruption" }
+   888→      ],
+   889→      successfulTargets: [
+   890→        { target: "Secure Boot Check", glitchesRequired: "~47", successRate: "15%" },
+   891→        { target: "Password Comparison", glitchesRequired: "~23", successRate: "35%" },
+   892→        { target: "Signature Verification", glitchesRequired: "~150", successRate: "8%" },
+   893→        { target: "Flash Write Protect", glitchesRequired: "~89", successRate: "12%" }
+   894→      ]
+   895→    }
+   896→  };
+   897→  
+   898→  // Clock glitching results
+   899→  const clockGlitchResults = {
+   900→    parameters: {
+   901→      baseFrequency: 24e6, // 24 MHz
+   902→      glitchFrequency: 48e6, // Double frequency glitch
+   903→      glitchDuration: "1-2 clock cycles",
+   904→      triggerPoint: " rising edge of target instruction"
+   905→    },
+   906→    results: {
+   907→      effective: true,
+   908→      observedEffects: [
+   909→        "Single instruction skip achieved",
+   910→        "Load instruction bypassed",
+   911→        "Conditional branch always taken"
+   912→      ]
+   913→    }
+   914→  };
+   915→  
+   916→  // EM fault injection
+   917→  const emFaultResults = {
+   918→    parameters: {
+   919→      coilDiameter: "5mm",
+   920→      pulseWidth: "500ns",
+   921→      pulseAmplitude: "200V",
+   922→      distance: "1mm from target"
+   923→    },
+   924→    results: {
+   925→      bitFlipsAchieved: true,
+   926→      targetArea: "SRAM containing security flags",
+   927→      flipProbability: "2% per pulse",
+   928→      pulsesRequired: "~50 for reliable bypass"
+   929→    }
+   930→  };
+   931→  
+   932→  return {
+   933→    injectionType,
+   934→    target: request.target || "General Security Bypass",
+   935→    results: {
+   936→      voltageGlitch: voltageGlitchResults,
+   937→      clockGlitch: clockGlitchResults,
+   938→      emFault: emFaultResults
+   939→    },
+   940→    attackScenarios: [
+   941→      {
+   942→        scenario: "Secure Boot Bypass",
+   943→        difficulty: "Medium",
+   944→        estimatedTime: "2-4 hours",
+   945→        requiredEquipment: ["Glitcher board", "FET probe", "Oscilloscope"],
+   946→        steps: [
+   947→          "Identify boot verification routine",
+   948→          "Set appropriate glitch window",
+   949→          "Iterate on glitch parameters",
+   950→          "Confirm unsigned code execution"
+   951→        ]
+   952→      },
+   953→      {
+   954→        scenario: "Flash Read Protect Bypass",
+   955→        difficulty: "Hard",
+   956→        estimatedTime: "4-8 hours",
+   957→        requiredEquipment: ["Precision glitcher", "Logic analyzer", "Adapter PCB"],
+   958→        steps: [
+   959→          "Trigger flash read operation",
+   960→          "Glitch during protection check",
+   961→          "Dump flash contents before recovery"
+   962→        ]
+   963→      }
+   964→    ],
+   965→    countermeasuresDetected: [
+   966→      { measure: "Voltage Monitor", effectiveness: "Partial", bypassable: true },
+   967→      { measure: "Clock Monitor", effectiveness: "Good", bypassable: true },
+   968→      { measure: "Redundant Checks", effectiveness: "Good", bypassable: false },
+   969→      { measure: "Random Delays", effectiveness: "Limited", bypassable: true }
+   970→    ],
+   971→    recommendations: [
+   972→      "Implement multiple redundant security checks",
+   973→      "Add voltage and clock monitoring with latch-up response",
+   974→      "Use temporal diversity in security-critical operations",
+   975→      "Consider sensor-based tamper detection"
+   976→    ]
+   977→  };
+   978→}
+   979→
+   980→// ============================================================================
+   981→// BUS SNIFFER
+   982→// ============================================================================
+   983→
+   984→function sniffBusTraffic(request: BusSniffRequest): any {
+   985→  const protocol = request.protocol || 'spi';
+   986→  const duration = request.duration || 1000; // milliseconds
+   987→  const captureMode = request.captureMode || 'decoded';
+   988→  
+   989→  // Protocol-specific captures
+   990→  const captures: Record<string, any> = {
+   991→    spi: {
+   992→      protocol: "SPI",
+   993→      mode: "Mode 0 (CPOL=0, CPHA=0)",
+   994→      clockSpeed: "10 MHz",
+   995→      capturedTransactions: [
+   996→        {
+   997→          timestamp: "0.000001234",
+   998→          csAsserted: true,
+   999→          mosi: "0x03 0x00 0x00 0x00", // Read command
+  1000→          miso: "0xEF 0x40 0x18 0x00", // JEDEC ID response
+  1001→          decoded: { command: "READ_JEDEC_ID", manufacturer: "Winbond", device: "W25Q128" }
+  1002→        },
+  1003→        {
+  1004→          timestamp: "0.000005678",
+  1005→          csAsserted: true,
+  1006→          mosi: "0x05", // Read Status Register
+  1007→          miso: "0x00",
+  1008→          decoded: { command: "READ_STATUS_REG", status: "Ready, WEL=0, BP=0" }
+  1009→        },
+  1010→        {
+  1011→          timestamp: "0.000009012",
+  1012→          csAsserted: true,
+  1013→          mosi: "0x03 0x00 0x01 0x00 0x00", // Read from address 0x100
+  1014→          miso: "0x11 0x22 0x33 0x44 0x55",
+  1015→          decoded: { command: "READ_DATA", address: "0x000100", data: "[5 bytes]" }
+  1016→        }
+  1017→      ],
+  1018→      statistics: {
+  1019→        totalTransactions: 47,
+  1020→        readCommands: 32,
+  1021→        writeCommands: 12,
+  1022→        otherCommands: 3,
+  1023→        averageTransactionLength: "8 bytes"
+  1024→      }
+  1025→    },
+  1026→    i2c: {
+  1027→      protocol: "I2C",
+  1028→      speed: "400 kHz (Fast Mode)",
+  1029→      capturedTransactions: [
+  1030→        {
+  1031→          timestamp: "0.000012345",
+  1032→          type: "START",
+  1033→          address: "0x50",
+  1034→          direction: "WRITE",
+  1035→          ack: true,
+  1036→          data: "0x00 0x10",
+  1037→          decoded: { target: "EEPROM", operation: "SET_ADDRESS", address: "0x0010" }
+  1038→        },
+  1039→        {
+  1040→          timestamp: "0.000014567",
+  1041→          type: "REPEATED_START",
+  1042→          address: "0x50",
+  1043→          direction: "READ",
+  1044→          ack: true,
+  1045→          data: "0x41 0x42 0x43 0x44",
+  1046→          decoded: { target: "EEPROM", operation: "READ_DATA", data: "ABCD" }
+  1047→        },
+  1048→        {
+  1049→          timestamp: "0.000017890",
+  1050→          type: "STOP",
+  1051→          decoded: {}
+  1052→        }
+  1053→      ],
+  1054→      statistics: {
+  1055→        totalTransactions: 23,
+  1056→        ackErrors: 0,
+  1057→        arbitrationLost: 0,
+  1058→        busUtilization: "12%"
+  1059→      }
+  1060→    },
+  1061→    uart: {
+  1062→      protocol: "UART",
+  1063→      baudRate: 115200,
+  1064→      dataBits: 8,
+  1065→      parity: "None",
+  1066→      stopBits: 1,
+  1067→      capturedFrames: [
+  1068→        {
+  1069→          timestamp: "0.000123456",
+  1070→          data: "U-Boot 2021.04\r\n",
+  1071→          direction: "TX (Device to Host)",
+  1072→          decoded: { type: "boot_message", content: "U-Boot version string" }
+  1073→        },
+  1074→        {
+  1075→          timestamp: "0.000234567",
+  1076→          data: "Hit any key to stop autoboot: ",
+  1077→          direction: "TX (Device to Host)",
+  1078→          decoded: { type: "prompt", content: "Autoboot interrupt prompt" }
+  1079→        },
+  1080→        {
+  1081→          timestamp: "0.001234567",
+  1082→          data: "\r\n",
+  1083→          direction: "RX (Host to Device)",
+  1084→          decoded: { type: "user_input", content: "Enter key pressed" }
+  1085→        },
+  1086→        {
+  1087→          timestamp: "0.001345678",
+  1088→          data: "=> ",
+  1089→          direction: "TX (Device to Host)",
+  1090→          decoded: { type: "prompt", content: "U-Boot shell ready" }
+  1091→        }
+  1092→      ],
+  1093→      statistics: {
+  1094→        totalFrames: 156,
+  1095→        txFrames: 134,
+  1096→        rxFrames: 22,
+  1097→        framingErrors: 0,
+  1098→        parityErrors: 0
+  1099→      }
+  1100→    },
+  1101→    can: {
+  1102→      protocol: "CAN Bus",
+  1103→      bitrate: "500 kbps",
+  1104→      capturedFrames: [
+  1105→        {
+  1106→          timestamp: "0.001234567",
+  1107→          id: "0x123",
+  1108→          dlc: 8,
+  1109→          data: "0x01 0x02 0x03 0x04 0x05 0x06 0x07 0x08",
+  1110→          extended: false,
+  1111→          remote: false,
+  1112→          decoded: { type: "Engine_Data", rpm: 2500, temp: 95 }
+  1113→        },
+  1114→        {
+  1115→          timestamp: "0.001245678",
+  1116→          id: "0x7E8",
+  1117→          dlc: 8,
+  1118→          data: "0x02 0x10 0x03 0xAA 0xAA 0xAA 0xAA 0xAA",
+  1119→          extended: false,
+  1120→          remote: false,
+  1121→          decoded: { type: "OBD_Response", service: "Session Control" }
+  1122→        }
+  1123→      ],
+  1124→      statistics: {
+  1125→        totalFrames: 89,
+  1126→        standardFrames: 85,
+  1127→        extendedFrames: 4,
+  1128→        errorFrames: 0,
+  1129→        busLoad: "23%"
+  1130→      }
+  1131→    },
+  1132→    swd: {
+  1133→      protocol: "SWD (Serial Wire Debug)",
+  1134→      capturedPackets: [
+  1135→        {
+  1136→          timestamp: "0.000001234",
+  1137→          request: "READ DP_IDCODE",
+  1138→          response: "0x2BA01477",
+  1139→          decoded: { designer: "ARM", part: "DPv2", version: 1 }
+  1140→        },
+  1141→        {
+  1142→          timestamp: "0.000002345",
+  1143→          request: "SELECT AP[0]",
+  1144→          response: "OK",
+  1145→          decoded: { action: "Select AHB-AP" }
+  1146→        },
+  1147→        {
+  1148→          timestamp: "0.000003456",
+  1149→          request: "READ CSW",
+  1150→          response: "0x23000042",
+  1151→          decoded: { size: "Word", addrInc: "Enabled" }
+  1152→        }
+  1153→      ],
+  1154→      statistics: {
+  1155→        totalPackets: 234,
+  1156→        readOperations: 178,
+  1157→        writeOperations: 56,
+  1158→        errors: 2,
+  1159→        retryCount: 5
+  1160→      }
+  1161→    }
+  1162→  };
+  1163→  
+  1164→  const capture = captures[protocol] || captures.spi;
+  1165→  
+  1166→  return {
+  1167→    protocol,
+  1168→    duration: `${duration}ms`,
+  1169→    captureMode,
+  1170→    capture,
+  1171→    securityAnalysis: {
+  1172→      sensitiveDataObserved: [
+  1173→        { type: "Credential", location: "UART TX at T+1.2ms", data: "password=********" },
+  1174→        { type: "Key Material", location: "I2C Bus at T+5.6ms", data: "AES key fragment" }
+  1175→      ],
+  1176→      protocolViolations: [],
+  1177→      potentialExploits: [
+  1178→        "UART provides unrestricted shell access",
+  1179→        "I2C EEPROM contains plaintext credentials",
+  1180→        "SPI flash fully readable without protection"
+  1181→      ]
+  1182→    }
+  1183→  };
+  1184→}
+  1185→
+  1186→// ============================================================================
+  1187→// PCB ANALYSIS
+  1188→// ============================================================================
+  1189→
+  1190→function analyzePCB(request: PCBAnalysisRequest): any {
+  1191→  const analysisType = request.analysisType || 'full';
+  1192→  
+  1193→  // Component identification
+  1194→  const components = [
+  1195→    { refdes: "U1", type: "MCU", package: "LQFP-100", manufacturer: "STMicroelectronics", part: "STM32F407VGT6", value: "", x: 25.4, y: 30.2 },
+  1196→    { refdes: "U2", type: "Flash", package: "SOIC-8", manufacturer: "Winbond", part: "W25Q128FVSS", value: "16MB", x: 15.2, y: 20.5 },
+  1197→    { refdes: "U3", type: "Ethernet PHY", package: "QFN-24", manufacturer: "Microchip", part: "KSZ8081RNA", value: "", x: 40.1, y: 25.3 },
+  1198→    { refdes: "U4", type: "USB-UART", package: "SSOP-28", manufacturer: "FTDI", part: "FT232RL", value: "", x: 10.5, y: 35.0 },
+  1199→    { refdes: "U5", type: "PMIC", package: "QFN-20", manufacturer: "TI", part: "TPS65217RGTT", value: "", x: 8.0, y: 15.0 },
+  1200→    { refdes: "Y1", type: "Crystal", package: "HC-49/S", manufacturer: "", part: "8MHz Crystal", value: "8MHz", x: 20.0, y: 28.0 },
+  1201→    { refdes: "Y2", type: "Crystal", package: "HC-49/S", manufacturer: "", part: "25MHz Crystal", value: "25MHz", x: 38.0, y: 22.0 },
+  1202→    { refdes: "R1", type: "Resistor", package: "0402", manufacturer: "", part: "", value: "10kΩ", x: 12.0, y: 25.0 },
+  1203→    { refdes: "C1", type: "Capacitor", package: "0603", manufacturer: "", part: "", value: "100nF", x: 13.0, y: 25.0 },
+  1204→    { refdes: "J1", type: "Connector", package: "USB-B", manufacturer: "", part: "USB Connector", value: "", x: 5.0, y: 40.0 },
+  1205→    { refdes: "J2", type: "Connector", package: "RJ-45", manufacturer: "", part: "Ethernet Jack", value: "", x: 50.0, y: 25.0 },
+  1206→    { refdes: "J3", type: "Header", package: "2x5 Pin", manufacturer: "", part: "SWD Header", value: "", x: 30.0, y: 45.0 },
+  1207→    { refdes: "D1", type: "LED", package: "0603", manufacturer: "", part: "", value: "Green", x: 45.0, y: 40.0 },
+  1208→    { refdes: "D2", type: "LED", package: "0603", manufacturer: "", part: "", value: "Red", x: 45.0, y: 42.0 },
+  1209→    { refdes: "SW1", type: "Switch", package: "Tactile", manufacturer: "", part: "Reset Button", value: "", x: 35.0, y: 45.0 }
+  1210→  ];
+  1211→  
+  1212→  // Trace routing analysis
+  1213→  const traceAnalysis = {
+  1214→    criticalTraces: [
+  1215→      { net: "XTAL_IN", from: "Y1:1", to: "U1:24", length: "8mm", impedance: "50Ω", risk: "EMI sensitive" },
+  1216→      { net: "USB_DP", from: "J1:D+", to: "U4:15", length: "15mm", impedance: "90Ω diff", risk: "Signal integrity" },
+  1217→      { net: "ETH_TX+", from: "U3:17", to: "J2:1", length: "20mm", impedance: "100Ω diff", risk: "EMC" },
+  1218→      { net: "SPI_CLK", from: "U1:27", to: "U2:6", length: "12mm", impedance: "50Ω", risk: "Sniffable" },
+  1219→      { net: "SWDIO", from: "J3:2", to: "U1:34", length: "18mm", impedance: "50Ω", risk: "Debug access" },
+  1220→      { net: "SWCLK", from: "J3:4", to: "U1:37", length: "19mm", impedance: "50Ω", risk: "Debug access" }
+  1221→    ],
+  1222→    powerDistribution: {
+  1223→      rails: [
+  1224→        { name: "VDD_3V3", voltage: "3.3V", maxCurrent: "500mA", components: 12 },
+  1225→        { name: "VDD_1V8", voltage: "1.8V", maxCurrent: "200mA", components: 3 },
+  1226→        { name: "VDD_USB", voltage: "5.0V", maxCurrent: "500mA", components: 2 }
+  1227→      ],
+  1228→      decoupling: {
+  1229→        adequate: true,
+  1230→        capacitorsPerRail: { "3.3V": 8, "1.8V": 3, "5.0V": 2 }
+  1231→      }
+  1232→    },
+  1233→    groundPlane: {
+  1234→      type: "Solid ground plane",
+  1235→      quality: "Good",
+  1236→      splitPlanes: false,
+  1237→      returnPaths: "Adequate"
+  1238→    }
+  1239→  };
+  1240→  
+  1241→  // Attack surface analysis
+  1242→  const attackSurface = {
+  1243→    physicalAccess: {
+  1244→      unpopulatedHeaders: ["J3 (SWD)", "UART Test Points"],
+  1245→      debugInterfaces: ["SWD Header (J3)", "UART via U4"],
+  1246→      exposedSignals: ["SPI Flash (U2) directly accessible", "I2C pullups visible"]
+  1247→    },
+  1248→    firmwareExtraction: {
+  1249→      spiFlashAccessible: true,
+  1250→      readProtection: "Not Set",
+  1251→      estimatedExtractionTime: "< 1 minute"
+  1252→    },
+  1253→    modificationPoints: [
+  1254→      { point: "U2 (SPI Flash)", action: "Replace with modified firmware", difficulty: "Easy" },
+  1255→      { point: "J3 (SWD)", action: "Extract firmware via debug", difficulty: "Easy" },
+  1256→      { point: "U4 (UART)", action: "Console access for boot manipulation", difficulty: "Easy" },
+  1257→      { point: "R1 (Pull-up)", action: "Modify logic levels", difficulty: "Medium" }
+  1258→    ]
+  1259→  };
+  1260→  
+  1261→  return {
+  1262→    analysisType,
+  1263→    pcbInfo: {
+  1264→      layers: 4,
+  1265→      dimensions: "50mm x 45mm",
+  1266→      thickness: "1.6mm",
+  1267→      finish: "ENIG",
+  1268→      solderMask: "Green"
+  1269→    },
+  1270→    components: {
+  1271→      total: components.length,
+  1272→      byType: {
+  1273→        IC: components.filter(c => c.type === "MCU" || c.type.startsWith("U")).length,
+  1274→        Passive: components.filter(c => c.type === "Resistor" || c.type === "Capacitor").length,
+  1275→        Connector: components.filter(c => c.type === "Connector" || c.type === "Header").length,
+  1276→        Other: components.filter(c => !["MCU", "Flash", "PHY", "PMIC", "Resistor", "Capacitor", "Connector", "Header"].includes(c.type)).length
+  1277→      },
+  1278→      list: components
+  1279→    },
+  1280→    traceAnalysis,
+  1281→    attackSurface,
+  1282→    recommendations: [
+  1283→      "Populate SWD header only for factory use, remove in production",
+  1284→      "Enable MCU read-out protection",
+  1285→      "Add conformal coating to prevent trace probing",
+  1286→      "Consider using BGA package to hinder direct flash access",
+  1287→      "Add tamper detection circuitry"
+  1288→    ]
+  1289→  };
+  1290→}
+  1291→
+  1292→// ============================================================================
+  1293→// RF/RFID ANALYSIS
+  1294→// ============================================================================
+  1295→
+  1296→function simulateRFIDClone(request: RFIDCloneRequest): any {
+  1297→  const rfidType = request.rfidType || 'hf_13.56mhz';
+  1298→  const uid = request.uid || "04:A1:B2:C3:D4:E5:F6";
+  1299→  
+  1300→  // LF 125 kHz analysis
+  1301→  const lfAnalysis = {
+  1302→    frequency: "125 kHz",
+  1303→    modulation: "ASK/FSK",
+  1304→    commonTypes: ["HID Prox", "EM4100", "Indala", "Awid"],
+  1305→    detectedCard: {
+  1306→      format: "EM4100",
+  1307→      uid: "01:02:03:04:05",
+  1308→      facilityCode: "123",
+  1309→      cardNumber: "45678",
+  1310→      rawData: "0000000001010001010000110000010000010100000101011000110000010000010101"
+  1311→    },
+  1312→    cloneFeasibility: {
+  1313→      possible: true,
+  1314→      method: "T5577/T5557 Writable Chip",
+  1315→      equipmentNeeded: ["Proxmark3", "LF Antenna", "Blank T5577 Card"],
+  1316→      difficulty: "Easy"
+  1317→    }
+  1318→  };
+  1319→  
+  1320→  // HF 13.56 MHz analysis
+  1321→  const hfAnalysis = {
+  1322→    frequency: "13.56 MHz",
+  1323→    modulation: "ASK 100%",
+  1324→    commonTypes: ["MIFARE Classic", "MIFARE DESFire", "NTAG213/215/216", "ISO14443-A"],
+  1325→    detectedCard: {
+  1326→      type: "MIFARE Classic 1K",
+  1327→      uid: uid,
+  1328→      sak: "0x08",
+  1329→      atqa: "0x0004",
+  1330→      sectors: 16,
+  1331→      blocksPerSector: 4,
+  1332→      blockSize: 16
+  1333→    },
+  1334→    sectorDump: Array.from({ length: 16 }, (_, sector) => ({
+  1335→      sector,
+  1336→      accessed: sector < 4,
+  1337→      data: sector < 4 ? {
+  1338→        block0: `UID Block: ${uid}`,
+  1339→        block1: "Data Block (Manufacturer)",
+  1340→        block2: "Data Block",
+  1341→        block3: { type: "Sector Trailer", keyA: "FFFFFFFFFFFF", accessBits: "FF0780", keyB: "FFFFFFFFFFFF" }
+  1342→      } : { error: "Locked - Requires Authentication" }
+  1343→    })),
+  1344→    vulnerabilityAnalysis: {
+  1345→      crypto1Broken: true,
+  1346→      nestedAttackPossible: true,
+  1347→      darksideAttackPossible: true,
+  1348→      hardnestedRequired: false,
+  1349→      keysRecovered: [
+  1350→        { sector: 0, key: "AABBCCDDEEFF", method: "Nested" },
+  1351→        { sector: 1, key: "112233445566", method: "Darkside" },
+  1352→        { sector: 2, key: "AABBCCDDEEFF", method: "Known from Sector 0" },
+  1353→        { sector: 3, key: "AABBCCDDEEFF", method: "Static NT" }
+  1354→      ]
+  1355→    },
+  1356→    cloneFeasibility: {
+  1357→      possible: true,
+  1358→      method: "MIFARE Classic Clone to UID Changeable Card",
+  1359→      equipmentNeeded: ["Proxmark3", "HF Antenna", "Chinese Magic Card (Gen1a/Gen2)"],
+  1360→      limitations: "Only partial emulation - cannot fully replicate crypto"
+  1361→    }
+  1362→  };
+  1363→  
+  1364→  // NFC Analysis
+  1365→  const nfcAnalysis = {
+  1366→    supported: true,
+  1367→    modes: ["Reader/Writer", "Card Emulation (HCE)", "Peer-to-Peer"],
+  1368→    ndefRecords: [
+  1369→      { type: "URI", payload: "https://example.com" },
+  1370→      { type: "Text", payload: "Hello World" }
+  1371→    ],
+  1372→    relayAttack: {
+  1373→      feasible: true,
+  1374→      range: "Extended via relay",
+  1375→      mitigation: "Distance bounding protocols recommended"
+  1376→    }
+  1377→  };
+  1378→  
+  1379→  // Frequency spectrum analysis
+  1380→  const spectrumAnalysis = {
+  1381→    scannedRange: "100 MHz - 1 GHz",
+  1382→    peaks: [
+  1383→      { frequency: "125 kHz", strength: "-45 dBm", source: "LF RFID Reader Nearby" },
+  1384→      { frequency: "13.56 MHz", strength: "-35 dBm", source: "Target HF Tag" },
+  1385→      { frequency: "433 MHz", strength: "-60 dBm", source: "ISM Band Activity" },
+  1386→      { frequency: "915 MHz", strength: "-72 dBm", source: "UHF RFID (if present)" },
+  1387→      { frequency: "2.4 GHz", strength: "-55 dBm", source: "WiFi/BLE Activity" }
+  1388→    ],
+  1389→    harmonics: [
+  1390→      { fundamental: "125 kHz", harmonic: "3rd (375 MHz)", strength: "-85 dBm", notable: false },
+  1391→      { fundamental: "13.56 MHz", harmonic: "2nd (27.12 MHz)", strength: "-65 dBm", notable: true }
+  1392→    ]
+  1393→  };
+  1394→  
+  1395→  return {
+  1396→    rfidType,
+  1397→    targetUid: uid,
+  1398→    analysis: {
+  1399→      lf: lfAnalysis,
+  1400→      hf: hfAnalysis,
+  1401→      nfc: nfcAnalysis,
+  1402→      spectrum: spectrumAnalysis
+  1403→    },
+  1404→    emulation: request.emulate ? {
+  1405→      status: "Emulation Active",
+  1406→      emulatedUid: uid,
+  1407→      responses: ["ANTICOLLISION", "SELECT", "AUTH (with provided keys)"],
+  1408→      warnings: ["Emulation is partial - full crypto not replicated"]
+  1409→    } : null,
+  1410→    legalNotice: "This tool is for authorized security testing only. Unauthorized cloning is illegal."
+  1411→  };
+  1412→}
+  1413→
+  1414→// ============================================================================
+  1415→// SMART CARD EMULATION
+  1416→// ============================================================================
+  1417→
+  1418→function analyzeSmartCard(request: SmartCardAnalysisRequest): any {
+  1419→  const atr = request.atr || "3B 9F 96 80 1F C3 80 31 E0 73 FE 21 1B 66 D0 00 12 05 72 A3 02 61 00 00 00 03";
+  1420→  const protocol = request.protocol || 't0';
+  1421→  
+  1422→  // ATR parsing
+  1423→  const atrParsed = {
+  1424→    raw: atr,
+  1425→    ts: "0x3B (Direct convention)",
+  1426→    t0: "0x9F",
+  1427→    historicalBytes: "00 12 05 72 A3 02 61 00 00 00 03",
+  1428→    interfaceBytes: {
+  1429→      ta1: "11 (FI=1, DI=1) - 9600 bps",
+  1430→      tb1: "80 - VPP not connected",
+  1431→      tc1: "80 - Extra guard time",
+  1432→      td1: "73 - T=1 protocol, TC2/TD2 follow"
+  1433→    },
+  1434→    interpretation: {
+  1435→      protocol: "T=1 (Block-oriented)",
+  1436→      initialSpeed: "9600 bps",
+  1437→      class: "Industry Interoperability Specification",
+  1438→      issuer: "Based on historical bytes: Unknown/Custom"
+  1439→    }
+  1440→  };
+  1441→  
+  1442→  // APDU command analysis
+  1443→  const apduAnalysis = request.apduCommands?.map(cmd => {
+  1444→    const bytes = cmd.split(/\s+/).filter(b => b);
+  1445→    if (bytes.length < 4) return { cmd, error: "Invalid APDU length" };
+  1446→    
+  1447→    const cla = bytes[0];
+  1448→    const ins = bytes[1];
+  1449→    const p1 = bytes[2];
+  1450→    const p2 = bytes[3];
+  1451→    
+  1452→    const insNames: Record<string, string> = {
+  1453→      "A4": "SELECT",
+  1454→      "B0": "READ BINARY",
+  1455→      "D0": "READ BINARY (Le in data)",
+  1456→      "B2": "READ RECORD",
+  1457→      "DC": "UPDATE RECORD",
+  1458→      "20": "VERIFY",
+  1459→      "88": "INTERNAL AUTHENTICATE",
+  1460→      "00": "GET RESPONSE",
+  1461→      "A2": "GET DATA",
+  1462→      "DB": "PUT DATA",
+  1463→      "84": "GET CHALLENGE",
+  1464→      "82": "EXTERNAL AUTHENTICATE",
+  1465→      "E0": "CREATE FILE",
+  1466→      "E4": "DELETE FILE",
+  1467→      "E6": "APPLICATION BLOCK",
+  1468→      "E8": "APPLICATION UNBLOCK",
+  1469→      "E2": "MANAGE CHANNEL"
+  1470→    };
+  1471→    
+  1472→    return {
+  1473→      raw: cmd,
+  1474→      parsed: {
+  1475→        cla: `0x${cla}`,
+  1476→        ins: `0x${ins} (${insNames[ins] || "UNKNOWN"})`,
+  1477→        p1: `0x${p1}`,
+  1478→        p2: `0x${p2}`,
+  1479→        lc: bytes.length > 4 ? bytes[4] : undefined,
+  1480→        data: bytes.length > 5 ? bytes.slice(5, -2).join(' ') : undefined,
+  1481→        le: bytes.length > 6 ? bytes[bytes.length - 1] : undefined
+  1482→      },
+  1483→      simulatedResponse: {
+  1484→        sw1: "90",
+  1485→        sw2: "00",
+  1486→        meaning: "Success (Command executed)"
+  1487→      }
+  1488→    };
+  1489→  }) || [];
+  1490→  
+  1491→  // File system structure
+  1492→  const fileSystem = {
+  1493→    mf: { fid: "3F00", name: "MF (Master File)", type: "DF" },
+  1494→    dfs: [
+  1495→      { fid: "DF01", name: "ADF (Application DF)", parent: "3F00", aids: ["A0000000030000"] }, // EMV
+  1496→      { fid: "DF02", name: "ISF (Issuer DF)", parent: "3F00", aids: [] }
+  1497→    ],
+  1498→    efs: [
+  1499→      { fid: "0002", name: "EF.ICC", type: "Transparent", parent: "3F00", read: "Always", update: "Never" },
+  1500→      { fid: "0002", name: "EF.Dir", type: "Transparent", parent: "DF01", read: "SM", update: "Proprietary" },
+  1501→      { fid: "0004", name: "EF.ATR", type: "Transparent", parent: "DF01", read: "Always", update: "Never" },
+  1502→      { fid: "0010", name: "EF.SSN", type: "Linear Fixed", parent: "DF01", records: 5, read: "PIN", update: "PIN" },
+  1503→      { fid: "0020", name: "EF.Token", type: "Cyclic", parent: "DF02", records: 10, read: "Auth", update: "Never" }
+  1504→    ]
+  1505→  };
+  1506→  
+  1507→  // Security analysis
+  1508→  const securityAnalysis = {
+  1509→    authenticationMethods: ["External Authenticate", "Internal Authenticate", "PIN Verification"],
+  1510→    sessionProtocol: "Secure Messaging (MAC + Encryption)",
+  1511→    keyInfo: {
+  1512→      keyVersion: 1,
+  1513→      keyLength: "3DES (112-bit) / AES (128-bit)",
+  1514→      keyUsage: ["ENC", "MAC", "DEC"],
+  1515→      accessConditions: {
+  1516→        mf: "AM (Always)",
+  1517→        df: "SM or PIN",
+  1518→        efSensitive: "SM Required"
+  1519→      }
+  1520→    },
+  1521→    vulnerabilities: [
+  1522→      { id: "SC-001", severity: "medium", title: "Non-Random Session Keys", description: "Predictable KNP generation pattern" },
+  1523→      { id: "SC-002", severity: "low", title: "Timing Side Channel", description: "PIN verify timing varies" },
+  1524→      { id: "SC-003", severity: "info", title: "ATR Information Disclosure", description: "Historical bytes reveal implementation" }
+  1525→    ],
+  1526→    attackVectors: [
+  1527→      { vector: "Differential Power Analysis", feasibility: "Medium", notes: "Requires physical access" },
+  1528→      { vector: "Fault Injection", feasibility: "Low", notes: "Countermeasures present" },
+  1529→      { vector: "Cloning", feasibility: "Low", notes: "Secure element with unique keys" }
+  1530→    ]
+  1531→  };
+  1532→  
+  1533→  return {
+  1534→    atr: atrParsed,
+  1535→    protocol,
+  1536→    apduAnalysis,
+  1537→    fileSystem,
+  1538→    securityAnalysis,
+  1539→    contactlessInfo: protocol === 'contactless' ? {
+  1540→      type: "Type 4 Tag (ISO 14443-4)",
+  1541→      bitrate: "106 kbps (Type A)",
+  1542→      frameSize: "256 bytes",
+  1543→      cis: "Contactless support confirmed"
+  1544→    } : null
+  1545→  };
+  1546→}
+  1547→
+  1548→// ============================================================================
+  1549→// BOOTLOADER SECURITY
+  1550→// ============================================================================
+  1551→
+  1552→function checkBootloaderSecurity(request: BootloaderCheckRequest): any {
+  1553→  const bootloaderType = request.bootloaderType || 'u-boot';
+  1554→  
+  1555→  // Bootloader identification
+  1556→  const bootloaderInfo = {
+  1557→    type: bootloaderType.toUpperCase(),
+  1558→    version: "2021.04-00123",
+  1559→    buildDate: "Jan 15 2024",
+  1560→    buildInfo: {
+  1561→      compiler: "arm-none-eabi-gcc 10.3.0",
+  1562→      optimization: "-Os",
+  1563→      debugSymbols: true,
+  1564→      stackProtection: false
+  1565→    },
+  1566→    environmentVariables: {
+  1567→      baudrate: "115200",
+  1568→      bootcmd: "mmc read 0x42000000 0x800 0x4000; bootm 0x42000000",
+  1569→      bootargs: "console=ttyS0,115200 root=/dev/mmcblk0p2 rootwait",
+  1570→      ethaddr: "00:11:22:33:44:55",
+  1571→      serverip: "192.168.1.100",
+  1572→      ipaddr: "192.168.1.1",
+  1573→      bootdelay: "2",
+  1574→      verify: "n"
+  1575→    }
+  1576→  };
+  1577→  
+  1578→  // Secure boot analysis
+  1579→  const secureBootAnalysis = request.checkSecureBoot !== false ? {
+  1580→    enabled: false,
+  1581→    mechanism: "None detected",
+  1582→    chainOfTrust: {
+  1583→      rom: { verified: false, signer: "N/A" },
+  1584→      spl: { verified: false, signer: "N/A" },
+  1585→      bootloader: { verified: false, signer: "N/A" },
+  1586→      kernel: { verified: false, signer: "N/A" },
+  1587→      dtb: { verified: false, signer: "N/A" }
+  1588→    },
+  1589→    signatureVerification: {
+  1590→      implemented: false,
+  1591→      algorithm: "N/A",
+  1592→      keyManagement: "N/A",
+  1593→      rollbackProtection: false
+  1594→    },
+  1595→    risks: [
+  1596→      "Any firmware can be loaded without verification",
+  1597→      "Attacker can replace kernel with malicious version",
+  1598→      "No protection against rollback attacks"
+  1599→    ]
+  1600→  } : null;
+  1601→  
+  1602→  // Integrity checks
+  1603→  const integrityAnalysis = request.checkIntegrity !== false ? {
+  1604→    checksumVerification: {
+  1605→      implemented: true,
+  1606→      algorithm: "CRC32",
+  1607→      enforced: false,
+  1608→      bypassable: true
+  1609→    },
+  1610→    hashVerification: {
+  1611→      implemented: false,
+  1612→      algorithm: "N/A"
+  1613→    },
+  1614→    firmwareTampering: {
+  1615→      detected: false,
+  1616→      modifications: []
+  1617→    },
+  1618→    environmentSecurity: {
+  1619→      editable: true,
+  1620→      persistent: true,
+  1621→      signed: false,
+  1622→      risks: [
+  1623→        "Boot arguments can be modified",
+  1624→        "init can be changed to /bin/sh",
+  1625→        "Root device can be changed"
+  1626→      ]
+  1627→    }
+  1628→  } : null;
+  1629→  
+  1630→  // Update mechanism analysis
+  1631→  const updateAnalysis = request.checkUpdateMechanism !== false ? {
+  1632→    methods: [
+  1633→      { method: "SD Card Update", authenticated: false, encrypted: false, risk: "High" },
+  1634→      { method: "Network (TFTP)", authenticated: false, encrypted: false, risk: "Critical" },
+  1635→      { method: "UART/Xmodem", authenticated: false, encrypted: false, risk: "High" },
+  1636→      { method: "USB-DFU", authenticated: false, encrypted: false, risk: "Medium" }
+  1637→    ],
+  1638→    fallbackBehavior: "Enters bootloop if all fail",
+  1639→    recoveryMode: {
+  1640→      exists: true,
+  1641→      protected: false,
+  1642→      entryMethod: "Hold button during boot"
+  1643→    }
+  1644→  } : null;
+  1645→  
+  1646→  // Common bypass techniques
+  1647→  const bypassTechniques = [
+  1648→    {
+  1649→      technique: "init=/bin/sh",
+  1650→      difficulty: "Trivial",
+  1651→      description: "Modify bootargs to replace init with shell",
+  1652→      steps: ["setenv bootargs console=ttyS0,115200 init=/bin/sh", "boot"]
+  1653→    },
+  1654→    {
+  1655→      technique: "Firmware Replacement via TFTP",
+  1656→      difficulty: "Easy",
+  1657→      description: "Host malicious firmware on TFTP server",
+  1658→      steps: ["setenv serverip <attacker_ip>", "tftp 0x42000000 malicious.uimg", "bootm 0x42000000"]
+  1659→    },
+  1660→    {
+  1661→      technique: "Direct Flash Access via JTAG",
+  1662→      difficulty: "Easy",
+  1663→      description: "Use JTAG to read/write flash directly",
+  1664→      steps: ["Connect JTAG probe", "Halt processor", "Read/write flash via debugger"]
+  1665→    },
+  1666→    {
+  1667→      technique: "UART Bootloader Shell",
+  1668→      difficulty: "Easy",
+  1669→      description: "Interrupt boot process to access U-Boot shell",
+  1670→      steps: ["Connect to UART", "Press any key during bootdelay", "Execute commands"]
+  1671→    }
+  1672→  ];
+  1673→  
+  1674→  return {
+  1675→    bootloaderInfo,
+  1676→    secureBootAnalysis,
+  1677→    integrityAnalysis,
+  1678→    updateAnalysis,
+  1679→    bypassTechniques,
+  1680→    overallSecurity: {
+  1681→      score: 15,
+  1682→      grade: "F",
+  1683→      summary: "Bootloader has minimal security controls",
+  1684→      criticalIssues: 4,
+  1685→      recommendations: [
+  1686→        "Implement secure boot with hardware root of trust",
+  1687→        "Enable signature verification for all firmware components",
+  1688→        "Remove or disable insecure update mechanisms",
+  1689→        "Reduce bootdelay to minimum or disable interrupt",
+  1690→        "Lock environment variables after production config",
+  1691→        "Remove debug symbols from production builds"
+  1692→      ]
+  1693→    }
+  1694→  };
+  1695→}
+  1696→
+  1697→// ============================================================================
+  1698→// IoT DEVICE ASSESSMENT
+  1699→// ============================================================================
+  1700→
+  1701→function assessIoTDevice(request: IoTAssessmentRequest): any {
+  1702→  const deviceType = request.deviceType || "Smart Home Hub";
+  1703→  
+  1704→  // Device profile
+  1705→  const deviceProfile = {
+  1706→    type: deviceType,
+  1707→    category: "Consumer IoT",
+  1708→    connectivity: ["WiFi 2.4GHz", "Bluetooth LE", "Zigbee", "Z-Wave"],
+  1709→    protocols: request.protocols || ["MQTT", "CoAP", "HTTP", "TLS 1.2"],
+  1710→    firmware: {
+  1711→      type: "Linux-based (Buildroot)",
+  1712→      kernel: "4.19.125",
+  1713→      components: ["BusyBox", "Dropbear SSH", "Lighttpd", "Mosquitto"]
+  1714→    },
+  1715→    hardware: {
+  1716→      cpu: "ARM Cortex-A7 Quad Core",
+  1717→      ram: "512MB DDR3",
+  1718→      storage: "8GB eMMC",
+  1719→      wireless: ["RTL8822CS (WiFi/BT)", "EFR32MG21 (Zigbee/Z-Wave)"]
+  1720→    }
+  1721→  };
+  1722→  
+  1723→  // Attack surface mapping
+  1724→  const attackSurface = {
+  1725→    networkInterfaces: [
+  1726→      { interface: "wlan0", type: "WiFi", exposed: true, services: ["SSH (22)", "HTTP (80)", "MQTT (1883)"] },
+  1727→      { interface: "eth0", type: "Ethernet", exposed: true, services: ["SSH (22)", "HTTP (80)", "MQTT (1883)"] },
+  1728→      { interface: "bt0", type: "Bluetooth", exposed: true, services: ["BLE GATT Server"] },
+  1729→      { interface: "zigbee0", type: "Zigbee", exposed: true, services: ["Zigbee Coordinator"] }
+  1730→    ],
+  1731→    runningServices: [
+  1732→      { port: 22, service: "Dropbear SSH", version: "2020.81", auth: "Password (default)", risk: "Critical" },
+  1733→      { port: 80, service: "Lighttpd", version: "1.4.55", auth: "None", risk: "High" },
+  1734→      { port: 443, service: "Lighttpd SSL", version: "1.4.55", tls: "TLS 1.2", cert: "Self-signed", risk: "Medium" },
+  1735→      { port: 1883, service: "Mosquitto MQTT", version: "1.6.9", auth: "Anonymous", risk: "Critical" },
+  1736→      { port: 8883, service: "Mosquitto MQTTS", version: "1.6.9", tls: "Optional", risk: "High" },
+  1737→      { port: 5353, service: "mDNS Responder", version: "Avahi", auth: "None", risk: "Low" },
+  1738→      { port: 8080, service: "CoAP Server", version: "libcoap", auth: "None", risk: "Medium" }
+  1739→    ],
+  1740→    physicalInterfaces: [
+  1741→      { interface: "UART", purpose: "Console", protection: "None", risk: "Critical" },
+  1742→      { interface: "SWD/JTAG", purpose: "Debug", protection: "None (header populated)", risk: "Critical" },
+  1743→      { interface: "SPI Flash", purpose: "Storage", protection: "Not locked", risk: "High" },
+  1744→      { interface: "Reset Button", purpose: "Factory Reset", protection: "Unprotected", risk: "Medium" }
+  1745→    ],
+  1746→    apiEndpoints: [
+  1747→      { path: "/api/status", method: "GET", auth: "None", sensitive: false },
+  1748→      { path: "/api/config", method: "GET/POST", auth: "None", sensitive: true },
+  1749→      { path: "/api/firmware", method: "POST", auth: "None", sensitive: true },
+  1750→      { path: "/admin/", method: "ALL", auth: "Basic (admin/admin)", sensitive: true },
+  1751→      { path: "/debug/", method: "ALL", auth: "None", sensitive: true }
+  1752→    ]
+  1753→  };
+  1754→  
+  1755→  // Vulnerability assessment
+  1756→  const vulnerabilities = [
+  1757→    {
+  1758→      id: "IOT-001",
+  1759→      severity: "Critical",
+  1760→      cvss: 9.8,
+  1761→      title: "Default Credentials Not Changed",
+  1762→      category: "Authentication",
+  1763→      description: "Device ships with default admin credentials that are never forced to be changed",
+  1764→      impact: "Full administrative access",
+  1765→      remediation: "Force password change on first login"
+  1766→    },
+  1767→    {
+  1768→      id: "IOT-002",
+  1769→      severity: "Critical",
+  1770→      cvss: 9.1,
+  1771→      title: "Unauthenticated Firmware Upload",
+  1772→      category: "Firmware",
+  1773→      description: "Firmware upload endpoint requires no authentication",
+  1774→      impact: "Complete device compromise via malicious firmware",
+  1775→      remediation: "Require authentication and signature verification"
+  1776→    },
+  1777→    {
+  1778→      id: "IOT-003",
+  1779→      severity: "High",
+  1780→      cvss: 8.1,
+  1781→      title: "MQTT Broker Allows Anonymous Access",
+  1782→      category: "Network",
+  1783→      description: "MQTT broker accepts connections without authentication",
+  1784→      impact: "Can subscribe/publish to all topics including control commands",
+  1785→      remediation: "Enable authentication and TLS"
+  1786→    },
+  1787→    {
+  1788→      id: "IOT-004",
+  1789→      severity: "High",
+  1790→      cvss: 7.5,
+  1791→      title: "Debug Interfaces Exposed",
+  1792→      category: "Physical",
+  1793→      description: "UART console and JTAG accessible without protection",
+  1794→      impact: "Full system access via physical connection",
+  1795→      remediation: "Disable in production, add authentication"
+  1796→    },
+  1797→    {
+  1798→      id: "IOT-005",
+  1799→      severity: "Medium",
+  1800→      cvss: 6.5,
+  1801→      title: "Outdated Components with Known CVEs",
+  1802→      category: "Component",
+  1803→      description: "Multiple components have known vulnerabilities",
+  1804→      impact: "Various depending on CVE",
+  1805→      remediation: "Update components regularly"
+  1806→    },
+  1807→    {
+  1808→      id: "IOT-006",
+  1809→      severity: "Medium",
+  1810→      cvss: 5.3,
+  1811→      title: "Weak TLS Configuration",
+  1812→      category: "Encryption",
+  1813→      description: "Self-signed certificate, weak cipher suites allowed",
+  1814→      impact: "MITM attacks possible",
+  1815→      remediation: "Use proper PKI, enforce strong ciphers"
+  1816→    }
+  1817→  ];
+  1818→  
+  1819→  // Firmware analysis (if requested)
+  1820→  const firmwareAnalysis = request.firmwareAnalysis ? {
+  1821→    format: "SquashFS over UBI",
+  1822→    encryption: "None",
+  1823→    signing: "None",
+  1824→    extractedSecrets: [
+  1825→      { type: "WiFi PSK", location: "/etc/config/wireless", value: "NetworkPassword123" },
+  1826→      { type: "API Token", location: "/etc/config/cloud", value: "iot_token_abc123..." },
+  1827→      { type: "Cloud Credentials", location: "/etc/config/aws", value: "AKIAIOSFODNN7EXAMPLE" }
+  1828→    ],
+  1829→    hardcodedCredentials: [
+  1830→      { service: "SSH", username: "root", password: "defaultpass" },
+  1831→      { service: "Web UI", username: "admin", password: "admin" },
+  1832→      { service: "MQTT", username: "", password: "" }
+  1833→    ]
+  1834→  } : null;
+  1835→  
+  1836→  // Risk scoring
+  1837→  const riskScores = {
+  1838→    overall: 8.7,
+  1839→    categories: {
+  1840→      networkSecurity: 8.5,
+  1841→      authentication: 9.5,
+  1842→      encryption: 6.0,
+  1843→      physicalSecurity: 9.0,
+  1844→      firmwareSecurity: 8.5,
+  1845→      updateMechanism: 9.0
+  1846→    },
+  1847→    compliance: {
+  1848→      owaspIoT: {
+  1849→        score: "Fail (4/10)",
+  1850→        weakAreas: ["#1 Weak/Default Passwords", "#2 Insecure Networks", "#3 Insecure Ecosystem"]
+  1851→      },
+  1852→      enisaBaseline: {
+  1853→        score: "Partially Compliant",
+  1854→        gaps: ["Governance", "Data Protection", "Incident Response"]
+  1855→      }
+  1856→    }
+  1857→  };
+  1858→  
+  1859→  return {
+  1860→    deviceProfile,
+  1861→    attackSurface,
+  1862→    vulnerabilities,
+  1863→    firmwareAnalysis,
+  1864→    riskScores,
+  1865→    remediationPlan: {
+  1866→      immediate: [
+  1867→        "Change all default credentials",
+  1868→        "Disable anonymous MQTT access",
+  1869→        "Add authentication to API endpoints",
+  1870→        "Restrict physical debug access"
+  1871→      ],
+  1872→      shortTerm: [
+  1873→        "Implement secure boot",
+  1874→        "Add firmware signature verification",
+  1875→        "Enable TLS with proper certificates",
+  1876→        "Update vulnerable components"
+  1877→      ],
+  1878→      longTerm: [
+  1879→        "Implement secure element for key storage",
+  1880→        "Add hardware tamper detection",
+  1881→        "Establish secure update infrastructure",
+  1882→        "Regular security auditing program"
+  1883→      ]
+  1884→    }
+  1885→  };
+  1886→}
+  1887→
+  1888→// ============================================================================
+  1889→// HTTP SERVER HANDLERS
+  1890→// ============================================================================
+  1891→
+  1892→async function handleRequest(req: Request): Promise<Response> {
+  1893→  const url = new URL(req.url);
+  1894→  const path = url.pathname;
+  1895→  const method = req.method;
+  1896→  
+  1897→  try {
+  1898→    // Health check endpoint
+  1899→    if (path === '/health' && method === 'GET') {
+  1900→      return Response.json(createResponse(true, {
+  1901→        service: "Hardware Hacking Lab",
+  1902→        version: "1.0.0",
+  1903→        port: PORT,
+  1904→        uptime: process.uptime(),
+  1905→        status: "operational",
+  1906→        endpoints: [
+  1907→          "POST /api/firmware/analyze",
+  1908→          "POST /api/firmware/extract",
+  1909→          "POST /api/uart/detect",
+  1910→          "POST /api/jtag/scan",
+  1911→          "POST /api/spi/read",
+  1912→          "POST /api/i2c/scan",
+  1913→          "POST /api/sidechannel/analyze",
+  1914→          "POST /api/fault/inject",
+  1915→          "POST /api/bus/sniff",
+  1916→          "POST /api/pcb/analyze",
+  1917→          "POST /api/rfid/clone",
+  1918→          "POST /api/smartcard/analyze",
+  1919→          "POST /api/bootloader/check",
+  1920→          "POST /api/iot/assess",
+  1921→          "GET /api/chips/database"
+  1922→        ]
+  1923→      }));
+  1924→    }
+  1925→    
+  1926→    // Chip database lookup
+  1927→    if (path === '/api/chips/database' && method === 'GET') {
+  1928→      const search = url.searchParams.get('search')?.toLowerCase();
+  1929→      const type = url.searchParams.get('type');
+  1930→      
+  1931→      let results = chipDatabase;
+  1932→      
+  1933→      if (search) {
+  1934→        results = results.filter(chip => 
+  1935→          chip.id.toLowerCase().includes(search) ||
+  1936→          chip.manufacturer.toLowerCase().includes(search) ||
+  1937→          chip.type.toLowerCase().includes(search)
+  1938→        );
+  1939→      }
+  1940→      
+  1941→      if (type) {
+  1942→        results = results.filter(chip => chip.type.toLowerCase().includes(type.toLowerCase()));
+  1943→      }
+  1944→      
+  1945→      return Response.json(createResponse(true, {
+  1946→        totalChips: chipDatabase.length,
+  1947→        filteredCount: results.length,
+  1948→        chips: results,
+  1949→        categories: [...new Set(chipDatabase.map(c => c.type))],
+  1950→        manufacturers: [...new Set(chipDatabase.map(c => c.manufacturer))]
+  1951→      }));
+  1952→    }
+  1953→    
+  1954→    // Firmware analysis
+  1955→    if (path === '/api/firmware/analyze' && method === 'POST') {
+  1956→      const body = await req.json() as FirmwareAnalysisRequest;
+  1957→      const result = analyzeFirmware(body);
+  1958→      return Response.json(createResponse(true, result));
+  1959→    }
+  1960→    
+  1961→    // Firmware extraction
+  1962→    if (path === '/api/firmware/extract' && method === 'POST') {
+  1963→      const body = await req.json() as FirmwareAnalysisRequest;
+  1964→      const result = extractFirmware(body);
+  1965→      return Response.json(createResponse(true, result));
+  1966→    }
+  1967→    
+  1968→    // UART detection
+  1969→    if (path === '/api/uart/detect' && method === 'POST') {
+  1970→      const body = await req.json() as UARTDetectionRequest;
+  1971→      const result = detectUARTPins(body);
+  1972→      return Response.json(createResponse(true, result));
+  1973→    }
+  1974→    
+  1975→    // JTAG scanning
+  1976→    if (path === '/api/jtag/scan' && method === 'POST') {
+  1977→      const body = await req.json() as JTAGScanRequest;
+  1978→      const result = scanJTAGChain(body);
+  1979→      return Response.json(createResponse(true, result));
+  1980→    }
+  1981→    
+  1982→    // SPI flash reading
+  1983→    if (path === '/api/spi/read' && method === 'POST') {
+  1984→      const body = await req.json() as SPIReadRequest;
+  1985→      const result = readSPIFlash(body);
+  1986→      return Response.json(createResponse(true, result));
+  1987→    }
+  1988→    
+  1989→    // I2C scanning
+  1990→    if (path === '/api/i2c/scan' && method === 'POST') {
+  1991→      const body = await req.json() as I2CScanRequest;
+  1992→      const result = scanI2CBus(body);
+  1993→      return Response.json(createResponse(true, result));
+  1994→    }
+  1995→    
+  1996→    // Side-channel analysis
+  1997→    if (path === '/api/sidechannel/analyze' && method === 'POST') {
+  1998→      const body = await req.json() as SideChannelAnalysisRequest;
+  1999→      const result = performSideChannelAnalysis(body);
+  2000→      return Response.json(createResponse(true, result));
+
+[showing lines 1-2000 of 2102; use offset=2001 with limit to continue reading]

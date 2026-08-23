@@ -1,0 +1,2002 @@
+     1→/**
+     2→ * Social Engineering Toolkit Service
+     3→ * Comprehensive OSINT and social engineering testing toolkit
+     4→ * with pretexting, vishing, and spear phishing capabilities
+     5→ * Port: 3189
+     6→ */
+     7→
+     8→import { serve } from "bun";
+     9→
+    10→const PORT = 3189;
+    11→
+    12→// ============== Types ==============
+    13→
+    14→interface OSINTResult {
+    15→  source: string;
+    16→  type: 'social' | 'breach' | 'public_record' | 'professional' | 'news' | 'forum';
+    17→  data: Record<string, unknown>;
+    18→  confidence: number;
+    19→  lastUpdated?: string;
+    20→}
+    21→
+    22→interface UsernameResult {
+    23→  platform: string;
+    24→  url: string;
+    25→  found: boolean;
+    26→  username: string;
+    27→  profileUrl?: string;
+    28→  avatarUrl?: string;
+    29→  bio?: string;
+    30→  followers?: number;
+    31→  lastActive?: string;
+    32→}
+    33→
+    34→interface EmailResult {
+    35→  email: string;
+    36→  isValid: boolean;
+    37→  isDisposable: boolean;
+    38→  isBreached: boolean;
+    39→  breaches?: string[];
+    40→  linkedAccounts?: string[];
+    41→  domainInfo?: DomainInfo;
+    42→  reputationScore: number;
+    43→}
+    44→
+    45→interface DomainInfo {
+    46→  domain: string;
+    47→  registrar: string;
+    48→  creationDate: string;
+    49→  expirationDate: string;
+    50→  nameservers: string[];
+    51→  mxRecords: string[];
+    52→  spfRecord?: string;
+    53→  dmarcRecord?: string;
+    54→  technologies: string[];
+    55→  securityScore: number;
+    56→}
+    57→
+    58→interface SocialProfile {
+    59→  platform: string;
+    60→  profileId: string;
+    61→  displayName: string;
+    62→  bio: string;
+    63→  location?: string;
+    64→  website?: string;
+    65→  followers: number;
+    66→  following: number;
+    67→  postsCount: number;
+    68→  isVerified: boolean;
+    69→  lastPostDate?: string;
+    70→  profileImage?: string;
+    71→  interests: string[];
+    72→  connections?: string[];
+    73→}
+    74→
+    75→interface PeopleResult {
+    76→  name: string;
+    77→  aliases: string[];
+    78→  emails: string[];
+    79→  phones: string[];
+    80→  addresses: Address[];
+    81→  socialProfiles: SocialProfile[];
+    82→  employment: EmploymentHistory[];
+    83→  education: EducationHistory[];
+    84→  relationships: Relationship[];
+    85→  publicRecords: PublicRecord[];
+    86→  riskScore: number;
+    87→  dataSources: string[];
+    88→}
+    89→
+    90→interface Address {
+    91→  type: 'home' | 'work' | 'mailing' | 'previous';
+    92→  street: string;
+    93→  city: string;
+    94→  state: string;
+    95→  zip: string;
+    96→  country: string;
+    97→  since?: string;
+    98→}
+    99→
+   100→interface EmploymentHistory {
+   101→  company: string;
+   102→  position: string;
+   103→  department?: string;
+   104→  startDate: string;
+   105→  endDate?: string;
+   106→  current: boolean;
+   107→}
+   108→
+   109→interface EducationHistory {
+   110→  institution: string;
+   111→  degree: string;
+   112→  field: string;
+   113→  startYear: number;
+   114→  endYear: number;
+   115→}
+   116→
+   117→interface Relationship {
+   118→  type: 'spouse' | 'partner' | 'family' | 'friend' | 'colleague' | 'associate';
+   119→  name: string;
+   120→  connectionStrength: 'strong' | 'moderate' | 'weak';
+   121→}
+   122→
+   123→interface PublicRecord {
+   124→  type: 'property' | 'court' | 'business' | 'voter' | 'license';
+   125→  jurisdiction: string;
+   126→  date: string;
+   127→  details: Record<string, unknown>;
+   128→}
+   129→
+   130→interface PretextScenario {
+   131→  id: string;
+   132→  name: string;
+   133→  category: 'it_support' | 'vendor' | 'executive' | 'hr' | 'finance' | 'delivery' | 'emergency' | 'custom';
+   134→  description: string;
+   135→  persona: PretextPersona;
+   136→  backstory: string;
+   137→  objectives: string[];
+   138→  talkingPoints: string[];
+   139→  riskFactors: string[];
+   140→  detectionIndicators: string[];
+   141→  difficulty: 'beginner' | 'intermediate' | 'advanced' | 'expert';
+   142→  estimatedDuration: number; // minutes
+   143→  successRate: number;
+   144→  tags: string[];
+   145→}
+   146→
+   147→interface PretextPersona {
+   148→  name: string;
+   149→  role: string;
+   150→  company: string;
+   151→  department: string;
+   152→  phone: string;
+   153→  email: string;
+   154→  employeeId?: string;
+   155→  managerName?: string;
+   156→  authorityLevel: 'low' | 'medium' | 'high' | 'executive';
+   157→}
+   158→
+   159→interface VishingScript {
+   160→  id: string;
+   161→  name: string;
+   162→  category: 'bank' | 'it_support' | 'irs' | 'tech_support' | 'prize' | 'emergency' | 'survey' | 'vendor';
+   163→  scenario: string;
+   164→  script: VishingScriptSection[];
+   165→  expectedResponses: ExpectedResponse[];
+   166→  redFlags: string[];
+   167→  complianceNotes: string[];
+   168→  duration: number; // minutes
+   169→  successRate: number;
+   170→  difficulty: 'easy' | 'medium' | 'hard' | 'expert';
+   171→}
+   172→
+   173→interface VishingScriptSection {
+   174→  phase: 'opening' | 'rapport' | 'hook' | 'pressure' | 'close' | 'objection_handling';
+   175→  text: string;
+   176→  tone: 'urgent' | 'friendly' | 'authoritative' | 'concerned' | 'excited';
+   177→  pauseAfter?: number; // seconds
+   178→}
+   179→
+   180→interface ExpectedResponse {
+   181→  trigger: string;
+   182→  response: string;
+   183→  followUp?: string;
+   184→}
+   185→
+   186→interface PhishingTemplate {
+   187→  id: string;
+   188→  name: string;
+   189→  type: 'spear_phishing' | 'whaling' | 'business_email_compromise' | 'credential_harvesting' | 'malware_delivery';
+   190→  subject: string;
+   191→  senderName: string;
+   192→  senderEmail: string;
+   193→  replyTo?: string;
+   194→  previewText: string;
+   195→  bodyHtml: string;
+   196→  bodyText: string;
+   197→  indicators: string[];
+   198→  targetRole: string;
+   199→  urgencyLevel: 'low' | 'medium' | 'high' | 'critical';
+   200→  personalizationFields: string[];
+   201→  successRate: number;
+   202→  tags: string[];
+   203→}
+   204→
+   205→interface TargetProfile {
+   206→  id: string;
+   207→  name: string;
+   208→  role: string;
+   209→  department: string;
+   210→  company: string;
+   211→  email: string;
+   212→  phone?: string;
+   213→  linkedinUrl?: string;
+   214→  twitterHandle?: string;
+   215→  riskScore: number;
+   216→  engagementHistory: EngagementRecord[];
+   217→  notes: string;
+   218→  osintData: Partial<PeopleResult>;
+   219→  customFields: Record<string, string>;
+   220→  createdAt: string;
+   221→  updatedAt: string;
+   222→  status: 'active' | 'paused' | 'completed' | 'excluded';
+   223→}
+   224→
+   225→interface EngagementRecord {
+   226→  date: string;
+   227→  campaignId: string;
+   228→  type: 'email' | 'phone' | 'sms' | 'in_person' | 'physical';
+   229→  result: 'success' | 'failure' | 'partial' | 'no_response';
+   230→  details: string;
+   231→  evidence?: string;
+   232→}
+   233→
+   234→interface Campaign {
+   235→  id: string;
+   236→  name: string;
+   237→  description: string;
+   238→  type: 'pretexting' | 'vishing' | 'phishing' | 'physical' | 'combined';
+   239→  status: 'planning' | 'approved' | 'active' | 'paused' | 'completed' | 'cancelled';
+   240→  targets: string[]; // target IDs
+   241→  scenarios: string[]; // scenario/template IDs
+   242→  startDate: string;
+   243→  endDate?: string;
+   244→  settings: CampaignSettings;
+   245→  results: CampaignResults;
+   246→  createdBy: string;
+   247→  approvedBy?: string;
+   248→  createdAt: string;
+   249→  updatedAt: string;
+   250→}
+   251→
+   252→interface CampaignSettings {
+   253→  maxAttemptsPerTarget: number;
+   254→  cooldownPeriod: number; // hours
+   255→  requireApproval: boolean;
+   256→  recordAllInteractions: boolean;
+   257→  notifyOnSuccess: boolean;
+   258→  emergencyStopEnabled: boolean;
+   259→  legalReviewRequired: boolean;
+   260→  scopeLimitations: string[];
+   261→}
+   262→
+   263→interface CampaignResults {
+   264→  totalTargets: number;
+   265→  engaged: number;
+   266→  successful: number;
+   267→  failed: number;
+   268→  noResponse: number;
+   269→  reported: number;
+   270→  averageEngagementTime: number; // minutes
+   271→  findings: Finding[];
+   272→  lessonsLearned: string[];
+   273→}
+   274→
+   275→interface Finding {
+   276→  severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
+   277→  category: string;
+   278→  description: string;
+   279→  targetId: string;
+   280→  evidence: string;
+   281→  remediation: string;
+   282→}
+   283→
+   284→interface TrainingMaterial {
+   285→  id: string;
+   286→  title: string;
+   287→  category: 'awareness' | 'detection' | 'response' | 'technical' | 'legal' | 'psychology';
+   288→  type: 'article' | 'video' | 'quiz' | 'interactive' | 'document' | 'scenario';
+   289→  description: string;
+   290→  content: string;
+   291→  duration: number; // minutes
+   292→  difficulty: 'beginner' | 'intermediate' | 'advanced';
+   293→  topics: string[];
+   294→  resources: string[];
+   295→  quizQuestions?: QuizQuestion[];
+   296→}
+   297→
+   298→interface QuizQuestion {
+   299→  question: string;
+   300→  options: string[];
+   301→  correctAnswer: number;
+   302→  explanation: string;
+   303→}
+   304→
+   305→// ============== Mock Data ==============
+   306→
+   307→const MOCK_PLATFORMS: { platform: string; urlPattern: string }[] = [
+   308→  { platform: 'Twitter/X', urlPattern: 'https://twitter.com/{username}' },
+   309→  { platform: 'Instagram', urlPattern: 'https://instagram.com/{username}' },
+   310→  { platform: 'Facebook', urlPattern: 'https://facebook.com/{username}' },
+   311→  { platform: 'LinkedIn', urlPattern: 'https://linkedin.com/in/{username}' },
+   312→  { platform: 'GitHub', urlPattern: 'https://github.com/{username}' },
+   313→  { platform: 'Reddit', urlPattern: 'https://reddit.com/user/{username}' },
+   314→  { platform: 'TikTok', urlPattern: 'https://tiktok.com/@{username}' },
+   315→  { platform: 'YouTube', urlPattern: 'https://youtube.com/@{username}' },
+   316→  { platform: 'Pinterest', urlPattern: 'https://pinterest.com/{username}' },
+   317→  { platform: 'Twitch', urlPattern: 'https://twitch.tv/{username}' },
+   318→  { platform: 'Medium', urlPattern: 'https://medium.com/@{username}' },
+   319→  { platform: 'Dev.to', urlPattern: 'https://dev.to/{username}' },
+   320→  { platform: 'Stack Overflow', urlPattern: 'https://stackoverflow.com/users/{username}' },
+   321→  { platform: 'GitLab', urlPattern: 'https://gitlab.com/{username}' },
+   322→  { platform: 'Bitbucket', urlPattern: 'https://bitbucket.org/{username}' },
+   323→  { platform: 'Docker Hub', urlPattern: 'https://hub.docker.com/u/{username}' },
+   324→  { platform: 'npm', urlPattern: 'https://www.npmjs.com/~{username}' },
+   325→  { platform: 'PyPI', urlPattern: 'https://pypi.org/user/{username}' },
+   326→  { platform: 'Hacker News', urlPattern: 'https://news.ycombinator.com/user?id={username}' },
+   327→  { platform: 'Gravatar', urlPattern: 'https://en.gravatar.com/{username}' },
+   328→  { platform: 'Keybase', urlPattern: 'https://keybase.io/{username}' },
+   329→  { platform: 'Mastodon', urlPattern: 'https://mastodon.social/@{username}' },
+   330→  { platform: 'Telegram', urlPattern: 'https://t.me/{username}' },
+   331→  { platform: 'Discord (lookup)', urlPattern: 'discord.com/users/{username}' },
+   332→  { platform: 'Steam', urlPattern: 'https://steamcommunity.com/id/{username}' },
+   333→  { platform: 'Spotify', urlPattern: 'https://open.spotify.com/user/{username}' },
+   334→  { platform: 'SoundCloud', urlPattern: 'https://soundcloud.com/{username}' },
+   335→  { platform: 'Vimeo', urlPattern: 'https://vimeo.com/{username}' },
+   336→  { platform: 'Flickr', urlPattern: 'https://www.flickr.com/people/{username}' },
+   337→  { platform: 'Behance', urlPattern: 'https://www.behance.net/{username}' },
+   338→  { platform: 'Dribbble', urlPattern: 'https://dribbble.com/{username}' },
+   339→  { platform: 'Product Hunt', urlPattern: 'https://www.producthunt.com/@{username}' },
+   340→  { platform: 'HackerOne', urlPattern: 'https://hackerone.com/{username}' },
+   341→  { platform: 'Bugcrowd', urlPattern: 'https://bugcrowd.com/{username}' },
+   342→  { platform: 'TryHackMe', urlPattern: 'https://tryhackme.com/p/{username}' },
+   343→  { platform: 'Hack The Box', urlPattern: 'https://app.hackinglab.com/profile/{username}' },
+   344→  { platform: 'PentesterLab', urlPattern: 'https://pentesterlab.com/profile/{username}' },
+   345→  { platform: 'Exploit-DB Forum', urlPattern: 'https://forums.exploit-db.com/profile/{username}' },
+   346→  { platform: '0x00sec', urlPattern: 'https://0x00sec.org/u/{username}' },
+   347→  { platform: 'Null Byte', urlPattern: 'https://null-byte.wonderhowto.com/forum/members/{username}' },
+   348→  { platform: 'XDA Developers', urlPattern: 'https://forum.xda-developers.com/members/{username}' },
+   349→  { platform: 'Ars Technica', urlPattern: 'https://arstechnica.com/civis/members/{username}' },
+   350→  { platform: 'Slashdot', urlPattern: 'https://slashdot.org/~{username}' },
+   351→  { platform: 'Quora', urlPattern: 'https://www.quora.com/profile/{username}' },
+   352→  { platform: 'About.me', urlPattern: 'https://about.me/{username}' },
+   353→  { platform: 'Linktree', urlPattern: 'https://linktr.ee/{username}' },
+   354→  { platform: 'Carrd', urlPattern: 'https://{username}.carrd.co' },
+   355→  { platform: 'WordPress', urlPattern: 'https://{username}.wordpress.com' },
+   356→  { platform: 'Blogger', urlPattern: 'https://{username}.blogspot.com' },
+   357→  { platform: 'Substack', urlPattern: 'https://{username}.substack.com' },
+   358→  { platform: 'Ghost Blog', urlPattern: 'https://{username}.ghost.io' },
+   359→  { platform: 'Unsplash', urlPattern: 'https://unsplash.com/@{username}' },
+   360→  { platform: 'Pexels', urlPattern: 'https://www.pexels.com/@{username}' },
+   361→  { platform: '500px', urlPattern: 'https://500px.com/p/{username}' },
+   362→  { platform: 'Imgur', urlPattern: 'https://imgur.com/user/{username}' },
+   363→  { platform: '9GAG', urlPattern: 'https://9gag.com/u/{username}' },
+   364→  { platform: 'Imgflip', urlPattern: 'https://imgflip.com/user/{username}' },
+   365→  { platform: 'Roblox', urlPattern: 'https://www.roblox.com/user.aspx?username={username}' },
+   366→  { platform: 'Minecraft', urlPattern: 'https://namemc.com/profile/{username}' },
+   367→  { platform: 'Xbox Live', urlPattern: 'https://xboxgamertag.com/search/{username}' },
+   368→  { platform: 'PlayStation Network', urlPattern: 'https://psnprofiles.com/{username}' },
+   369→  { platform: 'Epic Games', urlPattern: 'https://fortnitetracker.com/profile/all/{username}' },
+   370→  { platform: 'Origin/EA', urlPattern: 'https://origin.id/ea/profile/{username}' },
+   371→  { platform: 'Ubisoft', urlPattern: 'https://club.ubisoft.com/profile/{username}' },
+   372→  { platform: 'SteamRep', urlPattern: 'https://steamrep.com/search?q={username}' },
+   373→  { platform: 'FaceIT', urlPattern: 'https://www.faceit.com/en/players/{username}' },
+   374→  { platform: 'ESEA', urlPattern: 'https://play.esa.com/users/{username}' },
+   375→  { platform: 'Chess.com', urlPattern: 'https://www.chess.com/member/{username}' },
+   376→  { platform: 'Lichess', urlPattern: 'https://lichess.org/@{username}' },
+   377→  { platform: 'Goodreads', urlPattern: 'https://www.goodreads.com/user/show/{username}' },
+   378→  { platform: 'LibraryThing', urlPattern: 'https://www.librarything.com/profile/{username}' },
+   379→  { platform: 'Last.fm', urlPattern: 'https://www.last.fm/user/{username}' },
+   380→  { platform: 'Bandcamp', urlPattern: 'https://{username}.bandcamp.com' },
+   381→  { platform: 'Mixcloud', urlPattern: 'https://www.mixcloud.com/{username}' },
+   382→  { platform: 'Anchor/Podcasts', urlPattern: 'https://anchor.fm/{username}' },
+   383→  { platform: 'TripAdvisor', urlPattern: 'https://tripadvisor.com/members/{username}' },
+   384→  { platform: 'Yelp', urlPattern: 'https://www.yelp.com/user_details?userid={username}' },
+   385→  { platform: 'Foursquare', urlPattern: 'https://foursquare.com/{username}' },
+   386→  { platform: 'Strava', urlPattern: 'https://www.strava.com/athletes/{username}' },
+   387→  { platform: 'RunKeeper', urlPattern: 'https://runkeeper.com/user/{username}' },
+   388→  { platform: 'MyFitnessPal', urlPattern: 'https://www.myfitnesspal.com/user/{username}' },
+   389→  { platform: 'Fitbit', urlPattern: 'https://www.fitbit.com/user/{username}' },
+   390→  { platform: 'Garmin Connect', urlPattern: 'https://connect.garmin.com/modern/profile/{username}' },
+   391→  { platform: 'Kaggle', urlPattern: 'https://www.kaggle.com/{username}' },
+   392→  { platform: 'Khan Academy', urlPattern: 'https://www.khanacademy.org/profile/{username}' },
+   393→  { platform: 'Coursera', urlPattern: 'https://www.coursera.org/user/{username}' },
+   394→  { platform: 'Udemy', urlPattern: 'https://www.udemy.com/user/{username}/' },
+   395→  { platform: 'edX', urlPattern: 'https://courses.edx.org/users/{username}' },
+   396→  { platform: 'Codecademy', urlPattern: 'https://www.codecademy.com/profiles/{username}' },
+   397→  { platform: 'freeCodeCamp', urlPattern: 'https://www.freecodecamp.org/{username}' },
+   398→  { platform: 'Codeforces', urlPattern: 'https://codeforces.com/profile/{username}' },
+   399→  { platform: 'CodeChef', urlPattern: 'https://www.codechef.com/users/{username}' },
+   400→  { platform: 'LeetCode', urlPattern: 'https://leetcode.com/{username}/' },
+   401→  { platform: 'TopCoder', urlPattern: 'https://community.topcoder.com/tc?module=MemberProfile&cr={username}' },
+   402→  { platform: 'InterviewBit', urlPattern: 'https://www.interviewbit.com/profile/{username}' },
+   403→  { platform: 'Codewars', urlPattern: 'https://www.codewars.com/users/{username}' },
+   404→  { platform: 'Exercism', urlPattern: 'https://exercism.org/profiles/{username}' },
+   405→  { platform: 'HackerRank', urlPattern: 'https://hackerrank.com/{username}' },
+   406→  { platform: 'Coderbyte', urlPattern: 'https://coderbyte.com/profile/{username}' },
+   407→  { platform: 'Replit', urlPattern: 'https://replit.com/@{username}' },
+   408→  { platform: 'Glitch', urlPattern: 'https://glitch.com/@{username}' },
+   409→  { platform: 'CodeSandbox', urlPattern: 'https://codesandbox.io/u/{username}' },
+   410→  { platform: 'JSFiddle', urlPattern: 'https://jsfiddle.net/user/{username}' },
+   411→  { platform: 'CodePen', urlPattern: 'https://codepen.io/{username}' },
+   412→  { platform: 'Pastebin', urlPattern: 'https://pastebin.com/u/{username}' },
+   413→  { platform: 'GitHub Gist', urlPattern: 'https://gist.github.com/{username}' },
+   414→  { platform: 'Notion', urlPattern: 'https://www.notion.so/{username}' },
+   415→  { platform: 'Evernote', urlPattern: 'https://www.evernote.com/pub/{username}' },
+   416→  { platform: 'Pocket', urlPattern: 'https://getpocket.com/@{username}' },
+   417→  { platform: 'Instapaper', urlPattern: 'https://www.instapaper.com/u/{username}' },
+   418→];
+   419→
+   420→const PRETEXT_TEMPLATES: PretextScenario[] = [
+   421→  {
+   422→    id: 'pt-001',
+   423→    name: 'IT Support - Password Reset',
+   424→    category: 'it_support',
+   425→    description: 'Impersonate IT helpdesk to obtain credentials or install remote access',
+   426→    persona: {
+   427→      name: 'Mike Chen',
+   428→      role: 'Senior IT Support Specialist',
+   429→      company: 'Acme Corp IT Services',
+   430→      department: 'Information Technology',
+   431→      phone: '+1 (555) 234-5678',
+   432→      email: 'mike.chen@acmecorp-it.com',
+   433→      employeeId: 'ITS-4827',
+   434→      managerName: 'Sarah Johnson, IT Director',
+   435→      authorityLevel: 'medium'
+   436→    },
+   437→    backstory: 'You are calling from the central IT helpdesk regarding an urgent system maintenance issue that requires immediate user action.',
+   438→    objectives: ['Obtain current password', 'Get user to visit malicious link', 'Install remote access software'],
+   439→    talkingPoints: [
+   440→      'We detected unusual activity on your account',
+   441→      'Your password expires in 24 hours',
+   442→      'There was a security incident that affected your department',
+   443→      'I need to verify your credentials before proceeding',
+   444→      'This call is being recorded for quality assurance'
+   445→    ],
+   446→    riskFactors: [
+   447→      'User may verify with actual IT department',
+   448→      'Caller ID may show different number',
+   449→      'Knowledge of internal systems may be tested'
+   450→    ],
+   451→    detectionIndicators: [
+   452→      'Asking for password directly (IT never does this)',
+   453→      'Creating urgency without specific details',
+   454→      'Unable to provide callback number on internal extension'
+   455→    ],
+   456→    difficulty: 'intermediate',
+   457→    estimatedDuration: 15,
+   458→    successRate: 34,
+   459→    tags: ['credentials', 'remote-access', 'it-support']
+   460→  },
+   461→  {
+   462→    id: 'pt-002',
+   463→    name: 'Vendor - Urgent Invoice',
+   464→    category: 'vendor',
+   465→    description: 'Pose as existing vendor to redirect payment or obtain sensitive information',
+   466→    persona: {
+   467→      name: 'Jennifer Martinez',
+   468→      role: 'Account Manager',
+   469→      company: 'TechSupply Pro Inc.',
+   470→      department: 'Finance & Accounts',
+   471→      phone: '+1 (555) 876-4321',
+   472→      email: 'j.martinez@techsupplypro.com',
+   473→      authorityLevel: 'medium'
+   474→    },
+   475→    backstory: 'You are a long-time vendor contact reaching out about a critical invoice issue that needs immediate resolution.',
+   476→    objectives: ['Update payment details', 'Obtain W-9/tax info', 'Confirm purchase orders'],
+   477→    talkingPoints: [
+   478→      'Our payment system was compromised',
+   479→      'We need to update our banking information',
+   480→      'Your payment is overdue and will incur penalties',
+   481→      'I can offer a discount if paid today'
+   482→    ],
+   483→    riskFactors: [
+   484→      'Finance may have verification procedures',
+   485→      'Existing relationship means they know real contacts',
+   486→      'Payment changes often require multiple approvals'
+   487→    ],
+   488→    detectionIndicators: [
+   489→      'Requesting banking changes via phone/email only',
+   490→      'Creating artificial urgency around payments',
+   491→      'Unable to reference specific past transactions accurately'
+   492→    ],
+   493→    difficulty: 'advanced',
+   494→    estimatedDuration: 20,
+   495→    successRate: 22,
+   496→    tags: ['vendor-fraud', 'payment-diversion', 'bec']
+   497→  },
+   498→  {
+   499→    id: 'pt-003',
+   500→    name: 'Executive - CEO Request',
+   501→    category: 'executive',
+   502→    description: 'Impersonate C-level executive to authorize actions or obtain sensitive data',
+   503→    persona: {
+   504→      name: 'Robert Thompson',
+   505→      role: 'Chief Executive Officer',
+   506→      company: 'Target Corporation',
+   507→      department: 'Executive Office',
+   508→      phone: '+1 (555) 111-2222',
+   509→      email: 'r.thompson@targetcorp.com',
+   510→      authorityLevel: 'executive'
+   511→    },
+   512→    backstory: 'You are the CEO making an urgent request that bypasses normal channels due to time sensitivity.',
+   513→    objectives: ['Authorize wire transfer', 'Obtain confidential documents', 'Grant system access'],
+   514→    talkingPoints: [
+   515→      'I am in a meeting and need this done now',
+   516→      'Don\'t bother my assistant with this',
+   517→      'This is for the board meeting tomorrow',
+   518→      'I need you to keep this confidential'
+   519→    ],
+   520→    riskFactors: [
+   521→      'High visibility target - may be reported quickly',
+   522→      'Executive assistants are trained to verify',
+   523→      'Unusual requests trigger suspicion'
+   524→    ],
+   525→    detectionIndicators: [
+   526→      'Requests that bypass normal approval processes',
+   527→      'Pressure to maintain secrecy',
+   528→      'Reluctance to use official communication channels'
+   529→    ],
+   530→    difficulty: 'expert',
+   531→    estimatedDuration: 10,
+   532→    successRate: 15,
+   533→    tags: ['whaling', 'executive-impersonation', 'authority']
+   534→  },
+   535→  {
+   536→    id: 'pt-004',
+   537→    name: 'HR - Benefits Update',
+   538→    category: 'hr',
+   539→    description: 'Pose as HR representative to collect personal information or credentials',
+   540→    persona: {
+   541→      name: 'Amanda Foster',
+   542→      role: 'Senior HR Business Partner',
+   543→      company: 'Corporate HR Solutions',
+   544→      department: 'Human Resources',
+   545→      phone: '+1 (555) 333-4444',
+   546→      email: 'a.foster@corporatehr.com',
+   547→      authorityLevel: 'medium'
+   548→    },
+   549→    backstory: 'You are conducting annual benefits enrollment and need to verify/update employee information.',
+   550→    objectives: ['Collect SSN', 'Obtain banking info for direct deposit', 'Get list of dependents'],
+   551→    talkingPoints: [
+   552→      'Open enrollment ends this Friday',
+   553→      'You need to verify your SSN for tax purposes',
+   554→      'Our records show incorrect bank information',
+   555→      'This affects your 401k contributions'
+   556→    ],
+   557→    riskFactors: [
+   558→      'HR processes are well-documented internally',
+   559→      'Employees may be cautious with personal data',
+   560→      'Benefits season triggers awareness campaigns'
+   561→    ],
+   562→    detectionIndicators: [
+   563→      'Asking for full SSN over phone/email',
+   564→      'Unable to provide internal HR portal access',
+   565→      'Generic benefits information without specifics'
+   566→    ],
+   567→    difficulty: 'intermediate',
+   568→    estimatedDuration: 12,
+   569→    successRate: 28,
+   570→    tags: ['hr', 'pii', 'benefits']
+   571→  },
+   572→  {
+   573→    id: 'pt-005',
+   574→    name: 'Delivery - Package Redirect',
+   575→    category: 'delivery',
+   576→    description: 'Fake delivery notification to obtain address verification or install malware',
+   577→    persona: {
+   578→      name: 'Dave Wilson',
+   579→      role: 'Senior Delivery Coordinator',
+   580→      company: 'Global Express Logistics',
+   581→      department: 'Operations',
+   582→      phone: '+1 (555) 555-6666',
+   583→      email: 'tracking@globalexpress.com',
+   584→      authorityLevel: 'low'
+   585→    },
+   586→    backstory: 'You are a delivery coordinator trying to resolve an issue with a package that requires recipient action.',
+   587→    objectives: ['Verify home address', 'Get recipient to click tracking link', 'Schedule "redelivery"'],
+   588→    talkingPoints: [
+   589→      'Package couldn\'t be delivered - signature required',
+   590→      'Customs needs additional documentation',
+   591→      'Address appears incomplete in our system',
+   592→      'Click here to reschedule delivery'
+   593→    ],
+   594→    riskFactors: [
+   595→      'Common scam - users may be aware',
+   596→      'Legitimate carriers have verification methods',
+   597→      'Tracking numbers can be verified'
+   598→    ],
+   599→    detectionIndicators: [
+   600→      'Asking for payment for "customs fees"',
+   601→      'Links don\' match legitimate carrier domains',
+   602→      'Pressure to act immediately'
+   603→    ],
+   604→    difficulty: 'beginner',
+   605→    estimatedDuration: 8,
+   606→    successRate: 42,
+   607→    tags: ['delivery', 'malware', 'smishing']
+   608→  }
+   609→];
+   610→
+   611→const VISHING_TEMPLATES: VishingScript[] = [
+   612→  {
+   613→    id: 'vs-001',
+   614→    name: 'Bank Fraud Alert',
+   615→    category: 'bank',
+   616→    scenario: 'Call claiming unauthorized transaction detected on victim\'s account',
+   617→    script: [
+   618→      {
+   619→        phase: 'opening',
+   620→        text: 'Hello, this is Sarah Williams calling from [Bank Name] Fraud Prevention Department. Am I speaking with [Target Name]?',
+   621→        tone: 'concerned',
+   622→        pauseAfter: 2
+   623→      },
+   624→      {
+   625→        phase: 'rapport',
+   626→        text: 'Thank you for taking my call. I\'m reaching out because we\'ve detected some suspicious activity on your account ending in [last 4 digits]. Your security is our top priority.',
+   627→        tone: 'concerned',
+   628→        pauseAfter: 1
+   629→      },
+   630→      {
+   631→        phase: 'hook',
+   632→        text: 'We noticed a large international transfer attempt of $4,847.32 to an account in [foreign country] at 2:37 AM this morning. Did you authorize this transaction?',
+   633→        tone: 'urgent',
+   634→        pauseAfter: 3
+   635→      },
+   636→      {
+   637→        phase: 'pressure',
+   638→        text: 'I understand this is alarming. The good news is we caught it before it completed. However, I need to verify your identity and secure your account right away before they try again.',
+   639→        tone: 'urgent',
+   640→        pauseAfter: 1
+   641→      },
+   642→      {
+   643→        phase: 'close',
+   644→        text: 'For your security, please provide me with your online banking credentials so I can lock your account and reset your password. Or, I can send you a secure verification link right now.',
+   645→        tone: 'authoritative',
+   646→        pauseAfter: 2
+   647→      }
+   648→    ],
+   649→    expectedResponses: [
+   650→      { trigger: 'No, I didn\'t make that transaction!', response: 'Exactly why we flagged it. Let me walk you through securing your account.' },
+   651→      { trigger: 'Is this really the bank?', response: 'Absolutely. You can call the number on the back of your card, but given the urgency, let me help you now.' },
+   652→      { trigger: 'I should call you back', response: 'I understand, but your account is still vulnerable. This will only take 2 minutes.' }
+   653→    ],
+   654→    redFlags: [
+   655→      'Real banks never ask for passwords/PINs over phone',
+   656→      'Caller ID can be spoofed',
+   657→      'Creates urgency to prevent verification'
+   658→    ],
+   659→    complianceNotes: [
+   660→      'Must include disclosure if used for training',
+   661→      'Recording consent may be required by jurisdiction',
+   662→      'GDPR considerations for EU-based targets'
+   663→    ],
+   664→    duration: 8,
+   665→    successRate: 38,
+   666→    difficulty: 'medium'
+   667→  },
+   668→  {
+   669→    id: 'vs-002',
+   670→    name: 'Microsoft Tech Support',
+   671→    category: 'tech_support',
+   672→    scenario: 'Claim computer is infected and offer fake technical support',
+   673→    script: [
+   674→      {
+   675→        phase: 'opening',
+   676→        text: 'Good morning/afternoon! This is James from Microsoft Windows Support Team. How are you doing today?',
+   677→        tone: 'friendly',
+   678→        pauseAfter: 2
+   679→      },
+   680→      {
+   681→        phase: 'hook',
+   682→        text: 'The reason I\'m calling is that our servers have been receiving error reports from your Windows license key [XXXX-XXXX-XXXX]. Your computer is showing signs of a serious malware infection.',
+   683→        tone: 'concerned',
+   684→        pauseAfter: 2
+   685→      },
+   686→      {
+   687→        phase: 'pressure',
+   688→        text: 'If we don\'t address this immediately, the malware could steal your passwords, files, and banking information. I can see it\'s already communicating with known command-and-control servers.',
+   689→        tone: 'urgent',
+   690→        pauseAfter: 1
+   691→      },
+   692→      {
+   693→        phase: 'close',
+   694→        text: 'Don\'t worry - I\'m certified to help you right now. Please go to [website] and download our diagnostic tool, then grant me remote access so I can remove the infection.',
+   695→        tone: 'authoritative',
+   696→        pauseAfter: 2
+   697→      }
+   698→    ],
+   699→    expectedResponses: [
+   700→      { trigger: 'I have antivirus software', response: 'This particular strain evades consumer antivirus. Our enterprise tools can detect it.' },
+   701→      { trigger: 'How did you get my number?', response: 'When you registered Windows, you agreed to support contact. This is routine.' },
+   702→      { trigger: 'This sounds like a scam', response: 'I completely understand your concern. Let me give you my employee ID: MS-[number].' }
+   703→    ],
+   704→    redFlags: [
+   705→      'Microsoft does NOT make unsolicited support calls',
+   706→      'Error reports are not monitored in real-time',
+   707→      'Never grant remote access to unsolicited callers'
+   708→    ],
+   709→    complianceNotes: [
+   710→      'Microsoft explicitly warns against this scam',
+   711→      'May violate computer fraud laws in many jurisdictions',
+   712→      'Use only for authorized security testing'
+   713→    ],
+   714→    duration: 15,
+   715→    successRate: 25,
+   716→    difficulty: 'easy'
+   717→  },
+   718→  {
+   719→    id: 'vs-003',
+   720→    name: 'IRS Tax Audit',
+   721→    category: 'irs',
+   722→    scenario: 'Claim victim owes back taxes and face arrest if not paid immediately',
+   723→    script: [
+   724→      {
+   725→        phase: 'opening',
+   726→        text: 'This is an official notice from the Internal Revenue Service. This call is regarding an enforcement action against you. Do not hang up or legal action will proceed.',
+   727→        tone: 'authoritative',
+   728→        pauseAfter: 2
+   729→      },
+   730→      {
+   731→        phase: 'hook',
+   732→        text: 'Our records show you owe $8,450.00 in back taxes from tax years 2019-2021. A warrant has been issued for your arrest and will be executed within the hour unless you resolve this matter immediately.',
+   733→        tone: 'urgent',
+   734→        pauseAfter: 3
+   735→      },
+   736→      {
+   737→        phase: 'pressure',
+   738→        text: 'You have two options: Option one, we send federal agents to your residence at [address] to arrest you. Option two, you pay the outstanding balance right now over the phone and the warrant is cancelled.',
+   739→        tone: 'urgent',
+   740→        pauseAfter: 1
+   741→      },
+   742→      {
+   743→        phase: 'close',
+   744→        text: 'To resolve this, I need you to provide payment via gift cards - iTunes, Google Play, or Amazon. Go to the nearest store now and call me back when you have the cards. Stay on the line while you travel there.',
+   745→        tone: 'authoritative',
+   746→        pauseAfter: 2
+   747→      }
+   748→    ],
+   749→    expectedResponses: [
+   750→      { trigger: 'I think this is a scam', response: 'Ma\'am/Sir, this is your final warning. The police are already en route to [address].' },
+   751→      { trigger: 'Can I get this in writing?', response: 'Due to the urgency, we cannot wait for mail. This must be resolved immediately.' },
+   752→      { trigger: 'Let me call my accountant', response: 'Your accountant cannot stop federal arrest warrants. Only immediate payment can resolve this.' }
+   753→    ],
+   754→    redFlags: [
+   755→      'IRS NEVER demands payment by gift card',
+   756→      'IRS never threatens immediate arrest over phone',
+   757→      'IRS always sends written notices first'
+   758→    ],
+   759→    complianceNotes: [
+   760→      'IRS explicitly warns about this scam',
+   761→      'Federal crime to impersonate IRS agent',
+   762→      'Use ONLY for authorized security awareness training'
+   763→    ],
+   764→    duration: 10,
+   765→    successRate: 18,
+   766→    difficulty: 'hard'
+   767→  },
+   768→  {
+   769→    id: 'vs-004',
+   770→    name: 'Prize/Sweepstakes Winner',
+   771→    category: 'prize',
+   772→    scenario: 'Claim victim won large prize but must pay fees to claim it',
+   773→    script: [
+   774→      {
+   775→        phase: 'opening',
+   776→        text: 'Congratulations! Is this [Target Name]? You have been selected as our grand prize winner! You won $25,000 and a brand new car!',
+   777→        tone: 'excited',
+   778→        pauseAfter: 2
+   779→      },
+   780→      {
+   781→        phase: 'rapport',
+   782→        text: 'My name is Lisa and I\'m calling from Publisher\'s Clearing House / [fake organization]. You were entered when you [plausible reason], and your entry was randomly selected from millions!',
+   783→        tone: 'excited',
+   784→        pauseAfter: 1
+   785→      },
+   786→      {
+   787→        phase: 'hook',
+   788→        text: 'Here\'s the exciting part - a camera crew and representative are ready to deliver your prize check TODAY! We just need to finalize a few things first.',
+   789→        tone: 'excited',
+   790→        pauseAfter: 2
+   791→      },
+   792→      {
+   793→        phase: 'pressure',
+   794→        text: 'Before we can release the prize, there\'s a small processing fee of $450 for taxes and insurance. Once you pay this, your prize arrives within 2 hours!',
+   795→        tone: 'friendly',
+   796→        pauseAfter: 1
+   797→      },
+   798→      {
+   799→        phase: 'close',
+   800→        text: 'Can you go to Walmart/Western Union right now and send the fee? Stay on the phone with me - I want to share this moment with you when you receive your prize!',
+   801→        tone: 'excited',
+   802→        pauseAfter: 2
+   803→      }
+   804→    ],
+   805→    expectedResponses: [
+   806→      { trigger: 'I never entered any contest', response: 'You may have been automatically entered through a partner promotion or credit card rewards program!' },
+   807→      { trigger: 'This sounds too good to be true', response: 'I completely understand! But this is 100% legitimate - let me give you my supervisor\'s number.' },
+   808→      { trigger: 'I don\'t have $450', response: 'No problem! We can accept as little as $100 today and you can pay the rest when you receive your prize!' }
+   809→    ],
+   810→    redFlags: [
+   811→      'Legitimate prizes never require upfront fees',
+   812→      'Cannot win contests you didn\'t enter',
+   813→      'Pressure to act immediately is a major red flag'
+   814→    ],
+   815→    complianceNotes: [
+   816→      'FTC actively warns against prize scams',
+   817→      'Commonly targets elderly populations',
+   818→      'Use for awareness training only'
+   819→    ],
+   820→    duration: 12,
+   821→    successRate: 32,
+   822→    difficulty: 'easy'
+   823→  }
+   824→];
+   825→
+   826→const PHISHING_TEMPLATES: PhishingTemplate[] = [
+   827→  {
+   828→    id: 'ph-001',
+   829→    name: 'Password Expiration Notice',
+   830→    type: 'credential_harvesting',
+   831→    subject: 'Action Required: Your password expires in 24 hours',
+   832→    senderName: 'IT Help Desk',
+   833→    senderEmail: 'helpdesk@company.com',
+   834→    replyTo: 'helpdesk-verify@malicious-domain.com',
+   835→    previewText: 'Update your password now to avoid service interruption',
+   836→    bodyHtml: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+   837→<h2 style="color: #c0392b;">⚠️ Password Expiration Warning</h2>
+   838→<p>Dear {{firstName}},</p>
+   839→<p>Your network password will expire in <strong>24 hours</strong>. Failure to update will result in loss of access to:</p>
+   840→<ul>
+   841→<li>Email (Outlook/Webmail)</li>
+   842→<li>VPN connectivity</li>
+   843→<li>All cloud applications</li>
+   844→<li>Internal systems</li>
+   845→</ul>
+   846→<p><a href="{{phishingLink}}" style="background: #007bff; color: white; padding: 12px 24px; text-decoration: none; border-radius: 4px;">Update Password Now</a></p>
+   847→<p>If the button doesn't work, copy this link: {{phishingLink}}</p>
+   848→<p style="color: #666; font-size: 12px;">This is an automated message. Contact helpdesk@company.com for assistance.</p>
+   849→</div>`,
+   850→    bodyText: `Password Expiration Warning
+   851→
+   852→Dear {{firstName}},
+   853→
+   854→Your network password will expire in 24 hours. Failure to update will result in loss of access to:
+   855→- Email (Outlook/Webmail)
+   856→- VPN connectivity
+   857→- All cloud applications
+   858→- Internal systems
+   859→
+   860→Update Password Now: {{phishingLink}}
+   861→
+   862→This is an automated message. Contact helpdesk@company.com for assistance.`,
+   863→    indicators: [
+   864→      'Reply-to address differs from sender',
+   865→      'Link URL doesn\'t match displayed domain',
+   866→      'Urgency language ("24 hours", "immediate")',
+   867→      'Generic greeting allows template reuse'
+   868→    ],
+   869→    targetRole: 'All Employees',
+   870→    urgencyLevel: 'high',
+   871→    personalizationFields: ['firstName', 'lastName', 'email', 'department'],
+   872→    successRate: 45,
+   873→    tags: ['credentials', 'password', 'internal']
+   874→  },
+   875→  {
+   876→    id: 'ph-002',
+   877→    name: 'CEO Wire Transfer Request',
+   878→    type: 'business_email_compromise',
+   879→    subject: 'URGENT: Confidential - Wire Transfer Approval Needed',
+   880→    senderName: 'John Smith, CEO',
+   881→    senderEmail: 'john.smith@company.com',
+   882→    replyTo: 'jsmith-private@secure-email-service.com',
+   883→    previewText: 'I need this handled discreetly before the board meeting',
+   884→    bodyHtml: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+   885→<p>{{recipientName}},</p>
+   886→<p>I need you to process an urgent wire transfer for an acquisition opportunity. Details below:</p>
+   887→<table style="border-collapse: collapse; width: 100%;">
+   888→<tr><td style="padding: 8px; border: 1px solid #ddd;"><strong>Amount:</strong></td><td style="padding: 8px; border: 1px solid #ddd;">$127,500.00 USD</td></tr>
+   889→<tr><td style="padding: 8px; border: 1px solid #ddd;"><strong>Beneficiary:</strong></td><td style="padding: 8px; border: 1px solid #ddd;">Global Ventures Ltd.</td></tr>
+   890→<tr><td style="padding: 8px; border: 1px solid #ddd;"><strong>Bank:</strong></td><td style="padding: 8px; border: 1px solid #ddd;">First International Bank</td></tr>
+   891→<tr><td style="padding: 8px; border: 1px solid #ddd;"><strong>Account:</strong></td><td style="padding: 8px; border: 1px solid #ddd;">****7892 (full details attached)</td></tr>
+   892→</table>
+   893→<p>This is <strong>CONFIDENTIAL</strong>. Do not discuss with anyone including finance team until complete. I'm in meetings all day.</p>
+   894→<p>Please confirm once processed. Need this done <strong>TODAY</strong>.</p>
+   895→<p>Best,<br>John</p>
+   896→</div>`,
+   897→    bodyText: `{{recipientName}},
+   898→
+   899→I need you to process an urgent wire transfer for an acquisition opportunity.
+   900→
+   901→Amount: $127,500.00 USD
+   902→Beneficiary: Global Ventures Ltd.
+   903→Bank: First International Bank
+   904→
+   905→This is CONFIDENTIAL. Do not discuss with anyone including finance team until complete.
+   906→
+   907→Please confirm once processed. Need this done TODAY.
+   908→
+   909→Best,
+   910→John`,
+   911→    indicators: [
+   912→      'Unusual request from executive',
+   913→      'Demands secrecy/silence',
+   914→      'Pressure for immediate action',
+   915→      'Reply-to uses external email service',
+   916→      'No normal approval workflow mentioned'
+   917→    ],
+   918→    targetRole: 'Finance/AP Clerk',
+   919→    urgencyLevel: 'critical',
+   920→    personalizationFields: ['recipientName', 'position', 'department'],
+   921→    successRate: 28,
+   922→    tags: ['bec', 'whaling', 'wire-transfer', 'executive']
+   923→  },
+   924→  {
+   925→    id: 'ph-003',
+   926→    name: 'Document Sharing Notification',
+   927→    type: 'credential_harvesting',
+   928→    subject: '{{senderName}} shared a document with you',
+   929→    senderName: 'SharePoint Online',
+   930→    senderEmail: 'sharepoint-online@noreply.sharepoint.com',
+   931→    replyTo: 'notifications@sharepoint-verify.com',
+   932→    previewText: '{{fileName}} is waiting for you',
+   933→    bodyHtml: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+   934→<div style="background: #f0f0f0; padding: 20px; border-radius: 8px; text-align: center;">
+   935→<img src="https://img.icons8.com/color/96/microsoft-sharepoint.png" alt="SharePoint" style="width: 48px;">
+   936→<h2>Document Shared With You</h2>
+   937→</div>
+   938→<p><strong>{{senderName}}</strong> ({{senderEmail}}) has shared a document with you:</p>
+   939→<div style="border: 1px solid #ddd; padding: 16px; border-radius: 4px; background: #fafafa;">
+   940→<p style="margin: 0;"><strong>{{fileName}}</strong></p>
+   941→<p style="margin: 4px 0 0 0; color: #666; font-size: 14px;">{{fileSize}} • {{fileType}} • Modified {{modifiedDate}}</p>
+   942→</div>
+   943→<a href="{{phishingLink}}" style="display: inline-block; background: #0078d4; color: white; padding: 12px 32px; text-decoration: none; border-radius: 4px; margin: 16px 0;">Open Document</a>
+   944→<p style="color: #666; font-size: 12px;">This link expires in 7 days. Having trouble? <a href="{{phishingLink}}">Get help</a></p>
+   945→</div>`,
+   946→    bodyText: `Document Shared With You
+   947→
+   948→{{senderName}} ({{senderEmail}}) has shared a document with you:
+   949→
+   950→{{fileName}}
+   951→{{fileSize}} • {{fileType}}
+   952→
+   953→Open Document: {{phishingLink}}
+   954→
+   955→This link expires in 7 days.`,
+   956→    indicators: [
+   957→      'Sender domain looks official but isn\'t exact Microsoft domain',
+   958→      'Generic SharePoint branding',
+   959→      'Link leads to credential harvesting page',
+   960→      'Creates curiosity about document content'
+   961→    ],
+   962→    targetRole: 'All Employees',
+   963→    urgencyLevel: 'medium',
+   964→    personalizationFields: ['senderName', 'senderEmail', 'fileName', 'fileSize', 'fileType', 'modifiedDate'],
+   965→    successRate: 52,
+   966→    tags: ['sharepoint', 'document', 'credentials', 'office365']
+   967→  }
+   968→];
+   969→
+   970→const TRAINING_MATERIALS: TrainingMaterial[] = [
+   971→  {
+   972→    id: 'tr-001',
+   973→    title: 'Recognizing Social Engineering Attacks',
+   974→    category: 'awareness',
+   975→    type: 'article',
+   976→    description: 'Comprehensive guide to identifying and responding to social engineering attempts in various forms.',
+   977→    content: `# Recognizing Social Engineering Attacks
+   978→
+   979→## What is Social Engineering?
+   980→Social engineering is the art of manipulating people into performing actions or divulging confidential information. Unlike technical hacking, social engineering targets the human element - often considered the weakest link in security.
+   981→
+   982→## Common Types of Social Engineering
+   983→
+   984→### 1. Phishing
+   985→**Definition:** Fraudulent attempts to obtain sensitive information by disguising as a trustworthy entity.
+   986→
+   987→**Red Flags:**
+   988→- Urgent or threatening language
+   989→- Requests for personal/financial information
+   990→- Suspicious sender addresses
+   991→- Generic greetings
+   992→- Links that don't match the supposed sender
+   993→
+   994→### 2. Vishing (Voice Phishing)
+   995→**Definition:** Phone-based social engineering attacks.
+   996→
+   997→**Red Flags:**
+   998→- Callers creating false urgency
+   999→- Requests for passwords or PINs
+  1000→- Threats of consequences for non-compliance
+  1001→- Offers that seem too good to be true
+  1002→- Callers refusing to provide callback numbers
+  1003→
+  1004→### 3. Pretexting
+  1005→**Definition:** Creating a fabricated scenario (pretext) to steal information.
+  1006→
+  1007→**Common Pretexts:**
+  1008→- IT support needing to "verify" your account
+  1009→- Vendor asking to update payment information
+  1010→- Executive requesting urgent wire transfers
+  1011→- HR needing to update benefits information
+  1012→
+  1013→### 4. Baiting
+  1014→**Definition:** Offering something enticing to lure victims.
+  1015→
+  1016→**Examples:**
+  1017→- USB drives labeled "Payroll" or "Confidential"
+  1018→- Free downloads of "leaked" movies/software
+  1019→- Job offers that seem too good to be true
+  1020→
+  1021→## The OODA Loop for Social Engineering Defense
+  1022→
+  1023→### Observe
+  1024→- Watch for red flags in communications
+  1025→- Note unusual requests or urgency
+  1026→- Verify sender identities independently
+  1027→
+  1028→### Orient
+  1029→- Assess the legitimacy of the request
+  1030→- Consider if this follows normal procedures
+  1031→- Evaluate potential consequences
+  1032→
+  1033→### Decide
+  1034→- Determine appropriate response
+  1035→- Choose verification method
+  1036→- Plan next steps
+  1037→
+  1038→### Act
+  1039→- Report suspicious activity
+  1040→- Verify through trusted channels
+  1041→- Document the interaction
+  1042→
+  1043→## Reporting Procedures
+  1044→
+  1045→If you suspect a social engineering attack:
+  1046→
+  1047→1. **DO NOT** engage further with the attacker
+  1048→2. **DO NOT** click links or open attachments
+  1049→3. **DO** report to your security team immediately
+  1050→4. **DO** preserve evidence (emails, phone logs)
+  1051→
+  1052→## Resources
+  1053→- Internal Security Portal: security.company.com
+  1054→- Security Hotline: ext. 4357 (HELP)
+  1055→- Report Phishing: phishing@company.com`,
+  1056→    duration: 30,
+  1057→    difficulty: 'beginner',
+  1058→    topics: ['social-engineering', 'phishing', 'vishing', 'awareness', 'security-basics'],
+  1059→    resources: ['https://www.cisa.gov/stopransomware/social-engineering', 'https://www.sans.org/security-awareness-training/resources'],
+  1060→    quizQuestions: [
+  1061→      {
+  1062→        question: 'What is the primary goal of social engineering?',
+  1063→        options: ['To hack computers directly', 'To manipulate people into revealing information', 'To break physical locks', 'To intercept network traffic'],
+  1064→        correctAnswer: 1,
+  1065→        explanation: 'Social engineering targets the human element rather than technical systems.'
+  1066→      },
+  1067→      {
+  1068→        question: 'Which is a red flag for a phishing email?',
+  1069→        options: ['Professional formatting', 'Urgent language demanding immediate action', 'Company logo present', 'Correct spelling throughout'],
+  1070→        correctAnswer: 1,
+  1071→        explanation: 'Urgency is a common tactic used to pressure victims into acting without thinking critically.'
+  1072→      },
+  1073→      {
+  1074→        question: 'What should you do if you receive a suspicious call from "IT support"?',
+  1075→        options: ['Give them your password to verify', 'Hang up and call IT using the official number', 'Provide your employee ID only', 'Transfer them to your manager'],
+  1076→        correctAnswer: 1,
+  1077→        explanation: 'Always verify callers through official channels, never use numbers provided by the caller.'
+  1078→      }
+  1079→    ]
+  1080→  },
+  1081→  {
+  1082→    id: 'tr-002',
+  1083→    title: 'Advanced Pretext Detection Techniques',
+  1084→    category: 'detection',
+  1085→    type: 'interactive',
+  1086→    description: 'Interactive module teaching advanced techniques for detecting and analyzing pretexting scenarios.',
+  1087→    content: `# Advanced Pretext Detection
+  1088→
+  1089→## Understanding the Pretext
+  1090→A pretext is the fictional scenario an attacker creates to establish credibility and trust. Effective pretexts contain:
+  1091→- A plausible backstory
+  1092→- Authority or expertise
+  1093→- Legitimate-sounding reasons for the request
+  1094→- Pressure to comply without verification
+  1095→
+  1096→## Analyzing Pretext Elements
+  1097→
+  1098→### 1. Identity Verification
+  1099→Ask yourself:
+  1100→- Can this person's identity be verified independently?
+  1101→- Does their story check out with publicly available information?
+  1102→- Are they reluctant to provide verification?
+  1103→
+  1104→### 2. Request Analysis
+  1105→Evaluate:
+  1106→- Is this request normal for their claimed role?
+  1107→- Would this normally require additional approvals?
+  1108→- What happens if I refuse or delay?
+  1109→
+  1110→### 3. Urgency Assessment
+  1111→Consider:
+  1112→- Why must this happen NOW?
+  1113→- What are the consequences of delay?
+  1114→- Is the urgency manufactured?
+  1115→
+  1116→## Case Studies
+  1117→
+  1118→### Case Study 1: The IT Support Call
+  1119→**Scenario:** Caller claims to be from IT, says your password was compromised.
+  1120→
+  1121→**Analysis:**
+  1122→- Real IT would never ask for your password
+  1123→- They would use official channels (ticket system, portal)
+  1124→- They wouldn't create panic about "compromised" accounts
+  1125→
+  1126→**Response:** Hang up, call IT from official directory.
+  1127→
+  1128→### Case Study 2: The Vendor Update
+  1129→**Scenario:** Email from "existing vendor" saying payment details changed.
+  1130→
+  1131→**Analysis:**
+  1132→- Use existing contact information to verify
+  1133→- Check if email domain matches previous communications
+  1134→- Payment changes should require multiple verifications
+  1135→
+  1136→**Response:** Call vendor using known good phone number.
+  1137→
+  1138→## Detection Checklist
+  1139→☐ Verify identity through independent channel
+  1140→☐ Question unusual requests
+  1141→☐ Check for urgency manipulation
+  1142→☐ Follow established procedures
+  1143→☐ When in doubt, escalate to security team`,
+  1144→    duration: 45,
+  1145→    difficulty: 'advanced',
+  1146→    topics: ['pretexting', 'detection', 'analysis', 'incident-response'],
+  1147→    resources: [],
+  1148→    quizQuestions: []
+  1149→  },
+  1150→  {
+  1151→    id: 'tr-003',
+  1152→    title: 'Vishing Defense Workshop',
+  1153→    category: 'response',
+  1154→    type: 'video',
+  1155→    description: 'Video workshop demonstrating real vishing calls and proper defensive responses.',
+  1156→    content: `# Vishing Defense Workshop
+  1157→
+  1158→## Video Content Outline
+  1159→
+  1160→### Module 1: Introduction to Vishing (5 min)
+  1161→- Definition and scope
+  1162→- Statistics and impact
+  1163→- Why vishing works
+  1164→
+  1165→### Module 2: Common Vishing Scenarios (15 min)
+  1166→- Bank fraud alerts
+  1167→- Tech support scams
+  1168→- IRS/government impersonation
+  1169→- Prize/winnings scams
+  1170→- Family emergency scams
+  1171→
+  1172→### Module 3: Red Flag Recognition (10 min)
+  1173→- Voice analysis techniques
+  1174→- Script patterns
+  1175→- Psychological manipulation tactics
+  1176→- Pressure points attackers exploit
+  1177→
+  1178→### Module 4: Defensive Responses (10 min)
+  1179→- Sample responses to common scripts
+  1180→- When to hang up
+  1181→- How to verify callers
+  1182→- Documentation best practices
+  1183→
+  1184→### Module 5: Practice Scenarios (5 min)
+  1185→- Interactive role-play examples
+  1186→- Group discussion questions
+  1187→
+  1188→## Key Takeaways
+  1189→1. Never provide sensitive information to unsolicited callers
+  1190→2. Always verify through independent channels
+  1191→3. Trust your instincts - if it feels wrong, it probably is
+  1192→4. Report all suspected vishing attempts`,
+  1193→    duration: 45,
+  1194→    difficulty: 'intermediate',
+  1195→    topics: ['vishing', 'phone-security', 'defense', 'scams'],
+  1196→    resources: ['https://www.ftc.gov/phishing'],
+  1197→    quizQuestions: []
+  1198→  },
+  1199→  {
+  1200→    id: 'tr-004',
+  1201→    title: 'Legal and Ethical Considerations',
+  1202→    category: 'legal',
+  1203→    type: 'document',
+  1204→    description: 'Legal framework governing social engineering testing and authorization requirements.',
+  1205→    content: `# Legal and Ethical Framework
+  1206→
+  1207→## Authorization Requirements
+  1208→
+  1209→### Written Authorization Must Include:
+  1210→- Scope of testing
+  1211→- Specific targets (if applicable)
+  1212→- Methods to be used
+  1213→- Timeline and duration
+  1214→- Data handling procedures
+  1215→- Incident reporting procedures
+  1216→- Points of contact
+  1217→
+  1218→## Legal Considerations
+  1219→
+  1220→### United States Laws
+  1221→- **CFAA (Computer Fraud and Abuse Act):** Unauthorized access to computer systems
+  1222→- **Wire Fraud Statutes:** Using communications for fraudulent schemes
+  1223→- **Identity Theft Laws:** Impersonation of individuals
+  1224→- **State-specific laws:** Vary by jurisdiction
+  1225→
+  1226→### International Considerations
+  1227→- **GDPR (EU):** Data protection and privacy
+  1228→- **Various national cybercrime laws**
+  1229→
+  1230→## Ethical Guidelines
+  1231→
+  1232→### Professional Conduct
+  1233→1. Never exceed authorized scope
+  1234→2. Minimize harm to targets
+  1235→3. Protect collected data
+  1236→4. Report findings responsibly
+  1237→5. Respect target privacy where possible
+  1238→
+  1239→### Testing Boundaries
+  1240→- Do not cause lasting harm
+  1241→- Do not damage systems or data
+  1242→- Do not expose vulnerabilities to others
+  1243→- Stop immediately upon request
+  1244→
+  1245→## Documentation Requirements
+  1246→- Maintain detailed logs
+  1247→- Preserve evidence properly
+  1248→- Create comprehensive reports
+  1249→- Obtain sign-offs
+  1250→
+  1251→## When to Stop
+  1252→- If unauthorized access occurs
+  1253→- If legal boundaries approached
+  1254→- If target requests cessation
+  1255→- If safety concerns arise`,
+  1256→    duration: 60,
+  1257→    difficulty: 'advanced',
+  1258→    topics: ['legal', 'ethics', 'compliance', 'authorization', 'professionalism'],
+  1259→    resources: ['https://www.isc2.org/Ethics', 'https://www.first.org/'],
+  1260→    quizQuestions: []
+  1261→  },
+  1262→  {
+  1263→    id: 'tr-005',
+  1264→    title: 'Psychology of Manipulation',
+  1265→    category: 'psychology',
+  1266→    type: 'article',
+  1267→    description: 'Understanding psychological principles exploited in social engineering attacks.',
+  1268→    content: `# Psychology of Social Engineering
+  1269→
+  1270→## Cialdini's Principles of Influence
+  1271→
+  1272→### 1. Reciprocity
+  1273→**Attack Use:** Offering something free (help, information) creates obligation.
+  1274→
+  1275→**Defense:** Recognize when someone gives unexpectedly - what do they want?
+  1276→
+  1277→### 2. Commitment and Consistency
+  1278→**Attack Use:** Getting small commitments leads to larger ones.
+  1279→
+  1280→**Defense:** Each request should be evaluated independently.
+  1281→
+  1282→### 3. Social Proof
+  1283→**Attack Use:** "Everyone else is doing it" or "Your colleague already complied."
+  1284→
+  1285→**Defense:** Don't follow the crowd blindly - verify independently.
+  1286→
+  1287→### 4. Authority
+  1288→**Attack Use:** Impersonating executives, IT, government officials.
+  1289→
+  1290→**Defense:** Verify authority through official channels.
+  1291→
+  1292→### 5. Liking
+  1293→**Attack Use:** Building rapport, flattery, similarity.
+  1294→
+  1295→**Defense:** Be wary of strangers who seem too friendly too fast.
+  1296→
+  1297→### 6. Scarcity
+  1298→**Attack Use:** Limited time offers, "only you" were selected.
+  1299→
+  1300→**Defense:** Take time - real opportunities don't disappear instantly.
+  1301→
+  1302→## Cognitive Biases Exploited
+  1303→
+  1304→### Urgency Bias
+  1305→Pressure to decide quickly reduces critical thinking.
+  1306→
+  1307→### Authority Bias
+  1308→Automatic deference to perceived authority figures.
+  1309→
+  1310→### Halo Effect
+  1311→Positive traits (friendliness) extend to unverified characteristics.
+  1312→
+  1313→### Sunk Cost Fallacy
+  1314→Continuing engagement because you've already invested time.
+  1315→
+  1316→## Emotional Triggers
+  1317→- Fear (account compromise, arrest, loss)
+  1318→- Greed (prizes, opportunities)
+  1319→- Curiosity (who sent this?)
+  1320→- Helpfulness (wanting to assist)
+  1321→- Guilt (causing problems if you don't comply)
+  1322→
+  1323→## Building Resilience
+  1324→1. Pause before acting
+  1325→2. Verify through multiple channels
+  1326→3. Question emotional responses
+  1327→4. Follow procedures consistently
+  1328→5. Trust but verify`,
+  1329→    duration: 40,
+  1330→    difficulty: 'intermediate',
+  1331→    topics: ['psychology', 'manipulation', 'behavioral-science', 'defense'],
+  1332→    resources: ['https://www.influenceatwork.com/principles-of-persuasion/'],
+  1333→    quizQuestions: [
+  1334→      {
+  1335→        question: 'Which principle explains why "limited time" offers work?',
+  1336→        options: ['Reciprocity', 'Scarcity', 'Authority', 'Social Proof'],
+  1337→        correctAnswer: 1,
+  1338→        explanation: 'Scarcity creates urgency and fear of missing out, reducing careful consideration.'
+  1339→      },
+  1340→      {
+  1341→        question: 'Why do attackers often impersonate authority figures?',
+  1342→        options: ['They enjoy power', 'Authority bias causes automatic deference', 'It\'s easier technically', 'Authorities have more information'],
+  1343→        correctAnswer: 1,
+  1344→        explanation: 'People tend to comply with authority figures without sufficient questioning.'
+  1345→      }
+  1346→    ]
+  1347→  }
+  1348→];
+  1349→
+  1350→// In-memory storage
+  1351→let targets: TargetProfile[] = [
+  1352→  {
+  1353→    id: 'tgt-001',
+  1354→    name: 'Alice Johnson',
+  1355→    role: 'Financial Controller',
+  1356→    department: 'Finance',
+  1357→    company: 'Demo Corporation',
+  1358→    email: 'alice.johnson@democorp.com',
+  1359→    phone: '+1 (555) 123-4567',
+  1360→    linkedinUrl: 'https://linkedin.com/in/alicejohnson',
+  1361→    twitterHandle: '@alicej_financial',
+  1362→    riskScore: 85,
+  1363→    engagementHistory: [],
+  1364→    notes: 'Primary target for BEC testing. Has authority to approve wires up to $50K.',
+  1365→    osintData: {},
+  1366→    customFields: {'maxApprovalAmount': '$50,000'},
+  1367→    createdAt: new Date().toISOString(),
+  1368→    updatedAt: new Date().toISOString(),
+  1369→    status: 'active'
+  1370→  },
+  1371→  {
+  1372→    id: 'tgt-002',
+  1373→    name: 'Bob Smith',
+  1374→    role: 'System Administrator',
+  1375→    department: 'IT',
+  1376→    company: 'Demo Corporation',
+  1377→    email: 'bob.smith@democorp.com',
+  1378→    phone: '+1 (555) 234-5678',
+  1379→    linkedinUrl: 'https://linkedin.com/in/bobsmithit',
+  1380→    riskScore: 72,
+  1381→    engagementHistory: [],
+  1382→    notes: 'IT admin with domain admin privileges. Target for credential harvesting.',
+  1383→    osintData: {},
+  1384→    customFields: {'privilegeLevel': 'Domain Admin'},
+  1385→    createdAt: new Date().toISOString(),
+  1386→    updatedAt: new Date().toISOString(),
+  1387→    status: 'active'
+  1388→  },
+  1389→  {
+  1390→    id: 'tgt-003',
+  1391→    name: 'Carol White',
+  1392→    role: 'Executive Assistant to CEO',
+  1393→    department: 'Executive',
+  1394→    company: 'Demo Corporation',
+  1395→    email: 'carol.white@democorp.com',
+  1396→    phone: '+1 (555) 345-6789',
+  1397→    linkedinUrl: 'https://linkedin.com/in/carolwhite',
+  1398→    riskScore: 90,
+  1399→    engagementHistory: [],
+  1400→    notes: 'Has direct access to CEO calendar and email. High-value whaling target.',
+  1401→    osintData: {},
+  1402→    customFields: {'executiveAccess': 'CEO'},
+  1403→    createdAt: new Date().toISOString(),
+  1404→    updatedAt: new Date().toISOString(),
+  1405→    status: 'active'
+  1406→  }
+  1407→];
+  1408→
+  1409→let campaigns: Campaign[] = [
+  1410→  {
+  1411→    id: 'cmp-001',
+  1412→    name: 'Q1 Phishing Assessment',
+  1413→    description: 'Quarterly phishing simulation targeting Finance and Executive departments',
+  1414→    type: 'phishing',
+  1415→    status: 'completed',
+  1416→    targets: ['tgt-001', 'tgt-003'],
+  1417→    scenarios: ['ph-001', 'ph-002'],
+  1418→    startDate: '2024-01-15T09:00:00Z',
+  1419→    endDate: '2024-01-19T17:00:00Z',
+  1420→    settings: {
+  1421→      maxAttemptsPerTarget: 3,
+  1422→      cooldownPeriod: 24,
+  1423→      requireApproval: true,
+  1424→      recordAllInteractions: true,
+  1425→      notifyOnSuccess: true,
+  1426→      emergencyStopEnabled: true,
+  1427→      legalReviewRequired: true,
+  1428→      scopeLimitations: ['No actual data collection', 'Training mode only']
+  1429→    },
+  1430→    results: {
+  1431→      totalTargets: 2,
+  1432→      engaged: 2,
+  1433→      successful: 1,
+  1434→      failed: 0,
+  1435→      noResponse: 1,
+  1436→      reported: 1,
+  1437→      averageEngagementTime: 4.5,
+  1438→      findings: [
+  1439→        {
+  1440→          severity: 'high',
+  1441→          category: 'Credential Disclosure',
+  1442→          description: 'Target clicked link and entered credentials on simulated page',
+  1443→          targetId: 'tgt-001',
+  1444→          evidence: 'Screenshot captured, credentials logged (simulated)',
+  1445→          remediation: 'Immediate security awareness briefing scheduled'
+  1446→        }
+  1447→      ],
+  1448→      lessonsLearned: [
+  1449→        'Finance team needs targeted phishing training',
+  1450→        'CEO assistant correctly identified and reported attack'
+  1451→      ]
+  1452→    },
+  1453→    createdBy: 'Security Team',
+  1454→    approvedBy: 'CISO Office',
+  1455→    createdAt: '2024-01-10T10:00:00Z',
+  1456→    updatedAt: '2024-01-19T17:30:00Z'
+  1457→  },
+  1458→  {
+  1459→    id: 'cmp-002',
+  1460→    name: 'Vishing Awareness Test',
+  1461→    description: 'Test employee susceptibility to phone-based social engineering',
+  1462→    type: 'vishing',
+  1463→    status: 'active',
+  1464→    targets: ['tgt-002'],
+  1465→    scenarios: ['vs-001', 'vs-002'],
+  1466→    startDate: '2024-02-01T09:00:00Z',
+  1467→    settings: {
+  1468→      maxAttemptsPerTarget: 2,
+  1469→      cooldownPeriod: 48,
+  1470→      requireApproval: true,
+  1471→      recordAllInteractions: true,
+  1472→      notifyOnSuccess: true,
+  1473→      emergencyStopEnabled: true,
+  1474→      legalReviewRequired: true,
+  1475→      scopeLimitations: ['Calls recorded', 'Maximum 10 minutes per call']
+  1476→    },
+  1477→    results: {
+  1478→      totalTargets: 1,
+  1479→      engaged: 1,
+  1480→      successful: 0,
+  1481→      failed: 0,
+  1482→      noResponse: 0,
+  1483→      reported: 1,
+  1484→      averageEngagementTime: 3.2,
+  1485→      findings: [],
+  1486→      lessonsLearned: []
+  1487→    },
+  1488→    createdBy: 'Security Team',
+  1489→    approvedBy: 'CISO Office',
+  1490→    createdAt: '2024-01-28T14:00:00Z',
+  1491→    updatedAt: '2024-02-01T09:15:00Z'
+  1492→  }
+  1493→];
+  1494→
+  1495→// ============== Helper Functions ==============
+  1496→
+  1497→function generateId(prefix: string): string {
+  1498→  return `${prefix}-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+  1499→}
+  1500→
+  1501→function simulateUsernameSearch(username: string): UsernameResult[] {
+  1502→  return MOCK_PLATFORMS.map((platform, index) => ({
+  1503→    platform: platform.platform,
+  1504→    url: platform.urlPattern.replace('{username}', username),
+  1505→    found: Math.random() > 0.6, // ~40% found rate for demo
+  1506→    username,
+  1507→    profileUrl: Math.random() > 0.6 ? platform.urlPattern.replace('{username}', username) : undefined,
+  1508→    avatarUrl: Math.random() > 0.8 ? `https://i.pravatar.cc/150?u=${index}` : undefined,
+  1509→    bio: Math.random() > 0.7 ? `Sample bio for ${username} on ${platform.platform}` : undefined,
+  1510→    followers: Math.random() > 0.6 ? Math.floor(Math.random() * 10000) : undefined,
+  1511→    lastActive: Math.random() > 0.5 ? new Date(Date.now() - Math.floor(Math.random() * 30) * 86400000).toISOString() : undefined
+  1512→  }));
+  1513→}
+  1514→
+  1515→function simulateEmailLookup(email: string): EmailResult {
+  1516→  const domain = email.split('@')[1];
+  1517→  return {
+  1518→    email,
+  1519→    isValid: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email),
+  1520→    isDisposable: ['tempmail.com', 'guerrillamail.com', '10minutemail.com'].some(d => domain.includes(d)),
+  1521→    isBreached: Math.random() > 0.5,
+  1522→    breaches: Math.random() > 0.5 ? ['LinkedIn (2021)', 'Adobe (2013)', 'HaveIBeenPwned verified'] : undefined,
+  1523→    linkedAccounts: ['LinkedIn', 'Twitter', 'GitHub'].slice(0, Math.floor(Math.random() * 3) + 1),
+  1524→    domainInfo: {
+  1525→      domain,
+  1526→      registrar: ['GoDaddy', 'Namecheap', 'Google Domains', 'AWS Route53'][Math.floor(Math.random() * 4)],
+  1527→      creationDate: '2019-05-15',
+  1528→      expirationDate: '2025-05-15',
+  1529→      nameservers: [`ns1.${domain}`, `ns2.${domain}`],
+  1530→      mxRecords: [`mail.${domain}`],
+  1531→      spfRecord: 'v=spf1 include:_spf.google.com ~all',
+  1532→      dmarcRecord: 'v=DMARC1; p=none; rua=mailto:dmarc@' + domain,
+  1533→      technologies: ['Google Workspace', 'Cloudflare', 'WordPress'],
+  1534→      securityScore: Math.floor(Math.random() * 40) + 60
+  1535→    },
+  1536→    reputationScore: Math.floor(Math.random() * 40) + 60
+  1537→  };
+  1538→}
+  1539→
+  1540→function simulateDomainRecon(domain: string): DomainInfo {
+  1541→  return {
+  1542→    domain,
+  1543→    registrar: ['GoDaddy', 'Namecheap', 'Google Domains', 'AWS Route53', 'Network Solutions'][Math.floor(Math.random() * 5)],
+  1544→    creationDate: '2018-03-20',
+  1545→    expirationDate: '2026-03-20',
+  1546→    nameservers: [`ns1.${domain}`, `ns2.${domain}`, `ns3.${domain}`],
+  1547→    mxRecords: [`mail1.${domain}`, `mail2.${domain}`],
+  1548→    spfRecord: 'v=spf1 ip4:192.0.2.0/24 include:_spf.google.com include:_spf.microsoft.com ~all',
+  1549→    dmarcRecord: 'v=DMARC1; p=quarantine; pct=100; rua=mailto:dmarc-reports@' + domain + '; ruf=mailto:dmarc-forensics@' + domain,
+  1550→    technologies: ['Nginx', 'React', 'Node.js', 'Cloudflare CDN', 'Google Analytics', 'WordPress REST API'],
+  1551→    securityScore: Math.floor(Math.random() * 50) + 50
+  1552→  };
+  1553→}
+  1554→
+  1555→function simulateSocialProfiling(query: string): SocialProfile[] {
+  1556→  const platforms = ['Twitter/X', 'LinkedIn', 'Instagram', 'Facebook', 'GitHub'];
+  1557→  return platforms.map(platform => ({
+  1558→    platform,
+  1559→    profileId: `${platform.toLowerCase()}_${query}`,
+  1560→    displayName: `${query.charAt(0).toUpperCase() + query.slice(1)} ${['Smith', 'Johnson', 'Williams', 'Brown', 'Jones'][Math.floor(Math.random() * 5)]}`,
+  1561→    bio: `Professional profile for ${query}. Interested in technology, cybersecurity, and innovation.`,
+  1562→    location: ['New York, NY', 'San Francisco, CA', 'London, UK', 'Remote'][Math.floor(Math.random() * 4)],
+  1563→    website: `https://${query.toLowerCase()}.com`,
+  1564→    followers: Math.floor(Math.random() * 50000) + 100,
+  1565→    following: Math.floor(Math.random() * 1000) + 50,
+  1566→    postsCount: Math.floor(Math.random() * 5000) + 10,
+  1567→    isVerified: Math.random() > 0.8,
+  1568→    lastPostDate: new Date(Date.now() - Math.floor(Math.random() * 7) * 86400000).toISOString(),
+  1569→    profileImage: `https://i.pravatar.cc/200?u=${query}`,
+  1570→    interests: ['Cybersecurity', 'Technology', 'Innovation', 'Networking', 'AI/ML'].slice(0, Math.floor(Math.random() * 4) + 2),
+  1571→    connections: ['Jane Doe', 'Mike Chen', 'Sarah Johnson'].slice(0, Math.floor(Math.random() * 3) + 1)
+  1572→  }));
+  1573→}
+  1574→
+  1575→function simulatePeopleSearch(query: string): PeopleResult {
+  1576→  return {
+  1577→    name: query,
+  1578→    aliases: [`${query.split(' ')[0]} ${['M.', 'A.', 'J.'][Math.floor(Math.random() * 3)]} ${query.split(' ')[1] || ''}`.trim()],
+  1579→    emails: [`${query.toLowerCase().replace(' ', '.')}@gmail.com`, `${query.toLowerCase().replace(' ', '.')}@outlook.com`],
+  1580→    phones: [`+1 (${Math.floor(Math.random() * 900) + 100}) ${Math.floor(Math.random() * 900) + 100}-${Math.floor(Math.random() * 9000) + 1000}`],
+  1581→    addresses: [{
+  1582→      type: 'home',
+  1583→      street: `${Math.floor(Math.random() * 9999) + 1} Main St`,
+  1584→      city: ['New York', 'Los Angeles', 'Chicago', 'Houston'][Math.floor(Math.random() * 4)],
+  1585→      state: ['NY', 'CA', 'IL', 'TX'][Math.floor(Math.random() * 4)],
+  1586→      zip: `${Math.floor(Math.random() * 90000) + 10000}`,
+  1587→      country: 'US',
+  1588→      since: '2019'
+  1589→    }],
+  1590→    socialProfiles: simulateSocialProfiling(query).slice(0, 3),
+  1591→    employment: [{
+  1592→      company: 'Example Corp',
+  1593→      position: 'Software Engineer',
+  1594→      department: 'Engineering',
+  1595→      startDate: '2020-06',
+  1596→      current: true
+  1597→    }],
+  1598→    education: [{
+  1599→      institution: 'State University',
+  1600→      degree: 'Bachelor of Science',
+  1601→      field: 'Computer Science',
+  1602→      startYear: 2016,
+  1603→      endYear: 2020
+  1604→    }],
+  1605→    relationships: [{
+  1606→      type: 'colleague',
+  1607→      name: 'John Doe',
+  1608→      connectionStrength: 'strong'
+  1609→    }],
+  1610→    publicRecords: [{
+  1611→      type: 'property',
+  1612→      jurisdiction: 'County Records',
+  1613→      date: '2019-03-15',
+  1614→      details: { propertyType: 'Residential', assessedValue: '$350,000' }
+  1615→    }],
+  1616→    riskScore: Math.floor(Math.random() * 60) + 40,
+  1617→    dataSources: ['Public Records', 'Social Media', 'Data Aggregators', 'Professional Networks']
+  1618→  };
+  1619→}
+  1620→
+  1621→// ============== Server ==============
+  1622→
+  1623→const server = serve({
+  1624→  port: PORT,
+  1625→  async fetch(req: Request) {
+  1626→    const url = new URL(req.url);
+  1627→    const path = url.pathname;
+  1628→    const method = req.method;
+  1629→
+  1630→    // CORS headers
+  1631→    const corsHeaders = {
+  1632→      'Access-Control-Allow-Origin': '*',
+  1633→      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+  1634→      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  1635→      'Content-Type': 'application/json'
+  1636→    };
+  1637→
+  1638→    if (method === 'OPTIONS') {
+  1639→      return new Response(null, { headers: corsHeaders });
+  1640→    }
+  1641→
+  1642→    try {
+  1643→      // Root endpoint
+  1644→      if (path === '/' && method === 'GET') {
+  1645→        return Response.json({
+  1646→          service: 'Social Engineering Toolkit',
+  1647→          version: '1.0.0',
+  1648→          port: PORT,
+  1649→          description: 'Comprehensive OSINT and social engineering testing toolkit',
+  1650→          endpoints: {
+  1651→            health: '/api/health',
+  1652→            osint: {
+  1653→              search: '/api/osint/search',
+  1654→              username: '/api/osint/username',
+  1655→              email: '/api/osint/email',
+  1656→              domain: '/api/osint/domain',
+  1657→              social: '/api/osint/social',
+  1658→              people: '/api/osint/people'
+  1659→            },
+  1660→            pretext: {
+  1661→              build: '/api/pretext/build (POST)',
+  1662→              templates: '/api/pretext/templates',
+  1663→              customize: '/api/pretext/customize (POST)'
+  1664→            },
+  1665→            vishing: {
+  1666→              script: '/api/vishing/script (POST)',
+  1667→              templates: '/api/vishing/templates',
+  1668→              simulate: '/api/vishing/simulate (POST)'
+  1669→            },
+  1670→            phishing: {
+  1671→              template: '/api/phishing/template (POST)'
+  1672→            },
+  1673→            targets: {
+  1674→              profile: '/api/targets/profile',
+  1675→              add: '/api/targets/add (POST)',
+  1676→              list: '/api/targets/list'
+  1677→            },
+  1678→            campaigns: {
+  1679→              create: '/api/campaigns/create (POST)',
+  1680→              list: '/api/campaigns',
+  1681→              detail: '/api/campaigns/:id'
+  1682→            },
+  1683→            reports: {
+  1684→              engagement: '/api/reports/engagement'
+  1685→            },
+  1686→            resources: {
+  1687→              training: '/api/resources/training'
+  1688→            }
+  1689→          }
+  1690→        }, { headers: corsHeaders });
+  1691→      }
+  1692→
+  1693→      // Health check
+  1694→      if (path === '/api/health') {
+  1695→        return Response.json({
+  1696→          status: 'healthy',
+  1697→          timestamp: new Date().toISOString(),
+  1698→          uptime: process.uptime(),
+  1699→          version: '1.0.0',
+  1700→          features: {
+  1701→            osint: true,
+  1702→            pretexting: true,
+  1703→            vishing: true,
+  1704→            phishing: true,
+  1705→            targetManagement: true,
+  1706→            campaignManagement: true,
+  1707→            reporting: true,
+  1708→            training: true
+  1709→          }
+  1710→        }, { headers: corsHeaders });
+  1711→      }
+  1712→
+  1713→      // ========== OSINT Endpoints ==========
+  1714→
+  1715→      // General OSINT search
+  1716→      if (path === '/api/osint/search' && method === 'GET') {
+  1717→        const query = url.searchParams.get('q');
+  1718→        if (!query) {
+  1719→          return Response.json({ error: 'Query parameter "q" is required' }, { status: 400, headers: corsHeaders });
+  1720→        }
+  1721→        
+  1722→        const results: OSINTResult[] = [
+  1723→          {
+  1724→            source: 'Social Media',
+  1725→            type: 'social',
+  1726→            data: { platforms: ['Twitter', 'LinkedIn', 'GitHub'], mentions: Math.floor(Math.random() * 100) + 1 },
+  1727→            confidence: 85,
+  1728→            lastUpdated: new Date().toISOString()
+  1729→          },
+  1730→          {
+  1731→            source: 'Data Breach Database',
+  1732→            type: 'breach',
+  1733→            data: { breachesFound: Math.random() > 0.5 ? 2 : 0, lastBreach: '2021-04' },
+  1734→            confidence: 92,
+  1735→            lastUpdated: new Date().toISOString()
+  1736→          },
+  1737→          {
+  1738→            source: 'Public Records',
+  1739→            type: 'public_record',
+  1740→            data: { recordsFound: 3, types: ['Property', 'Business Registration'] },
+  1741→            confidence: 78,
+  1742→            lastUpdated: new Date().toISOString()
+  1743→          },
+  1744→          {
+  1745→            source: 'Professional Networks',
+  1746→            type: 'professional',
+  1747→            data: { companies: ['Example Corp'], positions: ['Engineer'] },
+  1748→            confidence: 88,
+  1749→            lastUpdated: new Date().toISOString()
+  1750→          },
+  1751→          {
+  1752→            source: 'News Articles',
+  1753→            type: 'news',
+  1754→            data: { articles: Math.floor(Math.random() * 5), sentiment: 'neutral' },
+  1755→            confidence: 70,
+  1756→            lastUpdated: new Date().toISOString()
+  1757→          }
+  1758→        ];
+  1759→
+  1760→        return Response.json({
+  1761→          query,
+  1762→          results,
+  1763→          summary: {
+  1764→            totalSources: results.length,
+  1765→            highConfidence: results.filter(r => r.confidence >= 80).length,
+  1766→            overallRiskScore: Math.floor(Math.random() * 40) + 40
+  1767→          }
+  1768→        }, { headers: corsHeaders });
+  1769→      }
+  1770→
+  1771→      // Username enumeration
+  1772→      if (path === '/api/osint/username' && method === 'GET') {
+  1773→        const username = url.searchParams.get('username');
+  1774→        if (!username) {
+  1775→          return Response.json({ error: 'Username parameter is required' }, { status: 400, headers: corsHeaders });
+  1776→        }
+  1777→
+  1778→        const results = simulateUsernameSearch(username);
+  1779→        const found = results.filter(r => r.found);
+  1780→
+  1781→        return Response.json({
+  1782→          username,
+  1783→          searchedPlatforms: results.length,
+  1784→          found: found.length,
+  1785→          notFound: results.length - found.length,
+  1786→          results,
+  1787→          riskAssessment: {
+  1788→            usernameReuse: found.length > 5 ? 'HIGH' : found.length > 2 ? 'MEDIUM' : 'LOW',
+  1789→            exposureLevel: found.length / results.length,
+  1790→            recommendations: found.length > 5 
+  1791→              ? ['Consider unique usernames per platform', 'Enable 2FA on all accounts'] 
+  1792→              : ['Good username diversity', 'Continue monitoring']
+  1793→          }
+  1794→        }, { headers: corsHeaders });
+  1795→      }
+  1796→
+  1797→      // Email lookup
+  1798→      if (path === '/api/osint/email' && method === 'GET') {
+  1799→        const email = url.searchParams.get('email');
+  1800→        if (!email) {
+  1801→          return Response.json({ error: 'Email parameter is required' }, { status: 400, headers: corsHeaders });
+  1802→        }
+  1803→
+  1804→        const result = simulateEmailLookup(email);
+  1805→
+  1806→        return Response.json({
+  1807→          ...result,
+  1808→          assessment: {
+  1809→            riskLevel: result.riskScore < 50 ? 'LOW' : result.riskScore < 70 ? 'MEDIUM' : 'HIGH',
+  1810→            recommendations: result.isBreached 
+  1811→              ? ['Password change recommended on all accounts', 'Enable breach monitoring'] 
+  1812→              : ['Continue monitoring', 'Use unique email per service']
+  1813→          }
+  1814→        }, { headers: corsHeaders });
+  1815→      }
+  1816→
+  1817→      // Domain reconnaissance
+  1818→      if (path === '/api/osint/domain' && method === 'GET') {
+  1819→        const domain = url.searchParams.get('domain');
+  1820→        if (!domain) {
+  1821→          return Response.json({ error: 'Domain parameter is required' }, { status: 400, headers: corsHeaders });
+  1822→        }
+  1823→
+  1824→        const result = simulateDomainRecon(domain);
+  1825→
+  1826→        return Response.json({
+  1827→          ...result,
+  1828→          assessment: {
+  1829→            securityGrade: result.securityScore >= 80 ? 'A' : result.securityScore >= 60 ? 'B' : result.securityScore >= 40 ? 'C' : 'D',
+  1830→            recommendations: !result.dmarcRecord?.includes('p=reject')
+  1831→              ? ['Implement strict DMARC policy (p=reject)']
+  1832→              : ['Good email security posture'],
+  1833→            exposedServices: result.technologies.filter(t => ['WordPress', 'phpMyAdmin', 'Admin Panel'].includes(t))
+  1834→          },
+  1835→          employees: {
+  1836→            estimated: Math.floor(Math.random() * 500) + 50,
+  1837→            foundOnLinkedIn: Math.floor(Math.random() * 100) + 10,
+  1838→            sampleEmails: [`contact@${domain}`, `info@${domain}`, `support@${domain}`]
+  1839→          }
+  1840→        }, { headers: corsHeaders });
+  1841→      }
+  1842→
+  1843→      // Social media profiling
+  1844→      if (path === '/api/osint/social' && method === 'GET') {
+  1845→        const query = url.searchParams.get('q');
+  1846→        const platform = url.searchParams.get('platform');
+  1847→        
+  1848→        if (!query) {
+  1849→          return Response.json({ error: 'Query parameter "q" is required' }, { status: 400, headers: corsHeaders });
+  1850→        }
+  1851→
+  1852→        let profiles = simulateSocialProfiling(query);
+  1853→        if (platform) {
+  1854→          profiles = profiles.filter(p => p.platform.toLowerCase().includes(platform.toLowerCase()));
+  1855→        }
+  1856→
+  1857→        return Response.json({
+  1858→          query,
+  1859→          platform: platform || 'all',
+  1860→          profiles,
+  1861→          aggregatedData: {
+  1862→            commonInterests: [...new Set(profiles.flatMap(p => p.interests))],
+  1863→            locations: [...new Set(profiles.map(p => p.location).filter(Boolean))],
+  1864→            totalFollowers: profiles.reduce((sum, p) => sum + p.followers, 0),
+  1865→            verifiedAccounts: profiles.filter(p => p.isVerified).length
+  1866→          }
+  1867→        }, { headers: corsHeaders });
+  1868→      }
+  1869→
+  1870→      // People search
+  1871→      if (path === '/api/osint/people' && method === 'GET') {
+  1872→        const query = url.searchParams.get('q');
+  1873→        if (!query) {
+  1874→          return Response.json({ error: 'Query parameter "q" is required' }, { status: 400, headersHeaders: corsHeaders });
+  1875→        }
+  1876→
+  1877→        const result = simulatePeopleSearch(query);
+  1878→
+  1879→        return Response.json({
+  1880→          query,
+  1881→          result,
+  1882→          privacyRecommendations: result.riskScore > 70
+  1883→            ? ['High exposure detected - review public profiles', 'Consider removing personal data from public sources']
+  1884→            : ['Moderate exposure - continue monitoring']
+  1885→        }, { headers: corsHeaders });
+  1886→      }
+  1887→
+  1888→      // ========== Pretext Endpoints ==========
+  1889→
+  1890→      // Build pretext scenario
+  1891→      if (path === '/api/pretext/build' && method === 'POST') {
+  1892→        const body = await req.json();
+  1893→        const { category, targetRole, objective, companyName } = body;
+  1894→
+  1895→        const baseTemplate = PRETEXT_TEMPLATES.find(t => t.category === category) || PRETEXT_TEMPLATES[0];
+  1896→        
+  1897→        const customPretext: PretextScenario = {
+  1898→          ...baseTemplate,
+  1899→          id: generateId('cpt'),
+  1900→          name: body.name || `Custom ${category} Scenario`,
+  1901→          persona: {
+  1902→            ...baseTemplate.persona,
+  1903→            company: companyName || baseTemplate.persona.company,
+  1904→            role: targetRole || baseTemplate.persona.role
+  1905→          },
+  1906→          objectives: objective ? [objective, ...baseTemplate.objectives.slice(1)] : baseTemplate.objectives,
+  1907→          backstory: body.backstory || baseTemplate.backdrop || baseTemplate.backstory,
+  1908→          createdAt: new Date().toISOString()
+  1909→        };
+  1910→
+  1911→        return Response.json({
+  1912→          success: true,
+  1913→          pretext: customPretext,
+  1914→          tips: [
+  1915→            'Research your target thoroughly before engagement',
+  1916→            'Prepare answers for likely questions',
+  1917→            'Have exit strategy ready if challenged',
+  1918→            'Document everything for post-engagement analysis'
+  1919→          ]
+  1920→        }, { headers: corsHeaders });
+  1921→      }
+  1922→
+  1923→      // Get pretext templates
+  1924→      if (path === '/api/pretext/templates' && method === 'GET') {
+  1925→        const category = url.searchParams.get('category');
+  1926→        let templates = PRETEXT_TEMPLATES;
+  1927→        if (category) {
+  1928→          templates = templates.filter(t => t.category === category);
+  1929→        }
+  1930→
+  1931→        return Response.json({
+  1932→          templates,
+  1933→          categories: [...new Set(PRETEXT_TEMPLATES.map(t => t.category))],
+  1934→          totalTemplates: templates.length
+  1935→        }, { headers: corsHeaders });
+  1936→      }
+  1937→
+  1938→      // Customize pretext
+  1939→      if (path === '/api/pretext/customize' && method === 'POST') {
+  1940→        const body = await req.json();
+  1941→        const { templateId, customizations } = body;
+  1942→
+  1943→        const template = PRETEXT_TEMPLATES.find(t => t.id === templateId);
+  1944→        if (!template) {
+  1945→          return Response.json({ error: 'Template not found' }, { status: 404, headers: corsHeaders });
+  1946→        }
+  1947→
+  1948→        const customized = {
+  1949→          ...template,
+  1950→          ...customizations,
+  1951→          id: generateId('cust'),
+  1952→          persona: { ...template.persona, ...(customizations.persona || {}) },
+  1953→          createdAt: new Date().toISOString()
+  1954→        };
+  1955→
+  1956→        return Response.json({
+  1957→          success: true,
+  1958→          originalTemplate: template.id,
+  1959→          customizedPretext: customized,
+  1960→          warnings: customizations.persona?.authorityLevel === 'executive'
+  1961→            ? ['Executive impersonation carries higher risk and legal scrutiny']
+  1962→            : []
+  1963→        }, { headers: corsHeaders });
+  1964→      }
+  1965→
+  1966→      // ========== Vishing Endpoints ==========
+  1967→
+  1968→      // Generate vishing script
+  1969→      if (path === '/api/vishing/script' && method === 'POST') {
+  1970→        const body = await req.json();
+  1971→        const { category, targetName, targetPhone, companyName } = body;
+  1972→
+  1973→        const baseTemplate = VISHING_TEMPLATES.find(v => v.category === category) || VISHING_TEMPLATES[0];
+  1974→        
+  1975→        const customScript: VishingScript = {
+  1976→          ...baseTemplate,
+  1977→          id: generateId('vs'),
+  1978→          script: baseTemplate.script.map(section => ({
+  1979→            ...section,
+  1980→            text: section.text
+  1981→              .replace('[Target Name]', targetName || '[Target Name]')
+  1982→              .replace('[Bank Name]', companyName || 'Your Bank')
+  1983→              .replace('[last 4 digits]', '****')
+  1984→              .replace('[foreign country]', 'unknown location')
+  1985→              .replace('[address]', 'your registered address')
+  1986→          })),
+  1987→          customizations: {
+  1988→            targetName,
+  1989→            targetPhone,
+  1990→            companyName,
+  1991→            createdAt: new Date().toISOString()
+  1992→          }
+  1993→        };
+  1994→
+  1995→        return Response.json({
+  1996→          success: true,
+  1997→          script: customScript,
+  1998→          bestPractices: [
+  1999→            'Practice the script multiple times before engagement',
+  2000→            'Be prepared for unexpected questions',
+
+[showing lines 1-2000 of 2549; use offset=2001 with limit to continue reading]

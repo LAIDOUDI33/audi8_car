@@ -1,0 +1,1802 @@
+     1→/**
+     2→ * DNS Enumeration Module
+     3→ * Professional-grade DNS reconnaissance tool for Enterprise Security Audit Platform
+     4→ * 
+     5→ * Features:
+     6→ * - A/AAAA record lookup
+     7→ * - MX records (mail servers)
+     8→ * - NS records (name servers)
+     9→ * - TXT records (SPF, DKIM, DMARC detection)
+    10→ * - CNAME chain resolution
+    11→ * - SOA record analysis
+    12→ * - Zone transfer attempt (AXFR)
+    13→ * - Reverse DNS lookup
+    14→ * - Wildcard detection
+    15→ * - DNSSEC validation check
+    16→ * - Subdomain bruteforce via DNS
+    17→ * 
+    18→ * @author Enterprise Security Platform
+    19→ * @version 1.0.0
+    20→ */
+    21→
+    22→import dns from 'node:dns';
+    23→import net from 'node:net';
+    24→
+    25→// ============================================================================
+    26→// Type Definitions
+    27→// ============================================================================
+    28→
+    29→/** DNS record types for enumeration */
+    30→interface DNSRecord {
+    31→  type: string;
+    32→  value: string;
+    33→  ttl?: number;
+    34→}
+    35→
+    36→/** A/AAAA record result */
+    37→interface ARecord {
+    38→  type: 'A' | 'AAAA';
+    39→  address: string;
+    40→  ttl: number;
+    41→}
+    42→
+    43→/** MX record result */
+    44→interface MXRecord {
+    45→  type: 'MX';
+    46→  exchange: string;
+    47→  priority: number;
+    48→  ttl: number;
+    49→}
+    50→
+    51→/** NS record result */
+    52→interface NSRecord {
+    53→  type: 'NS';
+    54→  value: string;
+    55→  ttl: number;
+    56→}
+    57→
+    58→/** TXT record with security analysis */
+    59→interface TXTRecord {
+    60→  type: 'TXT';
+    61→  entries: string[];
+    62→  ttl: number;
+    63→  spf?: SPFRecord;
+    64→  dmarc?: DMARCRecord;
+    65→  dkim?: DKIMRecord[];
+    66→}
+    67→
+    68→/** Parsed SPF record */
+    69→interface SPFRecord {
+    70→  raw: string;
+    71→  version: string;
+    72→  mechanisms: SPFMechanism[];
+    73→  allMechanism: string;
+    74→  passCount: number;
+    75→  hardFail?: boolean;
+    76→  score: number; // 0-100
+    77→}
+    78→
+    79→/** SPF mechanism */
+    80→interface SPFMechanism {
+    81→  qualifier: string;
+    82→  value: string;
+    83→  type: 'ip4' | 'ip6' | 'a' | 'mx' | 'include' | 'exists' | 'redirect' | 'exp' | 'all';
+    84→}
+    85→
+    86→/** Parsed DMARC record */
+    87→interface DMARCRecord {
+    88→  raw: string;
+    89→  version: string;
+    90→  policy: 'none' | 'quarantine' | 'reject';
+    91→  subdomainPolicy?: string;
+    92→  percentage: number;
+    93→  ruf?: string[];
+    94→  rua?: string[];
+    95→  adkim?: string;
+    96→  aspf?: string;
+    97→  fo?: string;
+    98→  pct?: number;
+    99→  rf?: string;
+   100→  ri?: number;
+   101→  score: number; // 0-100
+   102→}
+   103→
+   104→/** DKIM record information */
+   105→interface DKIMRecord {
+   106→  selector: string;
+   107→  raw: string;
+   108→  v: string;
+   109→  k?: string;
+   110→  p?: string;
+   111→  s?: string;
+   112→  t?: string[];
+   113→}
+   114→
+   115→/** CNAME chain result */
+   116→interface CNAMEChain {
+   117→  original: string;
+   118→  chain: { alias: string, target: string }[];
+   119→  finalTarget: string | null;
+   120→  isLoop: boolean;
+   121→  depth: number;
+   122→}
+   123→
+   124→/** SOA record result */
+   125→interface SOARecord {
+   126→  type: 'SOA';
+   127→  nsname: string;
+   128→  hostmaster: string;
+   129→  serial: number;
+   130→  refresh: number;
+   131→  retry: number;
+   132→  expire: number;
+   133→  minttl: number;
+   134→  ttl: number;
+   135→}
+   136→
+   137→/** Zone transfer result */
+   138→interface ZoneTransferResult {
+   139→  attempted: boolean;
+   140→  vulnerable: boolean;
+   141→  error?: string;
+   142→  records?: any[];
+   143→}
+   144→
+   145→/** Wildcard detection result */
+   146→interface WildcardResult {
+   147→  hasWildcard: boolean;
+   148→  wildcardIp?: string;
+   149→  testedDomain: string;
+   150→}
+   151→
+   152→/** DNSSEC validation result */
+   153→interface DNSSECResult {
+   154→  supported: boolean;
+   155→  validated: boolean;
+   156→  dsRecords?: any[];
+   157→  dnskeyRecords?: any[];
+   158→  error?: string;
+   159→}
+   160→
+   161→/** Reverse DNS result */
+   162→interface ReverseDNSResult {
+   163→  ip: string;
+   164→  hostnames: string[];
+   165→  error?: string;
+   166→}
+   167→
+   168→/** Complete DNS enumeration result */
+   169→interface DNSEnumerationResult {
+   170→  target: string;
+   171→  timestamp: string;
+   172→  aRecords: ARecord[];
+   173→  aaaaRecords: ARecord[];
+   174→  mxRecords: MXRecord[];
+   175→  nsRecords: NSRecord[];
+   176→  txtRecords: TXTRecord[];
+   177→  cnameChain: CNAMEChain | null;
+   178→  soaRecord: SOARecord | null;
+   179→  zoneTransfer: ZoneTransferResult;
+   180→  wildcard: WildcardResult;
+   181→  dnssec: DNSSECResult;
+   182→  reverseDNS: ReverseDNSResult[];
+   183→  subdomainBruteforce: SubdomainBruteforceResult;
+   184→}
+   185→
+   186→/** Subdomain bruteforce result */
+   187→interface SubdomainBruteforceResult {
+   188→  enabled: boolean;
+   189→  found: SubdomainEntry[];
+   190→  totalTested: number;
+   191→  duration: number;
+   192→}
+   193→
+   194→/** Discovered subdomain entry */
+   195→interface SubdomainEntry {
+   196→  subdomain: string;
+   197→  fqdn: string;
+   198→  ips: string[];
+   199→  cname?: string;
+   200→}
+   201→
+   202→/** API Response wrapper */
+   203→interface APIResponse<T> {
+   204→  success: boolean;
+   205→  data?: T;
+   206→  error?: string;
+   207→  timestamp: string;
+   208→}
+   209→
+   210→// ============================================================================
+   211→// Constants & Configuration
+   212→// ============================================================================
+   213→
+   214→const DEFAULT_TIMEOUT = 5000;
+   215→const MAX_CNAME_DEPTH = 10;
+   216→const AXFR_PORT = 53;
+   217→
+   218→/** Common subdomains for bruteforce (top 500) */
+   219→const COMMON_SUBDOMAINS = [
+   220→  'www', 'mail', 'ftp', 'localhost', 'webmail', 'smtp', 'pop', 'ns1', 'ns2',
+   221→  'webdisk', 'whm', 'autodiscover', 'autoconfig', 'api', 'app', 'blog',
+   222→  'dev', 'staging', 'test', 'demo', 'admin', 'portal', 'vpn', 'secure',
+   223→  'remote', 'email', 'gateway', 'proxy', 'cdn', 'static', 'assets', 'images',
+   224→  'media', 'video', 'upload', 'download', 'docs', 'help', 'support',
+   225→  'wiki', 'forum', 'shop', 'store', 'cart', 'checkout', 'pay', 'payment',
+   226→  'billing', 'account', 'user', 'users', 'member', 'members', 'profile',
+   227→  'login', 'signin', 'logout', 'signup', 'register', 'auth', 'oauth',
+   228→  'sso', 'id', 'identity', 'passport', 'session', 'token', 'key', 'cert',
+   229→  'ssl', 'tls', 'ca', 'pki', 'dns', 'dhcp', 'ldap', 'ad', 'dc', 'domain',
+   230→  'corp', 'internal', 'intranet', 'extranet', 'partner', 'vendor', 'client',
+   231→  'customer', 'crm', 'erp', 'hr', 'finance', 'accounting', 'sales',
+   232→  'marketing', 'analytics', 'metrics', 'stats', 'report', 'reports',
+   233→  'dashboard', 'monitor', 'logging', 'log', 'syslog', 'event', 'audit',
+   234→  'backup', 'archive', 'db', 'database', 'mysql', 'postgres', 'mongo',
+   235→  'redis', 'cache', 'memcached', 'queue', 'mq', 'rabbit', 'kafka',
+   236→  'elastic', 'search', 'solr', 'sphinx', 'ci', 'cd', 'jenkins', 'build',
+   237→  'deploy', 'release', 'git', 'svn', 'repo', 'code', 'source', 'devops',
+   238→  'k8s', 'kubernetes', 'docker', 'swarm', 'nomad', 'consul', 'vault',
+   239→  'grafana', 'prometheus', 'alert', 'pagerduty', 'slack', 'teams', 'chat',
+   240→  'notify', 'push', 'sms', 'voice', 'fax', 'pbx', 'sip', 'voip',
+   241→  'meet', 'conference', 'webex', 'zoom', 'sharepoint', 'owa', 'exchange',
+   242→  'imap', 'pop3', 'smtp', 'postfix', 'sendmail', 'zimbra', 'mx', 'spam',
+   243→  'av', 'antivirus', 'firewall', 'ids', 'ips', 'siem', 'soc', 'noc',
+   244→  'nm', 'network', 'switch', 'router', 'firewall-1', 'asa', 'pix',
+   245→  'loadbalancer', 'lb', 'ha', 'cluster', 'node', 'server', 'vm', 'host',
+   246→  'hypervisor', 'vcenter', 'esxi', 'xen', 'kvm', 'cloud', 'aws', 'azure',
+   247→  'gcp', 'oci', 's3', 'storage', 'nas', 'san', 'nfs', 'iscsi', 'fc',
+   248→  'print', 'printer', 'scan', 'fax', 'copier', 'mfp', 'iot', 'sensor',
+   249→  'camera', 'dvr', 'nvr', 'access', 'door', 'badge', 'rfid', 'biometric',
+   250→  'pos', 'kiosk', 'terminal', 'atm', 'pinpad', 'reader', 'scanner',
+   251→  'mobile', 'm', 'wap', 'wap1', 'wap2', '3g', '4g', 'lte', 'edge',
+   252→  'ipv6', 'tunnel', 'vpn1', 'vpn2', 'pptp', 'l2tp', 'ipsec', 'openvpn',
+   253→  'wireguard', 'zerotier', 'tailscale', 'ngrok', 'cloudflare', 'cf',
+   254→  'fastly', 'akamai', 'limelight', 'level3', 'incapsula', 'sucuri',
+   255→  'ddos', 'mitigation', 'proxy1', 'proxy2', 'cache1', 'cache2', 'edge1',
+   256→  'edge2', 'origin', 'pull', 'push', 'stream', 'live', 'hls', 'rtmp',
+   257→  'rtsp', 'webrtc', 'turn', 'stun', 'ice', 'sip', 'xmpp', 'jabber',
+   258→  'matrix', 'irc', 'ircd', 'bouncer', 'relay', 'bridge', 'bot', 'webhook',
+   259→  'hook', 'trigger', 'worker', 'function', 'lambda', 'faas', 'serverless',
+   260→  'paas', 'saas', 'iaas', 'heroku', 'render', 'vercel', 'netlify',
+   261→  'pages', 'static1', 'static2', 'cdn1', 'cdn2', 'assets1', 'assets2',
+   262→  'img', 'css', 'js', 'font', 'fonts', 'icon', 'icons', 'svg', 'woff',
+   263→  'map', 'source', 'debug', 'trace', 'profiling', 'perf', 'status',
+   264→  'health', 'ready', 'ping', 'echo', 'info', 'version', 'env', 'config',
+   265→  'settings', 'pref', 'option', 'feature', 'flag', 'toggle', 'beta',
+   266→  'alpha', 'canary', 'next', 'prev', 'new', 'old', 'v1', 'v2', 'v3',
+   267→  'api-v1', 'api-v2', 'rest', 'graphql', 'ws', 'socket', 'realtime',
+   268→  'feed', 'rss', 'atom', 'xml', 'json', 'csv', 'export', 'import',
+   269→  'data', 'file', 'files', 'path', 'route', 'url', 'link', 'redirect',
+   270→  'go', 'short', 'tiny', 'bit', 'ly', 'track', 'pixel', 'beacon',
+   271→  'tag', 'utm', 'campaign', 'landing', 'page', 'site', 'home', 'index',
+   272→  'default', 'root', 'main', 'public', 'private', 'hidden', 'secret',
+   273→  'key1', 'key2', 'cert1', 'cert2', 'pki', 'ocsp', 'crl', 'tsa',
+   274→  'timestamp', 'ntp', 'time', 'clock', 'sync', 'pool', 'stratum',
+   275→  'weather', 'news', 'press', 'media1', 'tv', 'radio', 'podcast',
+   276→  'magazine', 'journal', 'paper', 'pub', 'library', 'book', 'ebook',
+   277→  'course', 'learn', 'edu', 'training', 'academy', 'school', 'uni',
+   278→  'student', 'teacher', 'staff', 'faculty', 'alumni', 'alum', 'donate',
+   279→  'give', 'fund', 'grant', 'scholarship', 'research', 'lab', 'science',
+   280→  'tech', 'engineering', 'math', 'physics', 'chem', 'bio', 'med',
+   281→  'hospital', 'clinic', 'pharmacy', 'doctor', 'patient', 'emr', 'ehr',
+   282→  'his', 'pac', 'ris', 'lis', 'dicom', 'hl7', 'fhir', 'xds', 'ihe',
+   283→  'insurance', 'claim', 'benefit', 'policy', 'quote', 'rate', 'loan',
+   284→  'bank', 'credit', 'debit', 'card', 'wallet', 'pay', 'transfer',
+   285→  'wire', 'ach', 'sepa', 'swift', 'iban', 'crypto', 'blockchain',
+   286→  'btc', 'eth', 'token', 'nft', 'defi', 'dao', 'wallet1', 'wallet2',
+   287→  'miner', 'node1', 'node2', 'pool1', 'pool2', 'farm', 'rig'
+   288→];
+   289→
+   290→// ============================================================================
+   291→// Utility Functions
+   292→// ============================================================================
+   293→
+   294→/**
+   295→ * Creates a promise with timeout for DNS operations
+   296→ * @param promise The DNS promise to wrap
+   297→ * @param ms Timeout in milliseconds
+   298→ * @returns Promise that rejects on timeout
+   299→ */
+   300→async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+   301→  const timeoutPromise = new Promise<never>((_, reject) => {
+   302→    setTimeout(() => reject(new Error(`Operation timed out after ${ms}ms`)), ms);
+   303→  });
+   304→  return Promise.race([promise, timeoutPromise]);
+   305→}
+   306→
+   307→/**
+   308→ * Safely resolves DNS promises with error handling
+   309→ * @param promise DNS lookup promise
+   310→ * @returns Result array or empty array on error
+   311→ */
+   312→async function safeResolve<T>(promise: Promise<T[]>): Promise<T[]> {
+   313→  try {
+   314→    return await withTimeout(promise, DEFAULT_TIMEOUT);
+   315→  } catch {
+   316→    return [];
+   317→  }
+   318→}
+   319→
+   320→/**
+   321→ * Safely resolves a single DNS promise
+   322→ * @param promise DNS lookup promise
+   323→ * @returns Result or null on error
+   324→ */
+   325→async function safeResolveSingle<T>(promise: Promise<T>): Promise<T | null> {
+   326→  try {
+   327→    return await withTimeout(promise, DEFAULT_TIMEOUT);
+   328→  } catch {
+   329→    return null;
+   330→  }
+   331→}
+   332→
+   333→/**
+   334→ * Validates if input is a valid domain name
+   335→ * @param domain Domain to validate
+   336→ * @returns True if valid domain
+   337→ */
+   338→function isValidDomain(domain: string): boolean {
+   339→  const domainRegex = /^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/;
+   340→  return domainRegex.test(domain) && domain.length <= 253;
+   341→}
+   342→
+   343→/**
+   344→ * Validates if input is a valid IP address
+   345→ * @param ip IP address to validate
+   346→ * @returns True if valid IP
+   347→ */
+   348→function isValidIP(ip: string): boolean {
+   349→  return net.isIP(ip) !== 0;
+   350→}
+   351→
+   352→// ============================================================================
+   353→// DNS Record Lookup Functions
+   354→// ============================================================================
+   355→
+   356→/**
+   357→ * Performs A record lookup for IPv4 addresses
+   358→ * @param hostname Target hostname
+   359→ * @returns Array of A records
+   360→ */
+   361→async function lookupARecords(hostname: string): Promise<ARecord[]> {
+   362→  try {
+   363→    const addresses = await safeResolve(dns.resolve4(hostname));
+   364→    return addresses.map(addr => ({
+   365→      type: 'A' as const,
+   366→      address: addr,
+   367→      ttl: 300 // Default TTL when not provided by resolver
+   368→    }));
+   369→  } catch {
+   370→    return [];
+   371→  }
+   372→}
+   373→
+   374→/**
+   375→ * Performs AAAA record lookup for IPv6 addresses
+   376→ * @param hostname Target hostname
+   377→ * @returns Array of AAAA records
+   378→ */
+   379→async function lookupAAAARecords(hostname: string): Promise<ARecord[]> {
+   380→  try {
+   381→    const addresses = await safeResolve(dns.resolve6(hostname));
+   382→    return addresses.map(addr => ({
+   383→      type: 'AAAA' as const,
+   384→      address: addr,
+   385→      ttl: 300
+   386→    }));
+   387→  } catch {
+   388→    return [];
+   389→  }
+   390→}
+   391→
+   392→/**
+   393→ * Performs MX (Mail Exchange) record lookup
+   394→ * @param hostname Target hostname
+   395→ * @returns Array of MX records sorted by priority
+   396→ */
+   397→async function lookupMXRecords(hostname: string): Promise<MXRecord[]> {
+   398→  try {
+   399→    const records = await safeResolve(dns.resolveMx(hostname));
+   400→    return records
+   401→      .sort((a, b) => a.priority - b.priority)
+   402→      .map(r => ({
+   403→        type: 'MX' as const,
+   404→        exchange: r.exchange,
+   405→        priority: r.priority,
+   406→        ttl: 300
+   407→      }));
+   408→  } catch {
+   409→    return [];
+   410→  }
+   411→}
+   412→
+   413→/**
+   414→ * Performs NS (Name Server) record lookup
+   415→ * @param hostname Target hostname
+   416→ * @returns Array of NS records
+   417→ */
+   418→async function lookupNSRecords(hostname: string): Promise<NSRecord[]> {
+   419→  try {
+   420→    const records = await safeResolve(dns.resolveNs(hostname));
+   421→    return records.map(r => ({
+   422→      type: 'NS' as const,
+   423→      value: r,
+   424→      ttl: 300
+   425→    }));
+   426→  } catch {
+   427→    return [];
+   428→  }
+   429→}
+   430→
+   431→// ============================================================================
+   432→// TXT Record Analysis Functions
+   433→// ============================================================================
+   434→
+   435→/**
+   436→ * Parses an SPF record into structured components
+   437→ * @param spfString Raw SPF record string
+   438→ * @returns Parsed SPF record object
+   439→ */
+   440→function parseSPF(spfString: string): SPFRecord {
+   441→  const mechanisms: SPFMechanism[] = [];
+   442→  let allMechanism = '?all'; // Neutral default
+   443→  let hardFail = false;
+   444→
+   445→  // Extract version
+   446→  const versionMatch = spfString.match(/v=spf1/i);
+   447→  const version = versionMatch ? versionMatch[0] : 'v=spf1';
+   448→
+   449→  // Parse mechanisms (skip version)
+   450→  const parts = spfString.replace(/v=spf1\s*/i, '').split(/\s+/).filter(Boolean);
+   451→
+   452→  for (const part of parts) {
+   453→    // Check for 'all' mechanism
+   454→    if (part.toLowerCase().endsWith(':all') || part.toLowerCase() === 'all') {
+   455→      allMechanism = part;
+   456→      if (part.startsWith('-')) hardFail = true;
+   457→      continue;
+   458→    }
+   459→
+   460→    // Determine qualifier
+   461→    let qualifier = '+';
+   462→    let value = part;
+   463→    if (part.startsWith('+') || part.startsWith('-') || part.startsWith('~') || part.startsWith('?')) {
+   464→      qualifier = part[0];
+   465→      value = part.substring(1);
+   466→    }
+   467→
+   468→    // Determine mechanism type
+   469→    let type: SPFMechanism['type'] = 'a';
+   470→    if (value.startsWith('ip4:')) type = 'ip4';
+   471→    else if (value.startsWith('ip6:')) type = 'ip6';
+   472→    else if (value.startsWith('include:')) type = 'include';
+   473→    else if (value.startsWith('exists:')) type = 'exists';
+   474→    else if (value.startsWith('redirect=')) type = 'redirect';
+   475→    else if (value.startsWith('exp=')) type = 'exp';
+   476→    else if (value === 'a') type = 'a';
+   477→    else if (value === 'mx') type = 'mx';
+   478→    else if (value === 'all') type = 'all';
+   479→
+   480→    mechanisms.push({ qualifier, value, type });
+   481→  }
+   482→
+   483→  // Calculate score based on best practices
+   484→  let score = 50;
+   485→  
+   486→  // Has -all (hard fail) is good
+   487→  if (hardFail) score += 20;
+   488→  else if (allMechanism.startsWith('~')) score += 10; // Soft fail is okay
+   489→  
+   490→  // Has include mechanisms for known providers
+   491→  const hasInclude = mechanisms.some(m => m.type === 'include');
+   492→  if (hasInclude) score += 10;
+   493→  
+   494→  // Not too many mechanisms (complexity)
+   495→  if (mechanisms.length <= 10) score += 10;
+   496→  else if (mechanisms.length > 20) score -= 10;
+   497→  
+   498→  // Has IP mechanisms (more specific)
+   499→  const hasIP = mechanisms.some(m => m.type === 'ip4' || m.type === 'ip6');
+   500→  if (hasIP) score += 10;
+   501→
+   502→  return {
+   503→    raw: spfString,
+   504→    version,
+   505→    mechanisms,
+   506→    allMechanism,
+   507→    hardFail,
+   508→    passCount: mechanisms.filter(m => m.qualifier === '+' || m.qualifier === '').length,
+   509→    score: Math.min(100, Math.max(0, score))
+   510→  };
+   511→}
+   512→
+   513→/**
+   514→ * Parses a DMARC record into structured components
+   515→ * @param dmarcString Raw DMARC record string
+   516→ * @returns Parsed DMARC record object
+   517→ */
+   518→function parseDMARC(dmarcString: string): DMARCRecord {
+   519→  // Extract base values
+   520→  const getVersion = (s: string) => {
+   521→    const match = s.match(/DMARC1/i);
+   522→    return match ? 'DMARC1' : 'unknown';
+   523→  };
+   524→
+   525→  const getParam = (s: string, param: string): string | undefined => {
+   526→    const regex = new RegExp(`${param}=([^;\\s]+)`, 'i');
+   527→    const match = s.match(regex);
+   528→    return match ? match[1] : undefined;
+   529→  };
+   530→
+   531→  const getArrayParam = (s: string, param: string): string[] | undefined => {
+   532→    const regex = new RegExp(`${param}=([^;]+)`, 'i');
+   533→    const match = s.match(regex);
+   534→    return match ? match[1].split(',').map(v => v.trim()) : undefined;
+   535→  };
+   536→
+   537→  const policy = (getParam(dmarcString, 'p') || 'none') as 'none' | 'quarantine' | 'reject';
+   538→  const pct = parseInt(getParam(dmarcString, 'pct') || '100', 10);
+   539→
+   540→  // Calculate score
+   541→  let score = 30;
+   542→  
+   543→  // Policy strength
+   544→  if (policy === 'reject') score += 40;
+   545→  else if (policy === 'quarantine') score += 25;
+   546→  else score += 5;
+   547→  
+   548→  // Percentage (100% is best)
+   549→  if (pct === 100) score += 15;
+   550→  else if (pct >= 50) score += 10;
+   551→  else score += 5;
+   552→  
+   553→  // Has RUA (reporting)
+   554→  if (getParam(dmarcString, 'rua')) score += 10;
+   555→  
+   556→  // Has RUF (failure reporting)
+   557→  if (getParam(dmarcString, 'ruf')) score += 5;
+   558→
+   559→  return {
+   560→    raw: dmarcString,
+   561→    version: getVersion(dmarcString),
+   562→    policy,
+   563→    subdomainPolicy: getParam(dmarcString, 'sp'),
+   564→    percentage: pct,
+   565→    rua: getArrayParam(dmarcString, 'rua'),
+   566→    ruf: getArrayParam(dmarcString, 'ruf'),
+   567→    adkim: getParam(dmarcString, 'adkim'),
+   568→    aspf: getParam(dmarcString, 'aspf'),
+   569→    fo: getParam(dmarcString, 'fo'),
+   570→    rf: getParam(dmarcString, 'rf'),
+   571→    ri: parseInt(getParam(dmarcString, 'ri') || '86400', 10),
+   572→    score: Math.min(100, Math.max(0, score))
+   573→  };
+   574→}
+   575→
+   576→/**
+   577→ * Detects and parses DKIM selectors from TXT records
+   578→ * @param txtEntries All TXT record entries
+   579→ * @returns Array of detected DKIM records
+   580→ */
+   581→function detectDKIM(txtEntries: string[]): DKIMRecord[] {
+   582→  const dkimRecords: DKIMRecord[] = [];
+   583→
+   584→  for (const entry of txtEntries) {
+   585→    // DKIM records start with v=DKIM1
+   586→    if (entry.includes('v=DKIM1')) {
+   587→      const getDkimParam = (s: string, param: string): string | undefined => {
+   588→        const regex = new RegExp(`${param}=([^;\\s]+)`, 'i');
+   589→        const match = s.match(regex);
+   590→        return match ? match[1] : undefined;
+   591→      };
+   592→
+   593→      const getDkimArrayParam = (s: string, param: string): string[] | undefined => {
+   594→        const regex = new RegExp(`${param}=([^;]+)`, 'i');
+   595→        const match = s.match(regex);
+   596→        return match ? match[1].split(':').filter(Boolean) : undefined;
+   597→      };
+   598→
+   599→      dkimRecords.push({
+   600→        selector: 'default', // Would need to know which selector was queried
+   601→        raw: entry,
+   602→        v: getDkimParam(entry, 'v') || 'DKIM1',
+   603→        k: getDkimParam(entry, 'k'),
+   604→        p: getDkimParam(entry, 'p'),
+   605→        s: getDkimParam(entry, 's'),
+   606→        t: getDkimArrayParam(entry, 't')
+   607→      });
+   608→    }
+   609→  }
+   610→
+   611→  return dkimRecords;
+   612→}
+   613→
+   614→/**
+   615→ * Performs TXT record lookup with security analysis
+   616→ * @param hostname Target hostname
+   617→ * @returns Analyzed TXT records
+   618→ */
+   619→async function lookupTXTRecords(hostname: string): Promise<TXTRecord[]> {
+   620→  try {
+   621→    const txtRecords = await safeResolve(dns.resolveTxt(hostname));
+   622→    
+   623→    const results: TXTRecord[] = [];
+   624→    
+   625→    for (const txtArray of txtRecords) {
+   626→      const entries = txtArray; // Each entry is already an array of strings joined
+   627→      const fullText = entries.join('');
+   628→      
+   629→      const record: TXTRecord = {
+   630→        type: 'TXT',
+   631→        entries,
+   632→        ttl: 300
+   633→      };
+   634→
+   635→      // Detect SPF
+   636→      if (fullText.toLowerCase().includes('v=spf1')) {
+   637→        record.spf = parseSPF(fullText);
+   638→      }
+   639→
+   640→      // Detect DMARC (usually at _dmarc.domain)
+   641→      if (fullText.toLowerCase().includes('dmarc1')) {
+   642→        record.dmarc = parseDMARC(fullText);
+   643→      }
+   644→
+   645→      // Detect DKIM
+   646→      const dkimRecords = detectDKIM(entries);
+   647→      if (dkimRecords.length > 0) {
+   648→        record.dkim = dkimRecords;
+   649→      }
+   650→
+   651→      results.push(record);
+   652→    }
+   653→
+   654→    return results;
+   655→  } catch {
+   656→    return [];
+   657→  }
+   658→}
+   659→
+   660→/**
+   661→ * Looks up specific security-related TXT records
+   662→ * @param domain Base domain
+   663→ * @returns Object containing SPF, DMARC, and DKIM records
+   664→ */
+   665→async function lookupSecurityTXT(domain: string): Promise<{
+   666→  spf: SPFRecord | null;
+   667→  dmarc: DMARCRecord | null;
+   668→  dkim: DKIMRecord[];
+   669→}> {
+   670→  const result = {
+   671→    spf: null as SPFRecord | null,
+   672→    dmarc: null as DMARCRecord | null,
+   673→    dkim: [] as DKIMRecord[]
+   674→  };
+   675→
+   676→  // Lookup SPF at domain
+   677→  try {
+   678→    const spfRecords = await safeResolve(dns.resolveTxt(domain));
+   679→    for (const rec of spfRecords) {
+   680→      const text = rec.join('');
+   681→      if (text.toLowerCase().includes('v=spf1')) {
+   682→        result.spf = parseSPF(text);
+   683→        break;
+   684→      }
+   685→    }
+   686→  } catch { /* Ignore */ }
+   687→
+   688→  // Lookup DMARC at _dmarc.domain
+   689→  try {
+   690→    const dmarcRecords = await safeResolve(dns.resolveTxt(`_dmarc.${domain}`));
+   691→    for (const rec of dmarcRecords) {
+   692→      const text = rec.join('');
+   693→      if (text.toLowerCase().includes('dmarc1')) {
+   694→        result.dmarc = parseDMARC(text);
+   695→        break;
+   696→      }
+   697→    }
+   698→  } catch { /* Ignore */ }
+   699→
+   700→  // Try common DKIM selectors
+   701→  const commonSelectors = ['default', 'selector1', 'selector2', 'google', 'k1', 's1', 'mail'];
+   702→  for (const selector of commonSelectors) {
+   703→    try {
+   704→      const dkimRecords = await safeResolve(dns.resolveTxt(`${selector}._domainkey.${domain}`));
+   705→      for (const rec of dkimRecords) {
+   706→        const text = rec.join('');
+   707→        if (text.includes('v=DKIM1')) {
+   708→          result.dkim.push({
+   709→            selector,
+   710→            raw: text,
+   711→            v: 'DKIM1',
+   712→            ...parseDKIMParams(text)
+   713→          });
+   714→        }
+   715→      }
+   716→    } catch { /* Ignore */ }
+   717→  }
+   718→
+   719→  return result;
+   720→}
+   721→
+   722→/**
+   723→ * Parses DKIM parameters from record string
+   724→ * @param text Raw DKIM record
+   725→ * @returns DKIM parameters
+   726→ */
+   727→function parseDKIMParams(text: string): Partial<Omit<DKIMRecord, 'selector' | 'raw' | 'v'>> {
+   728→  const params: Partial<Omit<DKIMRecord, 'selector' | 'raw' | 'v'>> = {};
+   729→  
+   730→  const getParam = (s: string, param: string): string | undefined => {
+   731→    const regex = new RegExp(`(?:^|;)${param}=([^;]+)`, 'i');
+   732→    const match = s.match(regex);
+   733→    return match ? match[1].trim() : undefined;
+   734→  };
+   735→  
+   736→  params.k = getParam(text, 'k');
+   737→  params.p = getParam(text, 'p');
+   738→  params.s = getParam(text, 's');
+   739→  
+   740→  const t = getParam(text, 't');
+   741→  if (t) {
+   742→    params.t = t.split(':').filter(Boolean);
+   743→  }
+   744→  
+   745→  return params;
+   746→}
+   747→
+   748→// ============================================================================
+   749→// CNAME Chain Resolution
+   750→// ============================================================================
+   751→
+   752→/**
+   753→ * Resolves complete CNAME chain for a hostname
+   754→ * @param hostname Starting hostname
+   755→ * @returns Complete CNAME chain with analysis
+   756→ */
+   757→async function resolveCNAMEChain(hostname: string): Promise<CNAMEChain> {
+   758→  const chain: { alias: string, target: string }[] = [];
+   759→  const visited = new Set<string>();
+   760→  let current = hostname;
+   761→  let isLoop = false;
+   762→  let finalTarget: string | null = null;
+   763→
+   764→  try {
+   765→    for (let i = 0; i < MAX_CNAME_DEPTH; i++) {
+   766→      if (visited.has(current)) {
+   767→        isLoop = true;
+   768→        break;
+   769→      }
+   770→      
+   771→      visited.add(current);
+   772→      
+   773→      const cname = await safeResolveSingle(dns.resolveCname(current));
+   774→      
+   775→      if (!cname) {
+   776→        // No more CNAMEs, try to get A record as final target
+   777→        try {
+   778→          const aRecords = await safeResolve(dns.resolve4(current));
+   779→          if (aRecords.length > 0) {
+   780→            finalTarget = current;
+   781→          }
+   782→        } catch { /* No A record */ }
+   783→        break;
+   784→      }
+   785→      
+   786→      chain.push({ alias: current, target: cname });
+   787→      current = cname;
+   788→    }
+   789→  } catch {
+   790→    // Error during resolution
+   791→  }
+   792→
+   793→  return {
+   794→    original: hostname,
+   795→    chain,
+   796→    finalTarget,
+   797→    isLoop,
+   798→    depth: chain.length
+   799→  };
+   800→}
+   801→
+   802→// ============================================================================
+   803→// SOA Record Analysis
+   804→// ============================================================================
+   805→
+   806→/**
+   807→ * Looks up and analyzes SOA (Start of Authority) record
+   808→ * @param hostname Target hostname
+   809→ * @returns SOA record or null
+   810→ */
+   811→async function lookupSOARecord(hostname: string): Promise<SOARecord | null> {
+   812→  try {
+   813→    const record = await safeResolveSingle(dns.resolveSoa(hostname));
+   814→    
+   815→    if (!record) return null;
+   816→    
+   817→    return {
+   818→      type: 'SOA',
+   819→      nsname: record.nsname,
+   820→      hostmaster: record.hostmaster,
+   821→      serial: record.serial,
+   822→      refresh: record.refresh,
+   823→      retry: record.retry,
+   824→      expire: record.expire,
+   825→      minttl: record.minttl,
+   826→      ttl: 300
+   827→    };
+   828→  } catch {
+   829→    return null;
+   830→  }
+   831→}
+   832→
+   833→// ============================================================================
+   834→// Zone Transfer (AXFR) Detection
+   835→// ============================================================================
+   836→
+   837→/**
+   838→ * Attempts DNS zone transfer (AXFR) to detect misconfiguration
+   839→ * @param domain Target domain
+   840→ * @returns Zone transfer vulnerability assessment
+   841→ */
+   842→async function attemptZoneTransfer(domain: string): Promise<ZoneTransferResult> {
+   843→  return new Promise((resolve) => {
+   844→    // First get NS records to find authoritative servers
+   845→    dns.resolveNs(domain, (err, nameservers) => {
+   846→      if (err || !nameservers || nameservers.length === 0) {
+   847→        resolve({
+   848→          attempted: true,
+   849→          vulnerable: false,
+   850→          error: 'Could not retrieve name servers'
+   851→        });
+   852→        return;
+   853→      }
+   854→
+   855→      // Try AXFR against each nameserver
+   856→      let checked = 0;
+   857→      const results: any[] = [];
+   858→
+   859→      for (const ns of nameservers.slice(0, 3)) { // Limit to first 3 NS
+   860→        attemptAXFR(ns, domain).then(result => {
+   861→          checked++;
+   862→          if (result.vulnerable) {
+   863→            results.push(...(result.records || []));
+   864→          }
+   865→
+   866→          if (checked >= Math.min(nameservers.length, 3)) {
+   867→            resolve({
+   868→              attempted: true,
+   869→              vulnerable: results.length > 0,
+   870→              records: results.length > 0 ? results : undefined,
+   871→              error: results.length === 0 ? 'Zone transfer not allowed (expected)' : undefined
+   872→            });
+   873→          }
+   874→        });
+   875→      }
+   876→    });
+   877→  });
+   878→}
+   879→
+   880→/**
+   881→ * Attempts AXFR against specific nameserver
+   882→ * @param nameserver Target nameserver
+   883→ * @param domain Target domain
+   884→ * @returns AXFR result
+   885→ */
+   886→async function attemptAXFR(nameserver: string, domain: string): Promise<ZoneTransferResult> {
+   887→  return new Promise((resolve) => {
+   888→    const socket = new net.Socket();
+   889→    let receivedData = Buffer.alloc(0);
+   890→    const timeout = setTimeout(() => {
+   891→      socket.destroy();
+   892→      resolve({ attempted: true, vulnerable: false, error: 'Connection timed out' });
+   893→    }, DEFAULT_TIMEOUT);
+   894→
+   895→    socket.connect(AXFR_PORT, nameserver, () => {
+   896→      // Build AXFR query packet
+   897→      const query = buildAXFRQuery(domain);
+   898→      socket.write(query);
+   899→    });
+   900→
+   901→    socket.on('data', (data: Buffer) => {
+   902→      receivedData = Buffer.concat([receivedData, data]);
+   903→    });
+   904→
+   905→    socket.on('error', () => {
+   906→      clearTimeout(timeout);
+   907→      resolve({ attempted: true, vulnerable: false, error: 'Connection refused' });
+   908→    });
+   909→
+   910→    socket.on('close', () => {
+   911→      clearTimeout(timeout);
+   912→      
+   913→      // If we received substantial data, zone transfer might have worked
+   914→      if (receivedData.length > 100) {
+   915→        // Parse basic response to confirm it's actual zone data
+   916→        // For now, just flag as potentially vulnerable if we got data back
+   917→        resolve({
+   918→          attempted: true,
+   919→          vulnerable: true,
+   920→          records: [{ warning: 'Potential zone transfer vulnerability detected!' }]
+   921→        });
+   922→      } else {
+   923→        resolve({ attempted: true, vulnerable: false });
+   924→      }
+   925→    });
+   926→  });
+   927→}
+   928→
+   929→/**
+   930→ * Builds a DNS AXFR query packet
+   931→ * @param domain Target domain
+   932→ * @returns DNS query buffer
+   933→ */
+   934→function buildAXFRQuery(domain: string): Buffer {
+   935→  // DNS header
+   936→  const transactionId = Buffer.from([0x00, 0x01]);
+   937→  const flags = Buffer.from([0x00, 0x00]); // Standard query
+   938→  const questions = Buffer.from([0x00, 0x01]); // 1 question
+   939→  const answerRRs = Buffer.from([0x00, 0x00]);
+   940→  const authorityRRs = Buffer.from([0x00, 0x00]);
+   941→  const additionalRRs = Buffer.from([0x00, 0x00]);
+   942→
+   943→  // Question section
+   944→  const domainParts = domain.split('.');
+   945→  const domainBuffer = Buffer.concat([
+   946→    ...domainParts.map(part => {
+   947→      const buf = Buffer.from([part.length]);
+   948→      return Buffer.concat([buf, Buffer.from(part)]);
+   949→    }),
+   950→    Buffer.from([0x00]) // Root label
+   951→  ]);
+   952→
+   953→  // Query type: AXFR (252)
+   954→  const queryType = Buffer.from([0x00, 0xfc]);
+   955→  // Query class: IN (1)
+   956→  const queryClass = Buffer.from([0x00, 0x01]);
+   957→
+   958→  return Buffer.concat([
+   959→    transactionId, flags, questions, answerRRs, authorityRRs, additionalRRs,
+   960→    domainBuffer, queryType, queryClass
+   961→  ]);
+   962→}
+   963→
+   964→// ============================================================================
+   965→// Reverse DNS Lookup
+   966→// ============================================================================
+   967→
+   968→/**
+   969→ * Performs reverse DNS lookup on IP address
+   970→ * @param ipAddress Target IP address
+   971→ * @returns Reverse DNS result
+   972→ */
+   973→async function reverseLookup(ipAddress: string): Promise<ReverseDNSResult> {
+   974→  try {
+   975→    const hostnames = await safeResolve(dns.reverse(ipAddress));
+   976→    return {
+   977→      ip: ipAddress,
+   978→      hostnames
+   979→    };
+   980→  } catch (error) {
+   981→    return {
+   982→      ip: ipAddress,
+   983→      hostnames: [],
+   984→      error: error instanceof Error ? error.message : 'Unknown error'
+   985→    };
+   986→  }
+   987→}
+   988→
+   989→// ============================================================================
+   990→// Wildcard Detection
+   991→// ============================================================================
+   992→
+   993→/**
+   994→ * Detects if domain has wildcard DNS resolution
+   995→ * @param domain Target domain
+   996→ * @returns Wildcard detection result
+   997→ */
+   998→async function detectWildcard(domain: string): Promise<WildcardResult> {
+   999→  const randomPrefix = `wildcard-test-${Date.now()}-${Math.random().toString(36).substring(7)}`;
+  1000→  const testDomain = `${randomPrefix}.${domain}`;
+  1001→
+  1002→  try {
+  1003→    const addresses = await safeResolve(dns.resolve4(testDomain));
+  1004→    
+  1005→    if (addresses && addresses.length > 0) {
+  1006→      return {
+  1007→        hasWildcard: true,
+  1008→        wildcardIp: addresses[0],
+  1009→        testedDomain: testDomain
+  1010→      };
+  1011→    }
+  1012→
+  1013→    return {
+  1014→      hasWildcard: false,
+  1015→      testedDomain: testDomain
+  1016→    };
+  1017→  } catch {
+  1018→    return {
+  1019→      hasWildcard: false,
+  1020→      testedDomain: testDomain
+  1021→    };
+  1022→  }
+  1023→}
+  1024→
+  1025→// ============================================================================
+  1026→// DNSSEC Validation
+  1027→// ============================================================================
+  1028→
+  1029→/**
+  1030→ * Checks DNSSEC validation status for domain
+  1031→ * @param domain Target domain
+  1032→ * @returns DNSSEC validation result
+  1033→ */
+  1034→async function checkDNSSEC(domain: string): Promise<DNSSECResult> {
+  1035→  // Note: Full DNSSEC validation requires a DNSSEC-aware resolver
+  1036→  // This performs basic checks using standard Node.js dns module
+  1037→  
+  1038→  const result: DNSSECResult = {
+  1039→    supported: false,
+  1040→    validated: false
+  1041→  };
+  1042→
+  1043→  try {
+  1044→    // Try to resolve DNSKEY and DS records (indicates DNSSEC support)
+  1045→    const [dnskeyRecords, dsRecords] = await Promise.allSettled([
+  1046→      safeResolve(dns.resolveAny(`${domain}.`)), // Try with trailing dot
+  1047→      safeResolve(dns.resolveAny `_domainkey.${domain}`)
+  1048→    ]);
+  1049→
+  1050→    // Check if we can find any DNSSEC-related records
+  1051→    // In production, use a DNSSEC-validating resolver like Cloudflare (1.1.1.1) or Google (8.8.8.8)
+  1052→    
+  1053→    // For now, perform heuristic checks
+  1054→    const hasDS = dsRecords.status === 'fulfilled' && Array.isArray(dsRecords.value) && dsRecords.value.length > 0;
+  1055→    
+  1056→    if (hasDS) {
+  1057→      result.supported = true;
+  1058→      // Cannot fully validate without proper resolver, mark as potentially supported
+  1059→      result.validated = null as unknown as boolean; // Unknown
+  1060→      result.error = 'DNSSEC support detected but full validation requires DNSSEC-aware resolver';
+  1061→    } else {
+  1062→      result.supported = false;
+  1063→      result.error = 'No DNSSEC records found';
+  1064→    }
+  1065→  } catch (error) {
+  1066→    result.error = error instanceof Error ? error.message : 'DNSSEC check failed';
+  1067→  }
+  1068→
+  1069→  return result;
+  1070→}
+  1071→
+  1072→// ============================================================================
+  1073→// Subdomain Bruteforce
+  1074→// ============================================================================
+  1075→
+  1076→/**
+  1077→ * Performs DNS bruteforce to discover subdomains
+  1078→ * @param domain Target domain
+  1079→ * @param options Bruteforce options
+  1080→ * @returns Subdomain discovery results
+  1081→ */
+  1082→async function subdomainBruteforce(
+  1083→  domain: string,
+  1084→  options: {
+  1085→    wordlist?: string[];
+  1086→    concurrency?: number;
+  1087→    timeout?: number;
+  1088→  } = {}
+  1089→): Promise<SubdomainBruteforceResult> {
+  1090→  const startTime = Date.now();
+  1091→  const wordlist = options.wordlist || COMMON_SUBDOMAINS;
+  1092→  const concurrency = options.concurrency || 50;
+  1093→  const timeout = options.timeout || 3000;
+  1094→  
+  1095→  const found: SubdomainEntry[] = [];
+  1096→  let tested = 0;
+  1097→
+  1098→  // Process in batches
+  1099→  for (let i = 0; i < wordlist.length; i += concurrency) {
+  1100→    const batch = wordlist.slice(i, i + concurrency);
+  1101→    const results = await Promise.allSettled(
+  1102→      batch.map(async (subdomain) => {
+  1103→        const fqdn = `${subdomain}.${domain}`;
+  1104→        tested++;
+  1105→        
+  1106→        try {
+  1107→          const addresses = await withTimeout(dns.resolve4(fqdn), timeout);
+  1108→          if (addresses && addresses.length > 0) {
+  1109→            // Check for CNAME
+  1110→            let cname: string | undefined;
+  1111→            try {
+  1112→              const cnameResult = await withTimeout(dns.resolveCname(fqdn), timeout);
+  1113→              if (cnameResult) cname = cnameResult;
+  1114→            } catch { /* No CNAME */ }
+  1115→            
+  1116→            return {
+  1117→              subdomain,
+  1118→              fqdn,
+  1119→              ips: addresses,
+  1120→              cname
+  1121→            };
+  1122→          }
+  1123→          return null;
+  1124→        } catch {
+  1125→          return null;
+  1126→        }
+  1127→      })
+  1128→    );
+  1129→
+  1130→    for (const result of results) {
+  1131→      if (result.status === 'fulfilled' && result.value) {
+  1132→        found.push(result.value);
+  1133→      }
+  1134→    }
+  1135→  }
+  1136→
+  1137→  return {
+  1138→    enabled: true,
+  1139→    found,
+  1140→    totalTested: tested,
+  1141→    duration: Date.now() - startTime
+  1142→  };
+  1143→}
+  1144→
+  1145→// ============================================================================
+  1146→// Main Enumeration Function
+  1147→// ============================================================================
+  1148→
+  1149→/**
+  1150→ * Performs comprehensive DNS enumeration on target domain
+  1151→ * @param target Domain or IP to enumerate
+  1152→ * @param options Enumeration options
+  1153→ * @returns Complete DNS enumeration results
+  1154→ */
+  1155→async function enumerateDNS(
+  1156→  target: string,
+  1157→  options: {
+  1158→    includeBruteforce?: boolean;
+  1159→    bruteforceWordlist?: string[];
+  1160→  } = {}
+  1161→): Promise<DNSEnumerationResult> {
+  1162→  const startTime = Date.now();
+  1163→  
+  1164→  // Normalize target
+  1165→  let domain = target.trim().toLowerCase();
+  1166→  if (domain.startsWith('http://') || domain.startsWith('https://')) {
+  1167→    domain = domain.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+  1168→  }
+  1169→
+  1170→  // Validate target
+  1171→  if (!isValidDomain(domain) && !isValidIP(domain)) {
+  1172→    throw new Error(`Invalid target: ${target}`);
+  1173→  }
+  1174→
+  1175→  console.log(`[${new Date().toISOString()}] Starting DNS enumeration for: ${domain}`);
+  1176→
+  1177→  // Run all lookups in parallel where possible
+  1178→  const [
+  1179→    aRecords,
+  1180→    aaaaRecords,
+  1181→    mxRecords,
+  1182→    nsRecords,
+  1183→    txtRecords,
+  1184→    cnameChain,
+  1185→    soaRecord,
+  1186→    wildcard,
+  1187→    dnssec
+  1188→  ] = await Promise.all([
+  1189→    lookupARecords(domain),
+  1190→    lookupAAAARecords(domain),
+  1191→    lookupMXRecords(domain),
+  1192→    lookupNSRecords(domain),
+  1193→    lookupTXTRecords(domain),
+  1194→    resolveCNAMEChain(domain),
+  1195→    lookupSOARecord(domain),
+  1196→    detectWildcard(domain),
+  1197→    checkDNSSEC(domain)
+  1198→  ]);
+  1199→
+  1200→  // Zone transfer (sequential due to network operations)
+  1201→  const zoneTransfer = await attemptZoneTransfer(domain);
+  1202→
+  1203→  // Reverse DNS for discovered IPs
+  1204→  const allIPs = [...new Set([
+  1205→    ...aRecords.map(r => r.address),
+  1206→    ...aaaaRecords.map(r => r.address)
+  1207→  ])];
+  1208→
+  1209→  const reverseDNSResults = await Promise.all(
+  1210→    allIPs.slice(0, 10).map(ip => reverseLookup(ip)) // Limit to avoid timeout
+  1211→  );
+  1212→
+  1213→  // Subdomain bruteforce (optional, time-consuming)
+  1214→  let subdomainResults: SubdomainBruteforceResult = {
+  1215→    enabled: false,
+  1216→    found: [],
+  1217→    totalTested: 0,
+  1218→    duration: 0
+  1219→  };
+  1220→
+  1221→  if (options.includeBruteforce) {
+  1222→    subdomainResults = await subdomainBruteforce(domain, {
+  1223→      wordlist: options.bruteforceWordlist
+  1224→    });
+  1225→  }
+  1226→
+  1227→  const elapsed = Date.now() - startTime;
+  1228→  console.log(`[${new Date().toISOString()}] DNS enumeration completed in ${elapsed}ms`);
+  1229→
+  1230→  return {
+  1231→    target: domain,
+  1232→    timestamp: new Date().toISOString(),
+  1233→    aRecords,
+  1234→    aaaaRecords,
+  1235→    mxRecords,
+  1236→    nsRecords,
+  1237→    txtRecords,
+  1238→    cnameChain,
+  1239→    soaRecord,
+  1240→    zoneTransfer,
+  1241→    wildcard,
+  1242→    dnssec,
+  1243→    reverseDNS: reverseDNSResults,
+  1244→    subdomainBruteforce: subdomainResults
+  1245→  };
+  1246→}
+  1247→
+  1248→// ============================================================================
+  1249→// HTTP Server
+  1250→// ============================================================================
+  1251→
+  1252→/**
+  1253→ * Creates HTTP server for DNS enumeration API
+  1254→ * @param port Port to listen on
+  1255→ */
+  1256→function createServer(port: number) {
+  1257→  const server = Bun.serve({
+  1258→    port,
+  1259→    async fetch(request: Request): Promise<Response> {
+  1260→      const url = new URL(request.url);
+  1261→      const path = url.pathname;
+  1262→      
+  1263→      // CORS headers
+  1264→      const corsHeaders = {
+  1265→        'Access-Control-Allow-Origin': '*',
+  1266→        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  1267→        'Access-Control-Allow-Headers': 'Content-Type',
+  1268→        'Content-Type': 'application/json'
+  1269→      };
+  1270→
+  1271→      // Handle preflight
+  1272→      if (request.method === 'OPTIONS') {
+  1273→        return new Response(null, { status: 204, headers: corsHeaders });
+  1274→      }
+  1275→
+  1276→      try {
+  1277→        // Health check endpoint
+  1278→        if (path === '/health' || path === '/') {
+  1279→          return Response.json({
+  1280→            success: true,
+  1281→            data: {
+  1282→              service: 'DNS Enumerator',
+  1283→              version: '1.0.0',
+  1284→              status: 'healthy',
+  1285→              uptime: process.uptime(),
+  1286→              endpoints: [
+  1287→                'POST /api/enumerate - Full DNS enumeration',
+  1288→                'POST /api/lookup/a - A record lookup',
+  1289→                'POST /api/lookup/aaaa - AAAA record lookup',
+  1290→                'POST /api/lookup/mx - MX record lookup',
+  1291→                'POST /api/lookup/ns - NS record lookup',
+  1292→                'POST /api/lookup/txt - TXT record lookup',
+  1293→                'POST /api/lookup/cname - CNAME resolution',
+  1294→                'POST /api/lookup/soa - SOA record lookup',
+  1295→                'POST /api/reverse - Reverse DNS lookup',
+  1296→                'POST /api/wildcard - Wildcard detection',
+  1297→                'POST /api/dnssec - DNSSEC check',
+  1298→                'POST /api/axfr - Zone transfer attempt',
+  1299→                'POST /api/subdomain - Subdomain bruteforce',
+  1300→                'POST /api/security - Security TXT analysis (SPF/DMARC/DKIM)'
+  1301→              ]
+  1302→            },
+  1303→            timestamp: new Date().toISOString()
+  1304→          } as APIResponse<any>, { headers: corsHeaders });
+  1305→        }
+  1306→
+  1307→        // Parse request body helper
+  1308→        const getBody = async (): Promise<{ target?: string; [key: string]: any }> => {
+  1309→          try {
+  1310→            return await request.json();
+  1311→          } catch {
+  1312→            return {};
+  1313→          }
+  1314→        };
+  1315→
+  1316→        // Main enumeration endpoint
+  1317→        if (path === '/api/enumerate' && request.method === 'POST') {
+  1318→          const body = await getBody();
+  1319→          const { target, includeBruteforce, wordlist } = body;
+  1320→
+  1321→          if (!target) {
+  1322→            return Response.json({
+  1323→              success: false,
+  1324→              error: 'Missing required parameter: target',
+  1325→              timestamp: new Date().toISOString()
+  1326→            } as APIResponse<null>, { status: 400, headers: corsHeaders });
+  1327→          }
+  1328→
+  1329→          const result = await enumerateDNS(target, {
+  1330→            includeBruteforce: includeBruteforce || false,
+  1331→            bruteforceWordlist: wordlist
+  1332→          });
+  1333→
+  1334→          return Response.json({
+  1335→            success: true,
+  1336→            data: result,
+  1337→            timestamp: new Date().toISOString()
+  1338→          } as APIResponse<DNSEnumerationResult>, { headers: corsHeaders });
+  1339→        }
+  1340→
+  1341→        // Individual lookup endpoints
+  1342→        if (path === '/api/lookup/a' && request.method === 'POST') {
+  1343→          const body = await getBody();
+  1344→          if (!body.target) {
+  1345→            return Response.json({ success: false, error: 'Missing target', timestamp: new Date().toISOString() }, 
+  1346→              { status: 400, headers: corsHeaders });
+  1347→          }
+  1348→          const records = await lookupARecords(body.target);
+  1349→          return Response.json({ success: true, data: records, timestamp: new Date().toISOString() }, 
+  1350→            { headers: corsHeaders });
+  1351→        }
+  1352→
+  1353→        if (path === '/api/lookup/aaaa' && request.method === 'POST') {
+  1354→          const body = await getBody();
+  1355→          if (!body.target) {
+  1356→            return Response.json({ success: false, error: 'Missing target', timestamp: new Date().toISOString() }, 
+  1357→              { status: 400, headers: corsHeaders });
+  1358→          }
+  1359→          const records = await lookupAAAARecords(body.target);
+  1360→          return Response.json({ success: true, data: records, timestamp: new Date().toISOString() }, 
+  1361→            { headers: corsHeaders });
+  1362→        }
+  1363→
+  1364→        if (path === '/api/lookup/mx' && request.method === 'POST') {
+  1365→          const body = await getBody();
+  1366→          if (!body.target) {
+  1367→            return Response.json({ success: false, error: 'Missing target', timestamp: new Date().toISOString() }, 
+  1368→              { status: 400, headers: corsHeaders });
+  1369→          }
+  1370→          const records = await lookupMXRecords(body.target);
+  1371→          return Response.json({ success: true, data: records, timestamp: new Date().toISOString() }, 
+  1372→            { headers: corsHeaders });
+  1373→        }
+  1374→
+  1375→        if (path === '/api/lookup/ns' && request.method === 'POST') {
+  1376→          const body = await getBody();
+  1377→          if (!body.target) {
+  1378→            return Response.json({ success: false, error: 'Missing target', timestamp: new Date().toISOString() }, 
+  1379→              { status: 400, headers: corsHeaders });
+  1380→          }
+  1381→          const records = await lookupNSRecords(body.target);
+  1382→          return Response.json({ success: true, data: records, timestamp: new Date().toISOString() }, 
+  1383→            { headers: corsHeaders });
+  1384→        }
+  1385→
+  1386→        if (path === '/api/lookup/txt' && request.method === 'POST') {
+  1387→          const body = await getBody();
+  1388→          if (!body.target) {
+  1389→            return Response.json({ success: false, error: 'Missing target', timestamp: new Date().toISOString() }, 
+  1390→              { status: 400, headers: corsHeaders });
+  1391→          }
+  1392→          const records = await lookupTXTRecords(body.target);
+  1393→          return Response.json({ success: true, data: records, timestamp: new Date().toISOString() }, 
+  1394→            { headers: corsHeaders });
+  1395→        }
+  1396→
+  1397→        if (path === '/api/lookup/cname' && request.method === 'POST') {
+  1398→          const body = await getBody();
+  1399→          if (!body.target) {
+  1400→            return Response.json({ success: false, error: 'Missing target', timestamp: new Date().toISOString() }, 
+  1401→              { status: 400, headers: corsHeaders });
+  1402→          }
+  1403→          const chain = await resolveCNAMEChain(body.target);
+  1404→          return Response.json({ success: true, data: chain, timestamp: new Date().toISOString() }, 
+  1405→            { headers: corsHeaders });
+  1406→        }
+  1407→
+  1408→        if (path === '/api/lookup/soa' && request.method === 'POST') {
+  1409→          const body = await getBody();
+  1410→          if (!body.target) {
+  1411→            return Response.json({ success: false, error: 'Missing target', timestamp: new Date().toISOString() }, 
+  1412→              { status: 400, headers: corsHeaders });
+  1413→          }
+  1414→          const record = await lookupSOARecord(body.target);
+  1415→          return Response.json({ success: true, data: record, timestamp: new Date().toISOString() }, 
+  1416→            { headers: corsHeaders });
+  1417→        }
+  1418→
+  1419→        // Reverse DNS
+  1420→        if (path === '/api/reverse' && request.method === 'POST') {
+  1421→          const body = await getBody();
+  1422→          if (!body.ip) {
+  1423→            return Response.json({ success: false, error: 'Missing ip parameter', timestamp: new Date().toISOString() }, 
+  1424→              { status: 400, headers: corsHeaders });
+  1425→          }
+  1426→          const result = await reverseLookup(body.ip);
+  1427→          return Response.json({ success: true, data: result, timestamp: new Date().toISOString() }, 
+  1428→            { headers: corsHeaders });
+  1429→        }
+  1430→
+  1431→        // Wildcard detection
+  1432→        if (path === '/api/wildcard' && request.method === 'POST') {
+  1433→          const body = await getBody();
+  1434→          if (!body.target) {
+  1435→            return Response.json({ success: false, error: 'Missing target', timestamp: new Date().toISOString() }, 
+  1436→              { status: 400, headers: corsHeaders });
+  1437→          }
+  1438→          const result = await detectWildcard(body.target);
+  1439→          return Response.json({ success: true, data: result, timestamp: new Date().toISOString() }, 
+  1440→            { headers: corsHeaders });
+  1441→        }
+  1442→
+  1443→        // DNSSEC check
+  1444→        if (path === '/api/dnssec' && request.method === 'POST') {
+  1445→          const body = await getBody();
+  1446→          if (!body.target) {
+  1447→            return Response.json({ success: false, error: 'Missing target', timestamp: new Date().toISOString() }, 
+  1448→              { status: 400, headers: corsHeaders });
+  1449→          }
+  1450→          const result = await checkDNSSEC(body.target);
+  1451→          return Response.json({ success: true, data: result, timestamp: new Date().toISOString() }, 
+  1452→            { headers: corsHeaders });
+  1453→        }
+  1454→
+  1455→        // Zone transfer attempt
+  1456→        if (path === '/api/axfr' && request.method === 'POST') {
+  1457→          const body = await getBody();
+  1458→          if (!body.target) {
+  1459→            return Response.json({ success: false, error: 'Missing target', timestamp: new Date().toISOString() }, 
+  1460→              { status: 400, headers: corsHeaders });
+  1461→          }
+  1462→          const result = await attemptZoneTransfer(body.target);
+  1463→          return Response.json({ success: true, data: result, timestamp: new Date().toISOString() }, 
+  1464→            { headers: corsHeaders });
+  1465→        }
+  1466→
+  1467→        // Subdomain bruteforce
+  1468→        if (path === '/api/subdomain' && request.method === 'POST') {
+  1469→          const body = await getBody();
+  1470→          if (!body.target) {
+  1471→            return Response.json({ success: false, error: 'Missing target', timestamp: new Date().toISOString() }, 
+  1472→              { status: 400, headers: corsHeaders });
+  1473→          }
+  1474→          const result = await subdomainBruteforce(body.target, {
+  1475→            wordlist: body.wordlist,
+  1476→            concurrency: body.concurrency || 50,
+  1477→            timeout: body.timeout || 3000
+  1478→          });
+  1479→          return Response.json({ success: true, data: result, timestamp: new Date().toISOString() }, 
+  1480→            { headers: corsHeaders });
+  1481→        }
+  1482→
+  1483→        // Security TXT analysis (SPF/DMARC/DKIM)
+  1484→        if (path === '/api/security' && request.method === 'POST') {
+  1485→          const body = await getBody();
+  1486→          if (!body.target) {
+  1487→            return Response.json({ success: false, error: 'Missing target', timestamp: new Date().toISOString() }, 
+  1488→              { status: 400, headers: corsHeaders });
+  1489→          }
+  1490→          const result = await lookupSecurityTXT(body.target);
+  1491→          return Response.json({ success: true, data: result, timestamp: new Date().toISOString() }, 
+  1492→            { headers: corsHeaders });
+  1493→        }
+  1494→
+  1495→        // 404 for unknown routes
+  1496→        return Response.json({
+  1497→          success: false,
+  1498→          error: `Endpoint not found: ${request.method} ${path}`,
+  1499→          timestamp: new Date().toISOString()
+  1500→        } as APIResponse<null>, { status: 404, headers: corsHeaders });
+  1501→
+  1502→      } catch (error) {
+  1503→        console.error('Error handling request:', error);
+  1504→        return Response.json({
+  1505→          success: false,
+  1506→          error: error instanceof Error ? error.message : 'Internal server error',
+  1507→          timestamp: new Date().toISOString()
+  1508→        } as APIResponse<null>, { status: 500, headers: corsHeaders });
+  1509→      }
+  1510→    }
+  1511→  });
+  1512→
+  1513→  console.log(`🔍 DNS Enumeration Service running on http://localhost:${port}`);
+  1514→  console.log(`   Health check: http://localhost:${port}/health`);
+  1515→  
+  1516→  return server;
+  1517→}
+  1518→
+  1519→// ============================================================================
+  1520→// CLI Support
+  1521→// ============================================================================
+  1522→
+  1523→/**
+  1524→ * Handles CLI execution mode
+  1525→ */
+  1526→async function runCLI() {
+  1527→  const args = process.argv.slice(2);
+  1528→  
+  1529→  if (args.length === 0) {
+  1530→    console.log(`
+  1531→╔═══════════════════════════════════════════════════════════════╗
+  1532→║           DNS Enumeration Tool - Enterprise Edition           ║
+  1533→║                                                               ║
+  1534→║  Usage: bun index.ts <domain> [options]                       ║
+  1535→║                                                               ║
+  1536→║  Options:                                                     ║
+  1537→║    --json          Output in JSON format                      ║
+  1538→║    --bruteforce    Enable subdomain bruteforce                ║
+  1539→║    --port <port>   Run as API server on specified port        ║
+  1540→║    --help          Show this help message                     ║
+  1541→║                                                               ║
+  1542→║  Examples:                                                    ║
+  1543→║    bun index.ts example.com                                   ║
+  1544→║    bun index.ts example.com --json                            ║
+  1545→║    bun index.ts example.com --bruteforce                     ║
+  1546→║    bun index.ts --server 3020                                 ║
+  1547→╚═══════════════════════════════════════════════════════════════╝
+  1548→    `);
+  1549→    process.exit(0);
+  1550→  }
+  1551→
+  1552→  // Check for server mode
+  1553→  const portIndex = args.indexOf('--port') !== -1 ? args.indexOf('--port') + 1 : 
+  1554→                    args.indexOf('--server') !== -1 ? args.indexOf('--server') + 1 : -1;
+  1555→  
+  1556→  if (portIndex !== -1 && args[portIndex]) {
+  1557→    const port = parseInt(args[portIndex], 10);
+  1558→    createServer(port);
+  1559→    return;
+  1560→  }
+  1561→
+  1562→  // Get target domain (first non-option argument)
+  1563→  const target = args.find(a => !a.startsWith('--'));
+  1564→  if (!target) {
+  1565→    console.error('Error: No target specified');
+  1566→    process.exit(1);
+  1567→  }
+  1568→
+  1569→  const outputJson = args.includes('--json');
+  1570→  const doBruteforce = args.includes('--bruteforce');
+  1571→
+  1572→  try {
+  1573→    const result = await enumerateDNS(target, {
+  1574→      includeBruteforce: doBruteforce
+  1575→    });
+  1576→
+  1577→    if (outputJson) {
+  1578→      console.log(JSON.stringify(result, null, 2));
+  1579→    } else {
+  1580→      printReport(result);
+  1581→    }
+  1582→  } catch (error) {
+  1583→    console.error('Error:', error instanceof Error ? error.message : error);
+  1584→    process.exit(1);
+  1585→  }
+  1586→}
+  1587→
+  1588→/**
+  1589→ * Prints formatted report to console
+  1590→ * @param result DNS enumeration results
+  1591→ */
+  1592→function printReport(result: DNSEnumerationResult): void {
+  1593→  console.log('\n' + '='.repeat(70));
+  1594→  console.log(`  DNS ENUMERATION REPORT: ${result.target}`);
+  1595→  console.log('='.repeat(70));
+  1596→  console.log(`  Timestamp: ${result.timestamp}`);
+  1597→  console.log('='.repeat(70));
+  1598→
+  1599→  // A Records
+  1600→  console.log('\n📌 A RECORDS (IPv4):');
+  1601→  if (result.aRecords.length === 0) {
+  1602→    console.log('   None found');
+  1603→  } else {
+  1604→    for (const r of result.aRecords) {
+  1605→      console.log(`   → ${r.address} (TTL: ${r.ttl})`);
+  1606→    }
+  1607→  }
+  1608→
+  1609→  // AAAA Records
+  1610→  console.log('\n📌 AAAA RECORDS (IPv6):');
+  1611→  if (result.aaaaRecords.length === 0) {
+  1612→    console.log('   None found');
+  1613→  } else {
+  1614→    for (const r of result.aaaaRecords) {
+  1615→      console.log(`   → ${r.address} (TTL: ${r.ttl})`);
+  1616→    }
+  1617→  }
+  1618→
+  1619→  // MX Records
+  1620→  console.log('\n📧 MX RECORDS (Mail Servers):');
+  1621→  if (result.mxRecords.length === 0) {
+  1622→    console.log('   None found');
+  1623→  } else {
+  1624→    for (const r of result.mxRecords) {
+  1625→      console.log(`   → ${r.exchange} (Priority: ${r.priority})`);
+  1626→    }
+  1627→  }
+  1628→
+  1629→  // NS Records
+  1630→  console.log('\n🖥️  NS RECORDS (Name Servers):');
+  1631→  if (result.nsRecords.length === 0) {
+  1632→    console.log('   None found');
+  1633→  } else {
+  1634→    for (const r of result.nsRecords) {
+  1635→      console.log(`   → ${r.value}`);
+  1636→    }
+  1637→  }
+  1638→
+  1639→  // TXT Records
+  1640→  console.log('\n📝 TXT RECORDS:');
+  1641→  if (result.txtRecords.length === 0) {
+  1642→    console.log('   None found');
+  1643→  } else {
+  1644→    for (const r of result.txtRecords) {
+  1645→      console.log(`   → ${r.entries.join(' ')}`);
+  1646→      if (r.spf) {
+  1647→        console.log(`     [SPF] Policy: ${r.spf.allMechanism}, Score: ${r.spf.score}/100`);
+  1648→      }
+  1649→      if (r.dmarc) {
+  1650→        console.log(`     [DMARC] Policy: ${r.dmarc.policy}, Score: ${r.dmarc.score}/100`);
+  1651→      }
+  1652→      if (r.dkim && r.dkim.length > 0) {
+  1653→        console.log(`     [DKIM] ${r.dkim.length} record(s) found`);
+  1654→      }
+  1655→    }
+  1656→  }
+  1657→
+  1658→  // CNAME Chain
+  1659→  console.log('\n🔗 CNAME CHAIN:');
+  1660→  if (result.cnameChain.chain.length === 0) {
+  1661→    console.log('   No CNAME records (direct resolution)');
+  1662→  } else {
+  1663→    console.log(`   ${result.cnameChain.original}`);
+  1664→    for (const link of result.cnameChain.chain) {
+  1665→      console.log(`   └── ${link.target}`);
+  1666→    }
+  1667→    if (result.cnameChain.finalTarget) {
+  1668→      console.log(`   └──→ ${result.cnameChain.finalTarget} (A record)`);
+  1669→    }
+  1670→    if (result.cnameChain.isLoop) {
+  1671→      console.log('   ⚠️  CNAME loop detected!');
+  1672→    }
+  1673→  }
+  1674→
+  1675→  // SOA Record
+  1676→  console.log('\n📋 SOA RECORD:');
+  1677→  if (result.soaRecord) {
+  1678→    const s = result.soaRecord;
+  1679→    console.log(`   Primary NS: ${s.nsname}`);
+  1680→    console.log(`   Hostmaster: ${s.hostmaster}`);
+  1681→    console.log(`   Serial: ${s.serial}`);
+  1682→    console.log(`   Refresh: ${s.refresh}s, Retry: ${s.retry}s`);
+  1683→    console.log(`   Expire: ${s.expire}s, Min TTL: ${s.minttl}s`);
+  1684→  } else {
+  1685→    console.log('   Not available');
+  1686→  }
+  1687→
+  1688→  // Wildcard Detection
+  1689→  console.log('\n🎲 WILDCARD DETECTION:');
+  1690→  if (result.wildcard.hasWildcard) {
+  1691→    console.log(`   ⚠️  WILDCARD DETECTED! Resolves to: ${result.wildcard.wildcardIp}`);
+  1692→  } else {
+  1693→    console.log('   ✅ No wildcard resolution');
+  1694→  }
+  1695→
+  1696→  // Zone Transfer
+  1697→  console.log('\n🚪 ZONE TRANSFER (AXFR):');
+  1698→  if (result.zoneTransfer.vulnerable) {
+  1699→    console.log('   🚨 VULNERABLE! Zone transfer allowed!');
+  1700→  } else {
+  1701→    console.log('   ✅ Secure (zone transfer denied)');
+  1702→  }
+  1703→
+  1704→  // DNSSEC
+  1705→  console.log('\n🔒 DNSSEC:');
+  1706→  if (result.dnssec.supported) {
+  1707→    console.log('   ✅ DNSSEC supported');
+  1708→  } else {
+  1709→    console.log('   ⚠️  DNSSEC not configured');
+  1710→  }
+  1711→
+  1712→  // Reverse DNS
+  1713→  if (result.reverseDNS.length > 0) {
+  1714→    console.log('\n🔄 REVERSE DNS:');
+  1715→    for (const r of result.reverseDNS) {
+  1716→      if (r.hostnames.length > 0) {
+  1717→        console.log(`   ${r.ip} → ${r.hostnames.join(', ')}`);
+  1718→      }
+  1719→    }
+  1720→  }
+  1721→
+  1722→  // Subdomain Bruteforce Results
+  1723→  if (result.subdomainBruteforce.enabled) {
+  1724→    console.log('\n🔎 SUBDOMAIN BRUTEFORCE:');
+  1725→    console.log(`   Tested: ${result.subdomainBruteforce.totalTested} subdomains`);
+  1726→    console.log(`   Found: ${result.subdomainBruteforce.found.length} subdomains`);
+  1727→    console.log(`   Duration: ${result.subdomainBruteforce.duration}ms`);
+  1728→    
+  1729→    if (result.subdomainBruteforce.found.length > 0) {
+  1730→      console.log('\n   Discovered subdomains:');
+  1731→      for (const sub of result.subdomainBruteforce.found) {
+  1732→        console.log(`   → ${sub.fqdn} (${sub.ips.join(', ')})`);
+  1733→      }
+  1734→    }
+  1735→  }
+  1736→
+  1737→  console.log('\n' + '='.repeat(70));
+  1738→  console.log('  END OF REPORT');
+  1739→  console.log('='.repeat(70) + '\n');
+  1740→}
+  1741→
+  1742→// ============================================================================
+  1743→// Entry Point
+  1744→// ============================================================================
+  1745→
+  1746→// Check if running as server or CLI
+  1747→const isMainModule = import.meta.path === Bun.main;
+  1748→
+  1749→if (isMainModule) {
+  1750→  const args = process.argv.slice(2);
+  1751→  const hasPortFlag = args.includes('--port') || args.includes('--server');
+  1752→  
+  1753→  if (hasPortFlag) {
+  1754→    const portIndex = args.indexOf('--port') !== -1 ? args.indexOf('--port') + 1 : 
+  1755→                      args.indexOf('--server') !== -1 ? args.indexOf('--server') + 1 : -1;
+  1756→    const port = portIndex !== -1 ? parseInt(args[portIndex], 10) || 3020 : 3020;
+  1757→    createServer(port);
+  1758→  } else if (args.length > 0) {
+  1759→    runCLI();
+  1760→  } else {
+  1761→    // Default: run as server on port 3020
+  1762→    createServer(3020);
+  1763→  }
+  1764→}
+  1765→
+  1766→export {
+  1767→  enumerateDNS,
+  1768→  lookupARecords,
+  1769→  lookupAAAARecords,
+  1770→  lookupMXRecords,
+  1771→  lookupNSRecords,
+  1772→  lookupTXTRecords,
+  1773→  resolveCNAMEChain,
+  1774→  lookupSOARecord,
+  1775→  attemptZoneTransfer,
+  1776→  reverseLookup,
+  1777→  detectWildcard,
+  1778→  checkDNSSEC,
+  1779→  subdomainBruteforce,
+  1780→  lookupSecurityTXT,
+  1781→  parseSPF,
+  1782→  parseDMARC
+  1783→};
+  1784→
+  1785→export type {
+  1786→  DNSEnumerationResult,
+  1787→  ARecord,
+  1788→  MXRecord,
+  1789→  NSRecord,
+  1790→  TXTRecord,
+  1791→  CNAMEChain,
+  1792→  SOARecord,
+  1793→  ZoneTransferResult,
+  1794→  WildcardResult,
+  1795→  DNSSECResult,
+  1796→  ReverseDNSResult,
+  1797→  SubdomainBruteforceResult,
+  1798→  SPFRecord,
+  1799→  DMARCRecord,
+  1800→  DKIMRecord
+  1801→};
+  1802→

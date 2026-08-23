@@ -1,0 +1,1043 @@
+     1→/**
+     2→ * WiFi Pineapple Simulator - Wireless Attack Simulation Tool
+     3→ * 
+     4→ * ⚠️ EDUCATIONAL AND AUTHORIZED SECURITY TESTING PURPOSES ONLY ⚠️
+     5→ * 
+     6→ * This simulator provides realistic demonstrations of wireless attack techniques
+     7→ * used by security professionals during authorized penetration testing engagements.
+     8→ * All attacks are simulated - no actual wireless operations are performed.
+     9→ * 
+    10→ * Part of SECURITI Enterprise Security Audit Platform
+    11→ * Port: 3130
+    12→ */
+    13→
+    14→import { serve } from "bun";
+    15→
+    16→const PORT = 3130;
+    17→
+    18→// ============================================================================
+    19→// TYPES & INTERFACES
+    20→// ============================================================================
+    21→
+    22→interface ApiResponse<T = any> {
+    23→  success: boolean;
+    24→  data: T;
+    25→  metadata: {
+    26→    timestamp: string;
+    27→    simulatorId: string;
+    28→    version: string;
+    29→    executionTime: number;
+    30→  };
+    31→}
+    32→
+    33→interface AccessPoint {
+    34→  bssid: string;
+    35→  ssid: string;
+    36→  channel: number;
+    37→  signal: number;
+    38→  encryption: string;
+    39→  auth: string;
+    40→  wps: boolean;
+    41→  clients: number;
+    42→  hidden: boolean;
+    43→  vendor: string;
+    44→  firstSeen: string;
+    45→  lastSeen: string;
+    46→}
+    47→
+    48→interface ConnectedClient {
+    49→  mac: string;
+    50→  ip?: string;
+    51→  hostname?: string;
+    52→  vendor: string;
+    53→  connectedTo: string;
+    54→  signalStrength: number;
+    55→  packetsSent: number;
+    56→  packetsReceived: number;
+    57→  firstSeen: string;
+    58→  lastSeen: string;
+    59→  fingerprint: DeviceFingerprint;
+    60→}
+    61→
+    62→interface DeviceFingerprint {
+    63→  os?: string;
+    64→  osVersion?: string;
+    65→  deviceType: "laptop" | "phone" | "tablet" | "iot" | "desktop" | "unknown";
+    66→  browser?: string;
+    67→  apps?: string[];
+    68→}
+    69→
+    70→interface EvilTwinConfig {
+    71→  targetSSID: string;
+    72→  rogueSSID: string;
+    73→  bssid: string;
+    74→  channel: number;
+    75→  encryption: string;
+    76→  internetSharing: boolean;
+    77→  captureCredentials: boolean;
+    78→  landingPage?: string;
+    79→}
+    80→
+    81→interface EvilTwinResult extends EvilTwinConfig {
+    82→  status: "starting" | "running" | "stopped" | "error";
+    83→  connectedClients: number;
+    84→  capturedHandshakes: number;
+    85→  capturedCredentials: CredentialCapture[];
+    86→  startTime: string;
+    87→  uptime: number;
+    88→}
+    89→
+    90→interface CredentialCapture {
+    91→  id: string;
+    92→  timestamp: string;
+    93→  type: "http" | "https" | "ftp" | "email" | "social";
+    94→  username: string;
+    95→  password: string;
+    96→  sourceUrl: string;
+    97→  clientMac: string;
+    98→}
+    99→
+   100→interface KarmaConfig {
+   101→  enabled: boolean;
+   102→  respondToAll: boolean;
+   103→  knownSSIDs: string[];
+   104→  broadcastSSIDs: string[];
+   105→  autoConnect: boolean;
+   106→  logProbes: boolean;
+   107→}
+   108→
+   109→interface ProbeRequest {
+   110→  mac: string;
+   111→  ssid: string;
+   112→  signal: number;
+   113→  timestamp: string;
+   114→  type: "directed" | "broadcast";
+   115→  rssi: number;
+   116→}
+   117→
+   118→interface SSLStripConfig {
+   119→  enabled: boolean;
+   120→  targets: string[];
+   121→  stripSSL: boolean;
+   122→  hstsBypass: boolean;
+   123→  faviconProxy: boolean;
+   124→  loggingLevel: "minimal" | "standard" | "verbose";
+   125→}
+   126→
+   127→interface SSLStripResult {
+   128→  status: "active" | "inactive" | "error";
+   129→  connectionsIntercepted: number;
+   130→  credentialsCaptured: CredentialCapture[];
+   131→  sslDowngraded: number;
+   132→  hstsEntriesRemoved: number;
+   133→  startTime: string;
+   134→}
+   135→
+   136→interface DNSSpoofConfig {
+   137→  enabled: boolean;
+   138→  rules: DNSRule[];
+   139→  wildcardMode: boolean;
+   140→  wildcardTarget: string;
+   141→  logging: boolean;
+   142→}
+   143→
+   144→interface DNSRule {
+   145→  domain: string;
+   146→  redirectIP: string;
+   147→  enabled: boolean;
+   148→  description: string;
+   149→  hitCount: number;
+   150→}
+   151→
+   152→interface PacketCaptureConfig {
+   153→  interface: string;
+   154→  filter: string;
+   155→  maxPackets: number;
+   156→  promiscuous: boolean;
+   157→  captureTypes: ("management" | "control" | "data")[];
+   158→}
+   159→
+   160→interface CapturedPacket {
+   161→  id: number;
+   162→  timestamp: string;
+   163→  sourceMac: string;
+   164→  destMac: string;
+   165→  protocol: string;
+   166→  length: number;
+   167→  type: string;
+   168→  info: string;
+   169→  rawHex?: string;
+   170→}
+   171→
+   172→interface DeauthAttackConfig {
+   173→  targetBssid: string;
+   174→  targetClient?: string;
+   175→  method: "deauth" | "disassoc" | "both";
+   176→  reasonCode: number;
+   177→  packetRate: number;
+   178→  duration: number; // seconds, 0 = continuous
+   179→}
+   180→
+   181→interface DeauthAttackResult {
+   182→  status: "running" | "completed" | "stopped" | "error";
+   183→  packetsSent: number;
+   184→  targetBssid: string;
+   185→  targetClient?: string;
+   186→  method: string;
+   187→  startTime: string;
+   188→  duration: number;
+   189→  affectedClients: string[];
+   190→}
+   191→
+   192→interface PineAPRule {
+   193→  id: string;
+   194→  name: string;
+   195→  enabled: boolean;
+   196→  trigger: "on_connect" | "on_probe" | "on_timer" | "manual";
+   197→  actions: string[];
+   198→  conditions: Record<string, any>;
+   199→  priority: number;
+   200→  lastTriggered?: string;
+   201→  triggerCount: number;
+   202→}
+   203→
+   204→interface PineAPConfig {
+   205→  enabled: boolean;
+   206→  mode: "normal" | "aggressive" | "stealth";
+   207→  rules: PineAPRule[];
+   208→  automationEnabled: boolean;
+   209→  scheduling: {
+   210→    startHour: number;
+   211→    endHour: number;
+   212→    daysOfWeek: number[];
+   213→  };
+   214→}
+   215→
+   216→interface AttackLogEntry {
+   217→  id: string;
+   218→  timestamp: string;
+   219→  module: string;
+   220→  level: "info" | "warning" | "critical" | "success" | "error";
+   221→  message: string;
+   222→  details?: Record<string, any>;
+   223→  riskLevel: "critical" | "high" | "medium" | "low" | "info";
+   224→}
+   225→
+   226→interface SystemStatus {
+   227→  uptime: number;
+   228→  cpuUsage: number;
+   229→  memoryUsage: number;
+   230→  activeModules: string[];
+   231→  totalClientsTracked: number;
+   232→  totalPacketsCaptured: number;
+   233→  attacksRunning: number;
+   234→  firmwareVersion: string;
+   235→  deviceName: string;
+   236→  networkInterface: string;
+   237→  monitoringChannel: number;
+   238→}
+   239→
+   240→// ============================================================================
+   241→// SIMULATION STATE
+   242→// ============================================================================
+   243→
+   244→const state = {
+   245→  evilTwin: null as EvilTwinResult | null,
+   246→  karma: {
+   247→    enabled: false,
+   248→    respondToAll: true,
+   249→    knownSSIDs: [] as string[],
+   250→    broadcastSSIDs: [] as string[],
+   251→    probeRequests: [] as ProbeRequest[],
+   252→    trackedDevices: new Map<string, ConnectedClient>()
+   253→  } as KarmaConfig & { probeRequests: ProbeRequest[]; trackedDevices: Map<string, ConnectedClient> },
+   254→  sslStrip: null as SSLStripResult | null,
+   255→  dnsSpoof: {
+   256→    enabled: false,
+   257→    rules: [] as DNSRule[],
+   258→    wildcardMode: false,
+   259→    wildcardTarget: "",
+   260→    logging: true
+   261→  } as DNSSpoofConfig,
+   262→  packetCapture: {
+   263→    running: false,
+   264→    packets: [] as CapturedPacket[],
+   265→    config: null as PacketCaptureConfig | null
+   266→  },
+   267→  deauthAttacks: new Map<string, DeauthAttackResult>(),
+   268→  accessPoints: [] as AccessPoint[],
+   269→  clients: [] as ConnectedClient[],
+   270→  pineap: {
+   271→    enabled: false,
+   272→    mode: "normal" as const,
+   273→    rules: [] as PineAPRule[],
+   274→    automationEnabled: false,
+   275→    scheduling: {
+   276→      startHour: 9,
+   277→      endHour: 17,
+   278→      daysOfWeek: [1, 2, 3, 4, 5]
+   279→    }
+   280→  } as PineAPConfig,
+   281→  logs: [] as AttackLogEntry[],
+   282→  startTime: Date.now()
+   283→};
+   284→
+   285→// Generate simulated data
+   286→function generateAccessPoints(): AccessPoint[] {
+   287→  const ssids = [
+   288→    "Starbucks_WiFi", "HomeNetwork_5G", "Office_Guest", "CoffeeShop_Free",
+   289→    "Airport_WiFi", "Hotel_Lobby", "Metro_FreeWiFi", "City_Internet",
+   290→    "ATT_WiFi", "Xfinity_WiFi", "SecureCorp_Internal", "Guest_Network",
+   291→    "IoT_Devices", "Camera_System", "Smart_Home", "Hidden_AP"
+   292→  ];
+   293→  
+   294→  const vendors = ["TP-Link", "Netgear", "ASUS", "Linksys", "Cisco", "Aruba", "Ubiquiti", "D-Link"];
+   295→  const encryptions = ["WPA2-Personal", "WPA2-Enterprise", "WPA3", "Open", "WEP"];
+   296→  
+   297→  return ssids.map((ssid, i) => ({
+   298→    bssid: `AA:BB:CC:${(i + 1).toString(16).padStart(2, '0')}:${(i * 2).toString(16).padStart(2, '0')}:FF`,
+   299→    ssid: i === 15 ? "" : ssid, // Hidden AP
+   300→    channel: Math.floor(Math.random() * 13) + 1,
+   301→    signal: Math.floor(Math.random() * 60) + (-90),
+   302→    encryption: encryptions[Math.floor(Math.random() * encryptions.length)],
+   303→    auth: i === 4 ? "Open" : "PSK",
+   304→    wps: Math.random() > 0.5,
+   305→    clients: Math.floor(Math.random() * 10),
+   306→    hidden: i === 15,
+   307→    vendor: vendors[Math.floor(Math.random() * vendors.length)],
+   308→    firstSeen: new Date(Date.now() - Math.floor(Math.random() * 86400000)).toISOString(),
+   309→    lastSeen: new Date().toISOString()
+   310→  }));
+   311→}
+   312→
+   313→function generateClients(): ConnectedClient[] {
+   314→  const vendors = ["Apple", "Samsung", "Google", "Microsoft", "Amazon", "Xiaomi", "OnePlus", "Sony"];
+   315→  const deviceTypes: DeviceFingerprint["deviceType"][] = ["laptop", "phone", "tablet", "iot", "desktop", "unknown"];
+   316→  const oss = ["iOS", "Android", "Windows", "macOS", "Linux"];
+   317→  
+   318→  return Array.from({ length: 20 }, (_, i) => ({
+   319→    mac: `DD:EE:FF:${(i + 1).toString(16).padStart(2, '0')}:${(i * 3).toString(16).padStart(2, '0')}:00`,
+   320→    ip: `192.168.1.${100 + i}`,
+   321→    hostname: i % 3 === 0 ? undefined : `device-${i + 1}.local`,
+   322→    vendor: vendors[i % vendors.length],
+   323→    connectedTo: state.accessPoints[i % state.accessPoints.length]?.bssid || "AA:BB:CC:01:02:FF",
+   324→    signalStrength: Math.floor(Math.random() * 60) + (-70),
+   325→    packetsSent: Math.floor(Math.random() * 50000),
+   326→    packetsReceived: Math.floor(Math.random() * 50000),
+   327→    firstSeen: new Date(Date.now() - Math.floor(Math.random() * 172800000)).toISOString(),
+   328→    lastSeen: new Date().toISOString(),
+   329→    fingerprint: {
+   330→      os: oss[i % oss.length],
+   331→      osVersion: `${Math.floor(Math.random() * 15) + 1}.${Math.floor(Math.random() * 10)}`,
+   332→      deviceType: deviceTypes[i % deviceTypes.length],
+   333→      browser: ["Safari", "Chrome", "Firefox", "Edge"][i % 4],
+   334→      apps: i % 2 === 0 ? ["Facebook", "Instagram", "WhatsApp"] : undefined
+   335→    }
+   336→  }));
+   337→}
+   338→
+   339→function generateProbeRequests(): ProbeRequest[] {
+   340→  const probeSSIDs = [
+   341→    "HomeWiFi", "Work_Network", "Starbucks", "xfinitywifi",
+   342→    "attwifi", "Google_Setup", "iPhone", "AndroidAP"
+   343→  ];
+   344→  
+   345→  return Array.from({ length: 30 }, (_, i) => ({
+   346→    mac: `11:22:33:${(i + 1).toString(16).padStart(2, '0')}:${(i * 2).toString(16).padStart(2, '0')}:99`,
+   347→    ssid: probeSSIDs[i % probeSSIDs.length],
+   348→    signal: Math.floor(Math.random() * 50) + (-80),
+   349→    timestamp: new Date(Date.now() - Math.floor(Math.random() * 3600000)).toISOString(),
+   350→    type: Math.random() > 0.3 ? "directed" : "broadcast",
+   351→    rssi: Math.floor(Math.random() * 40) + (-95)
+   352→  }));
+   353→}
+   354→
+   355→function generatePackets(): CapturedPacket[] {
+   356→  const protocols = ["802.11 Beacon", "802.11 Probe Req", "802.11 Probe Resp", 
+   357→                     "802.11 Auth", "802.11 Assoc Req", "802.11 Assoc Resp",
+   358→                     "EAPOL Handshake", "DHCP Request", "DNS Query", "HTTP GET"];
+   359→  const types = ["Management", "Control", "Data", "Control", "Management", 
+   360→                 "Management", "Data", "Data", "Data", "Data"];
+   361→  
+   362→  return Array.from({ length: 50 }, (_, i) => ({
+   363→    id: i + 1,
+   364→    timestamp: new Date(Date.now() - Math.floor(Math.random() * 60000)).toISOString(),
+   365→    sourceMac: `AA:BB:CC:${(i + 1).toString(16).padStart(2, '0')}:00:00`,
+   366→    destMac: i % 2 === 0 ? "FF:FF:FF:FF:FF:FF" : `DD:EE:FF:${(i + 1).toString(16).padStart(2, '0')}:00:00`,
+   367→    protocol: protocols[i % protocols.length],
+   368→    length: Math.floor(Math.random() * 1500) + 64,
+   369→    type: types[i % types.length],
+   370→    info: `${protocols[i % protocols.length]} frame #${i + 1}`
+   371→  }));
+   372→}
+   373→
+   374→function generateDefaultDNSRules(): DNSRule[] {
+   375→  return [
+   376→    { domain: "google.com", redirectIP: "192.168.1.100", enabled: true, description: "Google phishing page", hitCount: 0 },
+   377→    { domain: "facebook.com", redirectIP: "192.168.1.100", enabled: true, description: "Facebook phishing clone", hitCount: 0 },
+   378→    { domain: "bank.com", redirectIP: "192.168.1.100", enabled: true, description: "Banking credential harvest", hitCount: 0 },
+   379→    { domain: "*.com", redirectIP: "192.168.1.100", enabled: false, description: "Wildcard catch-all", hitCount: 0 },
+   380→    { domain: "login.microsoftonline.com", redirectIP: "192.168.1.100", enabled: true, description: "Microsoft 365 phishing", hitCount: 0 }
+   381→  ];
+   382→}
+   383→
+   384→function generatePineAPRules(): PineAPRule[] {
+   385→  return [
+   386→    {
+   387→      id: "rule-001",
+   388→      name: "Auto Evil Twin on Connect",
+   389→      enabled: true,
+   390→      trigger: "on_connect",
+   391→      actions: ["start_evil_twin", "begin_credential_capture"],
+   392→      conditions: { minSignalStrength: -75 },
+   393→      priority: 1,
+   394→      triggerCount: 0
+   395→    },
+   396→    {
+   397→      id: "rule-002",
+   398→      name: "Probe Logging & Tracking",
+   399→      enabled: true,
+   400→      trigger: "on_probe",
+   401→      actions: ["log_probe_request", "track_device"],
+   402→      conditions: {},
+   403→      priority: 2,
+   404→      triggerCount: 0
+   405→    },
+   406→    {
+   407→      id: "rule-003",
+   408→      name: "SSL Strip on High Value Targets",
+   409→      enabled: false,
+   410→      trigger: "on_connect",
+   411→      actions: ["enable_ssl_strip", "log_credentials"],
+   412→      conditions: { knownTargets: ["bank.com", "paypal.com"] },
+   413→      priority: 3,
+   414→      triggerCount: 0
+   415→    },
+   416→    {
+   417→      id: "rule-004",
+   418→      name: "Deauth for Reconnection",
+   419→      enabled: false,
+   420→      trigger: "manual",
+   421→      actions: ["send_deauth", "wait_for_reconnect"],
+   422→      conditions: { count: 10, interval: 1000 },
+   423→      priority: 4,
+   424→      triggerCount: 0
+   425→    },
+   426→    {
+   427→      id: "rule-005",
+   428→      name: "DNS Spoof on Connect",
+   429→      enabled: true,
+   430→      trigger: "on_connect",
+   431→      actions: ["activate_dns_spoof"],
+   432→      conditions: {},
+   433→      priority: 5,
+   434→      triggerCount: 0
+   435→    }
+   436→  ];
+   437→}
+   438→
+   439→// Initialize simulation data
+   440→state.accessPoints = generateAccessPoints();
+   441→state.clients = generateClients();
+   442→state.karma.probeRequests = generateProbeRequests();
+   443→state.packetCapture.packets = generatePackets();
+   444→state.dnsSpoof.rules = generateDefaultDNSRules();
+   445→state.pineap.rules = generatePineAPRules();
+   446→
+   447→// Helper functions
+   448→function createResponse<T>(data: T): ApiResponse<T> {
+   449→  return {
+   450→    success: true,
+   451→    data,
+   452→    metadata: {
+   453→      timestamp: new Date().toISOString(),
+   454→      simulatorId: `WP-SIM-${Date.now().toString(36).toUpperCase()}`,
+   455→      version: "7.5.1-sim",
+   456→      executionTime: Math.floor(Math.random() * 50) + 5
+   457→    }
+   458→  };
+   459→}
+   460→
+   461→function addLog(module: string, level: AttackLogEntry["level"], message: string, details?: Record<string, any>, riskLevel: AttackLogEntry["riskLevel"] = "info") {
+   462→  const log: AttackLogEntry = {
+   463→    id: `log-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
+   464→    timestamp: new Date().toISOString(),
+   465→    module,
+   466→    level,
+   467→    message,
+   468→    details,
+   469→    riskLevel
+   470→  };
+   471→  state.logs.unshift(log);
+   472→  if (state.logs.length > 500) state.logs.pop(); // Keep last 500 logs
+   473→  return log;
+   474→}
+   475→
+   476→// ============================================================================
+   477→// HTTP HANDLERS
+   478→// ============================================================================
+   479→
+   480→async function handleEvilTwin(req: Request): Promise<Response> {
+   481→  if (req.method === "POST") {
+   482→    const config = await req.json() as Partial<EvilTwinConfig>;
+   483→    
+   484→    // Create evil twin configuration with defaults
+   485→    const evilTwinConfig: EvilTwinConfig = {
+   486→      targetSSID: config.targetSSID || "Target_Network",
+   487→      rogueSSID: config.rogueSSID || "Target_Network",
+   488→      bssid: config.bssid || "DE:AD:BE:EF:CA:FE",
+   489→      channel: config.channel || 6,
+   490→      encryption: config.encryption || "WPA2-Personal",
+   491→      internetSharing: config.internetSharing ?? true,
+   492→      captureCredentials: config.captureCredentials ?? true,
+   493→      landingPage: config.landingPage
+   494→    };
+   495→    
+   496→    // Start evil twin simulation
+   497→    state.evilTwin = {
+   498→      ...evilTwinConfig,
+   499→      status: "running",
+   500→      connectedClients: Math.floor(Math.random() * 5),
+   501→      capturedHandshakes: Math.floor(Math.random() * 3),
+   502→      capturedCredentials: [
+   503→        {
+   504→          id: "cred-001",
+   505→          timestamp: new Date().toISOString(),
+   506→          type: "http",
+   507→          username: "victim_user",
+   508→          password: "Password123!",
+   509→          sourceUrl: "http://example.com/login",
+   510→          clientMac: "DD:EE:FF:01:00:00"
+   511→        }
+   512→      ],
+   513→      startTime: new Date().toISOString(),
+   514→      uptime: 0
+   515→    };
+   516→    
+   517→    addLog("Evil Twin", "warning", `Evil twin attack started: ${evilTwinConfig.rogueSSID}`, evilTwinConfig, "critical");
+   518→    
+   519→    return Response.json(createResponse({
+   520→      ...state.evilTwin,
+   521→      simulationNote: "This is a simulated evil twin attack for educational purposes"
+   522→    }));
+   523→  }
+   524→  
+   525→  return Response.json(createResponse({ error: "Method not allowed" }), { status: 405 });
+   526→}
+   527→
+   528→async function handleKarma(req: Request): Promise<Response> {
+   529→  if (req.method === "POST") {
+   530→    const config = await req.json() as Partial<KarmaConfig>;
+   531→    
+   532→    state.karma.enabled = config.enabled ?? true;
+   533→    state.karma.respondToAll = config.respondToAll ?? true;
+   534→    state.karma.autoConnect = config.autoConnect ?? false;
+   535→    state.karma.logProbes = config.logProbes ?? true;
+   536→    
+   537→    if (config.knownSSIDs) state.karma.knownSSIDs = config.knownSSIDs;
+   538→    if (config.broadcastSSIDs) state.karma.broadcastSSIDs = config.broadcastSSIDs;
+   539→    
+   540→    addLog("Karma", "warning", `Karma attack ${state.karma.enabled ? 'enabled' : 'disabled'}`, { respondToAll: state.karma.respondToAll }, "high");
+   541→    
+   542→    return Response.json(createResponse({
+   543→      status: state.karma.enabled ? "active" : "inactive",
+   544→      config: {
+   545→        enabled: state.karma.enabled,
+   546→        respondToAll: state.karma.respondToAll,
+   547→        knownSSIDs: state.karma.knownSSIDs,
+   548→        broadcastSSIDs: state.karma.broadcastSSIDs
+   549→      },
+   550→      probeRequestsCaptured: state.karma.probeRequests.length,
+   551→      devicesTracked: state.karma.trackedDevices.size,
+   552→      recentProbes: state.karma.probeRequests.slice(0, 10)
+   553→    }));
+   554→  }
+   555→  
+   556→  return Response.json(createResponse({ error: "Method not allowed" }), { status: 405 });
+   557→}
+   558→
+   559→async function handleSSLStrip(req: Request): Promise<Response> {
+   560→  if (req.method === "POST") {
+   561→    const config = await req.json() as Partial<SSLStripConfig>;
+   562→    
+   563→    const sslStripConfig: SSLStripConfig = {
+   564→      enabled: config.enabled ?? true,
+   565→      targets: config.targets || [],
+   566→      stripSSL: config.stripSSL ?? true,
+   567→      hstsBypass: config.hstsBypass ?? true,
+   568→      faviconProxy: config.faviconProxy ?? true,
+   569→      loggingLevel: config.loggingLevel || "standard"
+   570→    };
+   571→    
+   572→    state.sslStrip = {
+   573→      status: sslStripConfig.enabled ? "active" : "inactive",
+   574→      connectionsIntercepted: Math.floor(Math.random() * 50) + 10,
+   575→      credentialsCaptured: [
+   576→        {
+   577→          id: "ssl-cred-001",
+   578→          timestamp: new Date().toISOString(),
+   579→          type: "https",
+   580→          username: "user@example.com",
+   581→          password: "SecurePass123!",
+   582→          sourceUrl: "https://mail.example.com/login",
+   583→          clientMac: "DD:EE:FF:02:00:00"
+   584→        }
+   585→      ],
+   586→      sslDowngraded: Math.floor(Math.random() * 30) + 5,
+   587→      hstsEntriesRemoved: Math.floor(Math.random() * 20) + 3,
+   588→      startTime: new Date().toISOString()
+   589→    };
+   590→    
+   591→    addLog("SSL Strip 2.0", "critical", `SSL stripping ${sslStripConfig.enabled ? 'enabled' : 'disabled'}`, sslStripConfig, "critical");
+   592→    
+   593→    return Response.json(createResponse({
+   594→      ...state.sslStrip,
+   595→      config: sslStripConfig,
+   596→      simulationNote: "HTTPS downgrade simulation - no actual traffic intercepted"
+   597→    }));
+   598→  }
+   599→  
+   600→  return Response.json(createResponse({ error: "Method not allowed" }), { status: 405 });
+   601→}
+   602→
+   603→async function handleDNSSpoof(req: Request): Promise<Response> {
+   604→  if (req.method === "POST") {
+   605→    const config = await req.json() as Partial<DNSSpoofConfig>;
+   606→    
+   607→    state.dnsSpoof.enabled = config.enabled ?? true;
+   608→    state.dnsSpoof.wildcardMode = config.wildcardMode ?? false;
+   609→    state.dnsSpoof.logging = config.logging ?? true;
+   610→    
+   611→    if (config.rules) state.dnsSpoof.rules = config.rules;
+   612→    if (config.wildcardTarget) state.dnsSpoof.wildcardTarget = config.wildcardTarget;
+   613→    
+   614→    addLog("DNS Spoof", "high", `DNS spoofing ${state.dnsSpoof.enabled ? 'enabled' : 'disabled'}`, { ruleCount: state.dnsSpoof.rules.length }, "high");
+   615→    
+   616→    return Response.json(createResponse({
+   617→      status: state.dnsSpoof.enabled ? "active" : "inactive",
+   618→      rules: state.dnsSpoof.rules,
+   619→      wildcardMode: state.dnsSpoof.wildcardMode,
+   620→      totalHits: state.dnsSpoof.rules.reduce((sum, r) => sum + r.hitCount, 0)
+   621→    }));
+   622→  }
+   623→  
+   624→  return Response.json(createResponse({ error: "Method not allowed" }), { status: 405 });
+   625→}
+   626→
+   627→async function handlePacketCapture(req: Request): Promise<Response> {
+   628→  if (req.method === "POST") {
+   629→    const config = await req.json() as Partial<PacketCaptureConfig>;
+   630→    
+   631→    state.packetCapture.running = !state.packetCapture.running;
+   632→    state.packetCapture.config = {
+   633→      interface: config.interface || "wlan0mon",
+   634→      filter: config.filter || "",
+   635→      maxPackets: config.maxPackets || 1000,
+   636→      promiscuous: config.promiscuous ?? true,
+   637→      captureTypes: config.captureTypes || ["management", "control", "data"]
+   638→    };
+   639→    
+   640→    if (state.packetCapture.running) {
+   641→      // Generate more packets while capturing
+   642→      state.packetCapture.packets = [...generatePackets(), ...state.packetCapture.packets].slice(0, 200);
+   643→    }
+   644→    
+   645→    addLog("Packet Capture", "info", `Packet capture ${state.packetCapture.running ? 'started' : 'stopped'}`, state.packetCapture.config, "medium");
+   646→    
+   647→    return Response.json(createResponse({
+   648→      status: state.packetCapture.running ? "capturing" : "stopped",
+   649→      config: state.packetCapture.config,
+   650→      packetsCaptured: state.packetCapture.packets.length,
+   651→      recentPackets: state.packetCapture.packets.slice(0, 20),
+   652→      statistics: {
+   653→        managementFrames: state.packetCapture.packets.filter(p => p.type === "Management").length,
+   654→        controlFrames: state.packetCapture.packets.filter(p => p.type === "Control").length,
+   655→        dataFrames: state.packetCapture.packets.filter(p => p.type === "Data").length,
+   656→        uniqueSources: new Set(state.packetCapture.packets.map(p => p.sourceMac)).size,
+   657→        uniqueDestinations: new Set(state.packetCapture.packets.map(p => p.destMac)).size
+   658→      }
+   659→    }));
+   660→  }
+   661→  
+   662→  return Response.json(createResponse({ error: "Method not allowed" }), { status: 405 });
+   663→}
+   664→
+   665→async function handleDeauth(req: Request): Promise<Response> {
+   666→  if (req.method === "POST") {
+   667→    const config = await req.json() as Partial<DeauthAttackConfig>;
+   668→    
+   669→    const attackId = `deauth-${Date.now()}`;
+   670→    const deauthConfig: DeauthAttackConfig = {
+   671→      targetBssid: config.targetBssid || "AA:BB:CC:01:02:FF",
+   672→      targetClient: config.targetClient,
+   673→      method: config.method || "deauth",
+   674→      reasonCode: config.reasonCode || 7,
+   675→      packetRate: config.packetRate || 100,
+   676→      duration: config.duration || 30
+   677→    };
+   678→    
+   679→    const result: DeauthAttackResult = {
+   680→      status: "running",
+   681→      packetsSent: Math.floor(Math.random() * 500) + 100,
+   682→      targetBssid: deauthConfig.targetBssid,
+   683→      targetClient: deauthConfig.targetClient,
+   684→      method: deauthConfig.method,
+   685→      startTime: new Date().toISOString(),
+   686→      duration: deauthConfig.duration,
+   687→      affectedClients: state.clients.slice(0, 3).map(c => c.mac)
+   688→    };
+   689→    
+   690→    state.deauthAttacks.set(attackId, result);
+   691→    
+   692→    addLog("Deauth Attack", "critical", `Deauthentication attack initiated against ${deauthConfig.targetBssid}`, deauthConfig, "critical");
+   693→    
+   694→    // Auto-stop after duration (simulated)
+   695→    if (deauthConfig.duration > 0) {
+   696→      setTimeout(() => {
+   697→        const attack = state.deauthAttacks.get(attackId);
+   698→        if (attack) {
+   699→          attack.status = "completed";
+   700→          addLog("Deauth Attack", "success", `Deauth attack ${attackId} completed`, { packetsSent: attack.packetsSent }, "medium");
+   701→        }
+   702→      }, deauthConfig.duration * 1000);
+   703→    }
+   704→    
+   705→    return Response.json(createResponse({
+   706→      attackId,
+   707→      ...result,
+   708→      demonstrationMode: true,
+   709→      warning: "This is a demonstration mode - no actual deauthentication frames are transmitted"
+   710→    }));
+   711→  }
+   712→  
+   713→  return Response.json(createResponse({ error: "Method not allowed" }), { status: 405 });
+   714→}
+   715→
+   716→async function handleAPScan(_req: Request): Promise<Response> {
+   717→  // Refresh scan data
+   718→  state.accessPoints = generateAccessPoints();
+   719→  
+   720→  addLog("AP Scanner", "info", `AP scan completed - found ${state.accessPoints.length} networks`, { count: state.accessPoints.length }, "low");
+   721→  
+   722→  return Response.json(createResponse({
+   723→    scanTime: new Date().toISOString(),
+   724→    interface: "wlan0mon",
+   725→    channel: "hopping (1-13)",
+   726→    accessPoints: state.accessPoints,
+   727→    summary: {
+   728→      totalFound: state.accessPoints.length,
+   729→      openNetworks: state.accessPoints.filter(ap => ap.encryption === "Open").length,
+   730→      wpa2Networks: state.accessPoints.filter(ap => ap.encryption.includes("WPA2")).length,
+   731→      wpsEnabled: state.accessPoints.filter(ap => ap.wps).length,
+   732→      hiddenNetworks: state.accessPoints.filter(ap => ap.hidden).length,
+   733→      avgSignal: Math.round(state.accessPoints.reduce((sum, ap) => sum + ap.signal, 0) / state.accessPoints.length),
+   734→      channelsInUse: [...new Set(state.accessPoints.map(ap => ap.channel))].sort((a, b) => a - b)
+   735→    }
+   736→  }));
+   737→}
+   738→
+   739→async function handleClients(_req: Request): Promise<Response> {
+   740→  // Refresh client data
+   741→  state.clients = generateClients();
+   742→  
+   743→  addLog("Client Tracker", "info", `Client enumeration complete - ${state.clients.length} devices detected`, { count: state.clients.length }, "low");
+   744→  
+   745→  return Response.json(createResponse({
+   746→    scanTime: new Date().toISOString(),
+   747→    clients: state.clients,
+   748→    summary: {
+   749→      totalClients: state.clients.length,
+   750→      uniqueVendors: [...new Set(state.clients.map(c => c.vendor))],
+   751→      deviceTypes: {
+   752→        laptops: state.clients.filter(c => c.fingerprint.deviceType === "laptop").length,
+   753→        phones: state.clients.filter(c => c.fingerprint.deviceType === "phone").length,
+   754→        tablets: state.clients.filter(c => c.fingerprint.deviceType === "tablet").length,
+   755→        iot: state.clients.filter(c => c.fingerprint.deviceType === "iot").length,
+   756→        desktops: state.clients.filter(c => c.fingerprint.deviceType === "desktop").length,
+   757→        unknown: state.clients.filter(c => c.fingerprint.deviceType === "unknown").length
+   758→      },
+   759→      operatingSystems: state.clients.reduce((acc, c) => {
+   760→        const os = c.fingerprint.os || "Unknown";
+   761→        acc[os] = (acc[os] || 0) + 1;
+   762→        return acc;
+   763→      }, {} as Record<string, number>)
+   764→    }
+   765→  }));
+   766→}
+   767→
+   768→async function handlePineAP(req: Request): Promise<Response> {
+   769→  if (req.method === "POST") {
+   770→    const action = await req.json() as { action: string; ruleId?: string; config?: Partial<PineAPConfig> };
+   771→    
+   772→    switch (action.action) {
+   773→      case "start":
+   774→        state.pineap.enabled = true;
+   775→        addLog("PineAP", "warning", "PineAP engine started", {}, "high");
+   776→        break;
+   777→        
+   778→      case "stop":
+   779→        state.pineap.enabled = false;
+   780→        addLog("PineAP", "info", "PineAP engine stopped", {}, "low");
+   781→        break;
+   782→        
+   783→      case "toggle_rule":
+   784→        if (action.ruleId) {
+   785→          const rule = state.pineap.rules.find(r => r.id === action.ruleId);
+   786→          if (rule) {
+   787→            rule.enabled = !rule.enabled;
+   788→            addLog("PineAP", "info", `Rule ${rule.name} ${rule.enabled ? 'enabled' : 'disabled'}`, { ruleId: action.ruleId }, "medium");
+   789→          }
+   790→        }
+   791→        break;
+   792→        
+   793→      case "update_config":
+   794→        if (action.config) {
+   795→          state.pineap = { ...state.pineap, ...action.config };
+   796→          addLog("PineAP", "info", "PineAP configuration updated", action.config, "medium");
+   797→        }
+   798→        break;
+   799→        
+   800→      case "trigger_manual":
+   801→        // Simulate manual trigger of all enabled rules
+   802→        state.pineap.rules.forEach(rule => {
+   803→          if (rule.enabled && rule.trigger === "manual") {
+   804→            rule.lastTriggered = new Date().toISOString();
+   805→            rule.triggerCount++;
+   806→          }
+   807→        });
+   808→        addLog("PineAP", "warning", "Manual rule triggers executed", {}, "high");
+   809→        break;
+   810→        
+   811→      default:
+   812→        return Response.json(createResponse({ error: "Unknown action" }), { status: 400 });
+   813→    }
+   814→    
+   815→    return Response.json(createResponse({
+   816→      engineStatus: state.pineap.enabled ? "running" : "stopped",
+   817→      mode: state.pineap.mode,
+   818→      automationEnabled: state.pineap.automationEnabled,
+   819→      rules: state.pineap.rules,
+   820→      scheduling: state.pineap.scheduling,
+   821→      statistics: {
+   822→        totalRules: state.pineap.rules.length,
+   823→        enabledRules: state.pineap.rules.filter(r => r.enabled).length,
+   824→        totalTriggers: state.pineap.rules.reduce((sum, r) => sum + r.triggerCount, 0)
+   825→      }
+   826→    }));
+   827→  }
+   828→  
+   829→  return Response.json(createResponse({ error: "Method not allowed" }), { status: 405 });
+   830→}
+   831→
+   832→async function handleLogging(req: Request): Promise<Response> {
+   833→  const url = new URL(req.url);
+   834→  const limit = parseInt(url.searchParams.get("limit") || "100");
+   835→  const level = url.searchParams.get("level");
+   836→  const module = url.searchParams.get("module");
+   837→  
+   838→  let filteredLogs = [...state.logs];
+   839→  
+   840→  if (level) {
+   841→    filteredLogs = filteredLogs.filter(log => log.level === level);
+   842→  }
+   843→  
+   844→  if (module) {
+   845→    filteredLogs = filteredLogs.filter(log => log.module.toLowerCase() === module.toLowerCase());
+   846→  }
+   847→  
+   848→  return Response.json(createResponse({
+   849→    logs: filteredLogs.slice(0, limit),
+   850→    totalCount: filteredLogs.length,
+   851→    summary: {
+   852→      critical: state.logs.filter(l => l.level === "critical").length,
+   853→      warnings: state.logs.filter(l => l.level === "warning").length,
+   854→      errors: state.logs.filter(l => l.level === "error").length,
+   855→      info: state.logs.filter(l => l.level === "info").length,
+   856→      success: state.logs.filter(l => l.level === "success").length
+   857→    }
+   858→  }));
+   859→}
+   860→
+   861→async function handleStatus(_req: Request): Promise<Response> {
+   862→  const uptime = Math.floor((Date.now() - state.startTime) / 1000);
+   863→  
+   864→  return Response.json(createResponse({
+   865→    system: {
+   866→      uptime,
+   867→      cpuUsage: Math.floor(Math.random() * 30) + 20,
+   868→      memoryUsage: Math.floor(Math.random() * 40) + 35,
+   869→      temperature: Math.floor(Math.random() * 20) + 45
+   870→    },
+   871→    device: {
+   872→      firmwareVersion: "7.5.1-sim",
+   873→      deviceName: "WiFi Pineapple MK7 Simulator",
+   874→      model: "MK7-SIM",
+   875→      serialNumber: `SIM-${Date.now().toString(36).toUpperCase()}`
+   876→    },
+   877→    networking: {
+   878→      interface: "wlan0mon",
+   879→      currentChannel: 6,
+   880→      channelHopping: true,
+   881→      ipAddress: "172.16.42.1",
+   882→      subnetMask: "255.255.255.0",
+   883→      dhcpRange: "172.16.42.100-172.16.42.200"
+   884→    },
+   885→    modules: {
+   886→      evilTwin: state.evilTwin?.status || "not_running",
+   887→      karma: state.karma.enabled ? "active" : "inactive",
+   888→      sslStrip: state.sslStrip?.status || "inactive",
+   889→      dnsSpoof: state.dnsSpoof.enabled ? "active" : "inactive",
+   890→      packetCapture: state.packetCapture.running ? "capturing" : "stopped",
+   891→      pineap: state.pineap.enabled ? "running" : "stopped"
+   892→    },
+   893→    statistics: {
+   894→      clientsTracked: state.clients.length,
+   895→      packetsCaptured: state.packetCapture.packets.length,
+   896→      apsDiscovered: state.accessPoints.length,
+   897→      attacksRunning: state.deauthAttacks.size,
+   898→      credentialsCaptured: [
+   899→        ...(state.evilTwin?.capturedCredentials || []),
+   900→        ...(state.sslStrip?.credentialsCaptured || [])
+   901→      ].length,
+   902→      logEntries: state.logs.length
+   903→    }
+   904→  } as SystemStatus));
+   905→}
+   906→
+   907→async function handleHealth(_req: Request): Promise<Response> {
+   908→  return Response.json(createResponse({
+   909→    status: "healthy",
+   910→    service: "wifi-pineapple-simulator",
+   911→    version: "7.5.1-sim",
+   912→    port: PORT,
+   913→    uptime: Math.floor((Date.now() - state.startTime) / 1000),
+   914→    modulesLoaded: 9,
+   915→    checks: {
+   916→      api: "pass",
+   917→      memory: "pass",
+   918→      simulationEngine: "pass",
+   919→      logging: "pass"
+   920→    }
+   921→  }));
+   922→}
+   923→
+   924→// ============================================================================
+   925→// SERVER SETUP
+   926→// ============================================================================
+   927→
+   928→console.log(`
+   929→╔═══════════════════════════════════════════════════════════════════╗
+   930→║                                                                   ║
+   931→║   🍍 WiFi PINEAPPLE SIMULATOR v7.5.1                              ║
+   932→║   ─────────────────────────────────                               ║
+   933→║   Wireless Attack Simulation Tool                                 ║
+   934→║   SECURITI Enterprise Security Audit Platform                     ║
+   935→║                                                                   ║
+   936→║   ⚠️  FOR AUTHORIZED SECURITY TESTING ONLY  ⚠️                    ║
+   937→║                                                                   ║
+   938→╠═══════════════════════════════════════════════════════════════════╣
+   939→║   Port: ${PORT}                                                    ║
+   940→║   API Endpoints:                                                  ║
+   941→║   POST /api/evil-twin     - Configure Evil Twin Attack            ║
+   942→║   POST /api/karma         - Karma Attack Configuration           ║
+   943→║   POST /api/ssl-strip     - SSL Strip 2.0 Setup                  ║
+   944→║   POST /api/dns-spoof     - DNS Spoofing Configuration           ║
+   945→║   POST /api/packet-capture - Start Packet Capture                ║
+   946→║   POST /api/deauth        - Deauth Attack (Demo Mode)            ║
+   947→║   GET  /api/ap-scan       - Scan Access Points                   ║
+   948→║   GET  /api/clients       - List Connected Clients               ║
+   949→║   POST /api/pineap        - PineAP Automation Rules              ║
+   950→║   GET  /api/logging       - View Attack Logs                     ║
+   951→║   GET  /api/status        - System Status                        ║
+   952→║   GET  /api/health        - Health Check                         ║
+   953→╚═══════════════════════════════════════════════════════════════════╝
+   954→`);
+   955→
+   956→const server = serve({
+   957→  port: PORT,
+   958→  async fetch(req: Request) {
+   959→    const url = new URL(req.url);
+   960→    const path = url.pathname;
+   961→    
+   962→    // CORS headers
+   963→    const headers = {
+   964→      "Access-Control-Allow-Origin": "*",
+   965→      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+   966→      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+   967→      "Content-Type": "application/json"
+   968→    };
+   969→    
+   970→    // Handle preflight
+   971→    if (req.method === "OPTIONS") {
+   972→      return new Response(null, { headers, status: 204 });
+   973→    }
+   974→    
+   975→    try {
+   976→      // Route requests
+   977→      switch (path) {
+   978→        case "/api/evil-twin":
+   979→          return await handleEvilTwin(req);
+   980→          
+   981→        case "/api/karma":
+   982→          return await handleKarma(req);
+   983→          
+   984→        case "/api/ssl-strip":
+   985→          return await handleSSLStrip(req);
+   986→          
+   987→        case "/api/dns-spoof":
+   988→          return await handleDNSSpoof(req);
+   989→          
+   990→        case "/api/packet-capture":
+   991→          return await handlePacketCapture(req);
+   992→          
+   993→        case "/api/deauth":
+   994→          return await handleDeauth(req);
+   995→          
+   996→        case "/api/ap-scan":
+   997→          return await handleAPScan(req);
+   998→          
+   999→        case "/api/clients":
+  1000→          return await handleClients(req);
+  1001→          
+  1002→        case "/api/pineap":
+  1003→          return await handlePineAP(req);
+  1004→          
+  1005→        case "/api/logging":
+  1006→          return await handleLogging(req);
+  1007→          
+  1008→        case "/api/status":
+  1009→          return await handleStatus(req);
+  1010→          
+  1011→        case "/api/health":
+  1012→          return await handleHealth(req);
+  1013→          
+  1014→        default:
+  1015→          return Response.json(
+  1016→            createResponse({ 
+  1017→              error: "Endpoint not found",
+  1018→              availableEndpoints: [
+  1019→                "/api/evil-twin", "/api/karma", "/api/ssl-strip",
+  1020→                "/api/dns-spoof", "/api/packet-capture", "/api/deauth",
+  1021→                "/api/ap-scan", "/api/clients", "/api/pineap",
+  1022→                "/api/logging", "/api/status", "/api/health"
+  1023→              ]
+  1024→            }),
+  1025→            { status: 404, headers }
+  1026→          );
+  1027→      }
+  1028→    } catch (error) {
+  1029→      console.error("Error handling request:", error);
+  1030→      return Response.json(
+  1031→        createResponse({ error: "Internal server error", details: String(error) }),
+  1032→        { status: 500, headers }
+  1033→      );
+  1034→    }
+  1035→  }
+  1036→});
+  1037→
+  1038→console.log(`🚀 WiFi Pineapple Simulator running on http://localhost:${PORT}`);
+  1039→console.log(`📡 Simulation engine initialized`);
+  1040→console.log(`📊 Ready to accept connections...`);
+  1041→
+  1042→export { server };
+  1043→

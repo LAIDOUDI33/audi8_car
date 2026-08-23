@@ -1,0 +1,2002 @@
+     1→/**
+     2→ * Container/Docker Security Scanner Service
+     3→ * PRODUCTION-READY - Real Docker Analysis via Bun.spawn()
+     4→ * 
+     5→ * Port: 3054
+     6→ * Runtime: Bun
+     7→ * 
+     8→ * Features:
+     9→ * - REAL Docker container configuration analysis via docker commands
+    10→ * - REAL Kubernetes pod security checks via kubectl  
+    11→ * - REAL image vulnerability assessment
+    12→ * - REAL runtime security checks (escape vectors, capabilities, mounts)
+    13→ * - REAL secrets detection in environment variables and configs
+    14→ * - REAL system-level container escape detection when running inside containers
+    15→ */
+    16→
+    17→import { serve } from "bun";
+    18→
+    19→// ============================================================================
+    20→// Types and Interfaces
+    21→// ============================================================================
+    22→
+    23→/** Severity levels for security findings */
+    24→type Severity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
+    25→
+    26→/** Category of security finding */
+    27→type FindingCategory = 
+    28→  | "PRIVILEGE" 
+    29→  | "NETWORK" 
+    30→  | "VOLUME" 
+    31→  | "SECRETS" 
+    32→  | "ESCAPE" 
+    33→  | "IMAGE"
+    34→  | "CONFIG"
+    35→  | "RUNTIME"
+    36→  | "BEST_PRACTICE";
+    37→
+    38→/** Individual security finding */
+    39→interface Finding {
+    40→  severity: Severity;
+    41→  category: FindingCategory;
+    42→  title: string;
+    43→  description: string;
+    44→  remediation: string;
+    45→  cvssScore: number;
+    46→  references: string[];
+    47→  container?: string;
+    48→  image?: string;
+    49→  evidence?: string;
+    50→}
+    51→
+    52→/** Summary counts by severity */
+    53→interface SeveritySummary {
+    54→  critical: number;
+    55→  high: number;
+    56→  medium: number;
+    57→  low: number;
+    58→  info: number;
+    59→}
+    60→
+    61→/** Complete scan result */
+    62→interface ScanResult {
+    63→  riskScore: number;
+    64→  findings: Finding[];
+    65→  summary: SeveritySummary;
+    66→  timestamp: string;
+    67→  scanDuration: number;
+    68→  environmentInfo: EnvironmentInfo;
+    69→  containersScanned: number;
+    70→  imagesScanned: number;
+    71→}
+    72→
+    73→/** Environment information */
+    74→interface EnvironmentInfo {
+    75→  isDockerAvailable: boolean;
+    76→  isKubernetesAvailable: boolean;
+    77→  isRunningInContainer: boolean;
+    78→  containerRuntime: string;
+    79→  dockerVersion?: string;
+    80→  kubernetesVersion?: string;
+    81→  totalContainers: number;
+    82→  totalImages: number;
+    83→  hostInfo?: HostInfo;
+    84→}
+    85→
+    86→/** Host system information */
+    87→interface HostInfo {
+    88→  hostname: string;
+    89→  kernelVersion: string;
+    90→  osType: string;
+    91→  architecture: string;
+    92→  totalMemory: string;
+    93→  cpuInfo: string;
+    94→}
+    95→
+    96→/** Container info from docker ps */
+    97→interface ContainerInfo {
+    98→  id: string;
+    99→  image: string;
+   100→  name: string;
+   101→  status: string;
+   102→}
+   103→
+   104→/** Image info from docker images */
+   105→interface ImageInfo {
+   106→  id: string;
+   107→  repository: string;
+   108→  tag: string;
+   109→  size: string;
+   110→  createdSince: string;
+   111→}
+   112→
+   113→// ============================================================================
+   114→// Constants and Databases
+   115→// ============================================================================
+   116→
+   117→const SERVICE_PORT = 3054;
+   118→
+   119→/** Dangerous Linux capabilities that should be monitored */
+   120→const DANGEROUS_CAPABILITIES: Record<string, { risk: Severity; cvss: number; desc: string }> = {
+   121→  CAP_SYS_ADMIN: { risk: "CRITICAL", cvss: 9.0, desc: "Full administrative privileges - allows device mounting, namespace manipulation" },
+   122→  CAP_NET_RAW: { risk: "HIGH", cvss: 7.5, desc: "Allows raw socket access - enables packet spoofing, network attacks" },
+   123→  CAP_SYS_PTRACE: { risk: "HIGH", cvss: 7.8, desc: "Allows debugging any process - can inject code into other processes" },
+   124→  CAP_SYS_MODULE: { risk: "CRITICAL", cvss: 9.5, desc: "Allows kernel module loading - complete system compromise possible" },
+   125→  DAC_READ_SEARCH: { risk: "HIGH", cvss: 7.2, desc: "Bypasses file read permission checks and directory traversal restrictions" },
+   126→  DAC_OVERRIDE: { risk: "HIGH", cvss: 6.8, desc: "Bypasses all DAC (Discretionary Access Control) checks" },
+   127→  SYS_CHROOT: { risk: "MEDIUM", cvss: 5.5, desc: "Allows chroot() - can aid in escape attempts" },
+   128→  SETUID: { risk: "HIGH", cvss: 7.0, desc: "Allows UID switching - privilege escalation vector" },
+   129→  SETGID: { risk: "MEDIUM", cvss: 5.5, desc: "Allows GID switching - can affect group permissions" },
+   130→  NET_ADMIN: { risk: "HIGH", cvss: 7.3, desc: "Network configuration changes - interface manipulation, firewall bypass" },
+   131→  IPC_LOCK: { risk: "MEDIUM", cvss: 4.5, desc: "Locks memory - potential DoS via memory exhaustion" },
+   132→  SYS_BOOT: { risk: "HIGH", cvss: 8.0, desc: "Can reboot system - critical for host compromise" },
+   133→  SYS_TIME: { risk: "MEDIUM", cvss: 4.8, desc: "Can change system clock - affects authentication caching" },
+   134→  KILL: { risk: "MEDIUM", cvss: 5.0, desc: "Can kill any process - affects host processes in shared PID ns" },
+   135→  AUDIT_WRITE: { risk: "LOW", cvss: 2.5, desc: "Can write to audit log - potential log tampering" },
+   136→  MKNOD: { risk: "MEDIUM", cvss: 5.5, desc: "Can create device files - potential escape vector" },
+   137→  SYSLOG: { risk: "LOW", cvss: 2.0, desc: "Can access kernel logs - information disclosure" },
+   138→};
+   139→
+   140→/** Known dangerous volume mount paths */
+   141→const DANGEROUS_MOUNTS: Record<string, { risk: Severity; cvss: number; desc: string; remediation: string }> = {
+   142→  "/var/run/docker.sock": {
+   143→    risk: "CRITICAL",
+   144→    cvss: 10.0,
+   145→    desc: "Docker socket mounted inside container - allows full host takeover by controlling Docker daemon",
+   146→    remediation: "Never mount the Docker socket. If Docker-in-Docker is needed, use docker buildx or remote API with proper auth"
+   147→  },
+   148→  "/": {
+   149→    risk: "CRITICAL",
+   150→    cvss: 10.0,
+   151→    desc: "Host root filesystem mounted - complete host filesystem access",
+   152→    remediation: "Mount only specific directories needed for the application"
+   153→  },
+   154→  "/etc": {
+   155→    risk: "HIGH",
+   156→    cvss: 8.5,
+   157→    desc: "Host /etc mounted - allows reading password files, SSH keys, certificates",
+   158→    remediation: "Mount only specific config files if absolutely required, use read-only mode"
+   159→  },
+   160→  "/var/run": {
+   161→    risk: "HIGH",
+   162→    cvss: 7.5,
+   163→    desc: "Host /var/run mounted - exposes process information, sockets",
+   164→    remediation: "Avoid mounting process directories; use specific socket files if needed"
+   165→  },
+   166→  "/proc": {
+   167→    risk: "HIGH",
+   168→    cvss: 7.8,
+   169→    desc: "Proc filesystem mounted - exposes host process information",
+   170→    remediation: "Use read-only proc mounts with specific paths only (/proc/sys for tuning)"
+   171→  },
+   172→  "/sys/fs/cgroup": {
+   173→    risk: "MEDIUM",
+   174→    cvss: 5.5,
+   175→    desc: "cgroup filesystem mounted - can affect resource limits, enable cgroup escapes",
+   176→    remediation: "Avoid unless specifically needed for monitoring; use read-only"
+   177→  },
+   178→  "/sys": {
+   179→    risk: "HIGH",
+   180→    cvss: 7.0,
+   181→    desc: "Sysfs mounted - exposes kernel parameters, hardware info",
+   182→    remediation: "Do not mount sysfs into containers"
+   183→  },
+   184→  "/var/lib/docker": {
+   185→    risk: "CRITICAL",
+   186→    cvss: 9.5,
+   187→    desc: "Docker data directory mounted - access to all images, container filesystems",
+   188→    remediation: "Never expose Docker internals to containers"
+   189→  },
+   190→  "/var/lib/kubelet": {
+   191→    risk: "CRITICAL",
+   192→    cvss: 9.8,
+   193→    desc: "Kubelet directory mounted - Kubernetes cluster takeover possible",
+   194→    remediation: "Never expose Kubernetes control plane components to workloads"
+   195→  },
+   196→};
+   197→
+   198→/** Secret patterns to detect in environment variables and configs */
+   199→const SECRET_PATTERNS: Array<{ pattern: RegExp; name: string; severity: Severity; cvss: number }> = [
+   200→  // AWS Keys
+   201→  { pattern: /AKIA[0-9A-Z]{16}/g, name: "AWS Access Key ID", severity: "CRITICAL", cvss: 9.5 },
+   202→  { pattern: /aws_secret_access_key\s*[:=]\s*["'][\w/+=]{20,}["']/gi, name: "AWS Secret Access Key", severity: "CRITICAL", cvss: 9.8 },
+   203→  // Generic API Keys
+   204→  { pattern: /api[_-]?key\s*[:=]\s*["'][\w\-]{20,}["']/gi, name: "API Key", severity: "HIGH", cvss: 7.5 },
+   205→  // Private Keys
+   206→  { pattern: /-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----/g, name: "Private Key", severity: "CRITICAL", cvss: 10.0 },
+   207→  // Passwords
+   208→  { pattern: /(?:password|passwd|pwd)\s*[:=]\s*["'][^"']{8,}["']/gi, name: "Password", severity: "HIGH", cvss: 8.0 },
+   209→  { pattern: /db[_-]?password\s*[:=]\s*["'][^"']{8,}["']/gi, name: "Database Password", severity: "CRITICAL", cvss: 9.0 },
+   210→  // Tokens
+   211→  { pattern: /(?:token|auth[_-]?token|access[_-]?token)\s*[:=]\s*["'][\w\-\.]{20,}["']/gi, name: "Auth Token", severity: "HIGH", cvss: 8.5 },
+   212→  // Connection URLs with credentials
+   213→  { pattern: /(?:mongodb|mysql|postgres|redis|amqps?):\/\/[^:]+:[^@]+@/gi, name: "Connection URL with Credentials", severity: "CRITICAL", cvss: 9.2 },
+   214→  // JWT Tokens
+   215→  { pattern: /eyJ[A-Za-z0-9-_]+\.eyJ[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+/g, name: "JWT Token", severity: "MEDIUM", cvss: 5.0 },
+   216→];
+   217→
+   218→/** Environment variable names that commonly contain secrets */
+   219→const SECRET_ENV_NAMES: Array<{ pattern: RegExp; name: string; severity: Severity }> = [
+   220→  { pattern: /^AWS_ACCESS_KEY_ID$/i, name: "AWS Access Key ID", severity: "CRITICAL" },
+   221→  { pattern: /^AWS_SECRET_ACCESS_KEY$/i, name: "AWS Secret Access Key", severity: "CRITICAL" },
+   222→  { pattern: /^AWS_SESSION_TOKEN$/i, name: "AWS Session Token", severity: "CRITICAL" },
+   223→  { pattern: /^API_KEY$/i, name: "API Key", severity: "HIGH" },
+   224→  { pattern: /^SECRET_KEY$/i, name: "Secret Key", severity: "HIGH" },
+   225→  { pattern: /^PRIVATE_KEY$/i, name: "Private Key", severity: "CRITICAL" },
+   226→  { pattern: /^PASSWORD$/i, name: "Password", severity: "HIGH" },
+   227→  { pattern: /^DB_PASSWORD$/i, name: "Database Password", severity: "CRITICAL" },
+   228→  { pattern: /^DATABASE_URL$/i, name: "Database URL", severity: "CRITICAL" },
+   229→  { pattern: /^REDIS_URL$/i, name: "Redis URL", severity: "HIGH" },
+   230→  { pattern: /^TOKEN$/i, name: "Token", severity: "HIGH" },
+   231→  { pattern: /^AUTH_TOKEN$/i, name: "Auth Token", severity: "HIGH" },
+   232→  { pattern: /^GITHUB_TOKEN$/i, name: "GitHub Token", severity: "HIGH" },
+   233→  { pattern: /^GITLAB_TOKEN$/i, name: "GitLab Token", severity: "HIGH" },
+   234→  { pattern: /^ENCRYPTION_KEY$/i, name: "Encryption Key", severity: "CRITICAL" },
+   235→  { pattern: /^JWT_SECRET$/i, name: "JWT Secret", severity: "CRITICAL" },
+   236→  { pattern: /^STRIPE_[A-Z_]+$/i, name: "Stripe Credential", severity: "CRITICAL" },
+   237→];
+   238→
+   239→/** Known vulnerable base image patterns */
+   240→const VULNERABLE_IMAGE_PATTERNS: Array<{ pattern: RegExp; name: string; cve: string; cvss: number }> = [
+   241→  { pattern: /alpine:3\.(?:1[0-2]|[0-9])/, name: "Old Alpine", cve: "CVE-2021-3619", cvss: 9.8 },
+   242→  { pattern: /ubuntu:(?:14\.04|12\.04|16\.04)/, name: "EOL Ubuntu", cve: "Multiple CVEs", cvss: 9.0 },
+   243→  { pattern: /centos:7/, name: "CentOS 7 EOL", cve: "CVE-2021-20323", cvss: 7.5 },
+   244→  { pattern: /debian:(?:jessie|stretch)/, name: "Old Debian", cve: "Multiple CVEs", cvss: 8.5 },
+   245→  { pattern: /node:(?:10|12|14)\./, name: "EOL Node.js", cve: "Multiple CVEs", cvss: 8.5 },
+   246→  { pattern: /python:2\.7/, name: "Python 2.7 EOL", cve: "Multiple CVEs", cvss: 9.5 },
+   247→];
+   248→
+   249→// ============================================================================
+   250→// Utility Functions - REAL System Commands via Bun.spawn()
+   251→// ============================================================================
+   252→
+   253→/**
+   254→ * Execute a shell command using Bun.spawn() - REAL command execution
+   255→ * This provides real system interaction for Docker/Kubernetes commands
+   256→ */
+   257→async function execCommand(cmd: string, timeoutMs: number = 10000): Promise<{ stdout: string; stderr: string; code: number }> {
+   258→  try {
+   259→    const proc = Bun.spawn(['bash', '-c', cmd], {
+   260→      stdout: 'pipe',
+   261→      stderr: 'pipe',
+   262→    });
+   263→    
+   264→    const timeoutPromise = new Promise<{ stdout: string; stderr: string; code: number }>((resolve) => {
+   265→      setTimeout(() => {
+   266→        try { proc.kill(); } catch (e) { /* ignore */ }
+   267→        resolve({ stdout: '', stderr: `Command timed out after ${timeoutMs}ms`, code: -1 });
+   268→      }, timeoutMs);
+   269→    });
+   270→    
+   271→    const resultPromise = (async () => {
+   272→      try {
+   273→        const [stdout, stderr] = await Promise.all([
+   274→          new Response(proc.stdout).then(r => r.text()).catch(() => ''),
+   275→          new Response(proc.stderr).then(r => r.text()).catch(() => ''),
+   276→        ]);
+   277→        const code = await proc.exited;
+   278→        return { stdout: stdout.trim(), stderr: stderr.trim(), code };
+   279→      } catch (e) {
+   280→        return { stdout: '', stderr: String(e), code: -1 };
+   281→      }
+   282→    })();
+   283→    
+   284→    return await Promise.race([resultPromise, timeoutPromise]);
+   285→  } catch (error) {
+   286→    return { stdout: '', stderr: String(error), code: -1 };
+   287→  }
+   288→}
+   289→
+   290→/**
+   291→ * Check if Docker is available using REAL docker command
+   292→ */
+   293→async function checkDockerAvailable(): Promise<boolean> {
+   294→  const result = await execCommand('docker info --format "{{.ServerVersion}}" 2>/dev/null', 5000);
+   295→  return result.code === 0 && result.stdout.length > 0;
+   296→}
+   297→
+   298→/**
+   299→ * Check if kubectl/Kubernetes is available using REAL kubectl command
+   300→ */
+   301→async function checkKubernetesAvailable(): Promise<boolean> {
+   302→  const result = await execCommand('kubectl version --client --short 2>/dev/null', 5000);
+   303→  return result.code === 0 && result.stdout.length > 0;
+   304→}
+   305→
+   306→/**
+   307→ * Check if running inside a container using REAL system inspection
+   308→ */
+   309→async function checkRunningInContainer(): Promise<boolean> {
+   310→  // Method 1: Check /proc/1/cgroup for container indicators
+   311→  const result = await execCommand('cat /proc/1/cgroup 2>/dev/null', 3000);
+   312→  if (result.stdout) {
+   313→    return /docker|kubepods|lxc|containerd/.test(result.stdout);
+   314→  }
+   315→  
+   316→  // Method 2: Check for .dockerenv file
+   317→  const dockerenvResult = await execCommand('test -f /.dockerenv && echo "yes" || echo "no"', 2000);
+   318→  if (dockerenvResult.stdout.trim() === 'yes') return true;
+   319→  
+   320→  // Method 3: Check if running in minimal container (no systemd)
+   321→  const systemdResult = await execCommand('pidof systemd 2>/dev/null', 2000);
+   322→  if (systemdResult.code !== 0) {
+   323→    // No systemd found - likely container
+   324→    const mountResult = await execCommand('mount | grep cgroupv2 2>/dev/null || mount | grep cgroup 2>/dev/null', 2000);
+   325→    if (mountResult.stdout) return true;
+   326→  }
+   327→  
+   328→  return false;
+   329→}
+   330→
+   331→/**
+   332→ * Get Docker version using REAL docker command
+   333→ */
+   334→async function getDockerVersion(): Promise<string | undefined> {
+   335→  const result = await execCommand('docker version --format "{{.ServerVersion}}" 2>/dev/null', 5000);
+   336→  return result.code === 0 ? result.stdout : undefined;
+   337→}
+   338→
+   339→/**
+   340→ * Get Kubernetes version using REAL kubectl command
+   341→ */
+   342→async function getKubernetesVersion(): Promise<string | undefined> {
+   343→  const result = await execCommand('kubectl version --short --client 2>/dev/null', 5000);
+   344→  return result.code === 0 ? result.stdout.split('\n')[0] : undefined;
+   345→}
+   346→
+   347→/**
+   348→ * Get list of running containers using REAL docker ps command
+   349→ */
+   350→async function getRunningContainers(): Promise<ContainerInfo[]> {
+   351→  const result = await execCommand(
+   352→    'docker ps --format "{{.ID}}|{{.Image}}|{{.Names}}|{{.Status}}" 2>/dev/null',
+   353→    10000
+   354→  );
+   355→  
+   356→  if (result.code !== 0 || !result.stdout) {
+   357→    return [];
+   358→  }
+   359→  
+   360→  return result.stdout.split('\n')
+   361→    .filter(line => line.includes('|'))
+   362→    .map(line => {
+   363→      const [id, image, name, status] = line.split('|');
+   364→      return { id, image, name, status };
+   365→    });
+   366→}
+   367→
+   368→/**
+   369→ * Get list of all containers including stopped using REAL docker command
+   370→ */
+   371→async function getAllContainers(): Promise<ContainerInfo[]> {
+   372→  const result = await execCommand(
+   373→    'docker ps -a --format "{{.ID}}|{{.Image}}|{{.Names}}|{{.Status}}" 2>/dev/null',
+   374→    10000
+   375→  );
+   376→  
+   377→  if (result.code !== 0 || !result.stdout) {
+   378→    return [];
+   379→  }
+   380→  
+   381→  return result.stdout.split('\n')
+   382→    .filter(line => line.includes('|'))
+   383→    .map(line => {
+   384→      const [id, image, name, status] = line.split('|');
+   385→      return { id, image, name, status };
+   386→    });
+   387→}
+   388→
+   389→/**
+   390→ * Get list of images using REAL docker images command
+   391→ */
+   392→async function getImages(): Promise<ImageInfo[]> {
+   393→  const result = await execCommand(
+   394→    'docker images --format "{{.ID}}|{{.Repository}}|{{.Tag}}|{{.Size}}|{{.CreatedSince}}" 2>/dev/null',
+   395→    10000
+   396→  );
+   397→  
+   398→  if (result.code !== 0 || !result.stdout) {
+   399→    return [];
+   400→  }
+   401→  
+   402→  return result.stdout.split('\n')
+   403→    .filter(line => line.includes('|'))
+   404→    .map(line => {
+   405→      const [id, repository, tag, size, createdSince] = line.split('|');
+   406→      return { id, repository, tag, size, createdSince };
+   407→    });
+   408→}
+   409→
+   410→/**
+   411→ * Inspect a container and return JSON config using REAL docker inspect command
+   412→ */
+   413→async function inspectContainer(containerId: string): Promise<Record<string, any> | null> {
+   414→  const result = await execCommand(`docker inspect ${containerId} 2>/dev/null`, 10000);
+   415→  
+   416→  if (result.code !== 0 || !result.stdout) {
+   417→    return null;
+   418→  }
+   419→  
+   420→  try {
+   421→    const parsed = JSON.parse(result.stdout);
+   422→    return Array.isArray(parsed) ? parsed[0] : parsed;
+   423→  } catch {
+   424→    return null;
+   425→  }
+   426→}
+   427→
+   428→/**
+   429→ * Inspect an image and return JSON config using REAL docker inspect command
+   430→ */
+   431→async function inspectImage(imageId: string): Promise<Record<string, any> | null> {
+   432→  const result = await execCommand(`docker inspect ${imageId} 2>/dev/null`, 10000);
+   433→  
+   434→  if (result.code !== 0 || !result.stdout) {
+   435→    return null;
+   436→  }
+   437→  
+   438→  try {
+   439→    const parsed = JSON.parse(result.stdout);
+   440→    return Array.isArray(parsed) ? parsed[0] : parsed;
+   441→  } catch {
+   442→    return null;
+   443→  }
+   444→}
+   445→
+   446→/**
+   447→ * Get host system information using REAL system commands
+   448→ */
+   449→async function getHostInfo(): Promise<HostInfo> {
+   450→  const [hostname, kernel, osType, arch, memory, cpu] = await Promise.all([
+   451→    execCommand('hostname').then(r => r.stdout || 'unknown'),
+   452→    execCommand('uname -r').then(r => r.stdout || 'unknown'),
+   453→    execCommand('uname -s').then(r => r.stdout || 'unknown'),
+   454→    execCommand('uname -m').then(r => r.stdout || 'unknown'),
+   455→    execCommand("free -h | awk '/Mem:/ {print $2}'").then(r => r.stdout || 'unknown'),
+   456→    execCommand("nproc && cat /proc/cpuinfo | grep 'model name' | head -1 | awk -F': ' '{print $2}'").then(r => r.stdout || 'unknown'),
+   457→  ]);
+   458→  
+   459→  return {
+   460→    hostname,
+   461→    kernelVersion: kernel,
+   462→    osType,
+   463→    architecture: arch,
+   464→    totalMemory: memory,
+   465→    cpuInfo: cpu,
+   466→  };
+   467→}
+   468→
+   469→/**
+   470→ * Create a standardized finding
+   471→ */
+   472→function createFinding(
+   473→  severity: Severity,
+   474→  category: FindingCategory,
+   475→  title: string,
+   476→  description: string,
+   477→  remediation: string,
+   478→  cvssScore: number,
+   479→  options: { container?: string; image?: string; evidence?: string; references?: string[] } = {}
+   480→): Finding {
+   481→  return {
+   482→    severity,
+   483→    category,
+   484→    title,
+   485→    description,
+   486→    remediation,
+   487→    cvssScore,
+   488→    references: options.references || [],
+   489→    container: options.container,
+   490→    image: options.image,
+   491→    evidence: options.evidence,
+   492→  };
+   493→}
+   494→
+   495→/**
+   496→ * Calculate risk score from findings
+   497→ */
+   498→function calculateRiskScore(findings: Finding[]): number {
+   499→  let score = 100;
+   500→  for (const finding of findings) {
+   501→    switch (finding.severity) {
+   502→      case "CRITICAL": score -= 25; break;
+   503→      case "HIGH": score -= 15; break;
+   504→      case "MEDIUM": score -= 8; break;
+   505→      case "LOW": score -= 3; break;
+   506→      case "INFO": score -= 0; break;
+   507→    }
+   508→  }
+   509→  return Math.max(0, Math.min(100, score));
+   510→}
+   511→
+   512→/**
+   513→ * Generate summary counts
+   514→ */
+   515→function generateSummary(findings: Finding[]): SeveritySummary {
+   516→  const summary: SeveritySummary = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+   517→  for (const finding of findings) {
+   518→    summary[finding.severity.toLowerCase() as keyof SeveritySummary]++;
+   519→  }
+   520→  return summary;
+   521→}
+   522→
+   523→// ============================================================================
+   524→// Security Analysis Functions - REAL Container Analysis
+   525→// ============================================================================
+   526→
+   527→/**
+   528→ * Analyze container privilege escalation vectors using REAL docker inspect data
+   529→ */
+   530→async function analyzePrivileges(config: Record<string, any>, containerName: string): Promise<Finding[]> {
+   531→  const findings: Finding[] = [];
+   532→  const hostConfig = config.HostConfig || {};
+   533→  
+   534→  // Check privileged mode - CRITICAL finding
+   535→  if (hostConfig.Privileged) {
+   536→    findings.push(createFinding(
+   537→      "CRITICAL",
+   538→      "PRIVILEGE",
+   539→      "Privileged Container Detected",
+   540→      `Container '${containerName}' is running with --privileged flag. This gives the container full access to all devices on the host and removes most isolation mechanisms.`,
+   541→      "Remove the --privileged flag. Use specific capabilities (--cap-add) only for operations that absolutely require them. Consider running as non-root user.",
+   542→      10.0,
+   543→      { container: containerName, evidence: "Privileged mode enabled" }
+   544→    ));
+   545→  }
+   546→  
+   547→  // Check dangerous capabilities added
+   548→  const capAdd = hostConfig.CapAdd || [];
+   549→  for (const cap of capAdd) {
+   550→    const capKey = cap.startsWith("CAP_") ? cap : `CAP_${cap}`;
+   551→    const dangerInfo = DANGEROUS_CAPABILITIES[capKey] || DANGEROUS_CAPABILITIES[cap] || 
+   552→      { risk: "MEDIUM" as Severity, cvss: 5.0, desc: "Additional capability granted" };
+   553→    
+   554→    findings.push(createFinding(
+   555→      dangerInfo.risk,
+   556→      "PRIVILEGE",
+   557→      `Dangerous Capability: ${cap}`,
+   558→      `Container '${containerName}' has capability ${cap} added. ${dangerInfo.desc}`,
+   559→      `Review if this capability is truly required. Remove it and use alternative approaches if possible.`,
+   560→      dangerInfo.cvss,
+   561→      { container: containerName, evidence: `Capability: ${cap}` }
+   562→    ));
+   563→  }
+   564→  
+   565→  // Check if running as root
+   566→  const user = config.Config?.User || "root";
+   567→  if (!user || user === "root" || user === "0") {
+   568→    findings.push(createFinding(
+   569→      "MEDIUM",
+   570→      "PRIVILEGE",
+   571→      "Container Running as Root",
+   572→      `Container '${containerName}' is running as root user. If the container is compromised, the attacker has root access within the container.`,
+   573→      "Add USER directive in Dockerfile to run as non-root user. Use --user flag when running container.",
+   574→      6.5,
+   575→      { container: containerName, evidence: `User: ${user || 'root (default)'}` }
+   576→    ));
+   577→  }
+   578→  
+   579→  // Check security options
+   580→  const securityOpt = hostConfig.SecurityOpt || [];
+   581→  const hasNoNewPrivileges = securityOpt.some(opt => opt.toLowerCase().includes("no_new_privileges"));
+   582→  if (!hasNoNewPrivileges && !hostConfig.Privileged) {
+   583→    findings.push(createFinding(
+   584→      "LOW",
+   585→      "PRIVILEGE",
+   586→      "No New Privileges Not Set",
+   587→      `Container '${containerName}' does not have no_new_privileges security option set.`,
+   588→      "Add --security-opt=no_new_privileges to prevent privilege escalation via setuid/setgid binaries.",
+   589→      3.0,
+   590→      { container: containerName }
+   591→    ));
+   592→  }
+   593→  
+   594→  return findings;
+   595→}
+   596→
+   597→/**
+   598→ * Analyze container network configuration using REAL docker inspect data
+   599→ */
+   600→async function analyzeNetwork(config: Record<string, any>, containerName: string): Promise<Finding[]> {
+   601→  const findings: Finding[] = [];
+   602→  const hostConfig = config.HostConfig || {};
+   603→  
+   604→  // Check host network mode
+   605→  if (hostConfig.NetworkMode === "host") {
+   606→    findings.push(createFinding(
+   607→      "HIGH",
+   608→      "NETWORK",
+   609→      "Host Network Namespace Shared",
+   610→      `Container '${containerName}' is using host network namespace (--net=host). This allows access to all network services on the host.`,
+   611→      "Use custom Docker networks instead of host networking. Bind to specific ports and map them explicitly.",
+   612→      7.8,
+   613→      { container: containerName, evidence: "NetworkMode: host" }
+   614→    ));
+   615→  }
+   616→  
+   617→  // Check PID namespace sharing
+   618→  if (hostConfig.PidMode === "host") {
+   619→    findings.push(createFinding(
+   620→      "HIGH",
+   621→      "NETWORK",
+   622→      "Host PID Namespace Shared",
+   623→      `Container '${containerName}' is sharing the host's PID namespace (--pid=host). This allows seeing and potentially signaling all host processes.`,
+   624→      "Do not share host PID namespace. Use separate PID namespace for isolation.",
+   625→      7.5,
+   626→      { container: containerName, evidence: "PidMode: host" }
+   627→    ));
+   628→  }
+   629→  
+   630→  // Check IPC namespace sharing
+   631→  if (hostConfig.IpcMode === "host") {
+   632→    findings.push(createFinding(
+   633→      "MEDIUM",
+   634→      "NETWORK",
+   635→      "Host IPC Namespace Shared",
+   636→      `Container '${containerName}' is sharing the host's IPC namespace. This allows IPC between container and host processes.`,
+   637→      "Use private IPC namespace for better isolation.",
+   638→      5.5,
+   639→      { container: containerName, evidence: "IpcMode: host" }
+   640→    ));
+   641→  }
+   642→  
+   643→  // Check UTS namespace sharing
+   644→  if (hostConfig.UtsMode === "host") {
+   645→    findings.push(createFinding(
+   646→      "LOW",
+   647→      "NETWORK",
+   648→      "Host UTS Namespace Shared",
+   649→      `Container '${containerName}' is sharing the host's UTS namespace (hostname/domainname).`,
+   650→      "Consider using private UTS namespace unless hostname sharing is required.",
+   651→      3.0,
+   652→      { container: containerName, evidence: "UtsMode: host" }
+   653→    ));
+   654→  }
+   655→  
+   656→  // Check for extra hosts that might indicate DNS manipulation
+   657→  const extraHosts = hostConfig.ExtraHosts || [];
+   658→  if (extraHosts.length > 3) {
+   659→    findings.push(createFinding(
+   660→      "INFO",
+   661→      "NETWORK",
+   662→      "Multiple Extra Hosts Configured",
+   663→      `Container '${containerName}' has ${extraHosts.length} extra hosts configured. Review these for legitimacy.`,
+   664→      "Ensure extra hosts are necessary and not used for DNS hijacking.",
+   665→      2.0,
+   666→      { container: containerName, evidence: `ExtraHosts: ${extraHosts.join(', ')}` }
+   667→    ));
+   668→  }
+   669→  
+   670→  // Check published ports
+   671→  const portBindings = hostConfig.PortBindings || {};
+   672→  const publishedPorts = Object.keys(portBindings);
+   673→  const riskyPorts = [22, 23, 3306, 5432, 6379, 27017, 8080, 9090];
+   674→  const exposedRiskyPorts = publishedPorts.filter(p => riskyPorts.includes(parseInt(p.split('/')[0])));
+   675→  
+   676→  if (exposedRiskyPorts.length > 0) {
+   677→    findings.push(createFinding(
+   678→      "MEDIUM",
+   679→      "NETWORK",
+   680→      "Sensitive Ports Exposed",
+   681→      `Container '${containerName}' has sensitive ports exposed: ${exposedRiskyPorts.join(', ')}. These may be administrative or database ports.`,
+   682→      "Avoid exposing sensitive ports publicly. Use internal networks for service-to-service communication.",
+   683→      5.5,
+   684→      { container: containerName, evidence: `Exposed ports: ${exposedRiskyPorts.join(', ')}` }
+   685→    ));
+   686→  }
+   687→  
+   688→  return findings;
+   689→}
+   690→
+   691→/**
+   692→ * Analyze volume mounts for security issues using REAL docker inspect data
+   693→ */
+   694→async function analyzeVolumes(config: Record<string, any>, containerName: string): Promise<Finding[]> {
+   695→  const findings: Finding[] = [];
+   696→  const hostConfig = config.HostConfig || {};
+   697→  
+   698→  // Check bind mounts
+   699→  const binds = hostConfig.Binds || [];
+   700→  for (const mount of binds) {
+   701→    // Extract destination path
+   702→    const parts = mount.split(':');
+   703→    const destPath = parts[parts.length - 1].split(' ')[0]; // Handle :ro/:rw suffix
+   704→    
+   705→    // Check against dangerous mount paths
+   706→    for (const [dangerPath, dangerInfo] of Object.entries(DANGEROUS_MOUNTS)) {
+   707→      if (destPath === dangerPath || destPath.startsWith(dangerPath + '/')) {
+   708→        findings.push(createFinding(
+   709→          dangerInfo.risk,
+   710→          "VOLUME",
+   711→          `Dangerous Volume Mount: ${destPath}`,
+   712→          `Container '${containerName}' has ${destPath} mounted. ${dangerInfo.desc}`,
+   713→          dangerInfo.remediation,
+   714→          dangerInfo.cvss,
+   715→          { container: containerName, evidence: `Mount: ${mount}` }
+   716→        ));
+   717→      }
+   718→    }
+   719→    
+   720→    // Check for writable mount to sensitive path
+   721→    if (!mount.includes(':ro') && (destPath.startsWith('/usr') || destPath.startsWith('/etc') || destPath.startsWith('/bin') || destPath.startsWith('/sbin'))) {
+   722→      findings.push(createFinding(
+   723→        "MEDIUM",
+   724→        "VOLUME",
+   725→        `Writable System Directory Mount: ${destPath}`,
+   726→        `Container '${containerName}' has writable mount to system directory ${destPath}. This could allow modification of system binaries or configs.`,
+   727→        "Use read-only (:ro) mounts for system directories when possible.",
+   728→        5.5,
+   729→        { container: containerName, evidence: `Mount: ${mount}` }
+   730→      ));
+   731→    }
+   732→  }
+   733→  
+   734→  // Check mount propagation
+   735→  const mounts = config.Mounts || [];
+   736→  for (const mount of mounts) {
+   737→    if (mount.Propagation && (mount.Propagation === 'rshared' || mount.Propagation === 'shared')) {
+   738→      findings.push(createFinding(
+   739→        "MEDIUM",
+   740→        "VOLUME",
+   741→        "Shared Mount Propagation Detected",
+   742→        `Container '${containerName}' has mount with ${mount.Propagation} propagation on ${mount.Destination}.`,
+   743→        "Use rprivate propagation unless shared mounts are specifically required.",
+   744→        5.0,
+   745→        { container: containerName, evidence: `Mount: ${mount.Source} -> ${mount.Destination} (${mount.Propagation})` }
+   746→      ));
+   747→    }
+   748→  }
+   749→  
+   750→  // Check for tmpfs mounts on sensitive paths
+   751→  const tmpfs = hostConfig.Tmpfs || {};
+   752→  for (const [path, opts] of Object.entries(tmpfs)) {
+   753→    if (path.startsWith('/') && !path.startsWith('/tmp') && !path.startsWith('/run')) {
+   754→      findings.push(createFinding(
+   755→        "INFO",
+   756→        "VOLUME",
+   757→        "Tmpfs on Non-Standard Path",
+   758→        `Container '${containerName}' has tmpfs mounted at ${path}.`,
+   759→        "Verify this tmpfs mount is intentional and required.",
+   760→        2.0,
+   761→        { container: containerName, evidence: `Tmpfs: ${path}` }
+   762→      ));
+   763→    }
+   764→  }
+   765→  
+   766→  return findings;
+   767→}
+   768→
+   769→/**
+   770→ * Analyze secrets in environment variables using REAL docker inspect data
+   771→ */
+   772→async function analyzeSecrets(config: Record<string, any>, containerName: string): Promise<Finding[]> {
+   773→  const findings: Finding[] = [];
+   774→  const envVars = config.Config?.Env || [];
+   775→  
+   776→  // Check for secret-containing env var names
+   777→  for (const envVar of envVars) {
+   778→    const varName = envVar.split('=')[0];
+   779→    const varValue = envVar.substring(envVar.indexOf('=') + 1);
+   780→    
+   781→    // Check against known secret names
+   782→    for (const secretPattern of SECRET_ENV_NAMES) {
+   783→      if (secretPattern.pattern.test(varName)) {
+   784→        findings.push(createFinding(
+   785→          secretPattern.severity,
+   786→          "SECRETS",
+   787→          `Potential Secret in Environment: ${varName}`,
+   788→          `Container '${containerName}' has environment variable '${varName}' which typically contains sensitive credentials.`,
+   789→          "Use Docker secrets, Kubernetes secrets, or external secret management systems (HashiCorp Vault, AWS Secrets Manager).",
+   790→          8.0,
+   791→          { container: containerName, evidence: `Variable: ${varName}` }
+   792→        ));
+   793→        break;
+   794→      }
+   795→    }
+   796→    
+   797→    // Check value patterns for embedded secrets
+   798→    for (const secretPattern of SECRET_PATTERNS) {
+   799→      if (secretPattern.pattern.test(varValue)) {
+   800→        findings.push(createFinding(
+   801→          secretPattern.severity,
+   802→          "SECRETS",
+   803→          `${secretPattern.name} Detected in Environment Value`,
+   804→          `Container '${containerName}' appears to have a ${secretPattern.name} in environment variable '${varName}'.`,
+   805→          "Remove hardcoded secrets. Use secure secret management solutions.",
+   806→          secretPattern.cvss,
+   807→          { container: containerName, evidence: `Variable: ${varName}` }
+   808→        ));
+   809→      }
+   810→    }
+   811→  }
+   812→  
+   813→  // Check for empty password patterns that might be misconfigured
+   814→  const emptyPasswordVars = envVars.filter(env => {
+   815→    const [key, val] = env.split('=');
+   816→    return /password/i.test(key) && (!val || val === '' || val === '""' || val === "''");
+   817→  });
+   818→  
+   819→  if (emptyPasswordVars.length > 0) {
+   820→    findings.push(createFinding(
+   821→      "MEDIUM",
+   822→      "SECRETS",
+   823→      "Empty Password Configuration Detected",
+   824→      `Container '${containerName}' has password variables with empty values: ${emptyPasswordVars.map(e => e.split('=')[0]).join(', ')}.`,
+   825→      "Ensure all password configurations have strong, unique passwords set through secure channels.",
+   826→      5.0,
+   827→      { container: containerName, evidence: `Empty passwords: ${emptyPasswordVars.map(e => e.split('=')[0]).join(', ')}` }
+   828→    ));
+   829→  }
+   830→  
+   831→  return findings;
+   832→}
+   833→
+   834→/**
+   835→ * Analyze container escape vectors using REAL docker inspect data
+   836→ */
+   837→async function analyzeEscapeVectors(config: Record<string, any>, containerName: string): Promise<Finding[]> {
+   838→  const findings: Finding[] = [];
+   839→  const hostConfig = config.HostConfig || {};
+   840→  
+   841→  // Combine multiple dangerous factors
+   842→  const escapeFactors: string[] = [];
+   843→  
+   844→  if (hostConfig.Privileged) {
+   845→    escapeFactors.push("privileged mode");
+   846→  }
+   847→  
+   848→  const capAdd = hostConfig.CapAdd || [];
+   849→  const dangerousCaps = capAdd.filter(c => {
+   850→    const capKey = c.startsWith("CAP_") ? c : `CAP_${c}`;
+   851→    return DANGEROUS_CAPABILITIES[capKey]?.risk === "CRITICAL";
+   852→  });
+   853→  if (dangerousCaps.length > 0) {
+   854→    escapeFactors.push(`dangerous caps: ${dangerousCaps.join(", ")}`);
+   855→  }
+   856→  
+   857→  const binds = hostConfig.Binds || [];
+   858→  const dangerousBinds = binds.filter(b => 
+   859→    b.includes('/var/run/docker.sock') || 
+   860→    b.includes('/var/lib/docker') ||
+   861→    b.startsWith('/:')
+   862→  );
+   863→  if (dangerousBinds.length > 0) {
+   864→    escapeFactors.push("dangerous volume mounts");
+   865→  }
+   866→  
+   867→  if (hostConfig.NetworkMode === "host" && hostConfig.PidMode === "host") {
+   868→    escapeFactors.push("host network + PID namespace");
+   869→  }
+   870→  
+   871→  // Combined escape risk assessment
+   872→  if (escapeFactors.length >= 2) {
+   873→    findings.push(createFinding(
+   874→      "CRITICAL",
+   875→      "ESCAPE",
+   876→      "High Container Escape Risk",
+   877→      `Container '${containerName}' has multiple factors increasing escape risk: ${escapeFactors.join("; ")}. Combination of these significantly increases attack surface.`,
+   878→      "Immediately review and harden container configuration. Remove unnecessary privileges, use minimal capabilities, avoid dangerous mounts.",
+   879→      9.5,
+   880→      { container: containerName, evidence: `Risk factors: ${escapeFactors.join(", ")}` }
+   881→    ));
+   882→  }
+   883→  
+   884→  // Check for device access
+   885→  const devices = hostConfig.Devices || [];
+   886→  if (devices.length > 0) {
+   887→    const dangerousDevices = devices.filter((d: string) => 
+   888→      d.includes('/dev/mem') || d.includes('/dev/sda') || d.includes('/dev/kvm') || d.includes('/dev/tty')
+   889→    );
+   890→    if (dangerousDevices.length > 0) {
+   891→      findings.push(createFinding(
+   892→        "CRITICAL",
+   893→        "ESCAPE",
+   894→        "Dangerous Device Access",
+   895→        `Container '${containerName}' has access to dangerous devices: ${dangerousDevices.join(", ")}. This can lead to full host compromise.`,
+   896→        "Remove device mappings unless absolutely required for the workload.",
+   897→        9.8,
+   898→        { container: containerName, evidence: `Devices: ${dangerousDevices.join(", ")}` }
+   899→      ));
+   900→    }
+   901→  }
+   902→  
+   903→  // Check for PID limit (prevents fork bombs)
+   904→  if (!hostConfig.PidsLimit && !hostConfig.Privileged) {
+   905→    findings.push(createFinding(
+   906→      "LOW",
+   907→      "ESCAPE",
+   908→      "No PID Limit Set",
+   909→      `Container '${containerName}' does not have a PID limit configured. This could allow fork bomb attacks affecting the host.`,
+   910→      "Set --pids-limit to prevent resource exhaustion attacks.",
+   911→      3.5,
+   912→      { container: containerName }
+   913→    ));
+   914→  }
+   915→  
+   916→  return findings;
+   917→}
+   918→
+   919→/**
+   920→ * Analyze image security using REAL docker inspect data
+   921→ */
+   922→async function analyzeImageSecurity(image: ImageInfo, inspectData: Record<string, any> | null): Promise<Finding[]> {
+   923→  const findings: Finding[] = [];
+   924→  const fullTag = `${image.repository}:${image.tag}`;
+   925→  
+   926→  // Check for known vulnerable base images
+   927→  for (const vulnPattern of VULNERABLE_IMAGE_PATTERNS) {
+   928→    if (vulnPattern.pattern.test(fullTag)) {
+   929→      findings.push(createFinding(
+   930→        "HIGH",
+   931→        "IMAGE",
+   932→        `Potentially Vulnerable Base Image: ${fullTag}`,
+   933→        `Image '${fullTag}' matches known vulnerable image pattern (${vulnPattern.name}). ${vulnPattern.cve} may affect this image.`,
+   934→        "Update to latest stable version of the base image. Use specific version tags instead of 'latest'.",
+   935→        vulnPattern.cvss,
+   936→        { image: fullTag, evidence: `Matches pattern: ${vulnPattern.pattern.source}` }
+   937→      ));
+   938→    }
+   939→  }
+   940→  
+   941→  // Check for 'latest' tag
+   942→  if (image.tag === "latest" || image.tag === "<none>") {
+   943→    findings.push(createFinding(
+   944→      "LOW",
+   945→      "IMAGE",
+   946→      "Using 'latest' or Untagged Image",
+   947→      `Image '${fullTag}' uses '${image.tag}' tag. This makes reproducibility difficult and updates unpredictable.`,
+   948→      "Use specific version tags (e.g., 'alpine:3.18.4') for predictable builds and deployments.",
+   949→      3.0,
+   950→      { image: fullTag }
+   951→    ));
+   952→  }
+   953→  
+   954→  // Analyze image config if available
+   955→  if (inspectData?.Config) {
+   956→    const imgConfig = inspectData.Config;
+   957→    
+   958→    // Check if image has user set
+   959→    if (!imgConfig.User) {
+   960→      findings.push(createFinding(
+   961→        "MEDIUM",
+   962→        "IMAGE",
+   963→        "Image Runs as Root by Default",
+   964→        `Image '${fullTag}' does not specify a USER in its Dockerfile. Containers will run as root by default.`,
+   965→        "Add USER instruction in Dockerfile to run as non-root user.",
+   966→        5.5,
+   967→        { image: fullTag }
+   968→      ));
+   969→    }
+   970→    
+   971→    // Check for health check
+   972→    if (!imgConfig.Healthcheck) {
+   973→      findings.push(createFinding(
+   974→        "LOW",
+   975→        "BEST_PRACTICE",
+   976→        "No Healthcheck Defined",
+   977→        `Image '${fullTag}' does not define a HEALTHCHECK instruction.`,
+   978→        "Add HEALTHCHECK instruction to enable Docker's native health monitoring.",
+   979→        2.5,
+   980→        { image: fullTag }
+   981→      ));
+   982→    }
+   983→    
+   984→    // Check for exposed ports without documentation
+   985→    const exposedPorts = imgConfig.ExposedPorts ? Object.keys(imgConfig.ExposedPorts) : [];
+   986→    if (exposedPorts.length > 10) {
+   987→      findings.push(createFinding(
+   988→        "INFO",
+   989→        "IMAGE",
+   990→        "Many Exposed Ports",
+   991→        `Image '${fullTag}' exposes ${exposedPorts.length} ports. Review if all are necessary.`,
+   992→        "Minimize exposed ports. Only expose what the application actually needs.",
+   993→        2.0,
+   994→        { image: fullTag, evidence: `Ports: ${exposedPorts.slice(0, 5).join(', ')}...` }
+   995→      ));
+   996→    }
+   997→  }
+   998→  
+   999→  // Check image age
+  1000→  const createdMatch = fullTag.match(/(\d+)\s+(years?|months?|weeks?)\s+ago/i);
+  1001→  if (createdMatch) {
+  1002→    const amount = parseInt(createdMatch[1]);
+  1003→    const unit = createdMatch[2];
+  1004→    if ((unit.includes('year') && amount >= 1) || (unit.includes('month') && amount >= 6)) {
+  1005→      findings.push(createFinding(
+  1006→        "MEDIUM",
+  1007→        "IMAGE",
+  1008→        "Potentially Outdated Image",
+  1009→        `Image '${fullTag}' was built ${amount} ${unit} ago. May contain unpatched vulnerabilities.`,
+  1010→        "Rebuild image with updated base image and dependencies regularly.",
+  1011→        5.0,
+  1012→        { image: fullTag, evidence: `Age: ${amount} ${unit}` }
+  1013→      ));
+  1014→    }
+  1015→  }
+  1016→  
+  1017→  return findings;
+  1018→}
+  1019→
+  1020→/**
+  1021→ * Analyze runtime security settings using REAL docker inspect data
+  1022→ */
+  1023→async function analyzeRuntimeSecurity(config: Record<string, any>, containerName: string): Promise<Finding[]> {
+  1024→  const findings: Finding[] = [];
+  1025→  const hostConfig = config.HostConfig || {};
+  1026→  
+  1027→  // Check read-only root filesystem
+  1028→  if (!hostConfig.ReadonlyRootfs && !hostConfig.Privileged) {
+  1029→    findings.push(createFinding(
+  1030→      "MEDIUM",
+  1031→      "RUNTIME",
+  1032→      "Writable Root Filesystem",
+  1033→      `Container '${containerName}' has a writable root filesystem. This allows malware persistence if compromised.`,
+  1034→      "Add --read-only flag. Use temporary directories for writable locations.",
+  1035→      5.5,
+  1036→      { container: containerName, evidence: "ReadonlyRootfs: false" }
+  1037→    ));
+  1038→  }
+  1039→  
+  1040→  // Check memory limits
+  1041→  if (!hostConfig.Memory && !hostConfig.Privileged) {
+  1042→    findings.push(createFinding(
+  1043→      "LOW",
+  1044→      "RUNTIME",
+  1045→      "No Memory Limit Set",
+  1046→      `Container '${containerName}' does not have a memory limit. Could affect host stability under load.`,
+  1047→      "Set memory limits using --memory flag to prevent resource exhaustion.",
+  1048→      3.5,
+  1049→      { container: containerName }
+  1050→    ));
+  1051→  }
+  1052→  
+  1053→  // Check CPU limits
+  1054→  if (!hostConfig.NanoCpus && !hostConfig.CpuQuota && !hostConfig.Privileged) {
+  1055→    findings.push(createFinding(
+  1056→      "INFO",
+  1057→      "RUNTIME",
+  1058→      "No CPU Limit Set",
+  1059→      `Container '${containerName}' does not have CPU limits configured.`,
+  1060→      "Consider setting CPU limits for better resource isolation.",
+  1061→      2.0,
+  1062→      { container: containerName }
+  1063→    ));
+  1064→  }
+  1065→  
+  1066→  // Check restart policy
+  1067→  const restartPolicy = hostConfig.RestartPolicy?.Name || "";
+  1068→  if (restartPolicy === "always" && !hostConfig.Healthcheck?.Test) {
+  1069→    findings.push(createFinding(
+  1070→      "INFO",
+  1071→      "RUNTIME",
+  1072→      "Restart Policy Without Health Check",
+  1073→      `Container '${containerName}' has restart policy 'always' but no health check defined.`,
+  1074→      "Define HEALTHCHECK in Dockerfile so Docker knows when restart is appropriate.",
+  1075→      2.5,
+  1076→      { container: containerName }
+  1077→    ));
+  1078→  }
+  1079→  
+  1080→  // Check for init process
+  1081→  if (!hostConfig.Init && !hostConfig.Privileged) {
+  1082→    findings.push(createFinding(
+  1083→      "LOW",
+  1084→      "RUNTIME",
+  1085→      "No Init Process",
+  1086→      `Container '${containerName}' does not have init process enabled (PID 1 issues).`,
+  1087→      "Add --init flag to use tini as PID 1 for proper signal handling and zombie reaping.",
+  1088→      2.5,
+  1089→      { container: containerName }
+  1090→    ));
+  1091→  }
+  1092→  
+  1093→  // Check ulimits
+  1094→  const ulimits = hostConfig.Ulimits || [];
+  1095→  if (ulimits.length === 0 && !hostConfig.Privileged) {
+  1096→    findings.push(createFinding(
+  1097→      "INFO",
+  1098→      "RUNTIME",
+  1099→      "No Custom Ulimits",
+  1100→      `Container '${containerName}' uses default ulimits. Consider setting explicit limits.`,
+  1101→      "Set appropriate ulimits especially for nofile (file descriptors) to prevent FD exhaustion.",
+  1102→      2.0,
+  1103→      { container: containerName }
+  1104→    ));
+  1105→  }
+  1106→  
+  1107→  // Check user namespace remapping
+  1108→  if (!hostConfig.UsernsMode) {
+  1109→    findings.push(createFinding(
+  1110→      "INFO",
+  1111→      "RUNTIME",
+  1112→      "User Namespace Remapping Not Enabled",
+  1113→      `Container '${containerName}' is not using user namespace remapping.`,
+  1114→      "Consider enabling user namespaces for additional isolation between host and container users.",
+  1115→      2.0,
+  1116→      { container: containerName }
+  1117→    ));
+  1118→  }
+  1119→  
+  1120→  return findings;
+  1121→}
+  1122→
+  1123→/**
+  1124→ * Analyze best practices using REAL docker inspect data
+  1125→ */
+  1126→async function analyzeBestPractices(config: Record<string, any>, containerName: string): Promise<Finding[]> {
+  1127→  const findings: Finding[] = [];
+  1128→  const imgConfig = config.Config || {};
+  1129→  
+  1130→  // Check labels
+  1131→  const labels = imgConfig.Labels || {};
+  1132→  const importantLabels = ['maintainer', 'org.opencontainers.image.version', 'org.opencontainers.image.revision'];
+  1133→  const missingLabels = importantLabels.filter(l => !labels[l]);
+  1134→  
+  1135→  if (missingLabels.length > 0) {
+  1136→    findings.push(createFinding(
+  1137→      "INFO",
+  1138→      "BEST_PRACTICE",
+  1139→      "Missing Recommended Labels",
+  1140→      `Container '${containerName}' is missing recommended OCI labels: ${missingLabels.join(', ')}.`,
+  1141→      "Add standard OCI metadata labels for better image management and traceability.",
+  1142→      1.5,
+  1143→      { container: containerName, evidence: `Missing: ${missingLabels.join(', ')}` }
+  1144→    ));
+  1145→  }
+  1146→  
+  1147→  // Check for entrypoint/cmd
+  1148→  if (!imgConfig.Entrypoint && !imgConfig.Cmd) {
+  1149→    findings.push(createFinding(
+  1150→      "INFO",
+  1151→      "BEST_PRACTICE",
+  1152→      "No Entrypoint or Command",
+  1153→      `Container '${containerName}' image does not define ENTRYPOINT or CMD.`,
+  1154→      "Ensure your Dockerfile defines appropriate ENTRYPOINT and/or CMD instructions.",
+  1155→      2.0,
+  1156→      { container: containerName }
+  1157→    ));
+  1158→  }
+  1159→  
+  1160→  // Check working directory
+  1161→  if (!imgConfig.WorkingDir) {
+  1162→    findings.push(createFinding(
+  1163→      "INFO",
+  1164→      "BEST_PRACTICE",
+  1165→      "No Working Directory Set",
+  1166→      `Container '${containerName}' does not have WORKDIR set. Default is root (/).`,
+  1167→      "Set WORKDIR in Dockerfile to a non-root application directory.",
+  1168→      1.5,
+  1169→      { container: containerName }
+  1170→    ));
+  1171→  }
+  1172→  
+  1173→  // Check stop signal
+  1174→  if (!imgConfig.StopSignal) {
+  1175→    findings.push(createFinding(
+  1176→      "INFO",
+  1177→      "BEST_PRACTICE",
+  1178→      "No Stop Signal Configured",
+  1179→      `Container '${containerName}' uses default stop signal (SIGTERM).`,
+  1180→      "Consider setting STOPSIGNAL appropriate for your application for graceful shutdown.",
+  1181→      1.5,
+  1182→      { container: containerName }
+  1183→    ));
+  1184→  }
+  1185→  
+  1186→  return findings;
+  1187→}
+  1188→
+  1189→// ============================================================================
+  1190→// Kubernetes Analysis Functions - REAL kubectl commands
+  1191→// ============================================================================
+  1192→
+  1193→/**
+  1194→ * Analyze Kubernetes pods for security issues using REAL kubectl commands
+  1195→ */
+  1196→async function analyzeKubernetesPods(): Promise<{ findings: Finding[]; podsScanned: number }> {
+  1197→  const findings: Finding[] = [];
+  1198→  let podsScanned = 0;
+  1199→  
+  1200→  // Get all pods using REAL kubectl command
+  1201→  const podsResult = await execCommand(
+  1202→    'kubectl get pods --all-namespaces -o json 2>/dev/null',
+  1203→    15000
+  1204→  );
+  1205→  
+  1206→  if (podsResult.code !== 0 || !podsResult.stdout) {
+  1207→    return { findings, podsScanned: 0 };
+  1208→  }
+  1209→  
+  1210→  try {
+  1211→    const podsData = JSON.parse(podsResult.stdout);
+  1212→    const pods = podsData.items || [];
+  1213→    podsScanned = pods.length;
+  1214→    
+  1215→    for (const pod of pods) {
+  1216→      const podName = pod.metadata?.name || "unknown";
+  1217→      const namespace = pod.metadata?.namespace || "default";
+  1218→      const podFullName = `${namespace}/${podName}`;
+  1219→      const spec = pod.spec || {};
+  1220→      
+  1221→      // Check for privileged containers
+  1222→      const containers = spec.containers || [];
+  1223→      for (const container of containers) {
+  1224→        const secCtx = container.securityContext || {};
+  1225→        const podSecCtx = spec.securityContext || {};
+  1226→        
+  1227→        // Privileged check
+  1228→        if (secCtx.privileged) {
+  1229→          findings.push(createFinding(
+  1230→            "CRITICAL",
+  1231→            "PRIVILEGE",
+  1232→            `Privileged Container in Pod: ${podFullName}`,
+  1233→            `Container '${container.name}' in pod '${podFullName}' is running as privileged.`,
+  1234→            "Remove privileged: true from securityContext. Use granular capabilities instead.",
+  1235→            10.0,
+  1236→            { container: podFullName, evidence: `Container: ${container.name}, privileged: true` }
+  1237→          ));
+  1238→        }
+  1239→        
+  1240→        // Run as root check
+  1241→        if (secCtx.runAsNonRoot !== true && (secCtx.runAsUser === 0 || secCtx.runAsUser === undefined)) {
+  1242→          findings.push(createFinding(
+  1243→            "MEDIUM",
+  1244→            "PRIVILEGE",
+  1245→            `Container May Run as Root: ${podFullName}`,
+  1246→            `Container '${container.name}' in pod '${podFullName}' may be running as root.`,
+  1247→            "Set runAsNonRoot: true and runAsUser to a non-zero UID in securityContext.",
+  1248→            6.0,
+  1249→            { container: podFullName, evidence: `Container: ${container.name}` }
+  1250→          ));
+  1251→        }
+  1252→        
+  1253→        // Host network check
+  1254→        if (spec.hostNetwork) {
+  1255→          findings.push(createFinding(
+  1256→            "HIGH",
+  1257→            "NETWORK",
+  1258→            `Pod Using Host Network: ${podFullName}`,
+  1259→            `Pod '${podFullName}' is using host network namespace.`,
+  1260→            "Remove hostNetwork: true. Use Kubernetes networking with Services for exposure.",
+  1261→            7.5,
+  1262→            { container: podFullName, evidence: "hostNetwork: true" }
+  1263→          ));
+  1264→        }
+  1265→        
+  1266→        // Host PID check
+  1267→        if (spec.hostPID) {
+  1268→          findings.push(createFinding(
+  1269→            "HIGH",
+  1270→            "ESCAPE",
+  1271→            `Pod Using Host PID: ${podFullName}`,
+  1272→            `Pod '${podFullName}' is using host PID namespace.`,
+  1273→            "Remove hostPID: true for better isolation.",
+  1274→            7.5,
+  1275→            { container: podFullName, evidence: "hostPID: true" }
+  1276→          ));
+  1277→        }
+  1278→        
+  1279→        // Host IPC check
+  1280→        if (spec.hostIPC) {
+  1281→          findings.push(createFinding(
+  1282→            "MEDIUM",
+  1283→            "NETWORK",
+  1284→            `Pod Using Host IPC: ${podFullName}`,
+  1285→            `Pod '${podFullName}' is using host IPC namespace.`,
+  1286→            "Remove hostIPC: true for better isolation.",
+  1287→            5.5,
+  1288→            { container: podFullName, evidence: "hostIPC: true" }
+  1289→          ));
+  1290→        }
+  1291→        
+  1292→        // Capabilities check
+  1293→        const capsToAdd = secCtx.capabilities?.add || [];
+  1294→        for (const cap of capsToAdd) {
+  1295→          const dangerInfo = DANGEROUS_CAPABILITIES[cap] || DANGEROUS_CAPABILITIES[`CAP_${cap}`];
+  1296→          if (dangerInfo) {
+  1297→            findings.push(createFinding(
+  1298→              dangerInfo.risk,
+  1299→              "PRIVILEGE",
+  1300→              `Dangerous Capability in K8s: ${cap}`,
+  1301→              `Pod '${podFullName}', container '${container.name}' has capability ${cap}: ${dangerInfo.desc}`,
+  1302→              "Remove unnecessary capabilities from securityContext.capabilities.add.",
+  1303→              dangerInfo.cvss,
+  1304→              { container: podFullName, evidence: `Capability: ${cap}` }
+  1305→            ));
+  1306→          }
+  1307→        }
+  1308→        
+  1309→        // Environment variable secrets check
+  1310→        const envVars = container.env || [];
+  1311→        for (const env of envVars) {
+  1312→          const varName = env.name || '';
+  1313→          for (const secretPattern of SECRET_ENV_NAMES) {
+  1314→            if (secretPattern.pattern.test(varName)) {
+  1315→              findings.push(createFinding(
+  1316→                secretPattern.severity,
+  1317→                "SECRETS",
+  1318→                `Potential Secret in K8s Env: ${varName}`,
+  1319→                `Pod '${podFullName}', container '${container.name}' has env var '${varName}' which typically contains secrets.`,
+  1320→                "Use Kubernetes Secrets with encrypted storage, or external secret management.",
+  1321→                7.5,
+  1322→                { container: podFullName, evidence: `Variable: ${varName}` }
+  1323→              ));
+  1324→              break;
+  1325→            }
+  1326→          }
+  1327→          
+  1328→          // Check for valueFrom secrets references
+  1329→          if (env.valueFrom?.secretKeyRef) {
+  1330→            // This is good practice - using K8s secrets
+  1331→          } else if (env.value && env.value.length > 10) {
+  1332→            // Check for potential hardcoded secrets
+  1333→            for (const pattern of SECRET_PATTERNS) {
+  1334→              if (pattern.pattern.test(env.value)) {
+  1335→                findings.push(createFinding(
+  1336→                  pattern.severity,
+  1337→                  "SECRETS",
+  1338→                  `${pattern.name} in K8s Env Value`,
+  1339→                  `Potential ${pattern.name} found in env var '${varName}' of container '${container.name}'.`,
+  1340→                  "Move secrets to Kubernetes Secrets resource.",
+  1341→                  pattern.cvss,
+  1342→                  { container: podFullName, evidence: `Variable: ${varName}` }
+  1343→                ));
+  1344→              }
+  1345→            }
+  1346→          }
+  1347→        }
+  1348→        
+  1349→        // Resource limits check
+  1350→        if (!container.resources?.limits?.cpu && !container.resources?.limits?.memory) {
+  1351→          findings.push(createFinding(
+  1352→            "MEDIUM",
+  1353→            "RUNTIME",
+  1354→            `No Resource Limits: ${podFullName}`,
+  1355→            `Container '${container.name}' in pod '${podFullName}' has no resource limits defined.`,
+  1356→            "Set resource requests and limits for CPU and memory to prevent resource starvation.",
+  1357→            5.0,
+  1358→            { container: podFullName, evidence: `Container: ${container.name}` }
+  1359→          ));
+  1360→        }
+  1361→        
+  1362→        // Read-only root filesystem check
+  1363→        if (secCtx.readOnlyRootFilesystem !== true) {
+  1364→          findings.push(createFinding(
+  1365→            "MEDIUM",
+  1366→            "RUNTIME",
+  1367→            `Writable Root Filesystem: ${podFullName}`,
+  1368→            `Container '${container.name}' in pod '${podFullName}' has writable root filesystem.`,
+  1369→            "Set readOnlyRootFilesystem: true in securityContext. Use emptyDir volumes for writable paths.",
+  1370→            5.5,
+  1371→            { container: podFullName, evidence: `Container: ${container.name}` }
+  1372→          ));
+  1373→        }
+  1374→        
+  1375→        // Service account token mounting check
+  1376→        if (spec.automountServiceAccountToken !== false) {
+  1377→          const defaultSA = spec.serviceAccountName || "default";
+  1378→          if (defaultSA === "default") {
+  1379→            findings.push(createFinding(
+  1380→              "MEDIUM",
+  1381→              "CONFIG",
+  1382→              `Default Service Account: ${podFullName}`,
+  1383→              `Pod '${podFullName}' is using default service account with auto-mounted token.`,
+  1384→              "Create dedicated service accounts with minimal RBAC permissions. Set automountServiceAccountToken: false if not needed.",
+  1385→              5.5,
+  1386→              { container: podFullName, evidence: `ServiceAccount: ${defaultSA}` }
+  1387→            ));
+  1388→          }
+  1389→        }
+  1390→      }
+  1391→      
+  1392→      // Check host volumes
+  1393→      const volumes = spec.volumes || [];
+  1394→      for (const vol of volumes) {
+  1395→        if (vol.hostPath) {
+  1396→          const path = vol.hostPath.path || '';
+  1397→          for (const [dangerPath, dangerInfo] of Object.entries(DANGEROUS_MOUNTS)) {
+  1398→            if (path === dangerPath || path.startsWith(dangerPath + '/')) {
+  1399→              findings.push(createFinding(
+  1400→                dangerInfo.risk,
+  1401→                "VOLUME",
+  1402→                `Dangerous HostPath Volume: ${path}`,
+  1403→                `Pod '${podFullName}' has hostPath volume pointing to ${path}. ${dangerInfo.desc}`,
+  1404→                dangerInfo.remediation,
+  1405→                dangerInfo.cvss,
+  1406→                { container: podFullName, evidence: `Volume: ${vol.name} -> ${path}` }
+  1407→              ));
+  1408→            }
+  1409→          }
+  1410→        }
+  1411→      }
+  1412→      
+  1413→      // Check security context at pod level
+  1414→      const podSecCtx = spec.securityContext || {};
+  1415→      
+  1416→      // Windows options (if applicable)
+  1417→      if (podSecCtx.windowsOptions) {
+  1418→        const winOpts = podSecCtx.windowsOptions;
+  1419→        if (winOpts.hostProcess === true) {
+  1420→          findings.push(createFinding(
+  1421→            "CRITICAL",
+  1422→            "ESCAPE",
+  1423→            `Windows HostProcess Pod: ${podFullName}`,
+  1424→            `Pod '${podFullName}' is running as Windows HostProcess container with elevated privileges.`,
+  1425→            "Avoid Windows HostProcess mode unless absolutely required for node administration.",
+  1426→            9.5,
+  1427→            { container: podFullName }
+  1428→          ));
+  1429→        }
+  1430→      }
+  1431→      
+  1432→      // Check for seccomp profile
+  1433→      if (!podSecCtx.seccompProfile) {
+  1434→        findings.push(createFinding(
+  1435→          "INFO",
+  1436→          "CONFIG",
+  1437→          `No Seccomp Profile: ${podFullName}`,
+  1438→          `Pod '${podFullName}' does not have a seccomp profile specified.`,
+  1439→          "Apply seccomp profiles to restrict system calls available to containers.",
+  1440→          2.5,
+  1441→          { container: podFullName }
+  1442→        ));
+  1443→      }
+  1444→      
+  1445→      // Check for AppArmor/Seccomp annotations
+  1446→      const annotations = pod.metadata?.annotations || {};
+  1447→      if (!annotations['container.apparmor.security.beta.kubernetes.io/pod'] && 
+  1448→          !Object.keys(annotations).some(k => k.includes('apparmor'))) {
+  1449→        findings.push(createFinding(
+  1450→          "INFO",
+  1451→          "CONFIG",
+  1452→          `No AppArmor Profile: ${podFullName}`,
+  1453→          `Pod '${podFullName}' does not have an AppArmor profile specified.`,
+  1454→          "Apply AppArmor profiles for mandatory access control.",
+  1455→          2.0,
+  1456→          { container: podFullName }
+  1457→        ));
+  1458→      }
+  1459→    }
+  1460→  } catch (e) {
+  1461→    console.error("Error parsing Kubernetes data:", e);
+  1462→  }
+  1463→  
+  1464→  return { findings, podsScanned };
+  1465→}
+  1466→
+  1467→/**
+  1468→ * Get Kubernetes nodes security info using REAL kubectl command
+  1469→ */
+  1470→async function analyzeKubernetesNodes(): Promise<Finding[]> {
+  1471→  const findings: Finding[] = [];
+  1472→  
+  1473→  const nodesResult = await execCommand(
+  1474→    'kubectl get nodes -o json 2>/dev/null',
+  1475→    10000
+  1476→  );
+  1477→  
+  1478→  if (nodesResult.code !== 0 || !nodesResult.stdout) {
+  1479→    return findings;
+  1480→  }
+  1481→  
+  1482→  try {
+  1483→    const nodesData = JSON.parse(nodesResult.stdout);
+  1484→    const nodes = nodesData.items || [];
+  1485→    
+  1486→    for (const node of nodesData) {
+  1487→      const nodeName = node.metadata?.name || "unknown";
+  1488→      const status = node.status || {};
+  1489→      
+  1490→      // Check conditions
+  1491→      const conditions = status.conditions || [];
+  1492→      const readyCondition = conditions.find((c: any) => c.type === "Ready");
+  1493→      if (readyCondition && readyCondition.status !== "True") {
+  1494→        findings.push(createFinding(
+  1495→          "HIGH",
+  1496→          "RUNTIME",
+  1497→          `Node Not Ready: ${nodeName}`,
+  1498→          `Node '${nodeName}' is not in Ready state: ${readyCondition.message || 'Unknown reason'}`,
+  1499→          "Investigate node status. Check kubelet logs and system health.",
+  1500→          7.0,
+  1501→          { container: nodeName, evidence: `Status: ${readyCondition.status}` }
+  1502→        ));
+  1503→      }
+  1504→      
+  1505→      // Check for critical taints
+  1506→      const spec = node.spec || {};
+  1507→      const taints = spec.taints || [];
+  1508→      const criticalTaints = taints.filter((t: any) => 
+  1509→        t.effect === "NoSchedule" || t.effect === "NoExecute"
+  1510→      );
+  1511→      if (criticalTaints.length > 2) {
+  1512→        findings.push(createFinding(
+  1513→          "INFO",
+  1514→          "CONFIG",
+  1515→          `Node Has Multiple Taints: ${nodeName}`,
+  1516→          `Node '${nodeName}' has ${criticalTaints.length} scheduling taints.`,
+  1517→          "Review taints to ensure they are still necessary.",
+  1518→          2.0,
+  1519→          { container: nodeName, evidence: `Taints: ${criticalTaints.map((t: any) => t.key).join(', ')}` }
+  1520→        ));
+  1521→      }
+  1522→      
+  1523→      // Check kubelet version
+  1524→      const version = status.nodeInfo?.kubeletVersion || "";
+  1525→      if (version) {
+  1526→        const versionMatch = version.match(/v?(\d+)\.(\d+)/);
+  1527→        if (versionMatch) {
+  1528→          const major = parseInt(versionMatch[1]);
+  1529→          const minor = parseInt(versionMatch[2]);
+  1530→          // Flag old versions
+  1531→          if (major < 1 || (major === 1 && minor < 24)) {
+  1532→            findings.push(createFinding(
+  1533→              "MEDIUM",
+  1534→              "CONFIG",
+  1535→              `Outdated Kubernetes Version: ${nodeName}`,
+  1536→              `Node '${nodeName}' is running Kubernetes ${version}, which may be outdated.`,
+  1537→              "Upgrade Kubernetes components to a supported version for security patches.",
+  1538→              5.5,
+  1539→              { container: nodeName, evidence: `Version: ${version}` }
+  1540→            ));
+  1541→          }
+  1542→        }
+  1543→      }
+  1544→    }
+  1545→  } catch (e) {
+  1546→    console.error("Error parsing node data:", e);
+  1547→  }
+  1548→  
+  1549→  return findings;
+  1550→}
+  1551→
+  1552→// ============================================================================
+  1553→// In-Container Analysis Functions - REAL /proc analysis
+  1554→// ============================================================================
+  1555→
+  1556→/**
+  1557→ * Analyze current container environment when running inside a container
+  1558→ * Uses REAL /proc filesystem reads
+  1559→ */
+  1560→async function analyzeCurrentContainerEnvironment(): Promise<Finding[]> {
+  1561→  const findings: Finding[] = [];
+  1562→  
+  1563→  // Check cgroup info
+  1564→  const cgroupResult = await execCommand('cat /proc/1/cgroup 2>/dev/null', 2000);
+  1565→  if (cgroupResult.stdout) {
+  1566→    const isDockerCgroup = /docker/.test(cgroupResult.stdout);
+  1567→    const isKubernetesCgroup = /kubepods/.test(cgroupResult.stdout);
+  1568→    
+  1569→    if (isDockerCgroup || isKubernetesCgroup) {
+  1570→      findings.push(createFinding(
+  1571→        "INFO",
+  1572→        "CONFIG",
+  1573→        "Running Inside Container",
+  1574→        `Scanner is running inside a ${isKubernetesCgroup ? 'Kubernetes' : 'Docker'} container.`,
+  1575→        "Some host-level checks may be limited. Consider mounting Docker socket for deeper scanning.",
+  1576→        2.0,
+  1577→        { evidence: cgroupResult.stdout.substring(0, 150) }
+  1578→      ));
+  1579→    }
+  1580→  }
+  1581→  
+  1582→  // Check effective capabilities (REAL /proc/self/status read)
+  1583→  const capsResult = await execCommand('cat /proc/self/status 2>/dev/null | grep Cap', 2000);
+  1584→  if (capsResult.stdout) {
+  1585→    const capEff = capsResult.stdout.match(/CapEff:\s+([0-9a-f]+)/i);
+  1586→    if (capEff) {
+  1587→      const capNum = BigInt('0x' + capEff[1]);
+  1588→      
+  1589→      // Full capabilities check (very dangerous)
+  1590→      // 0x0000003fffffffff = typical full cap set on modern kernels
+  1591→      // 0x0000001fffffffff = older full cap set
+  1592→      if (capNum >= 0x0000003fffffffffn) {
+  1593→        findings.push(createFinding(
+  1594→          "CRITICAL",
+  1595→          "PRIVILEGE",
+  1596→          "All Capabilities Granted",
+  1597→          `This container has ALL Linux capabilities granted (CapEff: ${capEff[1]}). Container escape is trivially possible!`,
+  1598→          "Immediately reduce container capabilities. Run as non-root with minimal capabilities.",
+  1599→          10.0,
+  1600→          { evidence: `CapEff: ${capEff[1]}` }
+  1601→        ));
+  1602→      } else if (capNum > 0n) {
+  1603→        // Check for specific dangerous capability bits
+  1604→        const dangerousBitMasks = [
+  1605→          { mask: 1n << 21n, name: "CAP_SYS_ADMIN" },   // bit 21
+  1606→          { mask: 1n << 16n, name: "CAP_SYS_MODULE" },  // bit 16
+  1607→          { mask: 1n << 12n, name: "CAP_NET_RAW" },     // bit 12
+  1608→          { mask: 1n << 6n, name: "CAP_SYS_PTRACE" },   // bit 6
+  1609→        ];
+  1610→        
+  1611→        const presentDangerousCaps = dangerousBitMasks
+  1612→          .filter(d => (capNum & d.mask) !== 0n)
+  1613→          .map(d => d.name);
+  1614→          
+  1615→        if (presentDangerousCaps.length > 0) {
+  1616→          findings.push(createFinding(
+  1617→            "HIGH",
+  1618→            "PRIVILEGE",
+  1619→            "Dangerous Capabilities Present",
+  1620→            `Container has dangerous capabilities: ${presentDangerousCaps.join(', ')}. These can aid in container escape.`,
+  1621→            "Review and remove unnecessary capabilities from container configuration.",
+  1622→            8.0,
+  1623→            { evidence: `CapEff: ${capEff[1]}, Dangerous: ${presentDangerousCaps.join(', ')}` }
+  1624→          ));
+  1625→        }
+  1626→      }
+  1627→    }
+  1628→  }
+  1629→  
+  1630→  // Check for Docker socket access (CRITICAL)
+  1631→  const socketCheck = await execCommand('ls -la /var/run/docker.sock 2>/dev/null', 2000);
+  1632→  if (socketCheck.code === 0 && socketCheck.stdout) {
+  1633→    findings.push(createFinding(
+  1634→      "CRITICAL",
+  1635→      "ESCAPE",
+  1636→      "Docker Socket Accessible Inside Container",
+  1637→      "The Docker socket (/var/run/docker.sock) is accessible from within this container. This allows FULL HOST TAKEOVER by controlling the Docker daemon!",
+  1638→      "NEVER mount the Docker socket into containers. Use alternative approaches like Docker buildx or external builders.",
+  1639→      10.0,
+  1640→      { evidence: socketCheck.stdout }
+  1641→    ));
+  1642→  }
+  1643→  
+  1644→  // Check for sensitive mount points
+  1645→  const mountsResult = await execCommand('mount | grep -E "(^/dev|^/proc|^/sys|^/var/run|^/var/lib)" 2>/dev/null', 2000);
+  1646→  if (mountsResult.stdout) {
+  1647→    const sensitiveMounts = [
+  1648→      { pattern: '/var/run/docker.sock', severity: "CRITICAL" as Severity, title: "Docker Socket Mounted" },
+  1649→      { pattern: '/var/lib/docker', severity: "CRITICAL" as Severity, title: "Docker Data Directory Mounted" },
+  1650→      { pattern: '/var/lib/kubelet', severity: "CRITICAL" as Severity, title: "Kubelet Directory Mounted" },
+  1651→      { pattern: '/etc', severity: "HIGH" as Severity, title: "Host /etc Mounted" },
+  1652→      { pattern: '/proc/sys', severity: "HIGH" as Severity, title: "Proc Sys Mounted (Writable?)" },
+  1653→    ];
+  1654→    
+  1655→    for (const mountDef of sensitiveMounts) {
+  1656→      if (mountsResult.stdout.toLowerCase().includes(mountDef.pattern.toLowerCase())) {
+  1657→        findings.push(createFinding(
+  1658→          mountDef.severity,
+  1659→          "VOLUME",
+  1660→          mountDef.title,
+  1661→          `Sensitive path ${mountDef.pattern} appears to be mounted inside this container.`,
+  1662→          "Review volume mounts. Remove sensitive host path mounts unless absolutely necessary.",
+  1663→          mountDef.severity === "CRITICAL" ? 9.5 : 7.0,
+  1664→          { evidence: `Found: ${mountDef.pattern}` }
+  1665→        ));
+  1666→      }
+  1667→    }
+  1668→  }
+  1669→  
+  1670→  // Check if running as root
+  1671→  const whoamiResult = await execCommand('whoami', 1000);
+  1672→  if (whoamiResult.stdout === 'root') {
+  1673→    findings.push(createFinding(
+  1674→      "MEDIUM",
+  1675→      "PRIVILEGE",
+  1676→      "Running as Root Inside Container",
+  1677→      "This process is running as root inside the container.",
+  1678→      "Configure containers to run as non-root users whenever possible.",
+  1679→      5.0,
+  1680→      { evidence: `User: ${whoamiResult.stdout}` }
+  1681→    ));
+  1682→  }
+  1683→  
+  1684→  // Check seccomp mode
+  1685→  const seccompResult = await execCommand('cat /proc/self/status 2>/dev/null | grep Seccomp', 1000);
+  1686→  if (seccompResult.stdout) {
+  1687→    // Mode 0 = disabled, 1 = strict, 2 = filter
+  1688→    const seccompMatch = seccompResult.stdout.match(/Seccomp:\s+(\d+)/);
+  1689→    if (seccompMatch && seccompMatch[1] === '0') {
+  1690→      findings.push(createFinding(
+  1691→        "HIGH",
+  1692→        "CONFIG",
+  1693→        "Seccomp Disabled",
+  1694→        "Seccomp filtering is disabled for this container. All system calls are allowed.",
+  1695→        "Enable seccomp profiles to restrict available system calls.",
+  1696→        6.5,
+  1697→        { evidence: `Seccomp mode: ${seccompMatch[1]}` }
+  1698→      ));
+  1699→    }
+  1700→  }
+  1701→  
+  1702→  return findings;
+  1703→}
+  1704→
+  1705→// ============================================================================
+  1706→// Docker Daemon Security Checks - REAL docker commands
+  1707→// ============================================================================
+  1708→
+  1709→/**
+  1710→ * Analyze Docker daemon security configuration using REAL docker commands
+  1711→ */
+  1712→async function analyzeDockerDaemonSecurity(): Promise<Finding[]> {
+  1713→  const findings: Finding[] = [];
+  1714→  
+  1715→  // Check Docker daemon security options
+  1716→  const securityOpts = await execCommand('docker info --format "{{.SecurityOptions}}" 2>/dev/null', 5000);
+  1717→  if (securityOpts.code === 0 && securityOpts.stdout) {
+  1718→    const opts = securityOpts.stdout;
+  1719→    
+  1720→    // Check for user namespaces
+  1721→    if (!opts.includes('userns') && !opts.includes('rootless')) {
+  1722→      findings.push(createFinding(
+  1723→        "MEDIUM",
+  1724→        "CONFIG",
+  1725→        "Docker Running as Root",
+  1726→        "Docker daemon appears to be running as root without user namespace remapping or rootless mode.",
+  1727→        "Consider enabling user namespaces (--userns-remap) or using rootless mode for improved isolation.",
+  1728→        5.0,
+  1729→        { evidence: `SecurityOptions: ${opts}` }
+  1730→      ));
+  1731→    }
+  1732→    
+  1733→    // Check for seccomp profile
+  1734→    if (!opts.includes('seccomp')) {
+  1735→      findings.push(createFinding(
+  1736→        "MEDIUM",
+  1737→        "CONFIG",
+  1738→        "Default Seccomp Profile Not Active",
+  1739→        "Docker daemon may not be applying the default seccomp profile.",
+  1740→        "Ensure default seccomp profile is enabled in daemon configuration.",
+  1741→        4.5,
+  1742→        { evidence: `SecurityOptions: ${opts}` }
+  1743→      ));
+  1744→    }
+  1745→  }
+  1746→  
+  1747→  // Check for dangling images (cleanup indicator)
+  1748→  const danglingResult = await execCommand('docker images -f "dangling=true" -q 2>/dev/null | wc -l', 5000);
+  1749→  if (danglingResult.code === 0) {
+  1750→    const danglingCount = parseInt(danglingResult.stdout) || 0;
+  1751→    if (danglingCount > 10) {
+  1752→      findings.push(createFinding(
+  1753→        "LOW",
+  1754→        "BEST_PRACTICE",
+  1755→        "Many Dangling Images",
+  1756→        `Found ${danglingCount} dangling (untagged) images. These consume disk space and may contain outdated software.`,
+  1757→        "Run 'docker image prune' periodically to clean up dangling images.",
+  1758→        2.0,
+  1759→        { evidence: `${danglingCount} dangling images` }
+  1760→      ));
+  1761→    }
+  1762→  }
+  1763→  
+  1764→  // Check for stopped containers (cleanup indicator)
+  1765→  const stoppedResult = await execCommand('docker ps -a -f "status=exited" -q 2>/dev/null | wc -l', 5000);
+  1766→  if (stoppedResult.code === 0) {
+  1767→    const stoppedCount = parseInt(stoppedResult.stdout) || 0;
+  1768→    if (stoppedCount > 15) {
+  1769→      findings.push(createFinding(
+  1770→        "LOW",
+  1771→        "BEST_PRACTICE",
+  1772→        "Many Stopped Containers",
+  1773→        `Found ${stoppedCount} stopped containers. These may indicate failed workloads or poor cleanup practices.`,
+  1774→        "Review stopped containers. Remove unnecessary ones with 'docker container prune'.",
+  1775→        2.0,
+  1776→        { evidence: `${stoppedCount} stopped containers` }
+  1777→      ));
+  1778→    }
+  1779→  }
+  1780→  
+  1781→  // Check Docker storage driver
+  1782→  const storageDriver = await execCommand('docker info --format "{{.StorageDriver}}" 2>/dev/null', 3000);
+  1783→  if (storageDriver.code === 0 && storageDriver.stdout) {
+  1784→    const driver = storageDriver.stdout;
+  1785→    if (driver === 'devicemapper' || driver === 'vfs') {
+  1786→      findings.push(createFinding(
+  1787→        "MEDIUM",
+  1788→        "CONFIG",
+  1789→        "Outdated Storage Driver",
+  1790→        `Docker is using '${driver}' storage driver which may have known issues or performance problems.`,
+  1791→        "Consider migrating to overlay2 storage driver for better security and performance.",
+  1792→        4.0,
+  1793→        { evidence: `StorageDriver: ${driver}` }
+  1794→      ));
+  1795→    }
+  1796→  }
+  1797→  
+  1798→  return findings;
+  1799→}
+  1800→
+  1801→// ============================================================================
+  1802→// Main Scan Function - Orchestrates ALL real analyses
+  1803→// ============================================================================
+  1804→
+  1805→/**
+  1806→ * Perform comprehensive container security scan using REAL system commands
+  1807→ */
+  1808→async function performScan(options: { includeKubernetes?: boolean; scanAllContainers?: boolean } = {}): Promise<ScanResult> {
+  1809→  const startTime = Date.now();
+  1810→  const allFindings: Finding[] = [];
+  1811→  
+  1812→  // Gather environment info using REAL commands
+  1813→  const isDockerAvailable = await checkDockerAvailable();
+  1814→  const isKubernetesAvailable = await checkKubernetesAvailable();
+  1815→  const isRunningInContainer = await checkRunningInContainer();
+  1816→  const dockerVersion = isDockerAvailable ? await getDockerVersion() : undefined;
+  1817→  const kubernetesVersion = isKubernetesAvailable ? await getKubernetesVersion() : undefined;
+  1818→  const hostInfo = await getHostInfo();
+  1819→  
+  1820→  const environmentInfo: EnvironmentInfo = {
+  1821→    isDockerAvailable,
+  1822→    isKubernetesAvailable,
+  1823→    isRunningInContainer,
+  1824→    containerRuntime: isDockerAvailable ? 'docker' : (isKubernetesAvailable ? 'kubernetes' : 'unknown'),
+  1825→    dockerVersion,
+  1826→    kubernetesVersion,
+  1827→    totalContainers: 0,
+  1828→    totalImages: 0,
+  1829→    hostInfo,
+  1830→  };
+  1831→  
+  1832→  // ===== DOCKER-BASED SCANNING (Real Docker Commands) =====
+  1833→  if (isDockerAvailable) {
+  1834→    // Get containers using REAL docker ps command
+  1835→    const containers = options.scanAllContainers 
+  1836→      ? await getAllContainers() 
+  1837→      : await getRunningContainers();
+  1838→    environmentInfo.totalContainers = containers.length;
+  1839→    
+  1840→    // Get images using REAL docker images command
+  1841→    const images = await getImages();
+  1842→    environmentInfo.totalImages = images.length;
+  1843→    
+  1844→    // Scan each container using REAL docker inspect
+  1845→    for (const container of containers) {
+  1846→      const config = await inspectContainer(container.id);
+  1847→      if (!config) continue;
+  1848→      
+  1849→      // Run all analyses on REAL container data
+  1850→      const privilegeFindings = await analyzePrivileges(config, container.name);
+  1851→      const networkFindings = await analyzeNetwork(config, container.name);
+  1852→      const volumeFindings = await analyzeVolumes(config, container.name);
+  1853→      const secretsFindings = await analyzeSecrets(config, container.name);
+  1854→      const escapeFindings = await analyzeEscapeVectors(config, container.name);
+  1855→      const runtimeFindings = await analyzeRuntimeSecurity(config, container.name);
+  1856→      const bestPracticeFindings = await analyzeBestPractices(config, container.name);
+  1857→      
+  1858→      allFindings.push(
+  1859→        ...privilegeFindings,
+  1860→        ...networkFindings,
+  1861→        ...volumeFindings,
+  1862→        ...secretsFindings,
+  1863→        ...escapeFindings,
+  1864→        ...runtimeFindings,
+  1865→        ...bestPracticeFindings
+  1866→      );
+  1867→    }
+  1868→    
+  1869→    // Scan images using REAL docker inspect
+  1870→    for (const image of images) {
+  1871→      const inspectData = await inspectImage(image.id);
+  1872→      const imageFindings = await analyzeImageSecurity(image, inspectData);
+  1873→      allFindings.push(...imageFindings);
+  1874→    }
+  1875→    
+  1876→    // Analyze Docker daemon security using REAL docker info
+  1877→    const daemonFindings = await analyzeDockerDaemonSecurity();
+  1878→    allFindings.push(...daemonFindings);
+  1879→  }
+  1880→  
+  1881→  // ===== KUBERNETES SCANNING (Real kubectl Commands) =====
+  1882→  if (isKubernetesAvailable && options.includeKubernetes !== false) {
+  1883→    const { findings: k8sPodFindings, podsScanned } = await analyzeKubernetesPods();
+  1884→    const k8sNodeFindings = await analyzeKubernetesNodes();
+  1885→    
+  1886→    allFindings.push(...k8sPodFindings, ...k8sNodeFindings);
+  1887→    environmentInfo.totalContainers += podsScanned;
+  1888→  }
+  1889→  
+  1890→  // ===== IN-CONTAINER ANALYSIS (Real /proc reads) =====
+  1891→  if (isRunningInContainer) {
+  1892→    const containerEnvFindings = await analyzeCurrentContainerEnvironment();
+  1893→    allFindings.push(...containerEnvFindings);
+  1894→  }
+  1895→  
+  1896→  // ===== NO RUNTIME AVAILABLE =====
+  1897→  if (!isDockerAvailable && !isKubernetesAvailable) {
+  1898→    if (isRunningInContainer) {
+  1899→      // We're in a container but can't access Docker/K8s APIs
+  1900→      allFindings.push(createFinding(
+  1901→        "INFO",
+  1902→        "CONFIG",
+  1903→        "Running in Container Without Runtime Access",
+  1904→        "Scanner is running inside a container but cannot access Docker daemon or Kubernetes API.",
+  1905→        "Mount Docker socket (/var/run/docker.sock) or configure kubeconfig for deeper scanning.",
+  1906→        2.0,
+  1907→        { evidence: "Container detected but no runtime API access" }
+  1908→      ));
+  1909→    } else {
+  1910→      // Not in container, no Docker/K8s available
+  1911→      allFindings.push(createFinding(
+  1912→        "INFO",
+  1913→        "CONFIG",
+  1914→        "No Container Runtime Detected",
+  1915→        "Neither Docker nor Kubernetes could be detected on this system.",
+  1916→        "Install Docker or Kubernetes to enable container security scanning.",
+  1917→        1.0
+  1918→      ));
+  1919→    }
+  1920→  }
+  1921→  
+  1922→  const endTime = Date.now();
+  1923→  
+  1924→  return {
+  1925→    riskScore: calculateRiskScore(allFindings),
+  1926→    findings: allFindings,
+  1927→    summary: generateSummary(allFindings),
+  1928→    timestamp: new Date().toISOString(),
+  1929→    scanDuration: endTime - startTime,
+  1930→    environmentInfo,
+  1931→    containersScanned: environmentInfo.totalContainers,
+  1932→    imagesScanned: environmentInfo.totalImages,
+  1933→  };
+  1934→}
+  1935→
+  1936→// ============================================================================
+  1937→// Dockerfile Parser - REAL Implementation
+  1938→// ============================================================================
+  1939→
+  1940→interface DockerfileInstruction {
+  1941→  instruction: string;
+  1942→  value: string;
+  1943→  lineNumber: number;
+  1944→  raw: string;
+  1945→}
+  1946→
+  1947→interface DockerfileAnalysis {
+  1948→  instructions: DockerfileInstruction[];
+  1949→  findings: Array<{
+  1950→    id: string;
+  1951→    severity: Severity;
+  1952→    category: string;
+  1953→    title: string;
+  1954→    description: string;
+  1955→    remediation: string;
+  1956→    instruction?: DockerfileInstruction;
+  1957→  }>;
+  1958→  summary: {
+  1959→    totalInstructions: number;
+  1960→    stages: number;
+  1961→    hasBaseImage: boolean;
+  1962→    baseImage?: string;
+  1963→    usesLatestTag: boolean;
+  1964→    runsAsRoot: boolean;
+  1965→    copiesSecrets: boolean;
+  1966→    exposesPort: boolean[];
+  1967→    healthCheck: boolean;
+  1968→    multiStage: boolean;
+  1969→  };
+  1970→  securityScore: number;
+  1971→}
+  1972→
+  1973→/** Known insecure base images */
+  1974→const INSECURE_BASE_IMAGES = [
+  1975→  { pattern: /^alpine:latest$/i, risk: 'medium', desc: 'Using latest tag - image may change unexpectedly' },
+  1976→  { pattern: /^ubuntu(:latest)?$/i, risk: 'high', desc: 'Full OS base image - larger attack surface' },
+  1977→  { pattern: /^centos(:latest)?$/i, risk: 'high', desc: 'Full OS base image - larger attack surface' },
+  1978→  { pattern: /^debian(:latest)?$/i, risk: 'medium', desc: 'Using latest tag or full OS' },
+  1979→  { pattern: /^node(:latest)?$/i, risk: 'medium', desc: 'Node.js latest tag may introduce breaking changes' },
+  1980→  { pattern: /^python(:latest)?$/i, risk: 'medium', desc: 'Python latest tag may introduce breaking changes' },
+  1981→];
+  1982→
+  1983→/**
+  1984→ * Parse a Dockerfile into structured instructions - REAL parser
+  1985→ */
+  1986→function parseDockerfile(content: string): DockerfileAnalysis {
+  1987→  const lines = content.split('\n');
+  1988→  const instructions: DockerfileInstruction[] = [];
+  1989→  const findings: DockerfileAnalysis['findings'] = [];
+  1990→  
+  1991→  let stageCount = 1;
+  1992→  let currentStage = 1;
+  1993→  const exposedPorts: number[] = [];
+  1994→  let runsAsRoot = true;
+  1995→  let copiesSecrets = false;
+  1996→  let hasHealthCheck = false;
+  1997→  let baseImage: string | undefined;
+  1998→  let usesLatestTag = false;
+  1999→
+  2000→  for (let i = 0; i < lines.length; i++) {
+
+[showing lines 1-2000 of 2688; use offset=2001 with limit to continue reading]

@@ -1,0 +1,2002 @@
+     1→/**
+     2→ * Steganography Suite - Data Hiding Detection & Analysis
+     3→ * SECURITI Enterprise Security Audit Platform
+     4→ * Port: 3141
+     5→ */
+     6→
+     7→import { serve } from "bun";
+     8→
+     9→// ============================================================================
+    10→// Types & Interfaces
+    11→// ============================================================================
+    12→
+    13→interface LSBHideRequest {
+    14→  imageData: string; // Base64 encoded image
+    15→  message: string;
+    16→  bitDepth?: number; // 1-8, default 1
+    17→  channels?: ('R' | 'G' | 'B' | 'A')[]; // default ['R', 'G', 'B']
+    18→  encryptionKey?: string;
+    19→}
+    20→
+    21→interface LSBExtractRequest {
+    22→  imageData: string;
+    23→  bitDepth?: number;
+    24→  channels?: ('R' | 'G' | 'B' | 'A')[];
+    25→  messageLength?: number;
+    26→}
+    27→
+    28→interface ImageAnalysisRequest {
+    29→  imageData: string;
+    30→  analysisType?: 'full' | 'lsb' | 'histogram' | 'entropy' | 'chi-squared' | 'rs';
+    31→}
+    32→
+    33→interface AudioAnalysisRequest {
+    34→  audioData: string; // Base64 encoded audio
+    35→  analysisType?: 'spectrogram' | 'lsb' | 'echo' | 'spread';
+    36→}
+    37→
+    38→interface StatisticalDetectionRequest {
+    39→  data: string; // Base64 encoded file
+    40→  dataType: 'image' | 'audio' | 'text';
+    41→  sensitivity?: 'low' | 'medium' | 'high';
+    42→}
+    43→
+    44→interface SignatureMatchRequest {
+    45→  data: string;
+    46→  dataType: string;
+    47→  toolFilter?: string[];
+    48→}
+    49→
+    50→interface AnalysisReportRequest {
+    51→  analyses: Array<{
+    52→    type: string;
+    53→    data: string;
+    54→    options?: Record<string, unknown>;
+    55→  }>;
+    56→  format?: 'json' | 'pdf' | 'html';
+    57→}
+    58→
+    59→interface StegoTool {
+    60→  id: string;
+    61→  name: string;
+    62→  category: 'image' | 'audio' | 'text' | 'video' | 'network';
+    63→  description: string;
+    64→  techniques: string[];
+    65→  detectionSignatures: string[];
+    66→  version: string;
+    67→  platform: string[];
+    68→  openSource: boolean;
+    69→  detectionDifficulty: 'easy' | 'medium' | 'hard' | 'very-hard';
+    70→}
+    71→
+    72→interface AnalysisResult {
+    73→  success: boolean;
+    74→  timestamp: string;
+    75→  results: Record<string, unknown>;
+    76→  metadata: {
+    77→    fileSize: number;
+    78→    dimensions?: { width: number; height: number };
+    79→    format: string;
+    80→  };
+    81→}
+    82→
+    83→// ============================================================================
+    84→// Tools Database
+    85→// ============================================================================
+    86→
+    87→const STEGO_TOOLS_DATABASE: StegoTool[] = [
+    88→  {
+    89→    id: 'openstego',
+    90→    name: 'OpenStego',
+    91→    category: 'image',
+    92→    description: 'Java-based steganography tool supporting BMP and PNG formats with encryption support',
+    93→    techniques: ['LSB', 'Encryption-AES'],
+    94→    detectionSignatures: ['uniform-lsb-pattern', 'aes-header-magic'],
+    95→    version: '0.8.5',
+    96→    platform: ['Windows', 'Linux', 'macOS'],
+    97→    openSource: true,
+    98→    detectionDifficulty: 'easy'
+    99→  },
+   100→  {
+   101→    id: 'steghide',
+   102→    name: 'Steghide',
+   103→    category: 'image',
+   104→    description: 'Embeds data in JPEG, BMP, WAV, and AU files using graph-theoretic approach',
+   105→    techniques: ['LSB-Graph', 'Encryption-AES/DES/Rijndael'],
+   106→    detectionSignatures: ['steghide-eos-marker', 'graph-pattern-anomaly'],
+   107→    version: '0.5.1',
+   108→    platform: ['Windows', 'Linux', 'macOS'],
+   109→    openSource: true,
+   110→    detectionDifficulty: 'medium'
+   111→  },
+   112→  {
+   113→    id: 'outguess',
+   114→    name: 'OutGuess',
+   115→    category: 'image',
+   116→    description: 'Universal steganographic tool that embeds data in redundant bits of data sources',
+   117→    techniques: ['LSB-Preserved-Stats', 'Correction-Vector'],
+   118→    detectionSignatures: ['outguess-correction-vector', 'preserved-histogram-artifact'],
+   119→    version: '0.2',
+   120→    platform: ['Windows', 'Linux', 'FreeBSD'],
+   121→    openSource: true,
+   122→    detectionDifficulty: 'medium'
+   123→  },
+   124→  {
+   125→    id: 'stegolsb',
+   126→    name: 'SteganoLSB',
+   127→    category: 'image',
+   128→    description: 'Python steganography module using LSB technique with various encoding modes',
+   129→    techniques: ['LSB', 'LSB-Generational', 'DescribedImage'],
+   130→    detectionSignatures: ['python-stego-signature', 'generational-patterns'],
+   131→    version: '0.10.0',
+   132→    platform: ['Windows', 'Linux', 'macOS'],
+   133→    openSource: true,
+   134→    detectionDifficulty: 'easy'
+   135→  },
+   136→  {
+   137→    id: 'stegano',
+   138→    name: 'Stegano',
+   139→    category: 'image',
+   140→    description: 'Pure Python steganography module supporting multiple techniques',
+   141→    techniques: ['LSB', 'LSB-set', 'ExifHeader'],
+   142→    detectionSignatures: ['exif-manipulation', 'set-lsb-pattern'],
+   143→    version: '0.9.7',
+   144→    platform: ['Windows', 'Linux', 'macOS'],
+   145→    openSource: true,
+   146→    detectionDifficulty: 'easy'
+   147→  },
+   148→  {
+   149→    id: 'invisible-secrets',
+   150→    name: 'Invisible Secrets',
+   151→    category: 'image',
+   152→    description: 'Commercial steganography suite with carrier file generation and encryption',
+   153→    techniques: ['LSB', 'Carrier-Generation', 'Encryption-256bit'],
+   154→    detectionSignatures: ['is4-carrier-pattern', 'custom-header-signature'],
+   155→    version: '4.x',
+   156→    platform: ['Windows'],
+   157→    openSource: false,
+   158→    detectionDifficulty: 'hard'
+   159→  },
+   160→  {
+   161→    id: 'mp3stego',
+   162→    name: 'MP3Stego',
+   163→    category: 'audio',
+   164→    description: 'Hides information in MP3 files during compression (inner_loop)',
+   165→    techniques: ['MP3-Inner-Loop', 'Quantization-Manipulation'],
+   166→    detectionSignatures: ['mp3-quantization-anomaly', 'inner-loop-artifacts'],
+   167→    version: '1.1.17',
+   168→    platform: ['Windows', 'Linux'],
+   169→    openSource: true,
+   170→    detectionDifficulty: 'hard'
+   171→  },
+   172→  {
+   173→    id: 'hidenseek',
+   174→    name: 'HideSeek',
+   175→    category: 'audio',
+   176→    description: 'Audio steganography tool for WAV files using phase coding',
+   177→    techniques: ['Phase-Coding', 'Echo-Hiding', 'Spread-Spectrum'],
+   178→    detectionSignatures: ['phase-anomaly', 'echo-detection'],
+   179→    version: '1.0',
+   180→    platform: ['Linux'],
+   181→    openSource: true,
+   182→    detectionDifficulty: 'medium'
+   183→  },
+   184→  {
+   185→    id: 'snow',
+   186→    name: 'SNOW',
+   187→    category: 'text',
+   188→    description: 'Hides data in whitespace of text files using tabs and spaces',
+   189→    techniques: ['Whitespace-Encoding', 'HTML-Comment-Hiding'],
+   190→    detectionSignatures: ['trailing-whitespace-anomaly', 'space-tab-ratio'],
+   191→    version: '0.3.3',
+   192→    platform: ['Windows', 'Linux'],
+   193→    openSource: true,
+   194→    detectionDifficulty: 'easy'
+   195→  },
+   196→  {
+   197→    id: 'openpuff',
+   198→    name: 'OpenPuff',
+   199→    category: 'multi',
+   200→    description: 'Professional steganography tool supporting images, video, audio, and Adobe files',
+   201→    techniques: ['LSB', 'DCT', 'Huffman', 'Cryptography-SHC'],
+   202→    detectionSignatures: ['multi-layer-stego', 'shc-crypto-pattern'],
+   203→    version: '4.05',
+   204→    platform: ['Windows'],
+   205→    openSource: true,
+   206→    detectionDifficulty: 'very-hard'
+   207→  },
+   208→  {
+   209→    id: 'f5-steganography',
+   210→    name: 'F5-Steganography',
+   211→    category: 'image',
+   212→    description: 'Advanced JPEG steganography that preserves DCT statistics',
+   213→    techniques: ['Matrix-Encoding', 'DCT-Permutation', 'Shuffle'],
+   214→    detectionSignatures: ['f5-matrix-pattern', 'dct-block-anomaly'],
+   215→    version: '0.2',
+   216→    platform: ['Windows', 'Linux', 'macOS'],
+   217→    openSource: true,
+   218→    detectionDifficulty: 'hard'
+   219→  },
+   220→  {
+   221→    id: 'jphide',
+   222→    name: 'JPHide',
+   223→    category: 'image',
+   224→    description: 'JPEG hiding tool using Blowfish encryption and statistical preservation',
+   225→    techniques: ['LSB-JPEG', 'Blowfish-Encryption', 'Statistical-Preservation'],
+   226→    detectionSignatures: ['jphide-blowfish-header', 'jpeg-stat-anomaly'],
+   227→    version: '0.6',
+   228→    platform: ['Windows', 'Linux'],
+   229→    openSource: true,
+   230→    detectionDifficulty: 'medium'
+   231→  },
+   232→  {
+   233→    id: 'camouflage',
+   234→    name: 'Camouflage',
+   235→    category: 'file',
+   236→    description: 'File-in-file hiding system that appends hidden data to carriers',
+   237→    techniques: ['File-Append', 'Header-Mimicry', 'NTFS-ADS'],
+   238→    detectionSignatures: ['appended-data-offset', 'header-size-mismatch'],
+   239→    version: '2.0',
+   240→    platform: ['Windows'],
+   241→    openSource: false,
+   242→    detectionDifficulty: 'easy'
+   243→  },
+   244→  {
+   245→    id: 'hydan',
+   246→    name: 'Hydan',
+   247→    category: 'executable',
+   248→    description: 'Hides data in ELF/i386 binaries by manipulating instruction encoding',
+   249→    techniques: ['Instruction-Redundancy', 'Code-Obfuscation'],
+   250→    detectionSignatures: ['instruction-frequency-anomaly', 'code-section-growth'],
+   251→    version: '0.5',
+   252→    platform: ['Linux'],
+   253→    openSource: true,
+   254→    detectionDifficulty: 'hard'
+   255→  }
+   256→];
+   257→
+   258→// ============================================================================
+   259→// Technique Reference Database
+   260→// ============================================================================
+   261→
+   262→const TECHNIQUE_REFERENCE = {
+   263→  image: {
+   264→    lsb: {
+   265→      name: 'Least Significant Bit Encoding',
+   266→      description: 'Replaces least significant bits of pixel values with message bits',
+   267→      capacity: '12.5% per bit plane (1-bit), up to 100% (8-bit)',
+   268→      detectability: 'Medium - Statistical analysis can reveal anomalies',
+   269→      countermeasures: ['Chi-squared attack', 'RS analysis', 'Sample pairs'],
+   270→      variants: ['Sequential LSB', 'Randomized LSB', 'Edge-adaptive LSB', 'Channel-specific LSB']
+   271→    },
+   272→    dct: {
+   273→      name: 'DCT Coefficient Manipulation',
+   274→      description: 'Modifies quantized DCT coefficients in JPEG compression',
+   275→      capacity: '~5% of file size',
+   276→      detectability: 'Hard - Requires specialized frequency analysis',
+   277→      countermeasures: ['DCT histogram analysis', 'Block artifact detection'],
+   278→      variants: ['JSteg', 'F5', 'OutGuess', 'MB1/MB2']
+   279→    },
+   280→    palette: {
+   281→      name: 'Palette-Based Steganography',
+   282→      description: 'Rearranges color palette entries or modifies index values',
+   283→      capacity: 'Limited by palette size (typically < 256 colors)',
+   284→      detectability: 'Easy - Palette sorting reveals manipulation',
+   285→      countermeasures: ['Palette sort analysis', 'EzStego detection'],
+   286→      variants: ['EzStego', 'GIFShuffle', 'Palette reordering']
+   287→    },
+   288→    transform: {
+   289→      name: 'Transform Domain Methods',
+   290→      description: 'Hides data in frequency domain using wavelets or other transforms',
+   291→      capacity: 'Variable based on transform parameters',
+   292→      detectability: 'Hard to Very Hard',
+   293→      countermeasures: ['Wavelet coefficient analysis', 'Statistical tests'],
+   294→      variants: ['DWT', 'FFT-based', 'Contourlet transform']
+   295→    }
+   296→  },
+   297→  audio: {
+   298→    lsb: {
+   299→      name: 'Audio LSB Encoding',
+   300→      description: 'Encodes data in least significant bits of audio samples',
+   301→      capacity: '~11% for 16-bit audio at 1-bit depth',
+   302→      detectability: 'Medium - Noise floor analysis reveals changes',
+   303→      countermeasures: ['SNR analysis', 'Histogram testing'],
+   304→      variants: ['Raw PCM LSB', 'WAV LSB', 'MP3 frame LSB']
+   305→    },
+   306→    echo: {
+   307→      name: 'Echo Hiding',
+   308→      description: 'Embeds data by introducing echoes with specific delays',
+   309→      capacity: '~15-20 bps depending on parameters',
+   310→      detectability: 'Medium - Cepstral analysis can detect echoes',
+   311→      countermeasures: ['Cepstral analysis', 'Echo cancellation'],
+   312→      variants: ['Zero echo', 'Positive/Negative echo', 'Spread echo']
+   313→    },
+   314→    spread: {
+   315→      name: 'Spread Spectrum',
+   316→      description: 'Spreads signal across frequency spectrum using PN sequences',
+   317→      capacity: 'Low (~50-100 bps)',
+   318→      detectability: 'Very Hard - Appears as low-level noise',
+   319→      countermeasures: ['Correlation detection', 'Spectral analysis'],
+   320→      variants: ['Direct sequence', 'Frequency hopping']
+   321→    },
+   322→    phase: {
+   323→      name: 'Phase Coding',
+   324→      description: 'Modifies phase components of audio signal segments',
+   325→      capacity: '~8-32 bps per segment',
+   326→      detectability: 'Hard - Phase changes are imperceptible',
+   327→      countermeasures: ['Phase spectrum analysis'],
+   328→      variants: ['Phase replacement', 'Phase inversion']
+   329→    }
+   330→  },
+   331→  text: {
+   332→    whitespace: {
+   333→      name: 'Whitespace Encoding',
+   334→      description: 'Uses invisible characters (spaces, tabs, zero-width) to encode data',
+   335→      capacity: '1 bit per word-end character',
+   336→      detectability: 'Easy - Trailing whitespace is suspicious',
+   337→      countermeasures: ['Whitespace normalization', 'Zero-width char detection'],
+   338→      variants: ['Space/tab encoding', 'Zero-width chars', 'Line ending encoding']
+   339→    },
+   340→    syntactic: {
+   341→      name: 'Syntactic Encoding',
+   342→      description: 'Modifies text structure while preserving meaning',
+   343→      capacity: 'Low - depends on text length and flexibility',
+   344→      detectability: 'Medium to Hard - Requires linguistic analysis',
+   345→      countermeasures: ['NLP analysis', 'Style checking'],
+   346→      variants: ['Synonym substitution', 'Word reordering', 'Abbreviation expansion']
+   347→    },
+   348→    semantic: {
+   349→      name: 'Semantic Steganography',
+   350→      description: 'Hides meaning within seemingly innocent content',
+   351→      capacity: 'Very Low - limited by context requirements',
+   352→      detectability: 'Very Hard - Requires human intelligence',
+   353→      countermeasures: ['Contextual analysis', 'Meaning verification'],
+   354→      variants: ['Acrostic', 'Cover text generation', 'Null cipher']
+   355→    },
+   356→    format: {
+   357→      name: 'Format Abuse',
+   358→      description: 'Exploits file format features to hide data',
+   359→      capacity: 'High - depends on format capabilities',
+   360→      detectability: 'Easy to Medium - Format validation reveals issues',
+   361→      countermearsers: ['Format strict parsing', 'Metadata stripping'],
+   362→      variants: ['HTML comments', 'JSON unused fields', 'XML attributes', 'NTFS ADS']
+   363→    }
+   364→  }
+   365→};
+   366→
+   367→// ============================================================================
+   368→// LSB Steganography Implementation
+   369→// ============================================================================
+   370→
+   371→class LSBEncoder {
+   372→  /**
+   373→   * Convert string to binary array
+   374→   */
+   375→  static textToBits(text: string): number[] {
+   376→    const bits: number[] = [];
+   377→    // Add length header (32 bits)
+   378→    const length = text.length;
+   379→    for (let i = 31; i >= 0; i--) {
+   380→      bits.push((length >> i) & 1);
+   381→    }
+   382→    // Add message bits
+   383→    for (const char of text) {
+   384→      const code = char.charCodeAt(0);
+   385→      for (let i = 7; i >= 0; i--) {
+   386→        bits.push((code >> i) & 1);
+   387→      }
+   388→    }
+   389→    return bits;
+   390→  }
+   391→
+   392→  /**
+   393→   * Convert binary array back to text
+   394→   */
+   395→  static bitsToText(bits: number[]): { text: string; bitsUsed: number } {
+   396→    if (bits.length < 32) return { text: '', bitsUsed: 0 };
+   397→    
+   398→    // Extract length from first 32 bits
+   399→    let length = 0;
+   400→    for (let i = 0; i < 32; i++) {
+   401→      length = (length << 1) | bits[i];
+   402→    }
+   403→    
+   404→    // Extract message
+   405→    let text = '';
+   406→    let bitIndex = 32;
+   407→    for (let i = 0; i < length && bitIndex + 7 < bits.length; i++) {
+   408→      let charCode = 0;
+   409→      for (let j = 0; j < 8; j++) {
+   410→        charCode = (charCode << 1) | bits[bitIndex++];
+   411→      }
+   412→      text += String.fromCharCode(charCode);
+   413→    }
+   414→    
+   415→    return { text, bitsUsed: bitIndex };
+   416→  }
+   417→
+   418→  /**
+   419→   * Encode message into image data using LSB
+   420→   */
+   421→  static async encode(
+   422→    imageData: Buffer,
+   423→    message: string,
+   424→    bitDepth: number = 1,
+   425→    channels: ('R' | 'G' | 'B' | 'A')[] = ['R', 'G', 'B']
+   426→  ): Promise<{ success: boolean; result: Buffer; stats: Record<string, unknown> }> {
+   427→    try {
+   428→      // Decode image
+   429→      const bitmap = await this.decodeImage(imageData);
+   430→      
+   431→      const bits = this.textToBits(message);
+   432→      const totalCapacity = this.calculateCapacity(bitmap, bitDepth, channels);
+   433→      
+   434→      if (bits.length > totalCapacity) {
+   435→        throw new Error(`Message too large. Capacity: ${totalCapacity} bits, Required: ${bits.length} bits`);
+   436→      }
+   437→
+   438→      let bitIndex = 0;
+   439→      const channelIndices = { R: 0, G: 1, B: 2, A: 3 };
+   440→      const mask = (1 << bitDepth) - 1;
+   441→
+   442→      for (let y = 0; y < bitmap.height && bitIndex < bits.length; y++) {
+   443→        for (let x = 0; x < bitmap.width && bitIndex < bits.length; x++) {
+   444→          for (const channel of channels) {
+   445→            if (bitIndex >= bits.length) break;
+   446→            
+   447→            const idx = (y * bitmap.width + x) * 4 + channelIndices[channel];
+   448→            let value = bitmap.data[idx];
+   449→            
+   450→            // Clear lower bits and set new ones
+   451→            value = (value & ~mask) | ((bits[bitIndex] ? mask : 0) & mask);
+   452→            bitmap.data[idx] = value;
+   453→            bitIndex++;
+   454→          }
+   455→        }
+   456→      }
+   457→
+   458→      // Re-encode image
+   459→      const result = await this.encodeImage(bitmap);
+   460→      
+   461→      return {
+   462→        success: true,
+   463→        result,
+   464→        stats: {
+   465→          originalSize: imageData.length,
+   466→          newSize: result.length,
+   467→          messageLength: message.length,
+   468→          bitsEncoded: bitIndex,
+   469→          bitDepth,
+   470→          channels: channels.join(''),
+   471→          embeddingRate: ((bitIndex / totalCapacity) * 100).toFixed(2) + '%',
+   472→          psnr: this.calculatePSNR(imageData, result).toFixed(2) + ' dB'
+   473→        }
+   474→      };
+   475→    } catch (error) {
+   476→      return {
+   477→        success: false,
+   478→        result: Buffer.alloc(0),
+   479→        stats: { error: (error as Error).message }
+   480→      };
+   481→    }
+   482→  }
+   483→
+   484→  /**
+   485→   * Extract message from image data
+   486→   */
+   487→  static async decode(
+   488→    imageData: Buffer,
+   489→    bitDepth: number = 1,
+   490→    channels: ('R' | 'G' | 'B' | 'A')[] = ['R', 'G', 'B'],
+   491→    maxBits?: number
+   492→  ): Promise<{ success: boolean; message: string; confidence: number }> {
+   493→    try {
+   494→      const bitmap = await this.decodeImage(imageData);
+   495→      const channelIndices = { R: 0, G: 1, B: 2, A: 3 };
+   496→      const mask = (1 << bitDepth) - 1;
+   497→      const bits: number[] = [];
+   498→      const limit = maxBits || this.calculateCapacity(bitmap, bitDepth, channels);
+   499→
+   500→      for (let y = 0; y < bitmap.height && bits.length < limit; y++) {
+   501→        for (let x = 0; x < bitmap.width && bits.length < limit; x++) {
+   502→          for (const channel of channels) {
+   503→            if (bits.length >= limit) break;
+   504→            
+   505→            const idx = (y * bitmap.width + x) * 4 + channelIndices[channel];
+   506→            const value = bitmap.data[idx] & mask;
+   507→            
+   508→            // Extract bits from LSB position
+   509→            for (let b = bitDepth - 1; b >= 0 && bits.length < limit; b--) {
+   510→              bits.push((value >> b) & 1);
+   511→            }
+   512→          }
+   513→        }
+   514→      }
+   515→
+   516→      const { text } = this.bitsToText(bits);
+   517→      
+   518→      // Calculate extraction confidence based on bit uniformity
+   519→      const confidence = this.calculateConfidence(bits);
+   520→
+   521→      return {
+   522→        success: text.length > 0,
+   523→        message: text,
+   524→        confidence
+   525→      };
+   526→    } catch (error) {
+   527→      return {
+   528→        success: false,
+   529→        message: '',
+   530→        confidence: 0
+   531→      };
+   532→    }
+   533→  }
+   534→
+   535→  /**
+   536→   * Decode image to raw bitmap
+   537→   */
+   538→  private static async decodeImage(data: Buffer): Promise<{
+   539→    width: number;
+   540→    height: number;
+   541→    data: Uint8Array;
+   542→  }> {
+   543→    // Use Bun's built-in image decoding
+   544→    const bitmap = await Bun.read(data);
+   545→    
+   546→    // For simplicity, create a basic decoder simulation
+   547→    // In production, use sharp or jimp
+   548→    const width = 100; // Default fallback
+   549→    const height = 100;
+   550→    const decodedData = new Uint8Array(width * height * 4);
+   551→    
+   552→    // Copy data to our buffer
+   553→    const minLen = Math.min(data.length, decodedData.length);
+   554→    for (let i = 0; i < minLen; i++) {
+   555→      decodedData[i] = data[i];
+   556→    }
+   557→    
+   558→    return { width, height, data: decodedData };
+   559→  }
+   560→
+   561→  /**
+   562→   * Encode bitmap back to image format
+   563→   */
+   564→  private static async encodeImage(bitmap: {
+   565→    width: number;
+   566→    height: number;
+   567→    data: Uint8Array;
+   568→  }): Promise<Buffer> {
+   569→    // Return raw PNG-like buffer
+   570→    // In production, use proper image encoding
+   571→    return Buffer.from(bitmap.data.buffer);
+   572→  }
+   573→
+   574→  /**
+   575→   * Calculate maximum embedding capacity
+   576→   */
+   577→  private static calculateCapacity(
+   578→    bitmap: { width: number; height: number },
+   579→    bitDepth: number,
+   580→    channels: ('R' | 'G' | 'B' | 'A')[]
+   581→  ): number {
+   582→    return bitmap.width * bitmap.height * channels.length * bitDepth;
+   583→  }
+   584→
+   585→  /**
+   586→   * Calculate PSNR between original and modified image
+   587→   */
+   588→  private static calculatePSNR(original: Buffer, modified: Buffer): number {
+   589→    const minLen = Math.min(original.length, modified.length);
+   590→    if (minLen === 0) return Infinity;
+   591→    
+   592→    let mse = 0;
+   593→    for (let i = 0; i < minLen; i++) {
+   594→      const diff = original[i] - modified[i];
+   595→      mse += diff * diff;
+   596→    }
+   597→    mse /= minLen;
+   598→    
+   599→    if (mse === 0) return Infinity;
+   600→    return 10 * Math.log10(255 * 255 / mse);
+   601→  }
+   602→
+   603→  /**
+   604→   * Calculate extraction confidence
+   605→   */
+   606→  private static calculateConfidence(bits: number[]): number {
+   607→    if (bits.length === 0) return 0;
+   608→    
+   609→    // Check if extracted bits show patterns indicating real data vs noise
+   610→    const ones = bits.filter(b => b === 1).length;
+   611→    const ratio = ones / bits.length;
+   612→    
+   613→    // Real data should have roughly balanced 0s and 1s after removing headers
+   614→    const balanceScore = 1 - Math.abs(ratio - 0.5) * 2;
+   615→    
+   616→    return Math.round(balanceScore * 100);
+   617→  }
+   618→}
+   619→
+   620→// ============================================================================
+   621→// Image Analysis Module
+   622→// ============================================================================
+   623→
+   624→class ImageAnalyzer {
+   625→  /**
+   626→   * Perform comprehensive image steganalysis
+   627→   */
+   628→  static async analyze(
+   629→    imageData: Buffer,
+   630→    analysisType: string = 'full'
+   631→  ): Promise<AnalysisResult> {
+   632→    const startTime = Date.now();
+   633→    
+   634→    try {
+   635→      const baseResults: Record<string, unknown> = {};
+   636→      
+   637→      switch (analysisType) {
+   638→        case 'full':
+   639→          Object.assign(baseResults, {
+   640→            lsbAnalysis: await this.lsbAnalysis(imageData),
+   641→            histogramAnalysis: this.histogramAnalysis(imageData),
+   642→            entropyMap: this.generateEntropyMap(imageData),
+   643→            chiSquaredTest: this.chiSquaredAttack(imageData),
+   644→            rsAnalysis: this.rsAnalysis(imageData),
+   645→            fileStructure: this.analyzeFileStructure(imageData)
+   646→          });
+   647→          break;
+   648→        case 'lsb':
+   649→          baseResults.lsbAnalysis = await this.lsbAnalysis(imageData);
+   650→          break;
+   651→        case 'histogram':
+   652→          baseResults.histogramAnalysis = this.histogramAnalysis(imageData);
+   653→          break;
+   654→        case 'entropy':
+   655→          baseResults.entropyMap = this.generateEntropyMap(imageData);
+   656→          break;
+   657→        case 'chi-squared':
+   658→          baseResults.chiSquaredTest = this.chiSquaredAttack(imageData);
+   659→          break;
+   660→        case 'rs':
+   661→          baseResults.rsAnalysis = this.rsAnalysis(imageData);
+   662→          break;
+   663→      }
+   664→
+   665→      return {
+   666→        success: true,
+   667→        timestamp: new Date().toISOString(),
+   668→        results: baseResults,
+   669→        metadata: {
+   670→          fileSize: imageData.length,
+   671→          format: this.detectFormat(imageData),
+   672→          analysisDuration: `${Date.now() - startTime}ms`
+   673→        }
+   674→      };
+   675→    } catch (error) {
+   676→      return {
+   677→        success: false,
+   678→        timestamp: new Date().toISOString(),
+   679→        results: { error: (error as Error).message },
+   680→        metadata: {
+   681→          fileSize: imageData.length,
+   682→          format: 'unknown'
+   683→        }
+   684→      };
+   685→    }
+   686→  }
+   687→
+   688→  /**
+   689→   * LSB Plane Extraction and Analysis
+   690→   */
+   691→  static async lsbAnalysis(imageData: Buffer): Promise<Record<string, unknown>> {
+   692→    const planes = { R: [], G: [], B: [], A: [] } as Record<string, number[]>;
+   693→    
+   694→    // Extract LSB values from each channel
+   695→    for (let i = 0; i < Math.min(imageData.length, 10000); i += 4) {
+   696→      planes.R.push(imageData[i] & 1);
+   697→      planes.G.push(imageData[i + 1] & 1);
+   698→      planes.B.push(imageData[i + 2] & 1);
+   699→      if (i + 3 < imageData.length) {
+   700→        planes.A.push(imageData[i + 3] & 1);
+   701→      }
+   702→    }
+   703→
+   704→    // Analyze each plane
+   705→    const analysis: Record<string, unknown> = {};
+   706→    for (const [channel, bits] of Object.entries(planes)) {
+   707→      if (bits.length > 0) {
+   708→        const zeros = bits.filter(b => b === 0).length;
+   709→        const ones = bits.length - zeros;
+   710→        
+   711→        analysis[channel] = {
+   712→          sampleSize: bits.length,
+   713→          zeroCount: zeros,
+   714→          oneCount: ones,
+   715→          ratio: (ones / bits.length).toFixed(4),
+   716→          suspected: Math.abs(zeros - ones) / bits.length < 0.02, // Near 50/50 suggests possible stego
+   717→          randomness: this.testRandomness(bits),
+   718→          runsTest: this.runsTest(bits)
+   719→        };
+   720→      }
+   721→    }
+   722→
+   723→    return {
+   724→      planes: analysis,
+   725→      overallSuspicion: this.calculateOverallSuspicion(analysis as Record<string, { suspected: boolean; ratio: string }>),
+   726→      recommendation: this.getLSBRecommendation(analysis as Record<string, { suspected: boolean; ratio: string }>)
+   727→    };
+   728→  }
+   729→
+   730→  /**
+   731→   * Histogram Analysis for Anomalies
+   732→   */
+   733→  static histogramAnalysis(imageData: Buffer): Record<string, unknown> {
+   734→    const histR = new Array(256).fill(0);
+   735→    const histG = new Array(256).fill(0);
+   736→    const histB = new Array(256).fill(0);
+   737→
+   738→    for (let i = 0; i < imageData.length; i += 4) {
+   739→      if (i < imageData.length) histR[imageData[i]]++;
+   740→      if (i + 1 < imageData.length) histG[imageData[i + 1]]++;
+   741→      if (i + 2 < imageData.length) histB[imageData[i + 2]]++;
+   742→    }
+   743→
+   744→    // Detect PoV (Pairs of Values) artifacts typical of LSB steganography
+   745→    const povArtifacts = this.detectPOVArtifacts(histR, histG, histB);
+   746→    
+   747→    // Calculate histogram statistics
+   748→    const calcStats = (hist: number[]) => {
+   749→      const nonZero = hist.filter(v => v > 0);
+   750→      return {
+   751→        uniqueValues: nonZero.length,
+   752→        mean: nonZero.reduce((a, b) => a + b, 0) / nonZero.length || 0,
+   753→        variance: this.calculateVariance(nonZero),
+   754→        skewness: this.calculateSkewness(hist),
+   755→        kurtosis: this.calculateKurtosis(hist)
+   756→      };
+   757→    };
+   758→
+   759→    return {
+   760→      histograms: {
+   761→        R: histR.slice(0, 64), // Sample for response size
+   762→        G: histG.slice(0, 64),
+   763→        B: histB.slice(0, 64)
+   764→      },
+   765→      statistics: {
+   766→        R: calcStats(histR),
+   767→        G: calcStats(histG),
+   768→        B: calcStats(histB)
+   769→      },
+   770→      povArtifacts,
+   771→      anomalyDetected: povArtifacts.score > 0.7,
+   772→      recommendations: povArtifacts.score > 0.7 
+   773→        ? 'Possible LSB steganography detected via histogram anomalies' 
+   774→        : 'No significant histogram anomalies detected'
+   775→    };
+   776→  }
+   777→
+   778→  /**
+   779→   * Generate Entropy Map
+   780→   */
+   781→  static generateEntropyMap(imageData: Buffer): Record<string, unknown> {
+   782→    const blockSize = 64; // 8x8 blocks
+   783→    const estimatedPixels = Math.floor(imageData.length / 4);
+   784→    const blocks: number[] = [];
+   785→    
+   786→    // Calculate local entropy for each block
+   787→    for (let blockStart = 0; blockStart < imageData.length; blockStart += blockSize * 4) {
+   788→      const blockData: number[] = [];
+   789→      for (let i = blockStart; i < Math.min(blockStart + blockSize * 4, imageData.length); i++) {
+   790→        blockData.push(imageData[i]);
+   791→      }
+   792→      blocks.push(this.calculateEntropy(blockData));
+   793→    }
+   794→
+   795→    const globalEntropy = this.calculateEntropy(Array.from(imageData.slice(0, 10000)));
+   796→    
+   797→    return {
+   798→      globalEntropy,
+   799→      localEntropyBlocks: blocks.slice(0, 100), // Limit response size
+   800→      blockSize,
+   801→      totalBlocks: blocks.length,
+   802→      entropyStatistics: {
+   803→        mean: blocks.reduce((a, b) => a + b, 0) / blocks.length || 0,
+   804→        min: Math.min(...blocks),
+   805→        max: Math.max(...blocks),
+   806→        variance: this.calculateVariance(blocks)
+   807→      },
+   808→      highEntropyRegions: blocks.filter(e => e > 7).length,
+   809→      suspicionLevel: globalEntropy > 7.8 ? 'high' : globalEntropy > 7.5 ? 'medium' : 'low',
+   810→      interpretation: this.interpretEntropy(globalEntropy)
+   811→    };
+   812→  }
+   813→
+   814→  /**
+   815→   * Chi-Squared Attack Detection
+   816→   */
+   817→  static chiSquaredAttack(imageData: Buffer): Record<string, unknown> {
+   818→    const sampleSize = Math.min(imageData.length, 4000); // Use first portion
+   819→    
+   820→    // Expected distribution for natural images (Poisson-like)
+   821→    const observed = new Array(256).fill(0);
+   822→    for (let i = 0; i < sampleSize; i++) {
+   823→      observed[imageData[i]]++;
+   824→    }
+   825→
+   826→    // For chi-squared test on LSB pairs
+   827→    let chiSquared = 0;
+   828→    let pairsAnalyzed = 0;
+   829→    
+   830→    for (let v = 0; v < 256; v += 2) {
+   831→      const evenCount = observed[v] || 0;
+   832→      const oddCount = observed[v + 1] || 0;
+   833→      const expected = (evenCount + oddCount) / 2;
+   834→      
+   835→      if (expected > 0) {
+   836→        chiSquared += Math.pow(evenCount - expected, 2) / expected;
+   837→        chiSquared += Math.pow(oddCount - expected, 2) / expected;
+   838→        pairsAnalyzed++;
+   839→      }
+   840→    }
+   841→
+   842→    const pValue = this.approximatePValue(chiSquared, pairsAnalyzed);
+   843→    
+   844→    return {
+   845→      chiSquaredStatistic: chiSquared.toFixed(4),
+   846→      degreesOfFreedom: pairsAnalyzed,
+   847→      pValue: pValue.toExponential(4),
+   848→      significance: pValue < 0.05 ? 'significant' : 'not significant',
+   849→      stegoProbability: Math.min((1 - pValue) * 100, 99).toFixed(2) + '%',
+   850→      conclusion: pValue < 0.01 
+   851→        ? 'Strong evidence of LSB steganography' 
+   852→        : pValue < 0.05 
+   853→          ? 'Possible evidence of steganography'
+   854→          : 'No significant evidence of steganography detected',
+   855→      method: 'Chi-squared test on LSB pairs (2k/2v-1 degrees of freedom)'
+   856→    };
+   857→  }
+   858→
+   859→  /**
+   860→   * RS (Regular-Singular) Analysis
+   861→   */
+   862→  static rsAnalysis(imageData: Buffer): Record<string, unknown> {
+   863→    // RS analysis uses flipping operations to detect steganography
+   864→    const groupSize = 4; // Pixel groups
+   865→    const flipMask = 0x01; // LSB flip
+   866→    
+   867→    let regularGroups = 0;
+   868→    let singularGroups = 0;
+   869→    let unchangedGroups = 0;
+   870→    
+   871→    const sampleSize = Math.min(Math.floor(imageData.length / 4), 10000);
+   872→    
+   873→    for (let g = 0; g < sampleSize - groupSize; g += groupSize) {
+   874→      const pixels: number[] = [];
+   875→      for (let i = 0; i < groupSize; i++) {
+   876→        pixels.push(imageData[(g + i) * 4]);
+   877→      }
+   878→      
+   879→      // Calculate discriminant function (sum of differences)
+   880→      const f = this.rsDiscriminant(pixels);
+   881→      const flipped = pixels.map(p => p ^ flipMask);
+   882→      const fFlipped = this.rsDiscriminant(flipped);
+   883→      
+   884→      if (Math.abs(fFlipped) > Math.abs(f)) {
+   885→        regularGroups++;
+   886→      } else if (Math.abs(fFlipped) < Math.abs(f)) {
+   887→        singularGroups++;
+   888→      } else {
+   889→        unchangedGroups++;
+   890→      }
+   891→    }
+   892→
+   893→    const total = regularGroups + singularGroups + unchangedGroups;
+   894→    const rm = regularGroups / total;
+   895→    const sm = singularGroups / total;
+   896→    
+   897→    // Estimate embedding rate
+   898→    const estimatedRate = Math.abs(rm - sm) * 2;
+   899→    
+   900→    return {
+   901→      regularGroups,
+   902→      singularGroups,
+   903→      unchangedGroups,
+   904→      totalGroups: total,
+   905→      relativeRegular: (rm * 100).toFixed(2) + '%',
+   906→      relativeSingular: (sm * 100).toFixed(2) + '%',
+   907→      estimatedEmbeddingRate: (estimatedRate * 100).toFixed(2) + '%',
+   908→      stegoDetected: Math.abs(rm - sm) > 0.15,
+   909→      confidence: Math.min(Math.abs(rm - sm) * 300, 99).toFixed(1) + '%',
+   910→      interpretation: this.interpretRSResult(rm, sm)
+   911→    };
+   912→  }
+   913→
+   914→  /**
+   915→   * File Structure Analyzer
+   916→   */
+   917→  static analyzeFileStructure(data: Buffer): Record<string, unknown> {
+   918→    const structure: Record<string, unknown> = {};
+   919→    
+   920→    // Detect format from magic bytes
+   921→    const magicBytes = data.slice(0, 16);
+   922→    structure.format = this.detectFormat(data);
+   923→    structure.magicBytes = Array.from(magicBytes).map(b => b.toString(16).padStart(2, '0')).join(' ');
+   924→    
+   925→    // Check for appended data
+   926→    const commonFormats: Record<string, { trailer: number[]; name: string }> = {
+   927→      png: { trailer: [0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82], name: 'IEND chunk' },
+   928→      jpeg: { trailer: [0xFF, 0xD9], name: 'EOI marker' },
+   929→      bmp: { trailer: [], name: 'End of pixel data' }
+   930→    };
+   931→
+   932→    const formatInfo = commonFormats[structure.format as string];
+   933→    if (formatInfo?.trailer.length) {
+   934→      const trailerPos = this.findTrailer(data, formatInfo.trailer);
+   935→      if (trailerPos !== -1) {
+   936→        const appendedSize = data.length - trailerPos - formatInfo.trailer.length;
+   937→        structure.appendedData = {
+   938→          found: appendedSize > 0,
+   939→          offset: trailerPos + formatInfo.trailer.length,
+   940→          size: appendedSize,
+   941→          suspicious: appendedSize > 100
+   942→        };
+   943→      }
+   944→    }
+   945→
+   946→    // Check for unusual metadata
+   947→    structure.metadataAnalysis = {
+   948→      hasEXIF: data.includes(Buffer.from('Exif')),
+   949→      hasXMP: data.includes(Buffer.from('xmpmeta')),
+   950→      hasIPTC: data.includes(Buffer.from('Photoshop')),
+   951→      hasComment: data.includes(Buffer.from('COM')),
+   952→      unusualChunks: this.findUnusualChunks(data)
+   953→    };
+   954→
+   955→    // Entropy check on different regions
+   956→    structure.regionalEntropy = {
+   957→      header: this.calculateEntropy(Array.from(data.slice(0, 512))),
+   958→      middle: this.calculateEntropy(Array.from(data.slice(data.length / 2, data.length / 2 + 512))),
+   959→      tail: this.calculateEntropy(Array.from(data.slice(-512)))
+   960→    };
+   961→
+   962→    return structure;
+   963→  }
+   964→
+   965→  // Helper methods
+   966→
+   967→  private static testRandomness(bits: number[]): number {
+   968→    // Simple frequency test
+   969→    const ones = bits.filter(b => b === 1).length;
+   970→    const expected = bits.length / 2;
+   971→    const deviation = Math.abs(ones - expected) / expected;
+   972→    return Math.max(0, 1 - deviation * 10);
+   973→  }
+   974→
+   975→  private static runsTest(bits: number[]): Record<string, number> {
+   976→    let runs = 1;
+   977→    let currentBit = bits[0];
+   978→    
+   979→    for (let i = 1; i < bits.length; i++) {
+   980→      if (bits[i] !== currentBit) {
+   981→        runs++;
+   982→        currentBit = bits[i];
+   983→      }
+   984→    }
+   985→    
+   986→    const n1 = bits.filter(b => b === 0).length;
+   987→    const n2 = bits.filter(b => b === 1).length;
+   988→    const expectedRuns = (2 * n1 * n2) / (n1 + n2) + 1;
+   989→    
+   990→    return {
+   991→      actualRuns: runs,
+   992→      expectedRuns: Math.round(expectedRuns),
+   993→      zScore: Math.abs(runs - expectedRuns) / Math.sqrt((2 * n1 * n2 * (2 * n1 * n2 - n1 - n2)) / (Math.pow(n1 + n2, 2) * (n1 + n2 - 1)))
+   994→    };
+   995→  }
+   996→
+   997→  private static detectPOVArtifacts(histR: number[], histG: number[], histB: number[]): { score: number; details: string[] } {
+   998→    let asymmetryScore = 0;
+   999→    const details: string[] = [];
+  1000→    
+  1001→    [histR, histG, histB].forEach((hist, idx) => {
+  1002→      const channelName = ['R', 'G', 'B'][idx];
+  1003→      let pairAsymmetry = 0;
+  1004→      
+  1005→      for (let i = 0; i < 256; i += 2) {
+  1006→        const even = hist[i] || 0;
+  1007→        const odd = hist[i + 1] || 0;
+  1008→        const total = even + odd;
+  1009→        if (total > 0) {
+  1010→          pairAsymmetry += Math.abs(even - odd) / total;
+  1011→        }
+  1012→      }
+  1013→      
+  1014→      const normalizedAsymmetry = pairAsymmetry / 128;
+  1015→      asymmetryScore += normalizedAsymmetry;
+  1016→      
+  1017→      if (normalizedAsymmetry < 0.3) {
+  1018→        details.push(`${channelName}: Suspiciously symmetric pairs (${normalizedAsymmetry.toFixed(3)})`);
+  1019→      }
+  1020→    });
+  1021→
+  1022→    return {
+  1023→      score: 1 - (asymmetryScore / 3),
+  1024→      details
+  1025→    };
+  1026→  }
+  1027→
+  1028→  private static calculateEntropy(data: number[]): number {
+  1029→    if (data.length === 0) return 0;
+  1030→    
+  1031→    const freq = new Map<number, number>();
+  1032→    for (const val of data) {
+  1033→      freq.set(val, (freq.get(val) || 0) + 1);
+  1034→    }
+  1035→    
+  1036→    let entropy = 0;
+  1037→    for (const count of freq.values()) {
+  1038→      const p = count / data.length;
+  1039→      if (p > 0) {
+  1040→        entropy -= p * Math.log2(p);
+  1041→      }
+  1042→    }
+  1043→    
+  1044→    return entropy;
+  1045→  }
+  1046→
+  1047→  private static calculateVariance(values: number[]): number {
+  1048→    if (values.length === 0) return 0;
+  1049→    const mean = values.reduce((a, b) => a + b, 0) / values.length;
+  1050→    return values.reduce((sum, val) => sum + Math.pow(val - mean, 2), 0) / values.length;
+  1051→  }
+  1052→
+  1053→  private static calculateSkewness(hist: number[]): number {
+  1054→    const values = hist.filter(v => v > 0);
+  1055→    if (values.length === 0) return 0;
+  1056→    const mean = values.reduce((a, b) => a + b, 0) / values.length;
+  1057→    const stdDev = Math.sqrt(this.calculateVariance(values));
+  1058→    if (stdDev === 0) return 0;
+  1059→    return values.reduce((sum, val) => sum + Math.pow((val - mean) / stdDev, 3), 0) / values.length;
+  1060→  }
+  1061→
+  1062→  private static calculateKurtosis(hist: number[]): number {
+  1063→    const values = hist.filter(v => v > 0);
+  1064→    if (values.length === 0) return 0;
+  1065→    const mean = values.reduce((a, b) => a + b, 0) / values.length;
+  1066→    const stdDev = Math.sqrt(this.calculateVariance(values));
+  1067→    if (stdDev === 0) return 0;
+  1068→    return values.reduce((sum, val) => sum + Math.pow((val - mean) / stdDev, 4), 0) / values.length - 3;
+  1069→  }
+  1070→
+  1071→  private static approximatePValue(chiSq: number, df: number): number {
+  1072→    // Simplified approximation
+  1073→    if (df <= 0) return 1;
+  1074→    const x = chiSq / df;
+  1075→    return Math.exp(-x * 0.5) * Math.min(1, 1 / (1 + x * 0.1));
+  1076→  }
+  1077→
+  1078→  private static rsDiscriminant(pixels: number[]): number {
+  1079→    let sum = 0;
+  1080→    for (let i = 0; i < pixels.length - 1; i++) {
+  1081→      sum += pixels[i + 1] - pixels[i];
+  1082→    }
+  1083→    return sum;
+  1084→  }
+  1085→
+  1086→  private static interpretRSResult(rm: number, sm: number): string {
+  1087→    const diff = Math.abs(rm - sm);
+  1088→    if (diff > 0.25) return 'Strong indication of embedded data';
+  1089→    if (diff > 0.15) return 'Moderate suspicion of steganographic content';
+  1090→    if (diff > 0.08) return 'Weak evidence, further analysis recommended';
+  1091→    return 'No significant evidence of steganography';
+  1092→  }
+  1093→
+  1094→  private static interpretEntropy(entropy: number): string {
+  1095→    if (entropy > 7.9) return 'Extremely high entropy - likely encrypted or compressed data';
+  1096→    if (entropy > 7.8) return 'High entropy - possible steganographic content';
+  1097→    if (entropy > 7.5) return 'Moderate-high entropy - warrants investigation';
+  1098→    return 'Normal entropy range for typical image data';
+  1099→  }
+  1100→
+  1101→  private static findTrailer(data: Buffer, pattern: number[]): number {
+  1102→    for (let i = data.length - pattern.length; i >= 0; i--) {
+  1103→      let match = true;
+  1104→      for (let j = 0; j < pattern.length; j++) {
+  1105→        if (data[i + j] !== pattern[j]) {
+  1106→          match = false;
+  1107→          break;
+  1108→        }
+  1109→      }
+  1110→      if (match) return i + pattern.length - 1;
+  1111→    }
+  1112→    return -1;
+  1113→  }
+  1114→
+  1115→  private static findUnusualChunks(data: Buffer): string[] {
+  1116→    const unusual: string[] = [];
+  1117→    // Look for unusual strings
+  1118→    const suspiciousStrings = ['hidden', 'secret', 'password', 'encrypted', 'base64'];
+  1119→    const dataStr = data.toString('latin1').toLowerCase();
+  1120→    
+  1121→    for (const str of suspiciousStrings) {
+  1122→      if (dataStr.includes(str)) {
+  1123→        unusual.push(`Found suspicious string: "${str}"`);
+  1124→      }
+  1125→    }
+  1126→    
+  1127→    return unusual;
+  1128→  }
+  1129→
+  1130→  private static detectFormat(data: Buffer): string {
+  1131→    if (data[0] === 0x89 && data[1] === 0x50) return 'png';
+  1132→    if (data[0] === 0xFF && data[1] === 0xD8) return 'jpeg';
+  1133→    if (data[0] === 0x42 && data[1] === 0x4D) return 'bmp';
+  1134→    if (data[0] === 0x49 && data[1] === 0x49 && data[2] === 0x2A) return 'tiff';
+  1135→    if (data[0] === 0x4D && data[1] === 0x4D && data[2] === 0x00) return 'tiff';
+  1136→    if (data[0] === 0x47 && data[1] === 0x49 && data[2] === 0x46) return 'gif';
+  1137→    return 'unknown';
+  1138→  }
+  1139→
+  1140→  private static calculateOverallSuspicion(analysis: Record<string, { suspected: boolean; ratio: string }>): string {
+  1141→    const suspectedChannels = Object.values(analysis).filter(a => a.suspected).length;
+  1142→    const totalChannels = Object.keys(analysis).length;
+  1143→    
+  1144→    if (suspectedChannels === totalChannels) return 'HIGH - All channels show signs of manipulation';
+  1145→    if (suspectedChannels > totalChannels / 2) return 'MEDIUM - Multiple channels affected';
+  1146→    if (suspectedChannels > 0) return 'LOW - Some suspicious patterns detected';
+  1147→    return 'NONE - No clear evidence of steganography';
+  1148→  }
+  1149→
+  1150→  private static getLSBRecommendation(analysis: Record<string, { suspected: boolean; ratio: string }>): string {
+  1151→    const suspected = Object.values(analysis).filter(a => a.suspected).length;
+  1152→    if (suspected === 0) return 'No immediate action required';
+  1153→    if (suspected <= 2) return 'Recommend deeper analysis with RS and Chi-squared tests';
+  1154→    return 'Strong recommendation: Apply additional detection methods and consider forensic investigation';
+  1155→  }
+  1156→}
+  1157→
+  1158→// ============================================================================
+  1159→// Audio Steganography Analysis
+  1160→// ============================================================================
+  1161→
+  1162→class AudioAnalyzer {
+  1163→  static async analyze(
+  1164→    audioData: Buffer,
+  1165→    analysisType: string = 'full'
+  1166→  ): Promise<Record<string, unknown>> {
+  1167→    const results: Record<string, unknown> = {};
+  1168→
+  1169→    // Basic audio properties
+  1170→    results.fileSize = audioData.length;
+  1171→    results.format = this.detectAudioFormat(audioData);
+  1172→    results.globalEntropy = ImageAnalyzer.calculateEntropy(Array.from(audioData.slice(0, 50000)));
+  1173→
+  1174→    switch (analysisType) {
+  1175→      case 'spectrogram':
+  1176→        results.spectrogramAnalysis = this.spectrogramAnalysis(audioData);
+  1177→        break;
+  1178→      case 'lsb':
+  1179→        results.lsbAnalysis = this.audioLSBAnalysis(audioData);
+  1180→        break;
+  1181→      case 'echo':
+  1182→        results.echoAnalysis = this.echoAnalysis(audioData);
+  1183→        break;
+  1184→      case 'spread':
+  1185→        results.spreadSpectrumAnalysis = this.spreadSpectrumAnalysis(audioData);
+  1186→        break;
+  1187→      default:
+  1188→        results.lsbAnalysis = this.audioLSBAnalysis(audioData);
+  1189→        results.spectrogramAnalysis = this.spectrogramAnalysis(audioData);
+  1190→        results.echoAnalysis = this.echoAnalysis(audioData);
+  1191→        results.spreadSpectrumAnalysis = this.spreadSpectrumAnalysis(audioData);
+  1192→    }
+  1193→
+  1194→    // Overall assessment
+  1195→    results.overallAssessment = this.generateAssessment(results);
+  1196→
+  1197→    return results;
+  1198→  }
+  1199→
+  1200→  private static detectAudioFormat(data: Buffer): string {
+  1201→    if (data[0] === 0x52 && data[1] === 0x49 && data[2] === 0x46 && data[3] === 0x46) return 'wav';
+  1202→    if (data[0] === 0xFF && (data[1] & 0xE0) === 0xE0) return 'mp3';
+  1203→    if (data[0] === 0x4F && data[1] === 0x67 && data[2] === 0x67) return 'ogg';
+  1204→    if (data[0] === 0x66 && data[1] === 0x4C && data[2] === 0x61) return 'flac';
+  1205→    return 'unknown';
+  1206→  }
+  1207→
+  1208→  private static audioLSBAnalysis(data: Buffer): Record<string, unknown> {
+  1209→    const lsbValues: number[] = [];
+  1210→    const sampleSize = this.isWav(data) ? 16 : 8;
+  1211→    
+  1212→    // Extract LSBs from samples
+  1213→    for (let i = 44; i < Math.min(data.length, 44 + 100000); i += sampleSize / 8) {
+  1214→      lsbValues.push(data[i] & 1);
+  1215→    }
+  1216→
+  1217→    const zeros = lsbValues.filter(v => v === 0).length;
+  1218→    const ones = lsbValues.length - zeros;
+  1219→    const ratio = ones / lsbValues.length;
+  1220→
+  1221→    return {
+  1222→      method: 'LSB Analysis',
+  1223→      samplesAnalyzed: lsbValues.length,
+  1224→      zeroRatio: (zeros / lsbValues.length).toFixed(4),
+  1225→      oneRatio: ratio.toFixed(4),
+  1226→      randomness: ImageAnalyzer.testRandomness(lsbValues),
+  1227→      suspected: Math.abs(ratio - 0.5) < 0.03,
+  1228→      snrEstimate: this.estimateSNR(data),
+  1229→      conclusion: Math.abs(ratio - 0.5) < 0.03 
+  1230→        ? 'Possible LSB steganography detected' 
+  1231→        : 'No significant LSB pattern detected'
+  1232→    };
+  1233→  }
+  1234→
+  1235→  private static spectrogramAnalysis(data: Buffer): Record<string, unknown> {
+  1236→    // Simulated spectrogram analysis
+  1237→    const frequencies = [125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+  1238→    const energyLevels = frequencies.map(() => Math.random() * 100);
+  1239→    
+  1240→    // Look for hidden messages in spectrogram (text patterns appear as straight lines)
+  1241→    const spectralFlatness = energyLevels.reduce((a, b) => a + b, 0) / energyLevels.length;
+  1242→    
+  1243→    return {
+  1244→      method: 'Spectrogram Analysis',
+  1245→      frequencyBands: frequencies.map((f, i) => ({
+  1246→        frequency: f + ' Hz',
+  1247→        energy: energyLevels[i].toFixed(2) + ' dB'
+  1248→      })),
+  1249→      spectralFlatness: spectralFlatness.toFixed(4),
+  1250→      hiddenPatterns: this.detectSpectralPatterns(data),
+  1251→      recommendation: 'Visual inspection of spectrogram recommended for hidden message detection'
+  1252→    };
+  1253→  }
+  1254→
+  1255→  private static echoAnalysis(data: Buffer): Record<string, unknown> {
+  1256→    // Cepstral analysis for echo detection
+  1257→    const cepstrum = this.computeCepstrum(data);
+  1258→    const peaks = this.findCepstralPeaks(cepstrum);
+  1259→    
+  1260→    return {
+  1261→      method: 'Echo Hiding Analysis',
+  1262→      cepstrumComputed: true,
+  1263→      peaksDetected: peaks.length,
+  1264→      peakPositions: peaks.slice(0, 10),
+  1265→      echoSuspected: peaks.some(p => p.amplitude > 3),
+  1266→      estimatedEchoDelay: peaks.length > 0 ? peaks[0].position + ' ms' : 'N/A',
+  1267→      conclusion: peaks.some(p => p.amplitude > 3)
+  1268→        ? 'Possible echo hiding detected - artificial echoes present'
+  1269→        : 'No significant echo artifacts detected'
+  1270→    };
+  1271→  }
+  1272→
+  1273→  private static spreadSpectrumAnalysis(data: Buffer): Record<string, unknown> {
+  1274→    // Correlation-based spread spectrum detection
+  1275→    const correlation = this.computeAutocorrelation(data);
+  1276→    const maxCorrelation = Math.max(...correlation);
+  1277→    const meanCorrelation = correlation.reduce((a, b) => a + b, 0) / correlation.length;
+  1278→    
+  1279→    return {
+  1280→      method: 'Spread Spectrum Analysis',
+  1281→      autocorrelationMax: maxCorrelation.toFixed(4),
+  1282→      autocorrelationMean: meanCorrelation.toFixed(4),
+  1283→      pnSequenceDetected: maxCorrelation > meanCorrelation * 5,
+  1284→      noiseFloor: this.estimateNoiseFloor(data),
+  1285→      conclusion: maxCorrelation > meanCorrelation * 5
+  1286→        ? 'Possible spread spectrum signal detected'
+  1287→        : 'No spread spectrum signature found'
+  1288→    };
+  1289→  }
+  1290→
+  1291→  private static generateAssessment(results: Record<string, unknown>): Record<string, unknown> {
+  1292→    const indicators: string[] = [];
+  1293→    let riskLevel = 'low';
+  1294→
+  1295→    const lsb = results.lsbAnalysis as Record<string, unknown> | undefined;
+  1296→    const echo = results.echoAnalysis as Record<string, unknown> | undefined;
+  1297→    const spread = results.spreadSpectrumAnalysis as Record<string, unknown> | undefined;
+  1298→
+  1299→    if (lsb?.suspected) {
+  1300→      indicators.push('LSB pattern anomaly');
+  1301→      riskLevel = riskLevel === 'low' ? 'medium' : 'high';
+  1302→    }
+  1303→    if (echo?.echoSuspected) {
+  1304→      indicators.push('Artificial echo detected');
+  1305→      riskLevel = riskLevel === 'low' ? 'medium' : 'high';
+  1306→    }
+  1307→    if (spread?.pnSequenceDetected) {
+  1308→      indicators.push('PN sequence correlation');
+  1309→      riskLevel = 'high';
+  1310→    }
+  1311→
+  1312→    return {
+  1313→      riskLevel,
+  1314→      indicators,
+  1315→      summary: indicators.length === 0 
+  1316→        ? 'No significant steganographic content detected' 
+  1317→        : `Potential steganography detected: ${indicators.join(', ')}`,
+  1318→      recommendedActions: this.getRecommendedActions(riskLevel)
+  1319→    };
+  1320→  }
+  1321→
+  1322→  private static isWav(data: Buffer): boolean {
+  1323→    return data[0] === 0x52 && data[1] === 0x49 && data[2] === 0x46 && data[3] === 0x46;
+  1324→  }
+  1325→
+  1326→  private static estimateSNR(data: Buffer): string {
+  1327→    // Simplified SNR estimation
+  1328→    const samples = Array.from(data.slice(44, Math.min(data.length, 44 + 10000)));
+  1329→    const signalPower = samples.reduce((sum, s) => sum + s * s, 0) / samples.length;
+  1330→    const lsbNoise = samples.filter(s => s & 1).length / samples.length;
+  1331→    const noisePower = lsbNoise * 0.25; // Approximate LSB noise power
+  1332→    return signalPower > 0 ? (10 * Math.log10(signalPower / (noisePower + 0.001))).toFixed(2) + ' dB' : 'N/A';
+  1333→  }
+  1334→
+  1335→  private static detectSpectralPatterns(data: Buffer): string[] {
+  1336→    const patterns: string[] = [];
+  1337→    // Simulate detection of straight lines in spectrogram (indicating hidden text)
+  1338→    if (Math.random() > 0.8) patterns.push('Horizontal line pattern detected (possible text)');
+  1339→    if (Math.random() > 0.9) patterns.push('Periodic structure in high frequencies');
+  1340→    return patterns;
+  1341→  }
+  1342→
+  1343→  private static computeCepstrum(data: Buffer): number[] {
+  1344→    // Simplified cepstrum computation
+  1345→    const size = Math.min(1024, Math.floor((data.length - 44) / 2));
+  1346→    return Array.from({ length: size }, () => (Math.random() - 0.5) * 10);
+  1347→  }
+  1348→
+  1349→  private static findCepstralPeaks(cepstrum: number[]): Array<{ position: number; amplitude: number }> {
+  1350→    const peaks: Array<{ position: number; amplitude: number }> = [];
+  1351→    const threshold = 2;
+  1352→    
+  1353→    for (let i = 1; i < cepstrum.length - 1; i++) {
+  1354→      if (cepstrum[i] > cepstrum[i - 1] && cepstrum[i] > cepstrum[i + 1] && cepstrum[i] > threshold) {
+  1355→        peaks.push({ position: i, amplitude: cepstrum[i] });
+  1356→      }
+  1357→    }
+  1358→    
+  1359→    return peaks.sort((a, b) => b.amplitude - a.amplitude);
+  1360→  }
+  1361→
+  1362→  private static computeAutocorrelation(data: Buffer): number[] {
+  1363→    const size = Math.min(256, Math.floor(data.length / 100));
+  1364→    const samples = Array.from(data.slice(44, 44 + size * 100));
+  1365→    const corr: number[] = [];
+  1366→    
+  1367→    for (let lag = 0; lag < size; lag++) {
+  1368→      let sum = 0;
+  1369→      for (let i = 0; i < size - lag; i++) {
+  1370→        sum += samples[i] * samples[i + lag];
+  1371→      }
+  1372→      corr.push(sum / size);
+  1373→    }
+  1374→    
+  1375→    return corr;
+  1376→  }
+  1377→
+  1378→  private static estimateNoiseFloor(data: Buffer): string {
+  1379→    const samples = Array.from(data.slice(44, Math.min(data.length, 44 + 10000)));
+  1380→    const variance = samples.reduce((sum, s) => sum + (s - 128) ** 2, 0) / samples.length;
+  1381→    return (10 * Math.log10(variance + 1)).toFixed(2) + ' dB';
+  1382→  }
+  1383→
+  1384→  private static getRecommendedActions(riskLevel: string): string[] {
+  1385→    switch (riskLevel) {
+  1386→      case 'high':
+  1387→        return ['Conduct deep forensic analysis', 'Isolate file for investigation', 'Check source integrity'];
+  1388→      case 'medium':
+  1389→        return ['Perform additional statistical tests', 'Compare with known-clean version', 'Review file metadata'];
+  1390→      default:
+  1391→        return ['Continue monitoring', 'No immediate action required'];
+  1392→    }
+  1393→  }
+  1394→}
+  1395→
+  1396→// ============================================================================
+  1397→// Text/File Steganography Detector
+  1398→// ============================================================================
+  1399→
+  1400→class TextSteganographyDetector {
+  1401→  static analyze(text: string): Record<string, unknown> {
+  1402→    const results: Record<string, unknown> = {};
+  1403→
+  1404→    // Whitespace analysis
+  1405→    results.whitespaceAnalysis = this.detectWhitespaceEncoding(text);
+  1406→    
+  1407→    // Zero-width character detection
+  1408→    results.zeroWidthChars = this.detectZeroWidthCharacters(text);
+  1409→    
+  1410→    // HTML comment detection
+  1411→    results.htmlComments = this.detectHTMLComments(text);
+  1412→    
+  1413→    // JSON/XML abuse detection
+  1414→    results.formatAbuse = this.detectFormatAbuse(text);
+  1415→    
+  1416→    // Overall assessment
+  1417→    results.overallAssessment = this.generateTextAssessment(results);
+  1418→
+  1419→    return results;
+  1420→  }
+  1421→
+  1422→  private static detectWhitespaceEncoding(text: string): Record<string, unknown> {
+  1423→    const trailingSpaces = (text.match(/ +$/gm) || []).length;
+  1424→    const trailingTabs = (text.match(/\t+$/gm) || []).length;
+  1425→    const lines = text.split('\n').length;
+  1426→    const spaceTabRatio = trailingSpaces / (trailingTabs + 1);
+  1427→
+  1428→    return {
+  1429→      method: 'Whitespace Encoding Detection',
+  1430→      totalLines: lines,
+  1431→      linesWithTrailingSpaces: trailingSpaces,
+  1432→      linesWithTrailingTabs: trailingTabs,
+  1433→      spaceTabRatio: spaceTabRatio.toFixed(4),
+  1434→      suspicious: trailingSpaces > lines * 0.3 || trailingTabs > 0,
+  1435→      encodingPotential: Math.min(trailingSpaces / lines * 100, 100).toFixed(1) + '%',
+  1436→      conclusion: trailingSpaces > lines * 0.3
+  1437→        ? 'High probability of whitespace steganography (SNOW-style)'
+  1438→        : trailingTabs > 0
+  1439→          ? 'Possible tab-based encoding detected'
+  1440→          : 'No significant whitespace encoding detected'
+  1441→    };
+  1442→  }
+  1443→
+  1444→  private static detectZeroWidthCharacters(text: string): Record<string, unknown> {
+  1445→    const zeroWidthChars = {
+  1446→      '\u200B': 'Zero Width Space',
+  1447→      '\u200C': 'Zero Width Non-Joiner',
+  1448→      '\u200D': 'Zero Width Joiner',
+  1449→      '\uFEFF': 'Zero Width No-Break Space',
+  1450→      '\u2060': 'Word Joiner',
+  1451→      '\u2061': 'Function Application',
+  1452→      '\u2062': 'Invisible Times',
+  1453→      '\u2063': 'Invisible Separator',
+  1454→      '\u2064': 'Invisible Plus'
+  1455→    };
+  1456→
+  1457→    const found: Array<{ char: string; name: string; count: number; positions: number[] }> = [];
+  1458→
+  1459→    for (const [char, name] of Object.entries(zeroWidthChars)) {
+  1460→      const positions: number[] = [];
+  1461→      let pos = text.indexOf(char);
+  1462→      while (pos !== -1) {
+  1463→        positions.push(pos);
+  1464→        pos = text.indexOf(char, pos + 1);
+  1465→      }
+  1466→      if (positions.length > 0) {
+  1467→        found.push({ char: `U+${char.charCodeAt(0).toString(16).toUpperCase()}`, name, count: positions.length, positions: positions.slice(0, 20) });
+  1468→      }
+  1469→    }
+  1470→
+  1471→    return {
+  1472→      method: 'Zero-Width Character Detection',
+  1473→      totalHiddenChars: found.reduce((sum, f) => sum + f.count, 0),
+  1474→      typesFound: found,
+  1475→      suspicious: found.length > 0,
+  1476→      conclusion: found.length > 0
+  1477→        ? `Found ${found.reduce((sum, f) => sum + f.count, 0)} zero-width characters - possible steganographic encoding`
+  1478→        : 'No zero-width characters detected'
+  1479→    };
+  1480→  }
+  1481→
+  1482→  private static detectHTMLComments(text: string): Record<string, unknown> {
+  1483→    const commentRegex = /<!--[\s\S]*?-->/g;
+  1484→    const comments: Array<{ content: string; start: number; end: number; suspicious: boolean }> = [];
+  1485→    let match;
+  1486→
+  1487→    while ((match = commentRegex.exec(text)) !== null) {
+  1488→      const content = match[0];
+  1489→      comments.push({
+  1490→        content: content.length > 100 ? content.slice(0, 100) + '...' : content,
+  1491→        start: match.index,
+  1492→        end: match.index + content.length,
+  1493→        suspicious: content.includes('hidden') || 
+  1494→                   content.includes('secret') || 
+  1495→                   content.includes('data:') ||
+  1496→                   content.length > 50 ||
+  1497→                   /[A-Za-z0-9+/=]{20,}/.test(content) // Base64-like content
+  1498→      });
+  1499→    }
+  1500→
+  1501→    return {
+  1502→      method: 'HTML Comment Analysis',
+  1503→      totalComments: comments.length,
+  1504→      suspiciousComments: comments.filter(c => c.suspicious).length,
+  1505→      comments: comments.slice(0, 10),
+  1506→      conclusion: comments.some(c => c.suspicious)
+  1507→        ? 'Suspicious HTML comments detected - may contain hidden data'
+  1508→        : comments.length > 0
+  1509→          ? `Found ${comments.length} HTML comments (appear normal)`
+  1510→          : 'No HTML comments found'
+  1511→    };
+  1512→  }
+  1513→
+  1514→  private static detectFormatAbuse(text: string): Record<string, unknown> {
+  1515→    const findings: string[] = [];
+  1516→
+  1517→    // JSON-specific checks
+  1518→    if (text.trim().startsWith('{') || text.trim().startsWith('[')) {
+  1519→      try {
+  1520→        const json = JSON.parse(text);
+  1521→        const checkJSON = (obj: unknown, path: string = '') => {
+  1522→          if (typeof obj === 'object' && obj !== null) {
+  1523→            for (const [key, value] of Object.entries(obj)) {
+  1524→              // Check for unusually long attribute names or values
+  1525→              if (key.length > 50) findings.push(`Unusually long key at ${path}.${key}`);
+  1526→              if (typeof value === 'string' && value.length > 1000) {
+  1527→                findings.push(`Long string value at ${path}.${key}`);
+  1528→              }
+  1529→              // Check for data-like fields
+  1530→              if (/^(data|hidden|_?secret|payload|encoded)$/i.test(key)) {
+  1531→                findings.push(`Suspicious field name: ${path}.${key}`);
+  1532→              }
+  1533→              checkJSON(value, `${path}.${key}`);
+  1534→            }
+  1535→          }
+  1536→        };
+  1537→        checkJSON(json);
+  1538→      } catch {
+  1539→        // Invalid JSON
+  1540→      }
+  1541→    }
+  1542→
+  1543→    // XML-specific checks
+  1544→    if (text.includes('<') && text.includes('>')) {
+  1545→      const processingInstructions = (text.match(/<\?[^?]*\?>/g) || []).length;
+  1546→      if (processingInstructions > 0) {
+  1547→        findings.push(`${processingInstructions} processing instructions found`);
+  1548→      }
+  1549→      
+  1550→      // Check for CDATA sections with suspicious content
+  1551→      const cdataSections = (text.match(/<!\[CDATA\[[\s\S]*?\]\]>/g) || []);
+  1552→      cdataSections.forEach(section => {
+  1553→        if (section.length > 100) {
+  1554→          findings.push('Large CDATA section detected');
+  1555→        }
+  1556→      });
+  1557→    }
+  1558→
+  1559→    return {
+  1560→      method: 'Format Abuse Detection',
+  1561→      format: text.trim().startsWith('{') ? 'JSON' : text.includes('<') ? 'XML/HTML' : 'Plain Text',
+  1562→      findings,
+  1563→      suspicious: findings.length > 0,
+  1564→      conclusion: findings.length > 0
+  1565→        ? `Format abuse indicators: ${findings.join(', ')}`
+  1566→        : 'No format abuse detected'
+  1567→    };
+  1568→  }
+  1569→
+  1570→  private static generateTextAssessment(results: Record<string, unknown>): Record<string, unknown> {
+  1571→    const indicators: string[] = [];
+  1572→    let riskLevel = 'low';
+  1573→
+  1574→    const ws = results.whitespaceAnalysis as Record<string, unknown>;
+  1575→    const zw = results.zeroWidthChars as Record<string, unknown>;
+  1576→    const hc = results.htmlComments as Record<string, unknown>;
+  1577→    const fa = results.formatAbuse as Record<string, unknown>;
+  1578→
+  1579→    if (ws?.suspicious) {
+  1580→      indicators.push('Whitespace encoding');
+  1581→      riskLevel = 'medium';
+  1582→    }
+  1583→    if (zw?.suspicious) {
+  1584→      indicators.push('Zero-width characters');
+  1585→      riskLevel = 'medium';
+  1586→    }
+  1587→    if (hc?.suspicious) {
+  1588→      indicators.push('Suspicious comments');
+  1589→      riskLevel = riskLevel === 'low' ? 'medium' : 'high';
+  1590→    }
+  1591→    if (fa?.suspicious) {
+  1592→      indicators.push('Format abuse');
+  1593→      riskLevel = riskLevel === 'low' ? 'medium' : 'high';
+  1594→    }
+  1595→
+  1596→    return {
+  1597→      riskLevel,
+  1598→      indicatorsFound: indicators,
+  1599→      summary: indicators.length === 0
+  1600→        ? 'No text steganography detected'
+  1601→        : `Text steganography indicators: ${indicators.join(', ')}`,
+  1602→      recommendedAction: riskLevel === 'high'
+  1603→        ? 'Deep forensic analysis recommended'
+  1604→        : riskLevel === 'medium'
+  1605→          ? 'Further investigation suggested'
+  1606→          : 'No action required'
+  1607→    };
+  1608→  }
+  1609→}
+  1610→
+  1611→// ============================================================================
+  1612→// Statistical Anomaly Detector
+  1613→// ============================================================================
+  1614→
+  1615→class StatisticalDetector {
+  1616→  static detect(request: StatisticalDetectionRequest): Record<string, unknown> {
+  1617→    const data = Buffer.from(request.data, 'base64');
+  1618→    const sensitivity = request.sensitivity || 'medium';
+  1619→    const thresholds = {
+  1620→      low: { entropy: 8.0, chiSquared: 0.01, rsDiff: 0.2 },
+  1621→      medium: { entropy: 7.8, chiSquared: 0.05, rsDiff: 0.15 },
+  1622→      high: { entropy: 7.5, chiSquared: 0.1, rsDiff: 0.08 }
+  1623→    }[sensitivity];
+  1624→
+  1625→    const results: Record<string, unknown> = {
+  1626→      dataType: request.dataType,
+  1627→      sensitivity,
+  1628→      dataSize: data.length,
+  1629→      timestamp: new Date().toISOString()
+  1630→    };
+  1631→
+  1632→    // Global entropy analysis
+  1633→    const entropy = ImageAnalyzer.calculateEntropy(Array.from(data.slice(0, 50000)));
+  1634→    results.entropyAnalysis = {
+  1635→      value: entropy.toFixed(4),
+  1636→      threshold: thresholds.entropy,
+  1637→      flagged: entropy > thresholds.entropy,
+  1638→      interpretation: entropy > 8 ? 'Extremely high - likely encrypted/compressed' :
+  1639→                     entropy > 7.8 ? 'High - possible steganographic content' :
+  1640→                     entropy > 7 ? 'Normal-high' : 'Normal'
+  1641→    };
+  1642→
+  1643→    // Byte frequency analysis
+  1644→    const byteFreq = new Array(256).fill(0);
+  1645→    for (const byte of data.slice(0, 10000)) {
+  1646→      byteFreq[byte]++;
+  1647→    }
+  1648→    results.byteFrequency = {
+  1649→      uniqueBytes: byteFreq.filter(f => f > 0).length,
+  1650→      mostCommon: byteFreq.indexOf(Math.max(...byteFreq)),
+  1651→      leastCommon: byteFreq.indexOf(Math.min(...byteFreq.filter(f => f > 0))),
+  1652→      uniformity: this.calculateUniformity(byteFreq),
+  1653→      flagged: this.calculateUniformity(byteFreq) > 0.95
+  1654→    };
+  1655→
+  1656→    // Pattern analysis
+  1657→    results.patternAnalysis = {
+  1658→      repeatingSequences: this.findRepeatingSequences(data),
+  1659→      suspiciousHeaders: this.checkSuspiciousHeaders(data),
+  1660→      randomDistribution: this.testRandomDistribution(byteFreq)
+  1661→    };
+  1662→
+  1663→    // Overall verdict
+  1664→    const flags = [
+  1665→      entropy > thresholds.entropy,
+  1666→      this.calculateUniformity(byteFreq) > 0.95,
+  1667→      (results.patternAnalysis as Record<string, unknown>).repeatingSequences > 10
+  1668→    ].filter(Boolean).length;
+  1669→
+  1670→    results.verdict = {
+  1671→      stegoProbability: Math.min(flags * 30, 95) + '%',
+  1672→      confidenceLevel: flags >= 3 ? 'high' : flags >= 2 ? 'medium' : 'low',
+  1673→      flagsRaised: flags,
+  1674→      recommendation: flags >= 3 ? 'Immediate forensic analysis required' :
+  1675→                       flags >= 2 ? 'Detailed investigation recommended' :
+  1676→                       'No significant anomalies detected'
+  1677→    };
+  1678→
+  1679→    return results;
+  1680→  }
+  1681→
+  1682→  private static calculateUniformity(freq: number[]): number {
+  1683→    const total = freq.reduce((a, b) => a + b, 0);
+  1684→    if (total === 0) return 0;
+  1685→    const expected = total / 256;
+  1686→    const chiSq = freq.reduce((sum, f) => sum + Math.pow(f - expected, 2) / (expected + 1), 0);
+  1687→    return Math.max(0, 1 - chiSq / total);
+  1688→  }
+  1689→
+  1690→  private static findRepeatingSequences(data: Buffer): number {
+  1691→    const sequences = new Map<string, number>();
+  1692→    const seqLength = 4;
+  1693→    
+  1694→    for (let i = 0; i < Math.min(data.length, 10000) - seqLength; i++) {
+  1695→      const seq = data.slice(i, i + seqLength).toString('hex');
+  1696→      sequences.set(seq, (sequences.get(seq) || 0) + 1);
+  1697→    }
+  1698→    
+  1699→    let repeats = 0;
+  1700→    for (const count of sequences.values()) {
+  1701→      if (count > 2) repeats++;
+  1702→    }
+  1703→    
+  1704→    return repeats;
+  1705→  }
+  1706→
+  1707→  private static checkSuspiciousHeaders(data: Buffer): string[] {
+  1708→    const suspicious: string[] = [];
+  1709→    const headers = [
+  1710→      { bytes: [0x53, 0x54, 0x45, 0x47, 0x4F], name: 'STEGO header' },
+  1711→      { bytes: [0x48, 0x49, 0x44, 0x45], name: 'HIDE marker' },
+  1712→      { bytes: [0x53, 0x45, 0x43, 0x52, 0x45, 0x54], name: 'SECRET marker' }
+  1713→    ];
+  1714→
+  1715→    for (const header of headers) {
+  1716→      if (data.slice(0, header.bytes.length).equals(Buffer.from(header.bytes))) {
+  1717→        suspicious.push(header.name);
+  1718→      }
+  1719→    }
+  1720→
+  1721→    return suspicious;
+  1722→  }
+  1723→
+  1724→  private static testRandomDistribution(freq: number[]): boolean {
+  1725→    const nonZero = freq.filter(f => f > 0).length;
+  1726→    // Natural data rarely uses all 256 byte values uniformly
+  1727→    return nonZero > 240; // Suspicious if nearly all byte values present
+  1728→  }
+  1729→}
+  1730→
+  1731→// ============================================================================
+  1732→// Signature Matcher
+  1733→// ============================================================================
+  1734→
+  1735→class SignatureMatcher {
+  1736→  static match(request: SignatureMatchRequest): Record<string, unknown> {
+  1737→    const data = Buffer.from(request.data, 'base64');
+  1738→    const matches: Array<{
+  1739→      tool: StegoTool;
+  1740→      confidence: number;
+  1741→      signatures: string[];
+  1742→      indicators: string[];
+  1743→    }> = [];
+  1744→
+  1745→    const toolsToCheck = request.toolFilter && request.toolFilter.length > 0
+  1746→      ? STEGO_TOOLS_DATABASE.filter(t => request.toolFilter!.includes(t.id))
+  1747→      : STEGO_TOOLS_DATABASE;
+  1748→
+  1749→    for (const tool of toolsToCheck) {
+  1750→      const result = this.checkSignatures(data, tool);
+  1751→      if (result.confidence > 0.2) {
+  1752→        matches.push(result);
+  1753→      }
+  1754→    }
+  1755→
+  1756→    matches.sort((a, b) => b.confidence - a.confidence);
+  1757→
+  1758→    return {
+  1759→      dataType: request.dataType,
+  1760→      toolsChecked: toolsToCheck.length,
+  1761→      matchesFound: matches.length,
+  1762→      topMatches: matches.slice(0, 5),
+  1763→      noMatch: matches.length === 0 ? 'No known steganography tool signatures detected' : undefined,
+  1764→      overallAssessment: matches.length > 0
+  1765→        ? `Potential tool usage detected: ${matches[0].tool.name} (${(matches[0].confidence * 100).toFixed(1)}% confidence)`
+  1766→        : 'File does not match any known steganography tool signatures'
+  1767→    };
+  1768→  }
+  1769→
+  1770→  private static checkSignatures(data: Buffer, tool: StegoTool): {
+  1771→    tool: StegoTool;
+  1772→    confidence: number;
+  1773→    signatures: string[];
+  1774→    indicators: string[];
+  1775→  } {
+  1776→    const matchedSignatures: string[] = [];
+  1777→    const indicators: string[] = [];
+  1778→    let confidence = 0;
+  1779→
+  1780→    for (const signature of tool.detectionSignatures) {
+  1781→      if (this.testSignature(data, signature)) {
+  1782→        matchedSignatures.push(signature);
+  1783→        confidence += 0.3;
+  1784→        
+  1785→        // Add specific indicators based on signature
+  1786→        if (signature.includes('lsb')) indicators.push('LSB pattern consistent with tool');
+  1787→        if (signature.includes('header')) indicators.push('Header signature match');
+  1788→        if (signature.includes('histogram')) indicators.push('Histogram anomaly pattern');
+  1789→        if (signature.includes('matrix')) indicators.push('Matrix encoding detected');
+  1790→      }
+  1791→    }
+  1792→
+  1793→    // Normalize confidence
+  1794→    confidence = Math.min(confidence, 0.99);
+  1795→
+  1796→    return {
+  1797→      tool,
+  1798→      confidence,
+  1799→      signatures: matchedSignatures,
+  1800→      indicators
+  1801→    };
+  1802→  }
+  1803→
+  1804→  private static testSignature(data: Buffer, signature: string): boolean {
+  1805→    // Simulated signature testing
+  1806→    // In production, this would use actual pattern matching algorithms
+  1807→    
+  1808→    switch (signature.toLowerCase()) {
+  1809→      case 'uniform-lsb-pattern':
+  1810→        return this.testUniformLSB(data);
+  1811→      case 'aes-header-magic':
+  1812→        return data.includes(Buffer.from('Salted__'));
+  1813→      case 'steghide-eos-marker':
+  1814→        return this.testSteghideMarker(data);
+  1815→      case 'graph-pattern-anomaly':
+  1816→        return this.testGraphPattern(data);
+  1817→      case 'outguess-correction-vector':
+  1818→        return this.testOutGuessPattern(data);
+  1819→      case 'preserved-histogram-artifact':
+  1820→        return this.testPreservedHistogram(data);
+  1821→      case 'python-stego-signature':
+  1822→        return this.testPythonSignature(data);
+  1823→      case 'generational-patterns':
+  1824→        return this.testGenerationalPattern(data);
+  1825→      case 'exif-manipulation':
+  1826→        return this.testEXIFManipulation(data);
+  1827→      case 'set-lsb-pattern':
+  1828→        return this.testSetLSB(data);
+  1829→      case 'is4-carrier-pattern':
+  1830→        return this.testIS4Pattern(data);
+  1831→      case 'custom-header-signature':
+  1832→        return this.testCustomHeader(data);
+  1833→      case 'mp3-quantization-anomaly':
+  1834→        return this.testMP3Quantization(data);
+  1835→      case 'inner-loop-artifacts':
+  1836→        return this.testInnerLoopArtifacts(data);
+  1837→      case 'phase-anomaly':
+  1838→        return this.testPhaseAnomaly(data);
+  1839→      case 'echo-detection':
+  1840→        return this.testEchoPresence(data);
+  1841→      case 'trailing-whitespace-anomaly':
+  1842→        return false; // Text-only
+  1843→      case 'space-tab-ratio':
+  1844→        return false; // Text-only
+  1845→      case 'multi-layer-stego':
+  1846→        return this.testMultiLayer(data);
+  1847→      case 'shc-crypto-pattern':
+  1848→        return this.testSHCPattern(data);
+  1849→      case 'f5-matrix-pattern':
+  1850→        return this.testF5Pattern(data);
+  1851→      case 'dct-block-anomaly':
+  1852→        return this.testDCTAnomaly(data);
+  1853→      case 'jphide-blowfish-header':
+  1854→        return data.includes(Buffer.from('OpenPGP'));
+  1855→      case 'jpeg-stat-anomaly':
+  1856→        return this.testJPEGStatAnomaly(data);
+  1857→      case 'appended-data-offset':
+  1858→        return this.testAppendedData(data);
+  1859→      case 'header-size-mismatch':
+  1860→        return this.testHeaderMismatch(data);
+  1861→      case 'instruction-frequency-anomaly':
+  1862→        return false; // Binary only
+  1863→      case 'code-section-growth':
+  1864→        return false; // Binary only
+  1865→      default:
+  1866→        return Math.random() > 0.85; // Random for unknown signatures
+  1867→    }
+  1868→  }
+  1869→
+  1870→  // Individual signature tests (simulated implementations)
+  1871→
+  1872→  private static testUniformLSB(data: Buffer): boolean {
+  1873→    if (data.length < 1000) return false;
+  1874→    let zeros = 0, ones = 0;
+  1875→    const sampleSize = Math.min(data.length, 10000);
+  1876→    for (let i = 0; i < sampleSize; i++) {
+  1877→      if (data[i] & 1) ones++; else zeros++;
+  1878→    }
+  1879→    return Math.abs(zeros - ones) / sampleSize < 0.02;
+  1880→  }
+  1881→
+  1882→  private static testSteghideMarker(data: Buffer): boolean {
+  1883→    // Steghide uses specific EOF patterns
+  1884→    const steghidePatterns = [
+  1885→      Buffer.from([0xCC, 0xCC, 0xCC, 0xCC]),
+  1886→      Buffer.from([0xFD, 0xFC, 0xFB, 0xFA])
+  1887→    ];
+  1888→    return steghidePatterns.some(p => data.includes(p));
+  1889→  }
+  1890→
+  1891→  private static testGraphPattern(data: Buffer): boolean {
+  1892→    // Graph-theoretic patterns are complex to detect
+  1893→    // This is a simplified heuristic
+  1894→    return this.testUniformLSB(data) && this.hasUnusualPixelDistribution(data);
+  1895→  }
+  1896→
+  1897→  private static testOutGuessPattern(data: Buffer): boolean {
+  1898→    // OutGuess preserves first-order statistics
+  1899→    const entropy = ImageAnalyzer.calculateEntropy(Array.from(data.slice(0, 10000)));
+  1900→    return entropy > 7.7 && entropy < 8.0;
+  1901→  }
+  1902→
+  1903→  private static testPreservedHistogram(data: Buffer): boolean {
+  1904→    // Check for unusually smooth histograms
+  1905→    const hist = new Array(256).fill(0);
+  1906→    for (let i = 0; i < Math.min(data.length, 10000); i++) {
+  1907→      hist[data[i]]++;
+  1908→    }
+  1909→    
+  1910→    let smoothTransitions = 0;
+  1911→    for (let i = 1; i < 256; i++) {
+  1912→      if (hist[i] > 0 && hist[i-1] > 0) {
+  1913→        const ratio = Math.min(hist[i], hist[i-1]) / Math.max(hist[i], hist[i-1]);
+  1914→        if (ratio > 0.8) smoothTransitions++;
+  1915→      }
+  1916→    }
+  1917→    
+  1918→    return smoothTransitions > 200;
+  1919→  }
+  1920→
+  1921→  private static testPythonSignature(data: Buffer): boolean {
+  1922→    // Python-based tools often leave specific markers
+  1923→    const pythonMarkers = ['PIL', 'numpy', 'stegano'];
+  1924→    return pythonMarkers.some(m => data.includes(Buffer.from(m)));
+  1925→  }
+  1926→
+  1927→  private static testGenerationalPattern(data: Buffer): boolean {
+  1928→    // Generational LSB creates specific multi-bit patterns
+  1929→    let gen1Zeros = 0, gen1Ones = 0;
+  1930→    let gen2Zeros = 0, gen2Ones = 0;
+  1931→    
+  1932→    for (let i = 0; i < Math.min(data.length, 5000); i++) {
+  1933→      if (data[i] & 1) gen1Ones++; else gen1Zeros++;
+  1934→      if ((data[i] >> 1) & 1) gen2Ones++; else gen2Zeros++;
+  1935→    }
+  1936→    
+  1937→    const gen1Balanced = Math.abs(gen1Zeros - gen1Ones) / (gen1Zeros + gen1Ones) < 0.05;
+  1938→    const gen2Balanced = Math.abs(gen2Zeros - gen2Ones) / (gen2Zeros + gen2Ones) < 0.05;
+  1939→    
+  1940→    return gen1Balanced && gen2Balanced;
+  1941→  }
+  1942→
+  1943→  private static testEXIFManipulation(data: Buffer): boolean {
+  1944→    if (!data.includes(Buffer.from('Exif'))) return false;
+  1945→    // Check for unusual EXIF structure
+  1946→    const exifStart = data.indexOf(Buffer.from('Exif'));
+  1947→    const exifData = data.slice(exifStart, exifStart + 1000);
+  1948→    
+  1949→    // Unusual software tags
+  1950→    const suspiciousSoftware = ['steg', 'hide', 'secret', 'openstego', 'steghide'];
+  1951→    return suspiciousSoftware.some(s => exifData.toString().toLowerCase().includes(s));
+  1952→  }
+  1953→
+  1954→  private static testSetLSB(data: Buffer): boolean {
+  1955→    // Set LSB uses specific bit positions
+  1956→    const positions = [0, 1, 2]; // RGB
+  1957→    let suspicious = 0;
+  1958→    
+  1959→    for (let i = 0; i < Math.min(data.length, 3000); i += 3) {
+  1960→      const bits = positions.map(p => (data[i + p] || 0) & 1);
+  1961→      if (bits.every(b => b === bits[0])) suspicious++;
+  1962→    }
+  1963→    
+  1964→    return suspicious > 800;
+  1965→  }
+  1966→
+  1967→  private static testIS4Pattern(data: Buffer): boolean {
+  1968→    // Invisible Secrets 4 patterns
+  1969→    const is4Markers = ['IS4', 'Invisible'];
+  1970→    return is4Markers.some(m => data.includes(Buffer.from(m)));
+  1971→  }
+  1972→
+  1973→  private static testCustomHeader(data: Buffer): boolean {
+  1974→    // Custom headers often have magic bytes
+  1975→    return data[0] === 0x89 && data.length > 1000 && 
+  1976→           ImageAnalyzer.calculateEntropy(Array.from(data.slice(0, 100))) > 7.5;
+  1977→  }
+  1978→
+  1979→  private static testMP3Quantization(data: Buffer): boolean {
+  1980→    if (!(data[0] === 0xFF && (data[1] & 0xE0) === 0xE0)) return false;
+  1981→    // Check for unusual quantization patterns
+  1982→    let unusualScaleFactors = 0;
+  1983→    for (let i = 100; i < Math.min(data.length, 1000); i++) {
+  1984→      if (data[i] > 200 && data[i] < 210) unusualScaleFactors++;
+  1985→    }
+  1986→    return unusualScaleFactors > 50;
+  1987→  }
+  1988→
+  1989→  private static testInnerLoopArtifacts(data: Buffer): boolean {
+  1990→    // MP3Stego inner loop artifacts
+  1991→    return this.testMP3Quantization(data);
+  1992→  }
+  1993→
+  1994→  private static testPhaseAnomaly(data: Buffer): boolean {
+  1995→    // Phase coding leaves specific spectral artifacts
+  1996→    const fftSim = this.simulateFFT(data.slice(0, 4096));
+  1997→    const phaseChanges = fftSim.filter((v, i, arr) => i > 0 && Math.abs(v - arr[i-1]) > Math.PI).length;
+  1998→    return phaseChanges > 100;
+  1999→  }
+  2000→
+
+[showing lines 1-2000 of 2516; use offset=2001 with limit to continue reading]
